@@ -33,7 +33,7 @@ pub struct LocalDeletePreview {
     pub session_id: String,
     pub session_title: Option<String>,
     pub agent: AgentTool,
-    pub root_agent_session_id: String,
+    pub root_native_session_id: String,
     /// Fresh verdict on the ROOT source at preview time. COPY, not a gate: a
     /// `present` source will be re-ingested as a new Session.
     pub root_source_status: SourceAvailability,
@@ -98,7 +98,7 @@ pub fn get_session_local_delete_preview(db: &Db, session_id: &str) -> Result<Loc
         session_id: session.id,
         session_title: session.title,
         agent: session.agent,
-        root_agent_session_id: session.root_agent_session_id,
+        root_native_session_id: session.root_native_session_id,
         root_source_status: status.unwrap_or(SourceAvailability::Unavailable),
         counts,
     })

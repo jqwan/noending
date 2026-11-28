@@ -57,6 +57,9 @@ ne session list --project <id> --scope all
 ne session list --title "摘要" --path /absolute/path
 ne task list --title "任务名称"
 ne project list --path /absolute/path
+ne project count
+ne task count --project <id>
+ne session count --scope all
 ne search --query "关键词" --project <id>
 ne session resolve --tool codex --native-id <原生线程id>
 ne session show <id>
@@ -75,6 +78,8 @@ ne project summary <id>
 ```
 
 各命令支持 `--help`。列表支持 `--cursor` 和 `--limit`，默认每页 20 项、最多 50 项，按 ID 排序；会话和任务默认查询未归档项，也可选择 `archived` 或 `all`。
+
+`count` 使用对应列表的筛选条件，一次返回完整的 `count` 和统计范围 `scope`。项目总数包含智能体项目，`agent_count` 单列同一范围内的智能体项目数。
 
 三个列表的 --title 按标题或项目名称作不区分 ASCII 大小写的子串匹配，`%` 和 `_` 按原文匹配。--path 为绝对工作路径，匹配会话工作目录、任务关联目录或项目任一目录；不递归包含子目录。
 
@@ -107,7 +112,7 @@ ne summary config set --tool none
 
 `runtime list` 单独查询当前机器，返回各运行工具的 `supports_cli`、`cli_available`、可执行文件路径、可读取的版本、`supports_extraction` 和可覆盖的运行字段。`supports_cli` 表示 NoEnding 提供可调用的 CLI 入口；有些适配器仅摄入历史，不提供这个入口。`cli_available` 仅表示本机找到可执行文件，不证明已登录、模型可用或远程请求会成功；查询只做本地版本探测，不调用模型，不改写检测缓存或提取配置。
 
-`summary config show/set` 复用设置页的提取配置。`set` 只修改提供的字段；切换运行工具时先清除旧运行工具的运行参数，再应用本次参数，同一运行工具的别名不视为切换。模型、provider 和 effort 传空字符串恢复运行工具默认值。`--tool none` 停用提取；不能同时设置非空运行参数。当前提取支持 Codex、Claude Code、Pi 和 Antigravity（`agy`），参数字段遵守各自能力约束。允许预先保存尚未安装的运行工具配置，不自动选择其他运行工具；实际提取仍会重新检查 CLI 并报告调用结果。保存配置本身不触发同步或提取。
+`summary config show/set` 对应设置页的独立后台提取配置。`set` 只修改提供的字段；切换运行工具时先清除旧运行工具的运行参数，再应用本次参数，同一运行工具的别名不视为切换。模型、provider 和 effort 传空字符串恢复运行工具默认值。`--tool none` 停用独立后台提取，且不能同时设置非空运行参数。独立提取支持 Codex、Claude Code、Pi 和 Antigravity（`agy`），参数字段遵守各自能力约束。允许预先保存尚未安装的运行工具配置，不自动选择其他运行工具；实际提取仍会重新检查 CLI 并报告调用结果。保存配置本身不触发同步或提取。
 
 Antigravity 后台提取使用已登录的 `agy`，通过其终端沙箱调用 NoEnding CLI。平台要求见 [Antigravity CLI 沙箱说明](https://antigravity.google/docs/sandbox?tab=cli)。
 
@@ -189,6 +194,8 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 ## 智能体名录与信箱
 
+在桌面端的「智能体」看板打开「NoEnding 助手」，即可打开预置档案。每个 Home 第一次打开时创建，之后沿用同一档案。点击档案页的「开始对话」选择运行工具。它可以解答产品用法、查询工作区和按用户要求整理摘要。
+
 智能体详情页可以直接写信。即使当前没有打开对话，信件也会保存到这个智能体的信箱。同一档案的对话可以查阅来信，以当前版本接手。用户可以指定接手对话、转交或放回待处理。不同智能体的信箱按 `agent.id` 区分，改名后地址保持有效。
 
 ```sh
@@ -247,13 +254,7 @@ ne project summary <id> --item 1 --revision 2
 
 默认提取要求会话最多 15 个事项，任务和项目最多 10 个事项；建议标题不超过 20 字符、描述不超过 60 字符、每条细则不超过 80 字符、整个事项不超过 300 字符。这些用于指导整理，不据此截断或拒绝结果。延续事项保留 ID，新事项由程序生成 ID。
 
-摘要提取 CLI 进程的总运行上限为：单会话 30 分钟，协作摘要与项目摘要 90 分钟。增量更新与重新生成使用相同上限；项目的上限包含关联会话摘要的处理。
-
-```sh
-ne summary update session <id>
-ne summary regenerate task <id>
-ne summary update project <id>
-```
+桌面后台提取的总运行上限为单会话 30 分钟，协作摘要与项目摘要 90 分钟。增量更新与重新生成使用相同上限，项目的上限包含关联会话摘要的处理。
 
 ## 任务事项
 
@@ -342,6 +343,10 @@ ne summary submit <context_id> --file result.json --request-id extraction-1
 
 `summary submit` 每次提交一个目标。项目提取按 `pending_sessions` 逐个读取并提交，在文件中携带 `session_id`，`results` 仅包含对应的 `session-ID`。会话全部处理完才可读取并提交项目汇总，提交时省略 `session_id`，结果键为 `project-ID`。已提交的会话摘要会在中断后保留。具体回包及跳过、失败规则见[摘要提交协议](../../src-tauri/skills/noending/references/extraction-protocol.md)。
 
-`summary update/regenerate` 另行启动配置中的运行工具，由该会话通过专用连接提交。项目返回 `partial` 时，当前项目摘要仍待汇总，`updated_sessions` 列出已保存的会话，`remaining_session_summaries` 是仍待更新摘要的会话数。`remaining_pending` 还包含已更新但尚未汇入项目的会话。会话失败原因可在提取日志中查看。
+桌面端在摘要卡片中选择「更新摘要」或「重新生成」，就会启动配置中的运行工具，通过专用连接读取材料和提交。项目只完成部分会话时，已保存的会话摘要会保留，项目汇总仍待完成。会话失败原因可在提取日志中查看。
+
+在桌面端的「设置 → 摘要」中，可以先选择项目或智能体，再将它的一个未归档 Codex 会话设为提取会话。后台提取使用支持 `exec fork --ephemeral` 的 Codex CLI 临时继承所选会话的历史，按 Codex 运行工具设置执行一次并通过专用连接提交。原会话继续保留原有对话记录。所选会话失效时，下一次需要实际提取时会提示重新选择。会话选择通过桌面端管理。
+
+选择「独立后台提取」后，可通过「提取智能体」带入选定档案的名称、`SOUL.md` 和 `ROLE.md`，并使用摘要设置里的运行工具和模型。所选档案归档、删除或不可用后，下一次需要实际提取时会提示重新选择。`summary config show` 在独立提取配置中指定智能体时返回其公开 `agent_id`。当前会话通过 `summary context/read/submit` 自行提取时，仍使用它自己的上下文。
 
 `task summary` 返回协作摘要，`processed_through_seq` 为已整理的房间消息位置，`pending_messages` 为未整理消息数；不表示成员已读。项目摘要仍供用户阅读，独立于协作摘要。

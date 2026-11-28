@@ -2,7 +2,7 @@
 use crate::cli::{
     extraction_settings::Patch,
     messages,
-    service::{Command, Kind},
+    service::{Command, Kind, ObjectFilters},
     CliError, CliResult,
 };
 use rmcp::{
@@ -180,6 +180,21 @@ struct List {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Count {
+    kind: Kind,
+    /// Project ID. Supported for sessions and tasks only.
+    project: Option<String>,
+    /// Agent tool identifier. Supported for sessions only.
+    tool: Option<String>,
+    #[serde(default)]
+    scope: Scope,
+    title: Option<String>,
+    /// Exact absolute workspace path filter.
+    path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Search {
     query: String,
     project: Option<String>,
@@ -311,16 +326,6 @@ struct TaskItemNote {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Extract {
-    kind: Kind,
-    id: String,
-    /// False updates from new input. True explicitly regenerates from history.
-    #[serde(default)]
-    regenerate: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct ExtractionContext {
     kind: Kind,
     id: String,
@@ -430,7 +435,8 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("runtime_list", "Query local agent tool CLI availability and extraction capabilities. Does not verify login or model access.", false, false, |_: Empty| Command::RuntimeList),
         Spec::new("project_resolve", "Resolve an existing absolute directory to a registered project, without registration or synchronization. Always pass the target path explicitly.", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
         Spec::new("session_resolve", "Resolve an exact agent tool and native session/thread ID to an ingested NoEnding Session, including archived sessions. Returns id (NoEnding ID), native_id and session metadata including project_id. Independent of the desktop app; does not scan, sync or launch. Returns not_found when absent from this Home. Use caller-provided native identity, never the MCP server's own session/environment or a rollout version ID. Only use the resolved id for NoEnding operations and from_session.", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
-        Spec::new("object_list", "List sessions, tasks or projects with filters and pagination. Returns metadata; read summaries separately.", false, false, |p: List| Command::List {kind:p.kind,project:p.project,scope:p.scope.name(),tool:p.tool,title:p.title,path:p.path,cursor:p.cursor,limit:p.limit}),
+        Spec::new("object_list", "List sessions, tasks or projects with filters and pagination. Returns metadata; read summaries separately.", false, false, |p: List| Command::List {filters:ObjectFilters {kind:p.kind,project:p.project,scope:p.scope.name(),tool:p.tool,title:p.title,path:p.path},cursor:p.cursor,limit:p.limit}),
+        Spec::new("object_count", "Count sessions, tasks or projects in this Home, with the same filters as object_list and without pagination. Returns count and scope. Project counts include agent projects and report their subtotal as agent_count.", false, false, |p: Count| Command::Count {filters:ObjectFilters {kind:p.kind,project:p.project,scope:p.scope.name(),tool:p.tool,title:p.title,path:p.path}}),
         Spec::new("object_get", "Read one session, task or project by NoEnding ID. Project details include paths; task details include associated projects.", false, false, |p: Target| Command::Show {kind:p.kind,id:p.id}),
         Spec::new("session_terminals", "List desktop terminals and exact identity revisions, lifecycle state and queue status. Requires the desktop app running on this Home; does not launch or send.", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
         Spec::new("session_start", "Start a new embedded session with the specified agent tool. Use cwd to specify the working directory. Requires the desktop app on this Home. Messages over 2000 UTF-16 units use a private UTF-8 text file. Returns terminal ID with pending binding, not a fabricated session ID. Initial text is an ordinary startup prompt; subsequent cross-session messages use mailbox_send.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
@@ -467,7 +473,6 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("summary_context", "Query extraction scope for the current session to perform itself. mode update reads retained summaries and pending history; regenerate exposes full history. Returns context_id, requirements and scoped input names. No AgentTool or worker starts.", false, false, |p: ExtractionContext| Command::ExtractionContext {kind:p.kind,id:p.id,mode:p.mode}),
         Spec::new("summary_input", "Read scoped extraction input pages. Start at cursor 0 and follow next_cursor to end. Optional query searches messages and does not count as complete reading. Never mix contexts.", false, false, |p: ExtractionRead| Command::ReadExtraction {context_id:p.context_id,input:p.input,cursor:p.cursor,limit:p.limit,query:p.query}),
         Spec::new("summary_submit", "Submit extraction produced by the calling session. Read all required scoped input first. results maps session-ID/task-ID/project-ID keys to {summary:{items:[...]}}. reply follows the extraction status protocol. For a project, pass session_id to submit one pending session immediately; omit it to submit the project after all pending sessions are saved. Backend validates versions and reading coverage.", true, false, |p: ExtractionSubmit| Command::SubmitExtraction {context_id:p.context_id,submission:crate::context::summary::Submission {session_id:p.session_id,reply:p.reply,results:p.results}}),
-        Spec::new("summary_update", "Explicitly run the configured AgentTool to update a summary; waits for extraction and persistence. Set regenerate only when requested. Inspect partial failures in the result.", true, true, |p: Extract| Command::Extract {kind:p.kind,id:p.id,regenerate:p.regenerate}),
         Spec::new("task_create", "Create a task with optional description and project associations. Does not launch a session.", true, false, |p: TaskCreate| Command::CreateTask {title:p.title,description:p.description,projects:p.projects}),
         Spec::new("task_update", "Edit a task title or description. Supply at least one field; omitted fields are preserved.", true, false, |p: TaskUpdate| Command::UpdateTask {id:p.id,title:p.title,description:p.description}),
         Spec::new("task_projects_set", "Replace all project associations of a task. An empty projects list removes all associations.", true, false, |p: TaskProjects| Command::SetTaskProjects {id:p.id,projects:p.projects}),

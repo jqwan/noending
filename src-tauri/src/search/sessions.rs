@@ -16,7 +16,7 @@ const FILTER: &str = "search_index.kind IN ('session','message')
     AND EXISTS (SELECT 1 FROM sessions s
       WHERE s.id=CASE search_index.kind WHEN 'message' THEN search_index.parent_id ELSE search_index.ref_id END
       AND (?2 IS NULL OR EXISTS (SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?2))
-      AND (?3 IS NULL OR s.agent=?3)
+      AND (?3 IS NULL OR s.agent_tool=?3)
       AND (?4='all' OR (?4='archived' AND s.archived_at IS NOT NULL)
         OR (?4='unarchived' AND s.archived_at IS NULL)))";
 

@@ -1,28 +1,35 @@
 import "../../components/pickerControl.css";
+import CustomSelect, { type CustomSelectProps } from "../../components/CustomSelect";
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
 import AgentToolIcon from "../../components/AgentToolIcon";
-import { AGENT_TOOL_LABELS, type AgentRuntimeOverrides, type ExtractionSettings } from "../../types";
+import { AGENT_TOOL_LABELS, type AgentRuntimeOverrides, type ExtractionAgent, type ExtractionSettings } from "../../types";
 import { useAgentRuntime } from "../agent-tools/useAgentRuntime";
 import { NATIVE_RUNTIME } from "../agent-tools/RuntimeFields";
 import RuntimePopover from "../sessions/RuntimePopover";
+import ExtractionSessionPicker from "./ExtractionSessionPicker";
 import { extractionSettingsResource } from "./settingsResources";
 
-const EXTRACTION_AGENTS = ["codex", "claude_code", "pi", "antigravity", "none"] as const;
+const EXTRACTION_TOOLS = ["codex", "claude_code", "pi", "antigravity", "none"] as const;
 
 export default function ContextSettings() {
   const settings = extractionSettingsResource.useValue("settings") ?? null;
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
-  const agentRef = useRef<HTMLDivElement>(null);
+  const [agents, setAgents] = useState<ExtractionAgent[] | null>(null);
+  const [agentsError, setAgentsError] = useState("");
+  const [agentsAttempt, setAgentsAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const toolRef = useRef<HTMLDivElement>(null);
   const active = useRef(true);
 
-  const currentAgent = settings?.agent === "none" ? "codex" : (settings?.agent ?? "codex");
-  const runtime = useAgentRuntime(currentAgent, Boolean(settings && settings.agent !== "none"));
+  const currentTool = settings?.tool === "none" ? "codex" : (settings?.tool ?? "codex");
+  const runtime = useAgentRuntime(currentTool, Boolean(settings && !settings.session && settings.tool !== "none"));
 
   useEffect(() => {
     active.current = true;
@@ -38,15 +45,27 @@ export default function ContextSettings() {
   }, [attempt]);
 
   useEffect(() => {
-    if (!agentMenuOpen) return;
+    if (!settings || settings.session) return;
+    let cancelled = false;
+    setAgentsError("");
+    api.listExtractionAgents().then(value => {
+      if (!cancelled) setAgents(value);
+    }).catch(error => {
+      if (!cancelled) setAgentsError(String(error));
+    });
+    return () => { cancelled = true; };
+  }, [agentsAttempt, !!settings && !settings.session]);
+
+  useEffect(() => {
+    if (!toolMenuOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (agentRef.current && !agentRef.current.contains(e.target as Node)) {
-        setAgentMenuOpen(false);
+      if (toolRef.current && !toolRef.current.contains(e.target as Node)) {
+        setToolMenuOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setAgentMenuOpen(false);
+        setToolMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
@@ -55,40 +74,34 @@ export default function ContextSettings() {
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [agentMenuOpen]);
+  }, [toolMenuOpen]);
 
   const applySettings = async (next: ExtractionSettings) => {
-    extractionSettingsResource.set("settings", next);
+    if (savingRef.current) return false;
+    savingRef.current = true;
+    setSaving(true);
     setError("");
     try {
       const saved = await api.setExtractionSettings(next);
       extractionSettingsResource.set("settings", saved);
-      if (active.current) {
-        extractionSettingsResource.set("settings", saved);
-      }
+      return true;
     } catch (e) {
-      if (active.current) {
-        setError(String(e));
-      }
+      if (active.current) setError(String(e));
+      return false;
+    } finally {
+      savingRef.current = false;
+      if (active.current) setSaving(false);
     }
   };
 
-  const handleAgentChange = async (nextAgent: ExtractionSettings["agent"]) => {
-    if (!settings || nextAgent === settings.agent) return;
-    const nextSettings: ExtractionSettings = {
-      agent: nextAgent,
-      runtime: nextAgent === "none" ? NATIVE_RUNTIME : NATIVE_RUNTIME,
-    };
-    await applySettings(nextSettings);
+  const handleToolChange = async (nextTool: ExtractionSettings["tool"]) => {
+    if (!settings || nextTool === settings.tool) return;
+    await applySettings({ ...settings, tool: nextTool, runtime: NATIVE_RUNTIME });
   };
 
   const handleRuntimeChange = async (nextRuntime: AgentRuntimeOverrides) => {
-    if (!settings || settings.agent === "none") return;
-    const nextSettings: ExtractionSettings = {
-      agent: settings.agent,
-      runtime: nextRuntime,
-    };
-    await applySettings(nextSettings);
+    if (!settings || settings.tool === "none") return;
+    await applySettings({ ...settings, runtime: nextRuntime });
   };
 
   const openDiagnosticsLogs = async () => {
@@ -101,11 +114,30 @@ export default function ContextSettings() {
     }
   };
 
-  const agentLabel = !settings
+  const toolLabel = !settings
     ? ""
-    : settings.agent === "none"
+    : settings.tool === "none"
     ? "停用后台提取"
-    : (AGENT_TOOL_LABELS[settings.agent] ?? settings.agent);
+    : (AGENT_TOOL_LABELS[settings.tool] ?? settings.tool);
+
+  const selectedAgentId = settings?.agent_id ?? "";
+  const loadingAgents = agents === null && !agentsError;
+  const agentOptions: CustomSelectProps["options"] = [
+    { value: "", label: "默认提取" },
+    ...(agents ?? []).map(agent => ({
+      value: agent.id,
+      label: agents?.some(other => other.id !== agent.id && other.name === agent.name)
+        ? `${agent.name} · ${agent.id.slice(0, 8)}` : agent.name,
+      icon: "spark",
+    })),
+  ];
+  if (selectedAgentId && !agentOptions.some(option => option.value === selectedAgentId)) {
+    agentOptions.push({
+      value: selectedAgentId,
+      label: loadingAgents ? "正在读取智能体…" : "所选智能体不可用",
+      disabled: true,
+    });
+  }
 
   return (
     <section className="ui-section">
@@ -132,57 +164,65 @@ export default function ContextSettings() {
         )
       ) : (
         <div className="inset-card extraction-settings-card">
-          <div className="extraction-controls-row">
+          <ExtractionSessionPicker
+            selection={settings.session ?? null}
+            disabled={saving}
+            onChange={session => applySettings({ ...settings, session })}
+          />
+          {!settings.session && <div className="extraction-controls-row">
             <div className="extraction-control-group">
               <span className="extraction-control-label">提取 运行工具</span>
               <div
-                className={`picker-control new-session-agent has-custom-menu${agentMenuOpen ? " open" : ""}`}
-                ref={agentRef}
+                className={`picker-control new-session-agent has-custom-menu${toolMenuOpen ? " open" : ""}`}
+                ref={toolRef}
                 onClick={(e) => {
-                  if ((e.target as HTMLElement).closest(".picker-menu")) return;
-                  setAgentMenuOpen((v) => !v);
+                  if (saving || (e.target as HTMLElement).closest(".picker-menu")) return;
+                  setToolMenuOpen((v) => !v);
                 }}
                 onKeyDown={(e) => {
+                  if (saving) return;
                   if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
-                    if (!agentMenuOpen) {
+                    if (!toolMenuOpen) {
                       e.preventDefault();
-                      setAgentMenuOpen(true);
+                      setToolMenuOpen(true);
                     }
                   }
                 }}
                 tabIndex={0}
                 role="button"
+                aria-disabled={saving}
                 aria-haspopup="menu"
-                aria-expanded={agentMenuOpen}
-                aria-label={`提取 运行工具：${agentLabel}`}
-                title={agentLabel}
+                aria-expanded={toolMenuOpen}
+                aria-label={`提取 运行工具：${toolLabel}`}
+                title={toolLabel}
               >
-                {settings.agent !== "none" ? (
-                  <AgentToolIcon agent={settings.agent} size={16} />
+                {settings.tool !== "none" ? (
+                  <AgentToolIcon agent={settings.tool} size={16} />
                 ) : (
                   <Icon name="minus" />
                 )}
-                <span className="picker-control-label">{agentLabel}</span>
+                <span className="picker-control-label">{toolLabel}</span>
                 <Icon name="chevronDown" className="picker-control-chevron" />
                 <select
                   aria-label="提取 运行工具"
-                  title={agentLabel}
-                  value={settings.agent}
-                  onChange={(e) => void handleAgentChange(e.target.value as ExtractionSettings["agent"])}
+                  title={toolLabel}
+                  value={settings.tool}
+                  disabled={saving}
+                  onChange={(e) => void handleToolChange(e.target.value as ExtractionSettings["tool"])}
                   tabIndex={-1}
                 >
-                  {EXTRACTION_AGENTS.map((a) => (
+                  {EXTRACTION_TOOLS.map((a) => (
                     <option key={a} value={a}>
                       {a === "none" ? "停用后台提取" : AGENT_TOOL_LABELS[a]}
                     </option>
                   ))}
                 </select>
 
-                {agentMenuOpen && (
-                  <PopupMenu className="picker-menu dropdown-down" role="menu" aria-label="提取 运行工具 列表" onDismiss={() => setAgentMenuOpen(false)}>
+                {toolMenuOpen && (
+                  <PopupMenu className="picker-menu dropdown-down" role="menu" aria-label="提取 运行工具 列表" onDismiss={() => setToolMenuOpen(false)}>
                     <div className="picker-menu-list">
-                      {EXTRACTION_AGENTS.map((a) => {
-                        const isSelected = a === settings.agent;
+                      {EXTRACTION_TOOLS.map((a) => {
+                        const isSelected = a === settings.tool;
                         const label = a === "none" ? "停用后台提取" : AGENT_TOOL_LABELS[a];
                         return (
                           <PopupMenuItem selected={isSelected}
@@ -190,8 +230,8 @@ export default function ContextSettings() {
                             type="button"
                             className="picker-menu-item"
                             onClick={() => {
-                              void handleAgentChange(a);
-                              setAgentMenuOpen(false);
+                              void handleToolChange(a);
+                              setToolMenuOpen(false);
                             }}
                             title={label}
                           >
@@ -209,27 +249,47 @@ export default function ContextSettings() {
               </div>
             </div>
 
-            {settings.agent !== "none" && (
+            {settings.tool !== "none" && (
               <div className="extraction-control-group">
                 <span className="extraction-control-label">模型与推理</span>
                 <RuntimePopover
-                  agent={settings.agent}
+                  agent={settings.tool}
                   runtime={runtime}
                   value={settings.runtime}
+                  disabled={saving}
                   direction="down"
                   onChange={handleRuntimeChange}
                 />
               </div>
             )}
-          </div>
+            <div className="extraction-control-group">
+              <span className="extraction-control-label">提取智能体</span>
+              <CustomSelect
+                ariaLabel="提取智能体"
+                className="extraction-select"
+                value={selectedAgentId}
+                options={agentOptions}
+                disabled={saving || loadingAgents}
+                onChange={id => {
+                  if (id !== selectedAgentId) void applySettings({ ...settings, agent_id: id || null });
+                }}
+              />
+            </div>
+          </div>}
 
-          {settings.agent === "none" && (
+          {!settings.session && agentsError && (
+            <div role="alert" className="danger small">
+              读取提取智能体失败。<button className="btn small" onClick={() => setAgentsAttempt(value => value + 1)}>重试</button>
+            </div>
+          )}
+
+          {!settings.session && settings.tool === "none" && (
             <div className="muted small">
               已停用后台提取，当前会话仍可通过提取技能更新摘要。
             </div>
           )}
 
-          {(error || (settings.agent !== "none" && runtime.error)) && (
+          {(error || (!settings.session && settings.tool !== "none" && runtime.error)) && (
             <p role="alert" className="danger" style={{ margin: 0 }}>
               {error || runtime.error}
             </p>

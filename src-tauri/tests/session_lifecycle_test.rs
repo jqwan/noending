@@ -85,7 +85,7 @@ fn seeded_session(db: &Db, dir: &TempDir, source: SourceKind) -> noending::domai
         &root_id,
         &source_path.to_string_lossy(),
     );
-    db.find_session_by_root_agent_id(AgentTool::Codex, &root_id)
+    db.find_session_by_root_native_id(AgentTool::Codex, &root_id)
         .unwrap()
         .expect("seeded session")
 }
@@ -345,7 +345,7 @@ fn archived_session_is_purgeable_whatever_the_root_source_says() {
             "{tag}: the AgentTool source is never touched"
         );
         assert!(
-            db.find_session_by_root_agent_id(AgentTool::Codex, &s.root_agent_session_id)
+            db.find_session_by_root_native_id(AgentTool::Codex, &s.root_native_session_id)
                 .unwrap()
                 .is_none(),
             "{tag}: the identity is free, so a rebuild produces a NEW session"
@@ -438,7 +438,7 @@ fn a_purged_root_may_be_reingested_as_a_new_session() {
     let db = open_db("no-tombstone");
     let dir = TempDir::new("tombstone-src");
     let s = seeded_session(&db, &dir, SourceKind::File);
-    let root_id = s.root_agent_session_id.clone();
+    let root_id = s.root_native_session_id.clone();
     let source_file = PathBuf::from(&s.source_path);
     commit_message(&db, &s.id, "the original conversation", 100);
 
@@ -450,7 +450,7 @@ fn a_purged_root_may_be_reingested_as_a_new_session() {
         "the source was there all along — the purge never touches it"
     );
     assert!(
-        db.find_session_by_root_agent_id(AgentTool::Codex, &root_id)
+        db.find_session_by_root_native_id(AgentTool::Codex, &root_id)
             .unwrap()
             .is_none(),
         "the identity is free — nothing remembers the old session"

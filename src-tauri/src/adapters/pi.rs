@@ -393,7 +393,7 @@ mod tests {
         Session {
             id: "sess-pi".into(),
             agent: AgentTool::Pi,
-            root_agent_session_id: "p1".into(),
+            root_native_session_id: "p1".into(),
             title: None,
             cwd: None,
             workspace_path_id: None,

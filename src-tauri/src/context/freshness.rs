@@ -161,7 +161,7 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
     let mut stats = SessionChecks::default();
     let mut source_paths = Vec::new();
     if let Some(scope) = scope {
-        let sql = format!("SELECT s.agent,s.source_path,c.started_at,c.finished_at,c.outcome,c.checked_at FROM sessions s LEFT JOIN sync_checks c ON c.scope='session' AND c.target_id=s.id WHERE {scope}");
+        let sql = format!("SELECT s.agent_tool,s.source_path,c.started_at,c.finished_at,c.outcome,c.checked_at FROM sessions s LEFT JOIN sync_checks c ON c.scope='session' AND c.target_id=s.id WHERE {scope}");
         let mut stmt = tx.prepare(&sql)?;
         let mut rows = if kind.is_some() {
             stmt.query(params![id])?
@@ -195,7 +195,8 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
             source_paths.push((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
         }
     }
-    let mut stmt = tx.prepare("SELECT id,agent,path,origin FROM ingest_sources ORDER BY id")?;
+    let mut stmt =
+        tx.prepare("SELECT id,agent_tool,path,origin FROM ingest_sources ORDER BY id")?;
     let sources = stmt
         .query_map([], |r| {
             Ok(crate::domain::IngestSource {

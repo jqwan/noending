@@ -70,7 +70,7 @@ function session(over: Partial<Session> = {}): Session {
   return {
     id: "s-1",
     agent: "codex",
-    root_agent_session_id: "agent-1",
+    root_native_session_id: "agent-1",
     title: "修复侧栏问题",
     cwd: "/repo/x",
     project_id: "p-1",

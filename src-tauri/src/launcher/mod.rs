@@ -444,7 +444,7 @@ impl SessionLauncher {
                         registry: embedded.registry,
                         session_id: None,
                         require_cwd,
-                        root_agent_session_id: expected_root_session_id.as_deref(),
+                        root_native_session_id: expected_root_session_id.as_deref(),
                         agent: prepared.agent,
                     },
                 )?
@@ -510,7 +510,7 @@ impl SessionLauncher {
             let cmd = adapter.build_resume_message_command(
                 &install,
                 &runtime_opts,
-                &session.root_agent_session_id,
+                &session.root_native_session_id,
                 cwd_path.as_deref(),
                 Some(&session.source_path),
                 initial.as_ref().map(|m| m.text.as_str()),
@@ -551,7 +551,7 @@ impl SessionLauncher {
                         registry: embedded.registry,
                         session_id: Some(session_id),
                         require_cwd: false,
-                        root_agent_session_id: Some(&session.root_agent_session_id),
+                        root_native_session_id: Some(&session.root_native_session_id),
                         agent: session.agent,
                     },
                 )?;

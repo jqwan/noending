@@ -1,4 +1,4 @@
-//! Assistant profiles share the normal project lifecycle.
+//! Agent profiles share the normal project lifecycle.
 use noending::{
     agent,
     domain::{Project, WorkspacePath},
@@ -102,6 +102,76 @@ fn profile_session(f: &Fixture, profile: &Profile, native: &str) -> String {
         .unwrap()
         .0
 }
+
+#[test]
+fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
+    let f = Fixture::new();
+    let roots = profile_roots(&f);
+    let same_name = create_profile(&f, "NoEnding 助手");
+    let open =
+        || agent::open_noending_profile_with_roots(f.db(), &f.home, &f.layer, &roots).unwrap();
+    let preset = std::thread::scope(|scope| {
+        let first = scope.spawn(&open);
+        let second = open();
+        assert_eq!(first.join().unwrap().id, second.id);
+        second
+    });
+    assert_ne!(same_name.project.id, preset.id);
+    let detail = f.project_detail(&preset.id).unwrap();
+    let profile = detail.agent.unwrap();
+    assert!(profile.files.guide_is_default);
+    assert!(profile.files.role.content.contains("按用户要求提取"));
+    assert!(profile.files.intro.content.contains("NoEnding 怎么用"));
+    assert!(profile.files.user.content.is_empty());
+    let archive = detail
+        .workspace_paths
+        .iter()
+        .find(|path| path.id == profile.workspace_path_id)
+        .unwrap();
+    let archive = std::path::Path::new(&archive.canonical_path);
+    assert!(noending::skills::list(&roots, Some(archive))
+        .resources
+        .iter()
+        .any(|skill| skill.name == "noending" && skill.error.is_none()));
+    std::fs::write(archive.join("INTRO.md"), "我在这里帮你查工作记录。\n").unwrap();
+
+    f.db().write().execute(
+        "INSERT INTO projects(id,name,name_customized,created_at,updated_at) VALUES ('older','旧项目',1,'2020-01-01','2020-01-01')",
+        [],
+    ).unwrap();
+    let merged = project::merge_projects(f.db(), &preset.id, "older").unwrap();
+    assert_eq!(merged.survivor, "older");
+    assert_eq!(open().id, merged.survivor);
+    project::rename_project(f.db(), &f.home, &merged.survivor, "工作区助手").unwrap();
+    project::set_project_archived(f.db(), &merged.survivor, true).unwrap();
+    let reopened = Db::open(&f.home.db_path).unwrap();
+    let archived =
+        agent::open_noending_profile_with_roots(&reopened, &f.home, &f.layer, &roots).unwrap();
+    assert_eq!(
+        (
+            archived.id.as_str(),
+            archived.name.as_str(),
+            archived.visibility.as_str()
+        ),
+        (merged.survivor.as_str(), "工作区助手", "archived")
+    );
+    let retained = f.project_detail(&merged.survivor).unwrap().agent.unwrap();
+    assert_eq!(retained.id, profile.id);
+    assert_eq!(retained.files.intro.content, "我在这里帮你查工作记录。\n");
+
+    project::delete_project_permanently(
+        f.db(),
+        &merged.survivor,
+        f.layer.projection().policy(),
+        Some(&f.home),
+    )
+    .unwrap();
+    let replacement = open();
+    assert_ne!(replacement.id, merged.survivor);
+    assert_ne!(replacement.id, same_name.project.id);
+    assert_eq!(open().id, replacement.id);
+}
+
 #[test]
 fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconcile() {
     let mut f = Fixture::new();

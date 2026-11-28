@@ -25,7 +25,7 @@ fn aliases(conn: &Connection, native: &str, metadata: &serde_json::Value) -> Res
         let found: Option<(String, String)> = conn
             .query_row(
                 "SELECT id,source_path FROM sessions
-             WHERE agent='codex' AND source_kind='codex_rollout' AND root_agent_session_id=?1",
+             WHERE agent_tool='codex' AND source_kind='codex_rollout' AND root_native_session_id=?1",
                 [rollout],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -48,7 +48,7 @@ impl Db {
     ) -> Result<()> {
         self.tx(|tx| {
             let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE agent='codex' AND root_agent_session_id=?1)",
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE agent_tool='codex' AND root_native_session_id=?1)",
                 [native],
                 |r| r.get(0),
             )?;
@@ -57,7 +57,7 @@ impl Db {
             }
             if let Some(id) = aliases(tx, native, metadata)?.first() {
                 tx.execute(
-                    "UPDATE sessions SET root_agent_session_id=?2,forked_from_session_id=NULL WHERE id=?1",
+                    "UPDATE sessions SET root_native_session_id=?2,forked_from_session_id=NULL WHERE id=?1",
                     params![id, native],
                 )?;
             }
@@ -71,7 +71,7 @@ impl Db {
             return Ok(());
         }
         self.tx(|tx| {
-            let duplicates = aliases(tx, &session.root_agent_session_id, &session.metadata)?;
+            let duplicates = aliases(tx, &session.root_native_session_id, &session.metadata)?;
             if duplicates.is_empty() {
                 return Ok(());
             }

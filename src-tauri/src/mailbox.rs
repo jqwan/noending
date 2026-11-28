@@ -206,7 +206,7 @@ mod wait_tests {
             let root = std::env::temp_dir().join(format!("ne-wait-{}", crate::storage::new_id()));
             let db = Db::open(&root.join("noending.db")).unwrap();
             db.write()
-                .execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('a','codex','na','jsonl','/a')")
+                .execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('a','codex','na','jsonl','/a')")
                 .unwrap();
             Self(root, Some(db))
         }

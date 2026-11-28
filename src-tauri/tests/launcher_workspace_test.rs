@@ -257,7 +257,7 @@ fn a_cwd_drift_after_preview_makes_a_resume_plan_stale() {
     let drifted = db.get_session(&s.id).unwrap().unwrap();
     db.upsert_logical_session(
         drifted.agent,
-        &drifted.root_agent_session_id,
+        &drifted.root_native_session_id,
         None,
         None,
         Some(&moved),
@@ -593,7 +593,7 @@ fn terminal_resume_availability_tracks_current_source_directory_and_archive() {
     support::ensure_session_source(
         &db,
         AgentTool::Codex,
-        &session.root_agent_session_id,
+        &session.root_native_session_id,
         &session.source_path,
     );
     let launcher = SessionLauncher;
@@ -628,7 +628,7 @@ fn terminal_resume_availability_tracks_current_source_directory_and_archive() {
     // The stored path can still be .jsonl when Codex has already compressed it.
     let compressed = plain.with_extension("jsonl.zst");
     let body = serde_json::json!({"type":"session_meta", "payload":{
-        "id":session.root_agent_session_id, "cwd":cwd,
+        "id":session.root_native_session_id, "cwd":cwd,
     }})
     .to_string()
         + "\n";

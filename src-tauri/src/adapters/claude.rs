@@ -601,7 +601,7 @@ mod tests {
         Session {
             id: "sess-claude".into(),
             agent: AgentTool::ClaudeCode,
-            root_agent_session_id: "s1".into(),
+            root_native_session_id: "s1".into(),
             title: None,
             cwd: None,
             workspace_path_id: None,

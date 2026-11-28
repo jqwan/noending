@@ -16,7 +16,7 @@ fn session_lists_keep_old_rows_without_loading_source_metadata_and_counts_are_co
                 let agent = if i < 600 { "codex" } else { "pi" };
                 let archived = (600..625).contains(&i).then_some("2026-10-01");
                 tx.execute(
-                    "INSERT INTO sessions(id,agent,root_agent_session_id,title,source_kind,source_path,
+                    "INSERT INTO sessions(id,agent_tool,root_native_session_id,title,source_kind,source_path,
                         archived_at,last_activity_at,metadata,source_prefix_hash)
                      VALUES(?1,?2,?1,?1,'fixture','/source',?3,?4,?5,?6)",
                     rusqlite::params![format!("s{i:04}"),agent,archived,format!("{i:04}"),
@@ -48,7 +48,7 @@ fn session_lists_keep_old_rows_without_loading_source_metadata_and_counts_are_co
                 .summary,
             expected_summary
         );
-        assert_eq!(json["root_agent_session_id"], "s0628");
+        assert_eq!(json["root_native_session_id"], "s0628");
         assert_eq!(json["latest_message_seq"], 0);
         for field in [
             "metadata",

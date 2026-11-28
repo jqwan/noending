@@ -3,7 +3,7 @@
 //! A GUI app launched from Finder / Explorer does not inherit the user's
 //! interactive shell PATH, so `Command::new("claude")` is not reliable.
 //! We resolve concrete executable paths once, cache them in
-//! `agent_installations`, and re-verify on every app start.
+//! `agent_tool_installations`, and re-verify on every app start.
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;

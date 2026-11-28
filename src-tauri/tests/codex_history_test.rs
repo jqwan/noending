@@ -64,7 +64,7 @@ impl Fixture {
     }
     fn session(&self, thread: &str) -> noending_lib::domain::Session {
         self.db
-            .find_session_by_root_agent_id(AgentTool::Codex, thread)
+            .find_session_by_root_native_id(AgentTool::Codex, thread)
             .unwrap()
             .unwrap()
     }
@@ -504,7 +504,7 @@ fn a_lone_rollout_alias_keeps_its_app_id_and_summary_when_the_native_identity_is
     assert_eq!(f.session(THREAD).id, alias);
     assert!(f
         .db
-        .find_session_by_root_agent_id(AgentTool::Codex, VERSION)
+        .find_session_by_root_native_id(AgentTool::Codex, VERSION)
         .unwrap()
         .is_none());
     assert_eq!(

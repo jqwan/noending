@@ -322,7 +322,9 @@ pub fn run() {
             commands::refresh_tool_runtime_options,
             commands::get_extraction_settings,
             commands::set_extraction_settings,
+            commands::agent::list_extraction_agents,
             commands::agent::create_agent_profile,
+            commands::agent::open_noending_agent,
             commands::agent::update_agent_profile,
             commands::agent::prepare_agent_files,
         ])

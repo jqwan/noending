@@ -112,10 +112,10 @@ pub struct DiscoveredMember {
 impl DiscoveredMember {
     /// Root identity for Logical-Session creation. Only Root/ForkRoot carry
     /// one; calling this on a child/side is a caller bug.
-    pub fn root_agent_session_id(&self) -> &str {
+    pub fn root_native_session_id(&self) -> &str {
         debug_assert!(
             self.kind.is_logical_root(),
-            "root_agent_session_id requested for a non-root member"
+            "root_native_session_id requested for a non-root member"
         );
         &self.source_member_id
     }
@@ -1013,6 +1013,18 @@ pub trait AgentAdapter: Send + Sync {
     ) -> Result<AgentToolCommand> {
         Err(other("该 运行工具 不支持 Context 提取"))
     }
+
+    /// Read an existing native session in a one-shot, non-persistent extraction run.
+    fn build_session_extraction_command(
+        &self,
+        _install: &AgentToolInstallation,
+        _opts: &ExecOptions,
+        _prompt: &str,
+        _runtime_dir: &Path,
+        _native_session_id: uuid::Uuid,
+    ) -> Result<AgentToolCommand> {
+        Err(other("该运行工具不支持使用已有会话提取摘要"))
+    }
 }
 
 pub fn all_adapters() -> Vec<Box<dyn AgentAdapter>> {
@@ -1080,7 +1092,7 @@ pub fn truncate_text(s: &str, max: usize) -> String {
 /// when picking their first human turn AND when deciding what is Conversation
 /// (injected context never becomes a SessionMessage).
 ///
-/// `<…>` tag blocks stay blanket-injected: every agent's machine context is
+/// `<…>` tag blocks stay blanket-injected: every agent tool's machine context is
 /// tag-shaped, and a human turn does not open with a tag. `#` headers are NOT
 /// blanket-injected any more — a Markdown heading is a normal way to start a
 /// real question, and the blanket rule silently ate 21% of codex's real user
@@ -1314,6 +1326,50 @@ mod jsonl_integrity_tests {
 #[cfg(test)]
 mod context_extraction_command_tests {
     use super::*;
+
+    #[test]
+    fn codex_background_extraction_forks_the_explicit_session_in_the_runtime_directory() {
+        let install = AgentToolInstallation {
+            agent: AgentTool::Codex,
+            executable_path: "codex".into(),
+            version: None,
+        };
+        let id = uuid::Uuid::new_v4();
+        let cwd = Path::new("some path/context extraction");
+        let command = adapter_for(AgentTool::Codex)
+            .build_session_extraction_command(
+                &install,
+                &ExecOptions {
+                    model: Some("selected-model".into()),
+                    ..Default::default()
+                },
+                "extraction prompt",
+                cwd,
+                id,
+            )
+            .unwrap();
+        assert_eq!(command.cwd.as_deref(), Some(cwd));
+        assert_eq!(
+            command.args,
+            [
+                "exec",
+                "-s",
+                "workspace-write",
+                "-C",
+                cwd.to_str().unwrap(),
+                "-c",
+                "approval_policy=\"never\"",
+                "fork",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-m",
+                "selected-model",
+                &id.to_string(),
+                "--",
+                "extraction prompt",
+            ]
+        );
+    }
 
     #[test]
     fn context_commands_use_isolated_cwd_ephemeral_flags_and_runtime_overrides() {

@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const NOENDING_PRESET_ID: &str = "agent.preset.noending.id";
+
 pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
     fs::create_dir_all(&home.runtime_dir)?;
     // Older desktops use the same Home and archive paths.
@@ -65,7 +67,7 @@ pub(crate) fn archive_path_id(home: &NoEndingHome, id: uuid::Uuid) -> Result<Str
 fn session_archive(conn: &rusqlite::Connection, session: &str) -> Result<Option<WorkspacePath>> {
     use rusqlite::OptionalExtension;
     let path = conn.query_row(
-        "SELECT a.workspace_path_id FROM sessions s JOIN project_assistants a ON a.workspace_path_id=s.workspace_path_id WHERE s.id=?1",
+        "SELECT a.workspace_path_id FROM sessions s JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id WHERE s.id=?1",
         [session], |row| row.get::<_, String>(0),
     ).optional()?;
     match path {
@@ -97,26 +99,57 @@ pub(crate) fn public_card(
     home: &NoEndingHome,
     id: uuid::Uuid,
 ) -> Result<Option<AgentCard>> {
-    let (name, path) = {
-        let conn = db.read();
-        let path_id = archive_path_id(home, id)?;
-        let Some(project_id) = repo::project_for_path(&conn, &path_id)? else {
-            return Ok(None);
-        };
-        let project = crate::storage::workspace::get_project_conn(&conn, &project_id)?
-            .ok_or_else(|| other("智能体项目不存在"))?;
-        let path = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)?
-            .ok_or_else(|| other("智能体档案目录未登记"))?;
-        (project.name, path)
+    let Some((project, path)) = project_archive_by_id(db, home, id)? else {
+        return Ok(None);
     };
     let intro = validate_directory(home, &path)
         .ok()
         .map(|root| files::read_intro(&root))
         .unwrap_or_default();
     Ok(Some(AgentCard {
-        agent: Agent { id, name },
+        agent: Agent {
+            id,
+            name: project.name,
+        },
         intro,
     }))
+}
+
+fn project_archive_by_id(
+    db: &Db,
+    home: &NoEndingHome,
+    id: uuid::Uuid,
+) -> Result<Option<(Project, WorkspacePath)>> {
+    let conn = db.read();
+    let path_id = archive_path_id(home, id)?;
+    let Some(project_id) = repo::project_for_path(&conn, &path_id)? else {
+        return Ok(None);
+    };
+    let project = crate::storage::workspace::get_project_conn(&conn, &project_id)?
+        .ok_or_else(|| other("智能体项目不存在"))?;
+    let path = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)?
+        .ok_or_else(|| other("智能体档案目录未登记"))?;
+    Ok(Some((project, path)))
+}
+
+pub(crate) fn extraction_profile(
+    db: &Db,
+    home: &NoEndingHome,
+    id: uuid::Uuid,
+) -> Result<ExtractionAgentProfile> {
+    let (project, path) = project_archive_by_id(db, home, id)?
+        .ok_or_else(|| other("所选提取智能体已不存在，请在设置中重新选择。"))?;
+    if project.visibility == "archived" {
+        return Err(other("所选提取智能体已归档，请在设置中重新选择。"));
+    }
+    let root = validate_directory(home, &path)?;
+    files::extraction_profile(
+        &root,
+        Agent {
+            id,
+            name: project.name,
+        },
+    )
 }
 
 pub(crate) fn private_profile(
@@ -253,6 +286,57 @@ pub fn create_profile_with_roots(
 ) -> Result<Project> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
+    create_profile_locked(db, home, layer, input, roots, None)
+}
+
+pub fn open_noending_profile(
+    db: &Db,
+    home: &NoEndingHome,
+    layer: &WorkspaceLayer,
+) -> Result<Project> {
+    open_noending_profile_with_roots(db, home, layer, &crate::skills::Roots::current()?)
+}
+
+/// Open the same preset after a restart, including after a rename or archive.
+pub fn open_noending_profile_with_roots(
+    db: &Db,
+    home: &NoEndingHome,
+    layer: &WorkspaceLayer,
+    roots: &crate::skills::Roots,
+) -> Result<Project> {
+    let _access = home.acquire_access()?;
+    let _lock = lock(home)?;
+    if let Some(id) = db.get_setting(NOENDING_PRESET_ID)? {
+        let id = uuid::Uuid::parse_str(&id).map_err(|_| other("NoEnding 助手的身份设置无效"))?;
+        let path_id = archive_path_id(home, id)?;
+        let conn = db.read();
+        if let Some(project_id) = repo::project_for_path(&conn, &path_id)? {
+            return crate::storage::workspace::get_project_conn(&conn, &project_id)?
+                .ok_or_else(|| other("NoEnding 助手所属项目不存在"));
+        }
+    }
+    create_profile_locked(
+        db,
+        home,
+        layer,
+        AgentCreate {
+            name: "NoEnding 助手".into(),
+            soul_md: Some(include_str!("templates/noending/SOUL.md").into()),
+            role_md: Some(include_str!("templates/noending/ROLE.md").into()),
+        },
+        roots,
+        Some(include_str!("templates/noending/INTRO.md")),
+    )
+}
+
+fn create_profile_locked(
+    db: &Db,
+    home: &NoEndingHome,
+    layer: &WorkspaceLayer,
+    input: AgentCreate,
+    roots: &crate::skills::Roots,
+    preset_intro: Option<&str>,
+) -> Result<Project> {
     crate::storage::ensure_not_empty("智能体名称", &input.name)?;
     let id = new_id();
     ensure_profile_parent(home)?;
@@ -262,6 +346,9 @@ pub fn create_profile_with_roots(
     let preparation = (|| {
         files::initialize(&staging, input.soul_md.as_deref(), input.role_md.as_deref())?;
         files::sync_identity(&staging, &id, input.name.trim())?;
+        if let Some(intro) = preset_intro {
+            files::seed_intro(&staging, intro)?;
+        }
         prepare_default_skill(db, home, roots, &staging)
     })();
     if let Err(error) = preparation {
@@ -280,13 +367,23 @@ pub fn create_profile_with_roots(
     }
     let projection = layer.projection();
     let observation = projection.observer().observe(&root.to_string_lossy());
-    db.tx(|tx| {
+    let registered = db.tx(|tx| {
         let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?.path;
         let project =
             crate::storage::workspace::rename_project_conn(tx, &path.project_id, &input.name)?;
         repo::register(tx, &path)?;
+        if preset_intro.is_some() {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [NOENDING_PRESET_ID, &id],
+            )?;
+        }
         Ok(project)
-    })
+    });
+    if registered.is_err() {
+        let _ = fs::remove_dir_all(&root);
+    }
+    registered
 }
 
 pub(crate) fn project_agent(
@@ -381,7 +478,7 @@ pub(crate) fn refresh_identities(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let conn = db.read();
     let project_ids = {
-        let mut stmt = conn.prepare("SELECT project_id FROM project_assistants")?;
+        let mut stmt = conn.prepare("SELECT project_id FROM project_agents")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };

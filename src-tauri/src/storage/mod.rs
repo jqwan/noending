@@ -134,7 +134,7 @@ pub fn message_identity_hash(
 fn upsert_logical_session_conn(
     conn: &Connection,
     agent: AgentTool,
-    root_agent_session_id: &str,
+    root_native_session_id: &str,
     native_title: Option<&str>,
     title: Option<&str>,
     cwd: Option<&str>,
@@ -149,8 +149,8 @@ fn upsert_logical_session_conn(
     let existing: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT id, last_activity_at FROM sessions
-             WHERE agent = ?1 AND root_agent_session_id = ?2",
-            params![agent.as_str(), root_agent_session_id],
+             WHERE agent_tool = ?1 AND root_native_session_id = ?2",
+            params![agent.as_str(), root_native_session_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -191,14 +191,14 @@ fn upsert_logical_session_conn(
     let id = new_id();
     conn.execute(
         "INSERT INTO sessions
-           (id, agent, root_agent_session_id, title, cwd, workspace_path_id,
+           (id, agent_tool, root_native_session_id, title, cwd, workspace_path_id,
             forked_from_session_id, started_at, last_activity_at,
             source_kind, source_path, metadata)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             id,
             agent.as_str(),
-            root_agent_session_id,
+            root_native_session_id,
             native_title.or(title),
             cwd,
             workspace_path_id,
@@ -355,7 +355,7 @@ impl Db {
     pub fn upsert_logical_session_unchecked(
         &self,
         agent: AgentTool,
-        root_agent_session_id: &str,
+        root_native_session_id: &str,
         title: Option<&str>,
         cwd: Option<&str>,
         workspace_path_id: Option<&str>,
@@ -365,7 +365,7 @@ impl Db {
     ) -> Result<(String, bool)> {
         self.upsert_logical_session(
             agent,
-            root_agent_session_id,
+            root_native_session_id,
             None,
             title,
             cwd,
@@ -391,7 +391,7 @@ impl Db {
     pub fn upsert_logical_session(
         &self,
         agent: AgentTool,
-        root_agent_session_id: &str,
+        root_native_session_id: &str,
         native_title: Option<&str>,
         title: Option<&str>,
         cwd: Option<&str>,
@@ -407,7 +407,7 @@ impl Db {
             upsert_logical_session_conn(
                 tx,
                 agent,
-                root_agent_session_id,
+                root_native_session_id,
                 native_title,
                 title,
                 cwd,
@@ -435,16 +435,16 @@ impl Db {
 
     /// The Logical Session for a root Resume identity. This is THE
     /// session lookup for terminal binding and Resume.
-    pub fn find_session_by_root_agent_id(
+    pub fn find_session_by_root_native_id(
         &self,
         agent: AgentTool,
-        root_agent_session_id: &str,
+        root_native_session_id: &str,
     ) -> Result<Option<Session>> {
         let conn = self.read();
         Ok(conn
             .query_row(
-                &format!("{SESSION_SELECT} WHERE agent = ?1 AND root_agent_session_id = ?2"),
-                params![agent.as_str(), root_agent_session_id],
+                &format!("{SESSION_SELECT} WHERE agent_tool = ?1 AND root_native_session_id = ?2"),
+                params![agent.as_str(), root_native_session_id],
                 row_session,
             )
             .optional()?)
@@ -459,7 +459,9 @@ impl Db {
     /// Ingestion needs complete source entities, independently of UI queries.
     pub fn sessions_for_ingestion(&self, agent: AgentTool) -> Result<Vec<Session>> {
         let conn = self.read();
-        let mut st = conn.prepare(&format!("{SESSION_SELECT} WHERE agent = ?1 ORDER BY id"))?;
+        let mut st = conn.prepare(&format!(
+            "{SESSION_SELECT} WHERE agent_tool = ?1 ORDER BY id"
+        ))?;
         let rows = st.query_map([agent.as_str()], row_session)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
@@ -750,7 +752,7 @@ impl Db {
             // reading an unchanged file is not agent tool activity.
             if source_changed {
                 let (agent, current): (String, Option<String>) = tx.query_row(
-                    "SELECT agent, last_activity_at FROM sessions WHERE id = ?1",
+                    "SELECT agent_tool, last_activity_at FROM sessions WHERE id = ?1",
                     params![session_id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
@@ -1017,8 +1019,9 @@ impl Db {
 
     pub fn list_ingest_sources(&self) -> Result<Vec<IngestSource>> {
         let conn = self.read();
-        let mut st = conn
-            .prepare("SELECT id, agent, path, origin FROM ingest_sources ORDER BY agent, path")?;
+        let mut st = conn.prepare(
+            "SELECT id, agent_tool, path, origin FROM ingest_sources ORDER BY agent_tool, path",
+        )?;
         let rows = st
             .query_map([], row_ingest_source)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1034,7 +1037,7 @@ impl Db {
             origin: "user".into(),
         };
         conn.execute(
-            "INSERT INTO ingest_sources (id, agent, path, origin)
+            "INSERT INTO ingest_sources (id, agent_tool, path, origin)
              VALUES (?1, ?2, ?3, ?4)",
             params![src.id, src.agent.as_str(), src.path, src.origin],
         )
@@ -1052,7 +1055,7 @@ impl Db {
         let conn = self.read();
         Ok(conn
             .query_row(
-                "SELECT id, agent, path, origin FROM ingest_sources WHERE id = ?1",
+                "SELECT id, agent_tool, path, origin FROM ingest_sources WHERE id = ?1",
                 params![id],
                 row_ingest_source,
             )
@@ -1106,9 +1109,9 @@ impl Db {
     ) -> Result<()> {
         let conn = self.write();
         conn.execute(
-            "INSERT INTO agent_installations (agent, executable_path, version)
+            "INSERT INTO agent_tool_installations (agent_tool, executable_path, version)
              VALUES (?1, ?2, ?3)
-             ON CONFLICT(agent) DO UPDATE SET executable_path = ?2, version = ?3",
+             ON CONFLICT(agent_tool) DO UPDATE SET executable_path = ?2, version = ?3",
             params![i.agent.as_str(), i.executable_path, i.version],
         )?;
         Ok(())
@@ -1121,8 +1124,8 @@ impl Db {
         let conn = self.read();
         Ok(conn
             .query_row(
-                "SELECT agent, executable_path, version
-                 FROM agent_installations WHERE agent = ?1",
+                "SELECT agent_tool, executable_path, version
+                 FROM agent_tool_installations WHERE agent_tool = ?1",
                 params![agent.as_str()],
                 |r| {
                     Ok(crate::platform::exec_resolver::AgentToolInstallation {
@@ -1142,7 +1145,7 @@ impl Db {
     pub fn delete_installation(&self, agent: AgentTool) -> Result<()> {
         let conn = self.write();
         conn.execute(
-            "DELETE FROM agent_installations WHERE agent = ?1",
+            "DELETE FROM agent_tool_installations WHERE agent_tool = ?1",
             params![agent.as_str()],
         )?;
         Ok(())
@@ -1424,7 +1427,7 @@ pub fn reindex_sessions_for_project_conn(conn: &Connection, project_id: &str) ->
 pub fn index_session_conn(conn: &rusqlite::Connection, session_id: &str) -> Result<()> {
     let row: Option<(String, String, Option<String>)> = conn
         .query_row(
-            "SELECT COALESCE(s.title, s.agent), COALESCE((SELECT p.name FROM project_session_membership m
+            "SELECT COALESCE(s.title, s.agent_tool), COALESCE((SELECT p.name FROM project_session_membership m
                  JOIN projects p ON p.id=m.project_id WHERE m.session_id=s.id), ''), s.cwd
                FROM sessions s
               WHERE s.id = ?1",
@@ -1719,8 +1722,8 @@ fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
 fn row_session(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get("id")?,
-        agent: AgentTool::parse(&r.get::<_, String>("agent")?).unwrap_or(AgentTool::Codex),
-        root_agent_session_id: r.get("root_agent_session_id")?,
+        agent: AgentTool::parse(&r.get::<_, String>("agent_tool")?).unwrap_or(AgentTool::Codex),
+        root_native_session_id: r.get("root_native_session_id")?,
         title: r.get("title")?,
         cwd: r.get("cwd")?,
         workspace_path_id: r.get("workspace_path_id")?,

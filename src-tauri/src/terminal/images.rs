@@ -161,7 +161,7 @@ mod tests {
         let home = crate::workspace::home::NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = crate::storage::Db::open(&home.db_path).unwrap();
-        db.write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('s','codex','s','jsonl','/s')").unwrap();
+        db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('s','codex','s','jsonl','/s')").unwrap();
         let path = persist(&home, "s", cache_image_file(png()).unwrap()).unwrap();
         assert!(std::path::Path::new(&path).is_file());
         let external = root.join("user.png");

@@ -5,7 +5,7 @@ import { EVT_REMOVED, removedTargets } from "../../app/removedTargets";
 import Icon from "../../components/Icon";
 import CustomSelect from "../../components/CustomSelect";
 import { useViewState, useViewScroll, useViewPreference, preferenceValues } from "../../hooks/useViewState";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import "../workstreams/workstreams.css";
 import { api } from "../../api";
@@ -66,6 +66,8 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
   const [deleteTarget, setDeleteTarget] = useState<LifecycleProject | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
+  const [openingAssistant, setOpeningAssistant] = useState(false);
+  const assistantRequest = useRef<AbortController | null>(null);
   const [cards, setCards] = useState<ProjectCardData[] | null>(projectCardsCache.cards);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useViewState(`${board}.query`, "");
@@ -156,6 +158,28 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
     }
   };
 
+  useEffect(() => () => assistantRequest.current?.abort(), [archivedMode]);
+
+  const openNoEndingAssistant = async () => {
+    if (assistantRequest.current) return;
+    const request = new AbortController();
+    assistantRequest.current = request;
+    setOpeningAssistant(true);
+    try {
+      const project = await api.openNoEndingAgent();
+      clearProjectCardsCache();
+      if (!request.signal.aborted) {
+        refresh();
+        openProject(project.id, project.name);
+      }
+    } catch (error) {
+      if (!request.signal.aborted) showToast(`打开 NoEnding 助手失败：${String(error)}`);
+    } finally {
+      assistantRequest.current = null;
+      setOpeningAssistant(false);
+    }
+  };
+
   const scrollRef = useViewScroll(`${board}.scroll`, scopedCards !== null);
 
   return (
@@ -172,11 +196,15 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
             {archivedMode ? (
               <BulkProjectDeleteAction projects={scopedCards ?? []} label={agentOnly ? "智能体项目" : "项目"}
                 replacement={agentOnly ? scopeRoute("archived") : undefined} />
-            ) : agentOnly ? (
+            ) : agentOnly ? (<>
+              <button type="button" className="btn ghost" disabled={openingAssistant} aria-label="打开 NoEnding 助手"
+                onClick={() => void openNoEndingAssistant()}>
+                <Icon name="spark" />{openingAssistant ? "正在打开…" : "NoEnding 助手"}
+              </button>
               <button className="btn ghost icon-button" aria-label="新建智能体" title="新建智能体" onClick={() => setCreatingAgent(true)}>
                 <Icon name="plus" />
               </button>
-            ) : (
+            </>) : (
               <button className="btn ghost icon-button" disabled={addingProject} aria-label="新增项目" title="新增项目" onClick={handleAddProject}>
                 <Icon name="plus" />
               </button>

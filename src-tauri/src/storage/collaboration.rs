@@ -401,7 +401,7 @@ impl Db {
                 FROM sessions s
                 WHERE s.id IN ({CANDIDATE_SCOPE} AND (?2 IS NULL OR m.project_id=?2))
                   AND (?3 IS NULL OR instr(lower(COALESCE(s.title,'')),lower(?3))>0
-                                  OR instr(lower(s.agent),lower(?3))>0)
+                                  OR instr(lower(s.agent_tool),lower(?3))>0)
              )
              SELECT id, activity FROM candidates
              WHERE ?4 IS NULL OR activity<?4 OR (activity=?4 AND id>?5)

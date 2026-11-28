@@ -45,7 +45,7 @@ pub fn lookup_with_context(
         // Default suggestions are deliberately a preview, not an unbounded
         // preload of projects/tasks/sessions. All Agents are added below.
         "SELECT 'session',id,COALESCE(NULLIF(TRIM(title),''),'未命名会话'),
-                COALESCE(cwd,''),agent,archived_at IS NOT NULL,
+                COALESCE(cwd,''),agent_tool,archived_at IS NOT NULL,
                 COALESCE(last_conversation_at,last_activity_at,started_at,''),0
          FROM sessions
          ORDER BY COALESCE(last_conversation_at,last_activity_at,started_at) DESC,id LIMIT 8"
@@ -54,7 +54,7 @@ pub fn lookup_with_context(
         format!("SELECT 'project' AS kind,p.id,p.name AS title,
                 COALESCE((SELECT canonical_path FROM workspace_paths wp WHERE wp.project_id=p.id
                     ORDER BY (canonical_path LIKE ?1 ESCAPE '!') DESC,canonical_path LIMIT 1),'') AS hint,
-                NULL AS agent,p.visibility='archived' AS archived,p.updated_at AS activity,
+                NULL AS agent_tool,p.visibility='archived' AS archived,p.updated_at AS activity,
                 CASE WHEN p.name LIKE ?2 ESCAPE '!' THEN 0 WHEN p.name LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END AS relevance
          FROM projects p WHERE {}
          UNION ALL
@@ -62,7 +62,7 @@ pub fn lookup_with_context(
                 CASE WHEN w.title LIKE ?2 ESCAPE '!' THEN 0 WHEN w.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
          FROM workstreams w WHERE {}
          UNION ALL
-         SELECT 'session',s.id,COALESCE(NULLIF(TRIM(s.title),''),'未命名会话'),COALESCE(s.cwd,''),s.agent,
+         SELECT 'session',s.id,COALESCE(NULLIF(TRIM(s.title),''),'未命名会话'),COALESCE(s.cwd,''),s.agent_tool,
                 s.archived_at IS NOT NULL,COALESCE(s.last_conversation_at,s.last_activity_at,s.started_at,''),
                 CASE WHEN s.title LIKE ?2 ESCAPE '!' THEN 0 WHEN s.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
          FROM sessions s WHERE {}

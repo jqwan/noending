@@ -696,7 +696,7 @@ mod room_wait_tests {
             db.write()
                 .execute_batch(
                     "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('t','任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-                     INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES
+                     INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
                        ('a','codex','na','jsonl','/a'),('b','codex','nb','jsonl','/b');
                      INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
                      INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');

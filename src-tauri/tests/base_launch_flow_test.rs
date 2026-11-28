@@ -202,7 +202,7 @@ fn capture_embedded_new_message(
 ) -> Result<LaunchOutcome> {
     assert!(target.session_id.is_none());
     assert_eq!(
-        target.root_agent_session_id.is_some(),
+        target.root_native_session_id.is_some(),
         matches!(target.agent, AgentTool::ClaudeCode | AgentTool::Pi)
     );
     assert_eq!(cmd.args.last().map(String::as_str), Some(FIRST_MESSAGE));
@@ -299,7 +299,7 @@ fn antigravity_desktop_sessions_require_the_desktop_app() {
     // The IDE store kind decides the route: this is the desktop half.
     db.write()
         .execute(
-            "UPDATE sessions SET source_kind = 'antigravity_ide_conversation' WHERE root_agent_session_id = 'agy-ide-root-1'",
+            "UPDATE sessions SET source_kind = 'antigravity_ide_conversation' WHERE root_native_session_id = 'agy-ide-root-1'",
             [],
         )
         .unwrap();
@@ -458,7 +458,7 @@ fn antigravity_cli_source_is_terminal_resumable() {
     let session = |kind: &str, path: &str| noending::domain::Session {
         id: "s".into(),
         agent: AgentTool::Antigravity,
-        root_agent_session_id: "conv-1".into(),
+        root_native_session_id: "conv-1".into(),
         title: None,
         cwd: None,
         workspace_path_id: None,
@@ -502,7 +502,7 @@ fn fake_embedded_spawn(
     target: &noending::terminal::EmbeddedTarget,
 ) -> Result<LaunchOutcome> {
     if let Some(session_id) = target.session_id {
-        assert!(target.root_agent_session_id.is_some());
+        assert!(target.root_native_session_id.is_some());
         assert!(
             target.registry.reserve_resume(session_id).is_err(),
             "the launcher must hold the resume reservation throughout spawn"
@@ -528,10 +528,10 @@ fn unbound_embedded_spawn(
         .iter()
         .any(|arg| arg == "--" || arg == "--prompt-interactive"));
     assert_eq!(
-        target.root_agent_session_id.is_some(),
+        target.root_native_session_id.is_some(),
         matches!(target.agent, AgentTool::ClaudeCode | AgentTool::Pi)
     );
-    if let Some(id) = target.root_agent_session_id {
+    if let Some(id) = target.root_native_session_id {
         assert!(cmd
             .args
             .windows(2)
@@ -764,7 +764,7 @@ fn reconnect_fixture(
             require_cwd: false,
             registry,
             session_id: Some(sid),
-            root_agent_session_id: Some(&session.root_agent_session_id),
+            root_native_session_id: Some(&session.root_native_session_id),
             agent: session.agent,
         },
     )

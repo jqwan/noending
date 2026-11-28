@@ -268,7 +268,7 @@ fn freshness_distinguishes_session_source_and_all_checks_and_preserves_success_a
         .unwrap();
     ingestion::reconcile_source(&db, &a, &|_| {}).unwrap();
     let sid = db
-        .find_session_by_root_agent_id(AgentTool::Codex, a_id)
+        .find_session_by_root_native_id(AgentTool::Codex, a_id)
         .unwrap()
         .unwrap()
         .id;
@@ -338,7 +338,7 @@ fn freshness_distinguishes_session_source_and_all_checks_and_preserves_success_a
     assert_eq!(failed.sessions.failed, 1);
     std::fs::remove_file(&b_file).unwrap();
     let b_sid = db
-        .find_session_by_root_agent_id(AgentTool::Codex, b_id)
+        .find_session_by_root_native_id(AgentTool::Codex, b_id)
         .unwrap()
         .unwrap()
         .id;

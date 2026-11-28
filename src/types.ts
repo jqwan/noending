@@ -243,13 +243,13 @@ export interface NavigationResults {
   has_more: boolean;
 }
 
-/** 逻辑会话：用户可感知、可 Resume 的主会话。身份是 `(agent, root_agent_session_id)`；
+/** 逻辑会话：用户可感知、可 Resume 的主会话。身份是 `(agent, root_native_session_id)`；
  *  一个会话就是它的根源：来源、游标和事实前沿都在这一行上。 */
 export interface Session {
   id: string;
   agent: AgentTool;
   /** Root 成员的 AgentTool 侧 Resume 身份；终端绑定与 Resume 的唯一依据。 */
-  root_agent_session_id: string;
+  root_native_session_id: string;
   title: string | null;
   cwd: string | null;
   /** Read projection of `workspace_path_id → workspace_paths.project_id`; never stored. */
@@ -285,7 +285,7 @@ export interface Session {
 
 /** 列表、筛选和导航需要的轻量投影；同步游标及来源元数据仅由详情接口读取。 */
 export type SessionListItem = Pick<Session,
-  "id" | "agent" | "root_agent_session_id" | "title" | "cwd" |
+  "id" | "agent" | "root_native_session_id" | "title" | "cwd" |
   "project_id" | "workspace_path_id" |
   "started_at" | "last_activity_at" | "last_conversation_at" | "archived_at" |
   "source_kind" | "latest_message_seq"
@@ -315,7 +315,7 @@ export interface LocalDeletePreview {
   session_id: string;
   session_title: string | null;
   agent: AgentTool;
-  root_agent_session_id: string;
+  root_native_session_id: string;
   /** 删除预览时的 Root 源新鲜结论。这是**文案依据**而非门槛：present 的源会在下次
    *  同步作为新会话重新入库，所以弹窗要如实说明，而不是禁用按钮。 */
   root_source_status: SourceAvailability;
@@ -640,8 +640,15 @@ export interface AgentRuntimeOverrides {
 }
 
 export interface ExtractionSettings {
-  agent: "codex" | "claude_code" | "pi" | "antigravity" | "none";
+  tool: "codex" | "claude_code" | "pi" | "antigravity" | "none";
   runtime: AgentRuntimeOverrides;
+  agent_id?: string | null;
+  session?: { project_id: string; session_id: string } | null;
+}
+
+export interface ExtractionAgent {
+  id: string;
+  name: string;
 }
 
 /** dynamic = 来自 AgentTool CLI；suggested = NoEnding 建议值；unavailable = 获取失败。 */

@@ -72,7 +72,7 @@ fn default_agent_prefers_explicit_choice_then_detected_then_none() {
     // Explicit choice stays authoritative even while undetected (the UI
     // warns instead of silently substituting).
     database
-        .set_setting("launcher.default_agent", "claude_code")
+        .set_setting("launcher.default_tool", "claude_code")
         .unwrap();
     assert_eq!(
         noending::commands::default_tool_of(&database).unwrap(),
@@ -89,7 +89,7 @@ fn default_agent_prefers_explicit_choice_then_detected_then_none() {
 
     // Garbage setting falls through to detection; nothing detected left.
     database
-        .set_setting("launcher.default_agent", "not-an-agent")
+        .set_setting("launcher.default_tool", "not-an-agent")
         .unwrap();
     assert_eq!(
         noending::commands::default_tool_of(&database).unwrap(),

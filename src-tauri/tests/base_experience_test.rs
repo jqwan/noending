@@ -64,11 +64,11 @@ fn write_transcript(dir: &std::path::Path, n: usize) -> PathBuf {
 /// A Logical Session whose root source is the transcript at `path`.
 /// Ingestion reads the session's `source_path`, never a session-level raw_path.
 fn session_row(db: &Db, path: &std::path::Path) -> Session {
-    let root_agent_session_id = format!("as-{}", new_id());
+    let root_native_session_id = format!("as-{}", new_id());
     let (id, _) = db
         .upsert_logical_session_unchecked(
             AgentTool::ClaudeCode,
-            &root_agent_session_id,
+            &root_native_session_id,
             None,
             None,
             None,
@@ -80,7 +80,7 @@ fn session_row(db: &Db, path: &std::path::Path) -> Session {
     support::ensure_session_source(
         db,
         AgentTool::ClaudeCode,
-        &root_agent_session_id,
+        &root_native_session_id,
         &path.to_string_lossy(),
     );
     db.get_session(&id).unwrap().unwrap()

@@ -42,7 +42,6 @@ impl From<crate::error::AppError> for CliError {
     fn from(error: crate::error::AppError) -> Self {
         use crate::error::AppError;
         let code = match &error {
-            AppError::ContextUpdateFailed(failure) => failure.code.as_str(),
             AppError::Context(crate::domain::ContextUpdateError::ConcurrencyConflict(_)) => {
                 "stale_result"
             }
@@ -60,7 +59,7 @@ impl From<crate::error::AppError> for CliError {
             AppError::Io(error) if error.kind() == std::io::ErrorKind::Interrupted => "cancelled",
             AppError::Io(_) => "io_error",
             AppError::Json(_) => "invalid_json",
-            AppError::Other(_) => "operation_rejected",
+            AppError::ContextUpdateFailed(_) | AppError::Other(_) => "operation_rejected",
             AppError::AgentLaunchUncertain(_) => "delivery_uncertain",
         };
         Self::new(code, &error)

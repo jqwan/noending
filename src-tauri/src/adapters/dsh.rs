@@ -674,7 +674,7 @@ mod tests {
         Session {
             id: "sess-dsh".into(),
             agent: AgentTool::Dsh,
-            root_agent_session_id: "session-x".into(),
+            root_native_session_id: "session-x".into(),
             title: None,
             cwd: None,
             workspace_path_id: None,

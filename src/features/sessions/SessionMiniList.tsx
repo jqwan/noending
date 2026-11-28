@@ -34,7 +34,7 @@ export default function SessionMiniList({ sessions, emptyText, navigate, termina
         <DetailListRow key={s.id}
           icon={<span title={AGENT_TOOL_LABELS[s.agent]}><AgentToolIcon agent={s.agent} /></span>}
           title={sessionDisplayTitle(s.title)}
-          titleHint={s.title ?? `${UNTITLED_SESSION} · ${s.root_agent_session_id}`}
+          titleHint={s.title ?? `${UNTITLED_SESSION} · ${s.root_native_session_id}`}
           meta={<span title={s.last_activity_at ?? s.started_at ?? undefined}>{timeAgo(s.last_activity_at ?? s.started_at)}</span>}
           onOpen={() => navigate({ view: "session", sessionId: s.id, initialTitle: sessionDisplayTitle(s.title), initialTool: s.agent })}
           actions={

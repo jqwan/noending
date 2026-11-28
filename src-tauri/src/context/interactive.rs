@@ -729,7 +729,7 @@ mod tests {
         let f = ServiceFixture::new();
         let id = f.add_session(2, 20);
         f.db()
-            .set_setting("context.extraction", r#"{"agent":"none","runtime":{}}"#)
+            .set_setting("context.extraction", r#"{"tool":"none","runtime":{}}"#)
             .unwrap();
         let c = context(f.db(), &f.home(), "session", &id, Mode::Update).unwrap();
         append(&f, &id, "after snapshot", false);

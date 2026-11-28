@@ -118,7 +118,7 @@ FILE 是独立 UTF-8 JSON 文件，用后删除。创建只接受 `{ "title": "�
 | 覆盖状态 | `ne freshness --task ID` | `freshness {kind: "task", id}` |
 | 同步已知会话 | `ne sync --session ID` | `sync {session: ID}` |
 | 发现来源中的会话 | `ne source list`，再 `ne sync --source ID` | `source_list`，再 `sync {source: ID}` |
-| 委托后台提取协作摘要 | `ne summary update task ID` | `summary_update {kind: "task", id}` |
+| 从当前对话提取协作摘要 | `ne summary context task ID`，按[整理摘要](extraction.md)读取并提交 | `summary_context {kind: "task", id}`，按[整理摘要](extraction.md)读取并提交 |
 
 消息按编号读取，长消息通过 `next_content_cursor` 续读并拼接，见[记忆检索](memory.md)。`pending_messages` 只统计已入库、尚未被提取覆盖的消息，未知不按零解释。同步与提取不同，任务事项的修改不推进摘要覆盖位置。
 

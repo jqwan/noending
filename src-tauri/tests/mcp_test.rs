@@ -183,11 +183,19 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
         let mut client = Client::start(f.command(exe));
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|tool| tool["name"] == "summary_update"));
+        let retired = client.request(
+            "tools/call",
+            json!({"name":"summary_update","arguments":{"kind":"session","id":"session-id"}}),
+        );
+        assert_eq!(retired["error"]["code"], -32602);
+
         for name in [
             "status",
             "freshness",
             "runtime_list",
             "agent_list",
+            "object_count",
             "project_resolve",
             "project_rename",
             "session_resolve",
@@ -212,7 +220,6 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
             "task_item_note",
             "task_item_delete",
             "summary_search",
-            "summary_update",
             "summary_context",
             "summary_input",
             "summary_submit",
@@ -352,6 +359,14 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
 #[test]
 fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_arguments() {
     let f = Fixture::new();
+    let extraction_session = json!({"project_id":"desktop-project","session_id":"desktop-session"});
+    Db::open(&f.home.db_path)
+        .unwrap()
+        .set_setting(
+            "context.extraction",
+            &json!({"tool":"codex","runtime":{},"session":extraction_session}).to_string(),
+        )
+        .unwrap();
     let project_dir = f.root.join("project");
     std::fs::create_dir_all(project_dir.join("src")).unwrap();
     let mut client = f.start();
@@ -438,10 +453,11 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         )["error"]["code"],
         "invalid_arguments"
     );
-    client.ok(
+    let configured = client.ok(
         "summary_config_set",
         json!({"tool":"pi","provider":"local","model":"test-model"}),
     );
+    assert!(configured.get("session").is_none());
     client.finish();
     let mut next = f.start();
     assert_eq!(next.ok("task_create", task_args)["task"]["id"], task);
@@ -453,9 +469,14 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         next.ok("task_items", json!({"task":task}))["items"],
         json!([updated])
     );
+    let configured = next.ok("summary_config_get", json!({}));
+    assert_eq!(configured["runtime"]["model"], "test-model");
+    assert!(configured.get("session").is_none());
+    let db = Db::open(&f.home.db_path).unwrap();
+    let settings = noending_lib::sync::extractor::ExtractionSettings::from_settings(&db).unwrap();
     assert_eq!(
-        next.ok("summary_config_get", json!({}))["runtime"]["model"],
-        "test-model"
+        serde_json::to_value(settings).unwrap()["session"],
+        extraction_session
     );
     assert_eq!(next.ok("task_item_create", create_args)["id"], item["id"]);
     assert_eq!(next.ok("task_item_update", update_args)["revision"], 2);
@@ -619,178 +640,12 @@ fn source_queries_do_not_scan_and_explicit_sync_exposes_paginated_history_and_ev
     client.finish();
 }
 
-/// Python 3 is required for the real extraction subprocess protocol stub.
-#[cfg(unix)]
-#[test]
-fn cancelling_one_extraction_preserves_connection_and_eof_cleans_up_active_agent() {
-    use noending_lib::domain::{ParsedSessionMessage, SessionMessageRole, SourceCursorUpdate};
-    use std::os::unix::fs::PermissionsExt;
-    assert!(Command::new("python3")
-        .arg("--version")
-        .status()
-        .expect("Python 3 is required")
-        .success());
-    let f = Fixture::new();
-    let bin = f.root.join("agent-bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let agent = bin.join("codex");
-    std::fs::write(&agent, include_str!("fixtures/cli-agent.py")).unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let db = Db::open(&f.home.db_path).unwrap();
-    let id = db
-        .upsert_logical_session(
-            AgentTool::Codex,
-            "mcp-extraction",
-            None,
-            Some("MCP extraction"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            "test",
-            "/not/a/source",
-            &json!({}),
-        )
-        .unwrap()
-        .0;
-    db.commit_ingest(
-        &id,
-        &[ParsedSessionMessage {
-            source_message_id: Some("m1".into()),
-            role: SessionMessageRole::User,
-            ts: None,
-            content: "Please remember this result".into(),
-        }],
-        &SourceCursorUpdate {
-            file_identity: "test".into(),
-            generation: 0,
-            byte_offset: 100,
-            last_seen_size: 100,
-            mtime: None,
-            start_byte_offset: 0,
-            prefix_hash: String::new(),
-        },
-    )
-    .unwrap();
-    drop(db);
-    let ready = f.root.join("ready");
-    let release = f.root.join("release");
-    let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
-    let mut paths = vec![bin];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    command
-        .env("PATH", std::env::join_paths(paths).unwrap())
-        .env("NE_TEST_READY", &ready)
-        .env("NE_TEST_RELEASE", &release);
-    let mut client = Client::start(command);
-    client.ok(
-        "summary_config_set",
-        json!({"tool":"codex","model":"protocol-model"}),
-    );
-    let wait_ready = || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "AgentTool did not reach test barrier"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    let request = client.begin("tools/call",json!({"name":"summary_update","arguments":{"kind":"session","id":id,"request_id":"cancel-extraction"}}));
-    wait_ready();
-    let pid = std::fs::read_to_string(&ready).unwrap();
-    // A running model operation must not block queries or cancel other requests.
-    assert_eq!(client.ok("status", json!({}))["connected"], true);
-    assert_eq!(
-        client.ok("request_get", json!({"id":"cancel-extraction"}))["status"],
-        "running"
-    );
-    client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":request,"reason":"test cancellation"}}));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let receipt = client.ok("request_get", json!({"id":"cancel-extraction"}));
-        if receipt["status"] == "completed" {
-            assert_eq!(
-                receipt["response"]["error"]["code"], "cancelled",
-                "{receipt}"
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "Cancelled request did not release its receipt"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !Command::new("kill")
-            .args(["-0", &pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success(),
-        "Cancelled extraction left its AgentTool alive"
-    );
-    client.ok(
-        "task_create",
-        json!({"title":"Connection remains writable"}),
-    );
-    assert_eq!(
-        client.ok("summary_get", json!({"kind":"session","id":id}))["revision"],
-        0
-    );
-    // The same connection can perform a subsequent successful extraction.
-    std::fs::remove_file(&ready).unwrap();
-    std::fs::write(&release, "continue").unwrap();
-    assert_eq!(
-        client.ok(
-            "summary_update",
-            json!({"kind":"session","id":id,"request_id":"success-extraction"})
-        )["status"],
-        "updated"
-    );
-    assert_eq!(
-        client.ok("summary_get", json!({"kind":"session","id":id}))["summary"]["items"][0]["title"],
-        "Confirmed memory"
-    );
-    // Disconnecting also cancels a new run and preserves the committed summary.
-    std::fs::remove_file(&ready).unwrap();
-    std::fs::remove_file(&release).unwrap();
-    client.begin("tools/call",json!({"name":"summary_update","arguments":{"kind":"session","id":id,"regenerate":true,"request_id":"disconnect-extraction"}}));
-    wait_ready();
-    let pid = std::fs::read_to_string(&ready).unwrap();
-    client.finish();
-    assert!(
-        !Command::new("kill")
-            .args(["-0", &pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success(),
-        "Disconnected MCP left its AgentTool alive"
-    );
-    let mut next = f.start();
-    let receipt = next.ok("request_get", json!({"id":"disconnect-extraction"}));
-    assert_eq!(receipt["status"], "completed", "{receipt}");
-    assert_eq!(
-        receipt["response"]["error"]["code"], "cancelled",
-        "{receipt}"
-    );
-    assert_eq!(
-        next.ok("summary_get", json!({"kind":"session","id":id}))["revision"],
-        1
-    );
-    next.finish();
-}
-
 #[test]
 fn mcp_session_controls_share_desktop_receipts_with_cli() {
     use noending_lib::session_control::{ControlCommand, DesktopHost};
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
-    db.write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('sender','codex','sender-native','jsonl','/sender'),('target','codex','target-native','jsonl','/target')").unwrap();
+    db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender-native','jsonl','/sender'),('target','codex','target-native','jsonl','/target')").unwrap();
     let _host=DesktopHost::start(&f.home,move|command,sender_terminal|match command {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
         ControlCommand::VerifyAgentSession{..}=>unreachable!(),
@@ -878,7 +733,7 @@ fn mailbox_tools_persist_and_mark_without_a_desktop_and_reject_anonymous_or_wron
     let f = Fixture::new();
     f.home.ensure_dirs().unwrap();
     let db = Db::open(&f.home.db_path).unwrap();
-    db.write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
+    db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
     let mut c = f.start();
     let rejected = c.call("mailbox_send", json!({"session":"sender","from_session":"sender","message":"self mail","notify_immediately":true}));
     assert_eq!(rejected["error"]["code"], "operation_rejected");
@@ -940,7 +795,7 @@ fn mailbox_wait_returns_unread_immediately_and_reports_server_timeout_without_ma
     let f = Fixture::new();
     f.home.ensure_dirs().unwrap();
     let db = Db::open(&f.home.db_path).unwrap();
-    db.write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
+    db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
     let mut c = f.start();
     let waited = c.ok(
         "mailbox_wait",
@@ -974,7 +829,7 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
     let f = Fixture::new();
     f.home.ensure_dirs().unwrap();
     let db = Db::open(&f.home.db_path).unwrap();
-    db.write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
+    db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
     let mut c = f.start();
     let id = c.begin(
         "tools/call",
@@ -1153,7 +1008,7 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
     db.write()
         .execute_batch(
             "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('task1','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-             INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
                ('coord','codex','nc','jsonl','/nc'),('peer','codex','np','jsonl','/np'),('outsider','codex','no','jsonl','/no');
              INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
              INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');
@@ -1257,7 +1112,7 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     db.write()
         .execute_batch(
             "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('task1','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-             INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
                ('coord','codex','nc','jsonl','/nc'),('peer','codex','np','jsonl','/np');
              INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
              INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');
@@ -1489,6 +1344,47 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
 }
 
 #[test]
+fn object_count_uses_the_list_filters_without_a_page_limit() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    db.write().execute_batch(
+        "INSERT INTO projects(id,name,created_at,updated_at) VALUES ('work','Work','now','now');
+         WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<55)
+         INSERT INTO workstreams(id,title,visibility,created_at,updated_at)
+         SELECT 'task-' || n,'Delivery',CASE WHEN n>52 THEN 'archived' ELSE 'normal' END,'now','now' FROM seq;
+         INSERT INTO workstream_projects(workstream_id,project_id) SELECT id,'work' FROM workstreams WHERE id<>'task-1';",
+    ).unwrap();
+    let mut client = f.start();
+    let filter = json!({"kind":"task","project":"work","title":"delivery"});
+    let page = client.ok("object_list", filter.clone());
+    assert_eq!(page["items"].as_array().unwrap().len(), 20);
+    assert_eq!(page["end"], false);
+    assert_eq!(
+        client.ok("object_count", filter),
+        json!({"kind":"task","scope":"unarchived","count":51})
+    );
+    assert_eq!(
+        client.ok(
+            "object_count",
+            json!({"kind":"task","project":"work","scope":"all"})
+        )["count"],
+        54
+    );
+    assert_eq!(
+        client.ok(
+            "object_count",
+            json!({"kind":"task","project":"work","scope":"archived"})
+        )["count"],
+        3
+    );
+    assert_eq!(
+        client.call("object_count", json!({"kind":"task","limit":1}))["error"]["code"],
+        "invalid_arguments"
+    );
+    client.finish();
+}
+
+#[test]
 fn agent_directory_finds_active_recipients_without_session_credentials() {
     use noending_lib::{agent, workspace};
 
@@ -1526,7 +1422,7 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO project_assistants(project_id,workspace_path_id) VALUES (?1,?2)",
+                "INSERT INTO project_agents(project_id,workspace_path_id) VALUES (?1,?2)",
                 [project, path_id.as_str()],
             )
             .unwrap();
@@ -1538,6 +1434,14 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
         {"id":second,"name":duplicate_name}
     ]);
     let mut client = f.start();
+    assert_eq!(
+        client.ok("object_count", json!({"kind":"project"})),
+        json!({"kind":"project","scope":"unarchived","count":4,"agent_count":3})
+    );
+    assert_eq!(
+        client.ok("object_count", json!({"kind":"project","scope":"archived"})),
+        json!({"kind":"project","scope":"archived","count":1,"agent_count":1})
+    );
     assert_eq!(
         client.ok("agent_list", json!({})),
         json!([

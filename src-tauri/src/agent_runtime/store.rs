@@ -11,7 +11,7 @@ use crate::storage::Db;
 
 use super::AgentRuntimeOverrides;
 
-const KEY_PREFIX: &str = "agent.runtime.";
+const KEY_PREFIX: &str = "agent_tool.runtime.";
 
 fn key(agent: AgentTool) -> String {
     format!("{}{}", KEY_PREFIX, agent.as_str())
@@ -50,7 +50,7 @@ pub fn set_runtime_overrides(
 /// A launch preference, independent of executable detection and history sources.
 pub fn launch_enabled(db: &Db, agent: AgentTool) -> Result<bool> {
     Ok(db
-        .get_setting(&format!("agent.launch.{}.enabled", agent.as_str()))?
+        .get_setting(&format!("agent_tool.launch.{}.enabled", agent.as_str()))?
         .as_deref()
         != Some("false"))
 }
@@ -59,7 +59,7 @@ pub fn set_launch_enabled(db: &Db, agent: AgentTool, enabled: bool) -> Result<()
     if !crate::adapters::adapter_for(agent).has_terminal_cli() {
         return Err(other("该 运行工具 不支持新建终端会话"));
     }
-    let key = format!("agent.launch.{}.enabled", agent.as_str());
+    let key = format!("agent_tool.launch.{}.enabled", agent.as_str());
     if enabled {
         db.delete_setting(&key)
     } else {

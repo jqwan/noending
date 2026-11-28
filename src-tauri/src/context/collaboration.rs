@@ -448,7 +448,7 @@ mod interactive_tests {
     ) {
         let f = ServiceFixture::new();
         f.db()
-            .set_setting("context.extraction", r#"{"agent":"none","runtime":{}}"#)
+            .set_setting("context.extraction", r#"{"tool":"none","runtime":{}}"#)
             .unwrap();
         let task = super::tests::room(&f);
         let text = format!("{}跨段{}", "前".repeat(1999), "后".repeat(5));

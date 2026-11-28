@@ -634,7 +634,7 @@ mod tests {
         Session {
             id: "sess-qoder".into(),
             agent: AgentTool::Qoder,
-            root_agent_session_id: "s-main".into(),
+            root_native_session_id: "s-main".into(),
             title: None,
             cwd: None,
             workspace_path_id: None,

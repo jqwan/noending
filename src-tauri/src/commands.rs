@@ -59,7 +59,7 @@ pub(crate) fn launch_workspace(app: &AppHandle) -> crate::launcher::LaunchWorksp
 
 // ---------------- Default agent tool ----------------
 
-const DEFAULT_TOOL_KEY: &str = "launcher.default_agent";
+const DEFAULT_TOOL_KEY: &str = "launcher.default_tool";
 
 #[tauri::command]
 pub fn get_default_tool(state: State<AppState>) -> Result<Option<String>> {
@@ -901,11 +901,26 @@ pub fn get_extraction_settings(
 }
 
 #[tauri::command]
-pub fn set_extraction_settings(
-    state: State<AppState>,
+pub async fn set_extraction_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
     settings: crate::sync::extractor::ExtractionSettings,
 ) -> Result<crate::sync::extractor::ExtractionSettings> {
-    with_db(&state, |db| settings.save(db))
+    let db = state.db.clone();
+    let home = noending_home(&app);
+    run_on_blocking_worker(move || {
+        if let Some(id) = settings.agent_id {
+            if crate::sync::extractor::ExtractionSettings::from_settings(&db)?.agent_id != Some(id)
+            {
+                let home = home
+                    .as_ref()
+                    .ok_or_else(|| other("NoEnding Home 未初始化"))?;
+                crate::agent::extraction_profile(&db, home, id)?;
+            }
+        }
+        settings.save(&db)
+    })
+    .await?
 }
 
 // ---------------- Agent ----------------

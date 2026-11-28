@@ -40,7 +40,6 @@ pub fn open_or_create(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", DATABASE_FORMAT_VERSION)?;
     } else if application_id == DATABASE_APPLICATION_ID && version == DATABASE_FORMAT_VERSION {
         validate_baseline(&tx)?;
-        validate(&tx)?;
         let definition: Option<String> = tx
             .query_row(
                 "SELECT value FROM settings WHERE key=?1",
@@ -51,6 +50,7 @@ pub fn open_or_create(conn: &Connection) -> Result<()> {
         if definition.as_deref() != Some(definition_fingerprint()) {
             return Err(other("数据库开发结构与当前代码不匹配。请保留数据并先备份，再执行经过验证的开发转换；不能仅修改版本号或结构标识。"));
         }
+        validate(&tx)?;
     } else {
         return Err(format_mismatch(application_id, version));
     }
@@ -198,7 +198,7 @@ pub fn reconcile_runtime_defaults(conn: &Connection) -> Result<()> {
     for agent in crate::domain::AgentTool::all() {
         for root in crate::platform::paths::agent_ingest_roots(*agent) {
             conn.execute(
-                "INSERT OR IGNORE INTO ingest_sources (id, agent, path, origin)
+                "INSERT OR IGNORE INTO ingest_sources (id, agent_tool, path, origin)
                  VALUES (?1, ?2, ?3, 'default')",
                 params![
                     crate::storage::new_id(),
@@ -240,6 +240,10 @@ fn validate(conn: &Connection) -> Result<()> {
         }
     }
     for (table, columns) in [
+        ("sessions", &["agent_tool", "root_native_session_id"][..]),
+        ("agent_tool_installations", &["agent_tool"][..]),
+        ("ingest_sources", &["agent_tool"][..]),
+        ("agent_mailbox_messages", &["agent_project_id"][..]),
         ("session_contexts", &["refreshed_at"][..]),
         (
             "mailbox_messages",
@@ -384,13 +388,13 @@ const CURRENT_SCHEMA: &str = r#"
     );
     CREATE INDEX IF NOT EXISTS task_items_by_task ON task_items(task_id,created_at,id);
     -- The Logical Session: user-visible conversation and lifecycle.
-    -- Identity is (agent, root_agent_session_id): the root source's real
+    -- Identity is (agent_tool, root_native_session_id): the root source's real
     -- Resume identity. A session IS its root source: exactly one source, one
     -- cursor, one frontier per session.
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
-      agent TEXT NOT NULL,
-      root_agent_session_id TEXT NOT NULL,
+      agent_tool TEXT NOT NULL,
+      root_native_session_id TEXT NOT NULL,
       title TEXT,
       cwd TEXT,
       workspace_path_id TEXT,
@@ -422,7 +426,7 @@ const CURRENT_SCHEMA: &str = r#"
       -- conversation and how many messages the store holds.
       fact_generation INTEGER NOT NULL DEFAULT 0,
       latest_message_seq INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(agent, root_agent_session_id)
+      UNIQUE(agent_tool, root_native_session_id)
     );
     -- The ONLY conversation store: user/assistant turns of the root source.
     -- Identity dedup is (session_id, source_identity_hash); sequence is
@@ -514,8 +518,8 @@ const CURRENT_SCHEMA: &str = r#"
       processed_through_seq INTEGER,
       PRIMARY KEY (project_id, session_id)
     );
-    CREATE TABLE IF NOT EXISTS agent_installations (
-      agent TEXT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS agent_tool_installations (
+      agent_tool TEXT PRIMARY KEY,
       executable_path TEXT,
       version TEXT
     );
@@ -525,10 +529,10 @@ const CURRENT_SCHEMA: &str = r#"
     );
     CREATE TABLE IF NOT EXISTS ingest_sources (
       id TEXT PRIMARY KEY,
-      agent TEXT NOT NULL,
+      agent_tool TEXT NOT NULL,
       path TEXT NOT NULL,
       origin TEXT NOT NULL DEFAULT 'user',   -- default | user
-      UNIQUE(agent, path)
+      UNIQUE(agent_tool, path)
     );
 CREATE TABLE IF NOT EXISTS sync_checks (
   scope TEXT NOT NULL CHECK(scope IN ('all','source','session')),
@@ -551,7 +555,7 @@ CREATE TRIGGER IF NOT EXISTS sync_checks_source_delete AFTER DELETE ON ingest_so
   DELETE FROM sync_checks WHERE scope='source' AND target_id=old.id;
   DELETE FROM sync_checks WHERE scope='all';
 END;
-CREATE TRIGGER IF NOT EXISTS sync_checks_source_update AFTER UPDATE OF agent,path,origin ON ingest_sources BEGIN
+CREATE TRIGGER IF NOT EXISTS sync_checks_source_update AFTER UPDATE OF agent_tool,path,origin ON ingest_sources BEGIN
   DELETE FROM sync_checks WHERE scope='source' AND target_id=old.id;
   DELETE FROM sync_checks WHERE scope='all';
 END;
@@ -592,7 +596,7 @@ END;
     );
     CREATE INDEX IF NOT EXISTS idx_workstream_projects_project ON workstream_projects(project_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_paths_id_project ON workspace_paths(id,project_id);
-    CREATE TABLE IF NOT EXISTS project_assistants (
+    CREATE TABLE IF NOT EXISTS project_agents (
       project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       workspace_path_id TEXT NOT NULL UNIQUE,
       FOREIGN KEY(workspace_path_id,project_id) REFERENCES workspace_paths(id,project_id) ON UPDATE CASCADE
@@ -666,10 +670,10 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
 CREATE INDEX IF NOT EXISTS mailbox_recipient ON mailbox_messages(recipient_session_id,seq);
 CREATE INDEX IF NOT EXISTS mailbox_unread ON mailbox_messages(recipient_session_id,seq) WHERE read_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS assistant_mailbox_messages (
+CREATE TABLE IF NOT EXISTS agent_mailbox_messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
-  assistant_project_id TEXT NOT NULL REFERENCES project_assistants(project_id) ON DELETE CASCADE ON UPDATE CASCADE,
+  agent_project_id TEXT NOT NULL REFERENCES project_agents(project_id) ON DELETE CASCADE ON UPDATE CASCADE,
   sender_session_id TEXT,
   body TEXT NOT NULL CHECK(length(trim(body)) > 0),
   created_at TEXT NOT NULL,
@@ -679,11 +683,11 @@ CREATE TABLE IF NOT EXISTS assistant_mailbox_messages (
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
   CHECK(completed_at IS NULL OR handler_session_id IS NOT NULL)
 );
-CREATE INDEX IF NOT EXISTS assistant_mailbox_inbox ON assistant_mailbox_messages(assistant_project_id,seq);
-CREATE INDEX IF NOT EXISTS assistant_mailbox_handler ON assistant_mailbox_messages(handler_session_id) WHERE completed_at IS NULL;
+CREATE INDEX IF NOT EXISTS agent_mailbox_inbox ON agent_mailbox_messages(agent_project_id,seq);
+CREATE INDEX IF NOT EXISTS agent_mailbox_handler ON agent_mailbox_messages(handler_session_id) WHERE completed_at IS NULL;
 -- Keep completed work's provenance. A deleted handler releases unfinished work.
-CREATE TRIGGER IF NOT EXISTS assistant_mailbox_release_on_session_delete BEFORE DELETE ON sessions BEGIN
-  UPDATE assistant_mailbox_messages SET handler_session_id=NULL,revision=revision+1
+CREATE TRIGGER IF NOT EXISTS agent_mailbox_release_on_session_delete BEFORE DELETE ON sessions BEGIN
+  UPDATE agent_mailbox_messages SET handler_session_id=NULL,revision=revision+1
   WHERE handler_session_id=old.id AND completed_at IS NULL;
 END;
 
@@ -885,7 +889,7 @@ mod tests {
 
     /// Default ingest sources cover every surface an agent tool's conversations
     /// live on. Antigravity has two (IDE store + `agy` CLI store); the rows
-    /// use the `UNIQUE(agent, path)` guard to keep re-runs
+    /// use the `UNIQUE(agent_tool, path)` guard to keep re-runs
     /// idempotent, and a collision of the two would surface here as 1 ≠ 2.
     #[test]
     fn reconcile_seeds_both_antigravity_stores() {
@@ -895,7 +899,7 @@ mod tests {
 
         let count = |c: &Connection| -> i64 {
             c.query_row(
-                "SELECT COUNT(*) FROM ingest_sources WHERE agent = 'antigravity'",
+                "SELECT COUNT(*) FROM ingest_sources WHERE agent_tool = 'antigravity'",
                 [],
                 |r| r.get(0),
             )
@@ -904,7 +908,7 @@ mod tests {
         assert_eq!(count(&conn), 2, "IDE and agy CLI stores must both seed");
 
         let origin: String = conn.query_row(
-            "SELECT origin FROM ingest_sources WHERE agent = 'antigravity' AND path LIKE '%antigravity-cli'", [], |r|r.get(0)
+            "SELECT origin FROM ingest_sources WHERE agent_tool = 'antigravity' AND path LIKE '%antigravity-cli'", [], |r|r.get(0)
         ).unwrap();
         assert_eq!(origin, "default");
 

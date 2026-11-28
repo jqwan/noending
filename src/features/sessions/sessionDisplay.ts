@@ -1,6 +1,6 @@
 import { AGENT_TOOL_LABELS, type AgentTool } from "../../types";
 
-/** 无标题 / title 未知的 Session：不拿 root_agent_session_id 当标题糊用户。 */
+/** 无标题 / title 未知的 Session：不拿 root_native_session_id 当标题糊用户。 */
 export const UNTITLED_SESSION = "未命名会话";
 
 /** 无 cwd 的 Session 仍然合法（Workstream 不是路径，Session 也不持有路径）。 */

@@ -76,7 +76,7 @@ pub(super) fn predicate(kind: ObjectKind) -> &'static str {
     match kind {
         ObjectKind::Project=>"(p.name LIKE ?1 ESCAPE '!' OR EXISTS(SELECT 1 FROM workspace_paths wp WHERE wp.project_id=p.id AND wp.canonical_path LIKE ?1 ESCAPE '!'))",
         ObjectKind::Workstream=>"w.title LIKE ?1 ESCAPE '!'",
-        ObjectKind::Session=>"(s.title LIKE ?1 ESCAPE '!' OR s.cwd LIKE ?1 ESCAPE '!' OR s.id LIKE ?2 ESCAPE '!' OR s.root_agent_session_id LIKE ?2 ESCAPE '!')",
+        ObjectKind::Session=>"(s.title LIKE ?1 ESCAPE '!' OR s.cwd LIKE ?1 ESCAPE '!' OR s.id LIKE ?2 ESCAPE '!' OR s.root_native_session_id LIKE ?2 ESCAPE '!')",
         ObjectKind::AgentTool=>unreachable!("AgentTool names come from the roster"),
         ObjectKind::Skill=>unreachable!("Skill names come from the catalog"),
     }

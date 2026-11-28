@@ -1088,7 +1088,7 @@ mod tests {
         Session {
             id: "sess-ag".into(),
             agent: AgentTool::Antigravity,
-            root_agent_session_id: db.file_stem().unwrap().to_str().unwrap().into(),
+            root_native_session_id: db.file_stem().unwrap().to_str().unwrap().into(),
             title: None,
             cwd: None,
             workspace_path_id: None,
@@ -1317,7 +1317,7 @@ mod tests {
         .unwrap();
         assert_eq!(result, (1, 1));
         let session = db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, wanted)
+            .find_session_by_root_native_id(AgentTool::Antigravity, wanted)
             .unwrap()
             .unwrap();
         assert_eq!(session.source_kind, "antigravity_cli_conversation");
@@ -1349,7 +1349,7 @@ mod tests {
         assert_eq!(updated.cwd.as_deref(), workspace.to_str());
         assert_eq!(updated.title.as_deref(), Some("新标题"));
         assert!(db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, neighbor)
+            .find_session_by_root_native_id(AgentTool::Antigravity, neighbor)
             .unwrap()
             .is_none());
         assert_eq!(
@@ -1358,7 +1358,7 @@ mod tests {
             (0, 0)
         );
         assert!(
-            db.find_session_by_root_agent_id(AgentTool::Antigravity, child)
+            db.find_session_by_root_native_id(AgentTool::Antigravity, child)
                 .unwrap()
                 .is_none(),
             "child notifications cannot create logical sessions"
@@ -1417,7 +1417,7 @@ mod tests {
         let db = crate::storage::Db::open(&root.join("noending.db")).unwrap();
         assert_eq!(reconcile_store(&db, &root), 2);
         let session = db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, id)
+            .find_session_by_root_native_id(AgentTool::Antigravity, id)
             .unwrap()
             .unwrap();
         let mut delta = AntigravityAdapter
@@ -1499,7 +1499,7 @@ mod tests {
         let db = crate::storage::Db::open(&root.join("noending.db")).unwrap();
         assert_eq!(reconcile_store(&db, &root), 1);
         let session = db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, id)
+            .find_session_by_root_native_id(AgentTool::Antigravity, id)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1606,7 +1606,7 @@ mod tests {
         );
         assert_eq!(reconcile_store(&db, &root), 2);
         let before = db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, id)
+            .find_session_by_root_native_id(AgentTool::Antigravity, id)
             .unwrap()
             .unwrap();
         assert_eq!(before.cwd, None);
@@ -1664,7 +1664,7 @@ mod tests {
         let db = crate::storage::Db::open(&root.join("noending.db")).unwrap();
         assert_eq!(reconcile_store(&db, &root), 0);
         assert!(db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, id)
+            .find_session_by_root_native_id(AgentTool::Antigravity, id)
             .unwrap()
             .is_none());
 
@@ -1677,7 +1677,7 @@ mod tests {
         .unwrap();
         assert_eq!(reconcile_store(&db, &root), 0);
         assert!(db
-            .find_session_by_root_agent_id(AgentTool::Antigravity, id)
+            .find_session_by_root_native_id(AgentTool::Antigravity, id)
             .unwrap()
             .is_none());
         // An assistant-only completed answer is sufficient; no user text is invented.

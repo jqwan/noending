@@ -117,7 +117,7 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
     }
 
     let agent_projects = {
-        let mut st = conn.prepare("SELECT project_id FROM project_assistants")?;
+        let mut st = conn.prepare("SELECT project_id FROM project_agents")?;
         let rows = st.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect::<std::result::Result<BTreeSet<_>, _>>()?
     };

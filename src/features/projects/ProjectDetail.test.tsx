@@ -134,7 +134,7 @@ function mockDetail(): ProjectDetailData {
       {
         id: "s1",
         agent: "codex",
-        root_agent_session_id: "root-1",
+        root_native_session_id: "root-1",
         title: "Session 1",
         cwd: "/z/main/worktree",
         project_id: "p1",

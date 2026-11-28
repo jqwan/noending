@@ -1,5 +1,5 @@
 //! Session row metadata under the Logical Session model. A Session row is keyed
-//! by `(agent, root_agent_session_id)` — the root source's real Resume identity —
+//! by `(agent, root_native_session_id)` — the root source's real Resume identity —
 //! and follows the source through `upsert_logical_session`:
 //! - re-discovery of the same root updates the row in place (never duplicates);
 //! - cwd / workspace / activity follow the ROOT (child facts never reach here);
@@ -56,7 +56,7 @@ fn upsert_follows_the_root_identity_in_place() {
         "2026-08-18T14:30:00Z",
     );
     assert_eq!(
-        first.root_agent_session_id, root_id,
+        first.root_native_session_id, root_id,
         "the row is keyed by the ROOT's Resume identity"
     );
 
@@ -77,7 +77,7 @@ fn upsert_follows_the_root_identity_in_place() {
     assert_eq!(second_id, first.id, "same root identity, same row");
     assert_eq!(
         database
-            .find_session_by_root_agent_id(AgentTool::ClaudeCode, &root_id)
+            .find_session_by_root_native_id(AgentTool::ClaudeCode, &root_id)
             .unwrap()
             .expect("row")
             .id,
@@ -184,7 +184,7 @@ fn upsert_without_cwd_keeps_the_original_directory_and_project() {
         .unwrap();
 
     let stored = database
-        .find_session_by_root_agent_id(AgentTool::ClaudeCode, &root_id)
+        .find_session_by_root_native_id(AgentTool::ClaudeCode, &root_id)
         .unwrap()
         .unwrap();
     assert_eq!(stored.cwd.as_deref(), Some(cwd));

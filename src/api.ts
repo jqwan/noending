@@ -329,6 +329,7 @@ export const api = {
   getDefaultTool: () => invoke<AgentTool | null>("get_default_tool"),
 
   getExtractionSettings: () => invoke<import("./types").ExtractionSettings>("get_extraction_settings"),
+  listExtractionAgents: () => invoke<import("./types").ExtractionAgent[]>("list_extraction_agents"),
   setExtractionSettings: (settings: import("./types").ExtractionSettings) =>
     invoke<import("./types").ExtractionSettings>("set_extraction_settings", { settings }),
 
@@ -347,6 +348,7 @@ export const api = {
     invoke<import("./types").AgentMailboxMessage>("agent_mailbox_change", { agentId, change }),
   createAgentProfile: (input: import("./types").CreateAgentInput) =>
     invoke<Project>("create_agent_profile", { input }),
+  openNoEndingAgent: () => invoke<Project>("open_noending_agent"),
   updateAgentProfile: (id: string, revision: string, patch: import("./types").AgentPatch) =>
     invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
   prepareAgentFiles: (id: string) =>

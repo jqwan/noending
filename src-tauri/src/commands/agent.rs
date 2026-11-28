@@ -13,6 +13,10 @@ fn home(app: &AppHandle) -> Result<crate::workspace::home::NoEndingHome> {
 fn changed(app: &AppHandle) {
     let _ = app.emit("cli-data-changed", ());
 }
+#[tauri::command]
+pub(crate) fn list_extraction_agents(state: State<AppState>) -> Result<Vec<Agent>> {
+    agent::list_public_agents(&state.db, None)
+}
 #[tauri::command(rename_all = "snake_case")]
 pub async fn create_agent_profile(
     app: AppHandle,
@@ -25,6 +29,20 @@ pub async fn create_agent_profile(
     let layer = layer.inner().clone();
     let result =
         run_on_blocking_worker(move || agent::create_profile(&db, &home, &layer, input)).await??;
+    changed(&app);
+    Ok(result)
+}
+#[tauri::command]
+pub async fn open_noending_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    layer: State<'_, Arc<crate::workspace::wiring::WorkspaceLayer>>,
+) -> Result<Project> {
+    let home = home(&app)?;
+    let db = state.db.clone();
+    let layer = layer.inner().clone();
+    let result =
+        run_on_blocking_worker(move || agent::open_noending_profile(&db, &home, &layer)).await??;
     changed(&app);
     Ok(result)
 }

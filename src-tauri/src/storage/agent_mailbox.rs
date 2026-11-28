@@ -79,9 +79,9 @@ struct Inbox {
 }
 
 const SELECT: &str = "SELECT m.id,m.sender_session_id,m.body,m.created_at,m.read_at,m.handler_session_id,m.completed_at,m.revision,m.seq,w.canonical_path
-    FROM assistant_mailbox_messages m LEFT JOIN sessions s ON s.id=m.sender_session_id
-    LEFT JOIN project_assistants a ON a.workspace_path_id=s.workspace_path_id
-    LEFT JOIN workspace_paths w ON w.id=a.workspace_path_id WHERE m.assistant_project_id=?1";
+    FROM agent_mailbox_messages m LEFT JOIN sessions s ON s.id=m.sender_session_id
+    LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
+    LEFT JOIN workspace_paths w ON w.id=a.workspace_path_id WHERE m.agent_project_id=?1";
 
 fn row_message(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -105,7 +105,7 @@ fn inbox(conn: &Connection, home: &NoEndingHome, agent: &str) -> Result<Inbox> {
     let path_id = crate::agent::archive_path_id(home, id)?;
     conn.query_row(
         "SELECT a.project_id,p.visibility='archived'
-         FROM project_assistants a JOIN projects p ON p.id=a.project_id
+         FROM project_agents a JOIN projects p ON p.id=a.project_id
          WHERE a.workspace_path_id=?1",
         [&path_id],
         |row| {
@@ -168,7 +168,7 @@ impl Db {
             require_conversation(&tx, &inbox, session, false)?;
         }
         let unread = tx.query_row(
-            "SELECT COUNT(*) FROM assistant_mailbox_messages WHERE assistant_project_id=?1 AND read_at IS NULL",
+            "SELECT COUNT(*) FROM agent_mailbox_messages WHERE agent_project_id=?1 AND read_at IS NULL",
             [&inbox.project_id], |row| row.get(0),
         )?;
         let mut stmt = tx.prepare(&format!(
@@ -236,7 +236,7 @@ impl Db {
         }
         let id = new_id();
         tx.execute(
-            "INSERT INTO assistant_mailbox_messages(id,assistant_project_id,sender_session_id,body,created_at)
+            "INSERT INTO agent_mailbox_messages(id,agent_project_id,sender_session_id,body,created_at)
              VALUES(?1,?2,?3,?4,?5)",
             params![id, inbox.project_id, sender, body, now()],
         )?;
@@ -305,8 +305,8 @@ impl Db {
             )
         {
             tx.execute(
-                "UPDATE assistant_mailbox_messages SET read_at=?3,handler_session_id=?4,completed_at=?5,revision=revision+1
-                 WHERE assistant_project_id=?1 AND id=?2",
+                "UPDATE agent_mailbox_messages SET read_at=?3,handler_session_id=?4,completed_at=?5,revision=revision+1
+                 WHERE agent_project_id=?1 AND id=?2",
                 params![inbox.project_id, change.message_id, read_at, handler, completed_at],
             )?;
         }

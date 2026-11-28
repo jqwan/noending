@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 pub fn path_for_project(conn: &Connection, project_id: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
-            "SELECT workspace_path_id FROM project_assistants WHERE project_id=?1",
+            "SELECT workspace_path_id FROM project_agents WHERE project_id=?1",
             [project_id],
             |row| row.get(0),
         )
@@ -15,7 +15,7 @@ pub fn path_for_project(conn: &Connection, project_id: &str) -> Result<Option<St
 pub fn project_for_path(conn: &Connection, path: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
-            "SELECT project_id FROM project_assistants WHERE workspace_path_id=?1",
+            "SELECT project_id FROM project_agents WHERE workspace_path_id=?1",
             [path],
             |row| row.get(0),
         )
@@ -24,7 +24,7 @@ pub fn project_for_path(conn: &Connection, path: &str) -> Result<Option<String>>
 
 pub(crate) fn active_names_and_paths(conn: &Connection) -> Result<Vec<(String, String)>> {
     let mut statement = conn.prepare(
-        "SELECT p.name, wp.canonical_path FROM project_assistants a
+        "SELECT p.name, wp.canonical_path FROM project_agents a
          JOIN projects p ON p.id=a.project_id
          JOIN workspace_paths wp ON wp.id=a.workspace_path_id
          WHERE p.visibility='normal'
@@ -36,7 +36,7 @@ pub(crate) fn active_names_and_paths(conn: &Connection) -> Result<Vec<(String, S
 
 pub fn register(conn: &Connection, path: &WorkspacePath) -> Result<()> {
     conn.execute(
-        "INSERT INTO project_assistants(project_id,workspace_path_id) VALUES(?1,?2)",
+        "INSERT INTO project_agents(project_id,workspace_path_id) VALUES(?1,?2)",
         params![path.project_id, path.id],
     )?;
     Ok(())

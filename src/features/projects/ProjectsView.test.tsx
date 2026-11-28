@@ -17,6 +17,7 @@ vi.mock("../../api", () => ({
     restoreProject: vi.fn(),
     deleteProjectPermanently: vi.fn(),
     createAgentProfile: vi.fn(),
+    openNoEndingAgent: vi.fn(),
   },
 }));
 
@@ -35,6 +36,7 @@ beforeEach(() => {
   vi.mocked(api.restoreProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.createAgentProfile).mockReset();
+  vi.mocked(api.openNoEndingAgent).mockReset();
   vi.mocked(api.matchObjects).mockReset().mockResolvedValue([]);
   clearProjectCardsCache();
   viewState.clear(); localStorage.clear();
@@ -68,6 +70,7 @@ describe("Projects Board", () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([role, card()]);
     const unfiltered = render(<ProjectsView navigate={navigate} />);
     expect(await screen.findByText("NoEnding")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "打开 NoEnding 助手" })).toBeNull();
     expect(api.getProjectDetail).not.toHaveBeenCalled();
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
@@ -96,6 +99,16 @@ describe("Projects Board", () => {
     fireEvent.click(screen.getByRole("button", { name: "新建智能体" }));
     fireEvent.change(screen.getByRole("textbox", { name: /名称/ }), { target: { value: project.name } });
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
+  });
+
+  it("opens the NoEnding assistant through the normal agent detail route", async () => {
+    vi.mocked(api.listProjectCards).mockResolvedValue([]);
+    const stamp = "2026-11-19T00:00:00Z";
+    const project = { id: "preset-agent", name: "NoEnding 助手", visibility: "normal" as const, git_id: null, name_customized: true, created_at: stamp, updated_at: stamp };
+    vi.mocked(api.openNoEndingAgent).mockResolvedValue(project);
+    render(<ProjectsView navigate={navigate} agentOnly />);
+    fireEvent.click(screen.getByRole("button", { name: "打开 NoEnding 助手" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
   });
 

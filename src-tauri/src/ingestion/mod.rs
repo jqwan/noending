@@ -73,7 +73,7 @@ fn ensure_logical_session(
 
     // 新会话必须有消息才入库（空 TUI 壳不占看板，也空出匹配窗口）。
     if db
-        .find_session_by_root_agent_id(d.agent, &d.source_member_id)?
+        .find_session_by_root_native_id(d.agent, &d.source_member_id)?
         .is_none()
         && d.first_user_text.is_none()
         && d.first_agent_text.is_none()
@@ -191,10 +191,10 @@ fn resolve_batch(
         let Some(parent_id) = d.parent_source_member_id.as_deref() else {
             continue;
         };
-        let Ok(Some(parent_session)) = db.find_session_by_root_agent_id(agent, parent_id) else {
+        let Ok(Some(parent_session)) = db.find_session_by_root_native_id(agent, parent_id) else {
             continue;
         };
-        let Ok(Some(fork_session)) = db.find_session_by_root_agent_id(agent, &d.source_member_id)
+        let Ok(Some(fork_session)) = db.find_session_by_root_native_id(agent, &d.source_member_id)
         else {
             continue;
         };
@@ -351,7 +351,7 @@ fn ingest_session_inner(
             }
             return Err(other(format!(
                 "session {} source read failed: {e}",
-                session.root_agent_session_id
+                session.root_native_session_id
             )));
         }
     };
@@ -509,7 +509,7 @@ where
         .collect();
     let result = reconcile_all_inner(db, on_session);
     db.tx(|tx| {
-        let mut stmt = tx.prepare("SELECT id,agent,path,origin FROM ingest_sources ORDER BY agent,path")?;
+        let mut stmt = tx.prepare("SELECT id,agent_tool,path,origin FROM ingest_sources ORDER BY agent_tool,path")?;
         let after = stmt.query_map([], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let unavailable: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ingest_sources s LEFT JOIN sync_checks c ON c.scope='source' AND c.target_id=s.id WHERE c.outcome IS NULL OR c.outcome!='success' OR c.started_at<?1)", [&started], |r|r.get(0))?;
         let outcome = if crate::platform::cancellation::requested() { "cancelled" }
@@ -572,7 +572,7 @@ where
         db,
         crate::operations::OperationStatus::native(db, agent, native_id)?,
     )?;
-    let existing = db.find_session_by_root_agent_id(agent, native_id)?;
+    let existing = db.find_session_by_root_native_id(agent, native_id)?;
     let source_path = source_path.or_else(|| existing.as_ref().map(|s| s.source_path.as_str()));
     let adapter = crate::adapters::adapter_for(agent);
     let mut roots = Vec::new();
@@ -674,7 +674,7 @@ fn finish_source_check(
     let (mut succeeded, mut incomplete) = (false, false);
     {
         let conn = db.read();
-        let mut stmt = conn.prepare("SELECT s.source_path,c.outcome FROM sessions s JOIN sync_checks c ON c.scope='session' AND c.target_id=s.id WHERE s.agent=?1 AND c.started_at>=?2")?;
+        let mut stmt = conn.prepare("SELECT s.source_path,c.outcome FROM sessions s JOIN sync_checks c ON c.scope='session' AND c.target_id=s.id WHERE s.agent_tool=?1 AND c.started_at>=?2")?;
         let rows = stmt.query_map(rusqlite::params![source.agent.as_str(), started], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
@@ -708,7 +708,7 @@ fn finish_source_check(
         "success"
     };
     db.tx(|tx| {
-        let unchanged: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ingest_sources WHERE id=?1 AND agent=?2 AND path=?3 AND origin=?4)",rusqlite::params![source.id,source.agent.as_str(),source.path,source.origin],|r|r.get(0))?;
+        let unchanged: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ingest_sources WHERE id=?1 AND agent_tool=?2 AND path=?3 AND origin=?4)",rusqlite::params![source.id,source.agent.as_str(),source.path,source.origin],|r|r.get(0))?;
         if unchanged { crate::storage::freshness::record(tx, "source", &source.id, started, outcome)?; }
         Ok(())
     })
@@ -848,7 +848,7 @@ pub fn refresh_session(db: &Db, session_id: &str) -> Result<i64> {
         return reconcile_native(
             db,
             session.agent,
-            &session.root_agent_session_id,
+            &session.root_native_session_id,
             Some(&session.source_path),
             &|_| {},
         )

@@ -207,12 +207,179 @@ fn code<T: std::fmt::Debug>(result: Result<T>) -> String {
 }
 
 #[test]
+fn assignment_uses_the_current_agent_profile_and_rejects_an_archived_agent() {
+    let f = ServiceFixture::new();
+    let home = f.home();
+    home.ensure_dirs().unwrap();
+    let agent_id = uuid::Uuid::new_v4();
+    let archive = crate::agent::directory(&home).join(agent_id.to_string());
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(archive.join("SOUL.md"), "先归纳证据").unwrap();
+    std::fs::write(archive.join("ROLE.md"), "整理用户授权的摘要").unwrap();
+    std::fs::write(archive.join("USER.md"), "用户私有印象").unwrap();
+    let path_id = crate::agent::archive_path_id(&home, agent_id).unwrap();
+    {
+        let conn = f.db().write();
+        conn.execute_batch("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('profile','提取同事','now','now');").unwrap();
+        conn.execute(
+            "INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES (?1,?2,'profile')",
+            rusqlite::params![path_id, archive.to_str().unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_agents(project_id,workspace_path_id) VALUES ('profile',?1)",
+            [&path_id],
+        )
+        .unwrap();
+    }
+    let settings = extractor::ExtractionSettings {
+        agent_id: Some(agent_id),
+        ..Default::default()
+    };
+    let previous_runtime = extractor::ExtractionSettings::from_settings(f.db()).unwrap();
+    settings.save(f.db()).unwrap();
+    assert_eq!(
+        previous_runtime.save_runtime(f.db()).unwrap().agent_id,
+        Some(agent_id)
+    );
+    std::fs::write(archive.join("ROLE.md"), "整理最近确认的项目进展").unwrap();
+
+    let id = f.add_session(1, 20);
+    let mut profile_file = PathBuf::new();
+    let output = extract_session(f.db(), &id, Some(&home), false, &mut |cli, prompt, dir| {
+        assert_eq!(cli.agent, AgentTool::Codex);
+        assert_ne!(dir, archive);
+        assert!(prompt.contains("agent-profile.json"));
+        profile_file = dir.join("agent-profile.json");
+        let profile: Value = serde_json::from_slice(&std::fs::read(&profile_file).unwrap()).unwrap();
+        assert_eq!(profile, json!({"id":agent_id,"name":"提取同事","soul":"先归纳证据","role":"整理最近确认的项目进展"}));
+        result(dir, "session", &id, "已保存结论");
+        Ok(())
+    }).unwrap();
+    assert_eq!(output.status, ContextUpdateStatus::Updated);
+    assert!(!profile_file.exists());
+
+    crate::workspace::project::set_project_archived(f.db(), "profile", true).unwrap();
+    let other = f.add_session(1, 20);
+    assert_eq!(
+        code(extract_session(
+            f.db(),
+            &other,
+            Some(&home),
+            false,
+            &mut |_, _, _| { panic!("must not substitute another identity for an archived agent") }
+        )),
+        "extraction_agent_unavailable"
+    );
+    assert_eq!(
+        extractor::ExtractionSettings::from_settings(f.db())
+            .unwrap()
+            .agent_id,
+        Some(agent_id)
+    );
+}
+
+#[test]
+fn assigned_session_executes_the_scoped_extraction_and_is_revalidated() {
+    let f = ServiceFixture::new();
+    let home = f.home();
+    let executor = f.add_session(1, 20);
+    let target = f.add_session(1, 20);
+    let (project, _) = project_fixture(&f, "executor-project", &[&executor]);
+    let (target_project, _) = project_fixture(&f, "target-project", &[&target]);
+    let native_id = uuid::Uuid::new_v4();
+    let source = f.root.join("codex-rollout.jsonl");
+    std::fs::write(&source, "{}\n").unwrap();
+    f.db()
+        .write()
+        .execute(
+            "UPDATE sessions SET root_native_session_id=?1, source_path=?2 WHERE id=?3",
+            rusqlite::params![native_id.to_string(), source.to_str().unwrap(), executor],
+        )
+        .unwrap();
+    let selection = extractor::ExtractionSession {
+        project_id: project.id,
+        session_id: executor.clone(),
+    };
+    let settings = extractor::ExtractionSettings {
+        tool: "none".into(),
+        session: Some(selection.clone()),
+        ..Default::default()
+    };
+    let previous = extractor::ExtractionSettings::from_settings(f.db()).unwrap();
+    settings.save(f.db()).unwrap();
+    assert_eq!(
+        previous.save_runtime(f.db()).unwrap().session,
+        Some(selection.clone())
+    );
+    let invalid = extractor::ExtractionSettings {
+        session: Some(extractor::ExtractionSession {
+            project_id: target_project.id,
+            ..selection.clone()
+        }),
+        ..settings
+    };
+    assert!(invalid.save(f.db()).is_err());
+    assert_eq!(
+        extractor::ExtractionSettings::from_settings(f.db())
+            .unwrap()
+            .session,
+        Some(selection)
+    );
+    crate::agent_runtime::set_runtime_overrides(
+        f.db(),
+        AgentTool::Codex,
+        &crate::agent_runtime::AgentRuntimeOverrides {
+            model: Some("session-executor-model".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let output = extract_session(
+        f.db(),
+        &target,
+        Some(&home),
+        false,
+        &mut |cli, prompt, dir| {
+            assert_eq!(cli.native_session_id, Some(native_id));
+            assert_eq!(cli.opts.model.as_deref(), Some("session-executor-model"));
+            assert!(prompt.contains("--connection"));
+            assert!(tools::input_available(
+                &dir.join(format!("session-{target}.jsonl"))
+            ));
+            assert!(!tools::input_available(
+                &dir.join(format!("session-{executor}.jsonl"))
+            ));
+            result(dir, "session", &target, "指定会话已保存摘要");
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(output.status, ContextUpdateStatus::Updated);
+
+    crate::lifecycle::archive_session(f.db(), &executor).unwrap();
+    assert_eq!(
+        code(extract_session(
+            f.db(),
+            &target,
+            Some(&home),
+            true,
+            &mut |_, _, _| { panic!("must not run extraction with an archived executor") }
+        )),
+        "extraction_session_unavailable"
+    );
+}
+
+#[test]
 fn session_full_input_increment_regeneration_and_long_summary() {
     let f = ServiceFixture::new();
     let home = f.home();
     let id = f.add_session(50, 6000);
     extractor::ExtractionSettings {
-        agent: "codex".into(),
+        agent_id: None,
+        session: None,
+        tool: "codex".into(),
         runtime: crate::agent_runtime::AgentRuntimeOverrides {
             model: Some("extraction-model".into()),
             effort: Some("high".into()),
@@ -502,7 +669,7 @@ fn unconfigured_agent_never_invokes_cli_and_logs_only_operation_metadata() {
     f.db()
         .set_setting(
             "context.extraction",
-            r#"{"agent":"none","runtime":{"model":null,"provider":null,"effort":null}}"#,
+            r#"{"tool":"none","runtime":{"model":null,"provider":null,"effort":null}}"#,
         )
         .unwrap();
     let mut never = |_: &CliExtractor, _: &str, _: &Path| panic!("no configured AgentTool");

@@ -6,7 +6,7 @@ use crate::error::Result;
 use rusqlite::{Connection, Row};
 use std::collections::HashMap;
 
-const LIST_SELECT: &str = "SELECT sessions.id,agent,root_agent_session_id,title,cwd,
+const LIST_SELECT: &str = "SELECT sessions.id,agent_tool,root_native_session_id,title,cwd,
     workspace_path_id,started_at,last_activity_at,last_conversation_at,archived_at,
     source_kind,latest_message_seq,
     (SELECT m.project_id FROM project_session_membership m WHERE m.session_id=sessions.id) AS project_id
@@ -30,7 +30,7 @@ pub(super) fn query_sessions<T>(
     }
     if let Some(agent) = filter.agent {
         values.push(Box::new(agent.as_str().to_string()));
-        sql.push_str(&format!(" AND agent=?{}", values.len()));
+        sql.push_str(&format!(" AND agent_tool=?{}", values.len()));
     }
     match filter.scope {
         SessionListScope::Unarchived => sql.push_str(" AND archived_at IS NULL"),
@@ -74,7 +74,7 @@ impl Db {
     pub fn session_counts_by_agent(&self) -> Result<HashMap<String, i64>> {
         let conn = self.read();
         let mut statement = conn.prepare(
-            "SELECT agent,COUNT(*) FROM sessions WHERE archived_at IS NULL GROUP BY agent",
+            "SELECT agent_tool,COUNT(*) FROM sessions WHERE archived_at IS NULL GROUP BY agent_tool",
         )?;
         let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
@@ -84,10 +84,10 @@ impl Db {
     pub fn agent_latest_activities(&self) -> Result<HashMap<String, String>> {
         let conn = self.read();
         let mut statement = conn.prepare(
-            "SELECT agent, MAX(COALESCE(last_conversation_at, last_activity_at, started_at))
+            "SELECT agent_tool, MAX(COALESCE(last_conversation_at, last_activity_at, started_at))
              FROM sessions
              WHERE archived_at IS NULL
-             GROUP BY agent",
+             GROUP BY agent_tool",
         )?;
         let rows = statement.query_map([], |r| {
             let agent: String = r.get(0)?;
@@ -108,8 +108,8 @@ impl Db {
 pub(super) fn row_list_item(r: &Row<'_>) -> rusqlite::Result<SessionListItem> {
     Ok(SessionListItem {
         id: r.get("id")?,
-        agent: AgentTool::parse(&r.get::<_, String>("agent")?).unwrap_or(AgentTool::Codex),
-        root_agent_session_id: r.get("root_agent_session_id")?,
+        agent: AgentTool::parse(&r.get::<_, String>("agent_tool")?).unwrap_or(AgentTool::Codex),
+        root_native_session_id: r.get("root_native_session_id")?,
         title: r.get("title")?,
         cwd: r.get("cwd")?,
         workspace_path_id: r.get("workspace_path_id")?,

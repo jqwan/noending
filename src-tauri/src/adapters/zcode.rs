@@ -352,7 +352,7 @@ impl crate::adapters::AgentAdapter for ZCodeAdapter {
         let tx = conn.unchecked_transaction()?;
         let is_root = true; // every stored session is its root source
         let mut messages = Vec::new();
-        for (message, parts) in conversation(&tx, &session.root_agent_session_id)? {
+        for (message, parts) in conversation(&tx, &session.root_native_session_id)? {
             if let Some(m) = message_of(&message, &parts, is_root) {
                 messages.push(m);
             }
@@ -362,7 +362,7 @@ impl crate::adapters::AgentAdapter for ZCodeAdapter {
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM message WHERE session_id = ?1),
                         (SELECT time_updated FROM session WHERE id = ?1)",
-                [&session.root_agent_session_id],
+                [&session.root_native_session_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|e| other(format!("查询 ZCode 会话事实失败: {e}")))?;
@@ -400,7 +400,7 @@ impl crate::adapters::AgentAdapter for ZCodeAdapter {
         // store must never read as an absent source.
         let record = match conn.query_row(
             "SELECT 1 FROM session WHERE id = ?1",
-            [&session.root_agent_session_id],
+            [&session.root_native_session_id],
             |r| r.get::<_, i64>(0),
         ) {
             Ok(_) => Some(()),
@@ -637,7 +637,7 @@ mod tests {
         Session {
             id: "sess-zcode".into(),
             agent: AgentTool::ZCode,
-            root_agent_session_id: id.into(),
+            root_native_session_id: id.into(),
             title: None,
             cwd: None,
             workspace_path_id: None,

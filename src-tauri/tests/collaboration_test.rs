@@ -15,7 +15,7 @@ impl Fixture {
         db.write()
             .execute_batch(
                 "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('t','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-                 INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES
+                 INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
                    ('a','codex','na','jsonl','/a'),('b','codex','nb','jsonl','/b'),
                    ('c','codex','nc','jsonl','/c'),('x','codex','nx','jsonl','/x'),
                    ('archived','codex','narch','jsonl','/arch');

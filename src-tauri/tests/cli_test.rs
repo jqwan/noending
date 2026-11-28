@@ -84,6 +84,24 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         assert!(!success);
         assert_eq!(error["ok"], false);
         assert_eq!(error["error"]["code"], "invalid_arguments");
+        let (success, summary_help) = f.run(Path::new(exe), &["summary", "--help"]);
+        assert!(success);
+        let usage = summary_help["data"]["usage"].as_array().unwrap();
+        assert!(usage
+            .iter()
+            .any(|entry| entry.as_str().unwrap().starts_with("ne summary context ")));
+        for action in ["update", "regenerate"] {
+            let retired = format!("ne summary {action} ");
+            assert!(!usage
+                .iter()
+                .any(|entry| entry.as_str().unwrap().starts_with(&retired)));
+            let (success, response) = f.run(
+                Path::new(exe),
+                &["summary", action, "session", "session-id"],
+            );
+            assert!(!success, "{response}");
+            assert_eq!(response["error"]["code"], "invalid_arguments");
+        }
     }
     // Native executable arguments retain multiline content on both platforms.
     let content = "literal $() `text`\n中文 ' quotes";
@@ -684,83 +702,46 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
-/// Python 3 is an explicit prerequisite for this Unix protocol stub; a missing
-/// interpreter fails the test rather than skipping the extraction checks.
 #[cfg(unix)]
 #[test]
-fn summary_command_waits_for_commit_and_preserves_data_and_locks_across_interruptions() {
-    use noending::domain::{
-        AgentTool, ParsedSessionMessage, SessionMessageRole, SourceCursorUpdate,
-    };
-    use serde_json::json;
-    use std::{
-        os::unix::fs::PermissionsExt,
-        time::{Duration, Instant},
-    };
-    assert!(Command::new("python3")
-        .arg("--version")
-        .status()
-        .expect("Python 3 is required for this test")
-        .success());
+fn runtime_probe_and_summary_configuration_do_not_start_a_model() {
+    use std::os::unix::fs::PermissionsExt;
+
     let f = Fixture::new();
     let bin = f.root.join("agent-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let agent = bin.join("codex");
-    std::fs::write(&agent, include_str!("fixtures/cli-agent.py")).unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let db = f.db.as_ref().unwrap();
-    let sid = db
-        .upsert_logical_session(
-            AgentTool::Codex,
-            "summary-protocol",
-            None,
-            Some("Protocol session"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            "test",
-            "/not/a/real/source",
-            &json!({}),
-        )
-        .unwrap()
-        .0;
-    db.commit_ingest(
-        &sid,
-        &[ParsedSessionMessage {
-            source_message_id: Some("m1".into()),
-            role: SessionMessageRole::User,
-            ts: None,
-            content: "Please remember this result".into(),
-        }],
-        &SourceCursorUpdate {
-            file_identity: "test".into(),
-            generation: 0,
-            byte_offset: 100,
-            last_seen_size: 100,
-            mtime: None,
-            start_byte_offset: 0,
-            prefix_hash: String::new(),
-        },
+    std::fs::write(
+        &agent,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf '%s\n' 'codex-cli protocol-test'
+    exit 0
+fi
+touch "$NE_TEST_MODEL_STARTED"
+exit 1
+"#,
     )
     .unwrap();
-    let ready = f.root.join("ready");
-    let release = f.root.join("release");
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let model_started = f.root.join("model-started");
     let mut paths = vec![bin];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let availability = Command::new(env!("CARGO_BIN_EXE_ne"))
-        .args(["runtime", "list"])
-        .env("NOENDING_HOME", &f.home.root)
-        .env("PATH", std::env::join_paths(&paths).unwrap())
-        .output()
-        .unwrap();
-    assert!(
-        availability.status.success(),
-        "{}",
-        String::from_utf8_lossy(&availability.stderr)
-    );
-    let availability: Value = serde_json::from_slice(&availability.stdout).unwrap();
+    let path = std::env::join_paths(paths).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+            .args(args)
+            .env("NOENDING_HOME", &f.home.root)
+            .env("PATH", &path)
+            .env("NE_TEST_MODEL_STARTED", &model_started)
+            .output()
+            .unwrap();
+        let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), body)
+    };
+
+    let (success, availability) = run(&["runtime", "list"]);
+    assert!(success, "{availability}");
     let codex = availability["data"]["items"]
         .as_array()
         .unwrap()
@@ -771,200 +752,27 @@ fn summary_command_waits_for_commit_and_preserves_data_and_locks_across_interrup
     assert_eq!(codex["supports_extraction"], true);
     assert_eq!(codex["executable_path"], agent.to_str().unwrap());
     assert_eq!(codex["version"], "codex-cli protocol-test");
-    assert!(
-        !ready.exists(),
-        "availability query must not start model extraction"
-    );
-    let (success, configured) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &[
-            "summary",
-            "config",
-            "set",
-            "--tool",
-            "codex",
-            "--model",
-            "protocol-model",
-            "--effort",
-            "high",
-        ],
-    );
+
+    let (success, configured) = run(&[
+        "summary",
+        "config",
+        "set",
+        "--tool",
+        "codex",
+        "--model",
+        "protocol-model",
+        "--effort",
+        "high",
+    ]);
     assert!(success, "{configured}");
-    let (_, configuration) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &["summary", "config", "show"],
-    );
+    let (success, configuration) = run(&["summary", "config", "show"]);
+    assert!(success, "{configuration}");
     assert_eq!(
         configuration["data"]["runtime"],
         serde_json::json!({"model":"protocol-model","provider":null,"effort":"high"})
     );
-    assert!(
-        !ready.exists(),
-        "saving extraction configuration must not invoke the AgentTool"
-    );
-    let spawn = |action: &str, request: &str| {
-        Command::new(env!("CARGO_BIN_EXE_ne"))
-            .args(["summary", action, "session", &sid, "--request-id", request])
-            .env("NOENDING_HOME", &f.home.root)
-            .env("PATH", std::env::join_paths(&paths).unwrap())
-            .env("NE_TEST_READY", &ready)
-            .env("NE_TEST_RELEASE", &release)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    let mut child = spawn("update", "summary-protocol");
-    struct ChildGuard<'a>(&'a mut std::process::Child);
-    impl Drop for ChildGuard<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let guard = ChildGuard(&mut child);
-    let started = Instant::now();
-    while !ready.exists() {
-        assert!(
-            guard.0.try_wait().unwrap().is_none(),
-            "CLI exited before its AgentTool was ready"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "AgentTool failed to reach the test barrier"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(db.get_session_context(&sid).unwrap().is_none());
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (_, running) = f.run(exe, &["request", "show", "summary-protocol"]);
-    assert_eq!(running["data"]["status"], "running");
-    let (success, locked) = f.run(exe, &["summary", "update", "session", &sid]);
-    assert!(!success);
-    assert_eq!(locked["error"]["code"], "summary_busy");
-    let migration = noending::workspace::home::PendingMigration {
-        pointer_path: f.root.join("home.json"),
-        from: f.home.root.clone(),
-        to: f.root.join("relocated"),
-    };
-    assert!(noending::workspace::home::migrate_data_root(&migration).is_err());
-    assert!(f.home.db_path.is_file());
-    assert!(!migration.to.join("data/noending.db").exists());
-    std::fs::write(&release, "continue").unwrap();
-    let started = Instant::now();
-    while guard.0.try_wait().unwrap().is_none() {
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "CLI failed to finish after releasing its AgentTool"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // Drop only after successful exit; wait_with_output still reads its pipes.
-    drop(guard);
-    let output = child.wait_with_output().unwrap();
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        output.status.success(),
-        "{response}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(response["data"]["status"], "updated");
-    assert_eq!(response["data"]["revision"], 1);
-    let (_, summary) = f.run(exe, &["session", "summary", &sid]);
-    assert_eq!(
-        summary["data"]["summary"]["items"][0]["title"],
-        "Confirmed memory"
-    );
-    assert_eq!(summary["data"]["pending"], false);
-    let (success, unchanged) = f.run(exe, &["summary", "update", "session", &sid]);
-    assert!(success, "{unchanged}");
-    assert_eq!(unchanged["data"]["status"], "no_change");
-    let (_, completed) = f.run(exe, &["request", "show", "summary-protocol"]);
-    assert_eq!(completed["data"]["status"], "completed");
-    assert_eq!(completed["data"]["response"]["data"]["revision"], 1);
-    for (signal, request, status) in [
-        ("-INT", "cancelled-summary", "completed"),
-        ("-KILL", "interrupted-summary", "interrupted"),
-    ] {
-        std::fs::remove_file(&ready).unwrap();
-        std::fs::remove_file(&release).unwrap();
-        let mut child = spawn("regenerate", request);
-        let guard = ChildGuard(&mut child);
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(guard.0.try_wait().unwrap().is_none());
-            assert!(started.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let pid = std::fs::read_to_string(&ready).unwrap();
-        assert!(Command::new("kill")
-            .args([signal, &guard.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success());
-        let started = Instant::now();
-        while guard.0.try_wait().unwrap().is_none() {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "cancelled CLI did not exit"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        drop(guard);
-        let output = child.wait_with_output().unwrap();
-        assert!(!output.status.success());
-        if signal == "-INT" {
-            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(result["error"]["code"], "cancelled");
-            assert!(
-                !Command::new("kill")
-                    .args(["-0", &pid])
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .unwrap()
-                    .success(),
-                "cancelled command left its AgentTool running"
-            );
-        } else {
-            // SIGKILL cannot run cleanup; explicitly stop this test's orphan stub.
-            let _ = Command::new("kill")
-                .args(["-KILL", &pid])
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        let (_, receipt) = f.run(exe, &["request", "show", request]);
-        assert_eq!(receipt["data"]["status"], status);
-        let (success, retry) = f.run(
-            exe,
-            &[
-                "summary",
-                "regenerate",
-                "session",
-                &sid,
-                "--request-id",
-                request,
-            ],
-        );
-        assert!(!success);
-        assert_eq!(
-            retry["error"]["code"],
-            if signal == "-INT" {
-                "cancelled"
-            } else {
-                "request_interrupted"
-            }
-        );
-        let (_, preserved) = f.run(exe, &["session", "summary", &sid]);
-        assert_eq!(preserved["data"]["revision"], 1);
-        assert_eq!(
-            preserved["data"]["summary"]["items"][0]["title"],
-            "Confirmed memory"
-        );
-        let (success, unchanged) = f.run(exe, &["summary", "update", "session", &sid]);
-        assert!(success, "{unchanged}");
-        assert_eq!(unchanged["data"]["status"], "no_change");
-        std::fs::write(&release, "next phase").unwrap();
-    }
+
+    assert!(!model_started.exists());
 }
 
 #[test]
@@ -1189,7 +997,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
     use noending::session_control::{ControlCommand, DesktopHost};
     use serde_json::json;
     let f = Fixture::new();
-    f.db.as_ref().unwrap().write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('bound-session','codex','bound-native','jsonl','/bound'),('other-session','codex','other-native','jsonl','/other'),('target','codex','target-native','jsonl','/target')").unwrap();
+    f.db.as_ref().unwrap().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('bound-session','codex','bound-native','jsonl','/bound'),('other-session','codex','other-native','jsonl','/other'),('target','codex','target-native','jsonl','/target')").unwrap();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let (ok, missing) = f.run(exe, &["session", "terminals"]);
     assert!(!ok);
@@ -1404,7 +1212,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
 fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current_revision() {
     let f = Fixture::new();
     let db = f.db.as_ref().unwrap();
-    db.write().execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
+    db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     for notify in ["false", "true"] {
         let (ok, rejected) = f.run(
@@ -1568,7 +1376,7 @@ fn mailbox_wait_fixture() -> (Fixture, PathBuf) {
         .as_ref()
         .unwrap()
         .write()
-        .execute_batch("INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')")
+        .execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')")
         .unwrap();
     (f, PathBuf::from(env!("CARGO_BIN_EXE_ne")))
 }
@@ -1924,7 +1732,7 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     db.write()
         .execute_batch(
             "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('task1','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-             INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
                ('coord','codex','nc','jsonl','/nc'),('peer','codex','np','jsonl','/np'),('outsider','codex','no','jsonl','/no');
              INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
              INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');
@@ -2093,7 +1901,7 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     db.write()
         .execute_batch(
             "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('task1','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-             INSERT INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
                ('coord','codex','nc','jsonl','/nc'),('peer','codex','np','jsonl','/np');
              INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
              INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');

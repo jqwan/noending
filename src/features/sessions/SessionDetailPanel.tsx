@@ -229,7 +229,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
     </Field>
     <Field
       label="运行工具会话 ID"
-      copyValue={session.root_agent_session_id}
+      copyValue={session.root_native_session_id}
       copyTitle="复制 运行工具会话 ID"
     >
       <div
@@ -237,7 +237,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
         title="原始会话 ID"
         style={{ wordBreak: "break-all", userSelect: "all" }}
       >
-        {session.root_agent_session_id}
+        {session.root_native_session_id}
       </div>
     </Field>
     {/* Fork：唯一的会话→会话链接。来源只是 provenance，

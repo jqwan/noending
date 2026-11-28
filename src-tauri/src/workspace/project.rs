@@ -481,7 +481,7 @@ fn cleanable_missing_paths(db: &Db, project_id: &str) -> Result<Vec<(String, Str
         let mut statement = conn.prepare(
             "SELECT id,canonical_path FROM workspace_paths WHERE project_id=?1 AND exists_on_disk=0
              AND NOT EXISTS(SELECT 1 FROM sessions WHERE workspace_path_id=workspace_paths.id)
-             AND NOT EXISTS(SELECT 1 FROM project_assistants WHERE workspace_path_id=workspace_paths.id) ORDER BY id",
+             AND NOT EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=workspace_paths.id) ORDER BY id",
         )?;
         let rows = statement.query_map([project_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -513,7 +513,7 @@ pub fn clean_missing_project_paths(db: &Db, project_id: &str) -> Result<usize> {
                 "DELETE FROM workspace_paths WHERE id=?1 AND project_id=?2
                  AND canonical_path=?3 AND exists_on_disk=0
                  AND NOT EXISTS(SELECT 1 FROM sessions WHERE workspace_path_id=?1)
-                 AND NOT EXISTS(SELECT 1 FROM project_assistants WHERE workspace_path_id=?1)",
+                 AND NOT EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=?1)",
                 rusqlite::params![id, project_id, path],
             )?;
         }
@@ -583,7 +583,7 @@ pub fn delete_project_permanently(
             if let Some(directory) = crate::agent::stage_profile_directory(home, path)? {
                 staged.push(directory);
             }
-            tx.execute("DELETE FROM project_assistants WHERE project_id=?1", [id])?;
+            tx.execute("DELETE FROM project_agents WHERE project_id=?1", [id])?;
         }
         tx.execute("DELETE FROM workspace_paths WHERE project_id=?1", [id])?;
         tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
@@ -949,7 +949,7 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         });
     }
     let agent_count: usize = conn.query_row(
-        "SELECT COUNT(*) FROM project_assistants WHERE project_id IN (?1,?2)",
+        "SELECT COUNT(*) FROM project_agents WHERE project_id IN (?1,?2)",
         [&left.id, &right.id],
         |row| row.get(0),
     )?;

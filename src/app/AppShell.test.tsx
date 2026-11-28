@@ -75,7 +75,7 @@ beforeEach(() => {
   vi.mocked(api.getWorkstreamContextState).mockReset().mockResolvedValue(null as never);
   vi.mocked(api.mailboxList).mockReset().mockResolvedValue({ items: [], unread: 0, total: 0, next_cursor: null });
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
-  vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ agent: "none", runtime: { model: null, provider: null, effort: null } });
+  vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.getWorkspaceSettings).mockReset().mockResolvedValue({} as never);
   vi.mocked(api.getProjectContextState).mockReset().mockResolvedValue(null as never);
   vi.mocked(api.collaborationRoomGet).mockReset().mockResolvedValue({ task_id: "task", title: "任务", room: null, run: null, members: [] });

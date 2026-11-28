@@ -8,7 +8,7 @@ impl Fixture {
     }
     fn db(&self) -> Db {
         let db = Db::open(&self.0.join("noending.db")).unwrap();
-        db.write().execute_batch("INSERT OR IGNORE INTO sessions(id,agent,root_agent_session_id,source_kind,source_path) VALUES('a','codex','native-a','jsonl','/a'),('b','codex','native-b','jsonl','/b')").unwrap();
+        db.write().execute_batch("INSERT OR IGNORE INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('a','codex','native-a','jsonl','/a'),('b','codex','native-b','jsonl','/b')").unwrap();
         db
     }
 }

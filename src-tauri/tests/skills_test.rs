@@ -1717,6 +1717,7 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
         "references/access.md",
         "references/agent.md",
         "references/identity.md",
+        "references/product.md",
         "references/memory.md",
         "references/task.md",
         "references/mailbox.md",

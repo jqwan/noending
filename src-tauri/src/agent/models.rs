@@ -21,6 +21,14 @@ pub(crate) struct AgentCard {
 }
 
 #[derive(Serialize)]
+pub(crate) struct ExtractionAgentProfile {
+    #[serde(flatten)]
+    pub agent: Agent,
+    pub soul: String,
+    pub role: String,
+}
+
+#[derive(Serialize)]
 pub(crate) struct AgentPrivateProfile {
     pub id: uuid::Uuid,
     pub files: ProjectAgent,

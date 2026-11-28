@@ -97,11 +97,11 @@ fn append_framed(file: &std::path::Path, extra: &str) {
 fn fixture_session(
     db: &Db,
     agent: AgentTool,
-    root_agent_session_id: &str,
+    root_native_session_id: &str,
     path: &std::path::Path,
 ) -> Session {
-    let s = support::ensure_session(db, new_id(), agent, root_agent_session_id);
-    support::ensure_session_source(db, agent, root_agent_session_id, &path.to_string_lossy());
+    let s = support::ensure_session(db, new_id(), agent, root_native_session_id);
+    support::ensure_session_source(db, agent, root_native_session_id, &path.to_string_lossy());
     db.get_session(&s.id).unwrap().expect("session row")
 }
 

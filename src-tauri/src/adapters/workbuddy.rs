@@ -537,7 +537,7 @@ impl crate::adapters::AgentAdapter for WorkBuddyAdapter {
             });
         }
         ResumeRoute::Desktop(DesktopResume {
-            uri: format!("workbuddy://chat/{}", session.root_agent_session_id),
+            uri: format!("workbuddy://chat/{}", session.root_native_session_id),
             note: "将在 WorkBuddy 中打开并定位到该会话".into(),
         })
     }

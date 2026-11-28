@@ -18,6 +18,7 @@ vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(),
+  listExtractionAgents: vi.fn(),
   listPackages: vi.fn(), mailboxList: vi.fn(), mailboxNotificationHint: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
@@ -28,6 +29,7 @@ beforeEach(() => {
   setPackageCatalogCache(null);
   vi.mocked(api.getDefaultTool).mockResolvedValue(null);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
+  vi.mocked(api.listExtractionAgents).mockResolvedValue([]);
   vi.mocked(api.getWorkstreamContext).mockResolvedValue({ workstream: task, projects: [] });
   vi.mocked(api.collaborationRoomGet).mockResolvedValue({ task_id: "task", title: task.title, room: null, run: null, members: [] });
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [], next_cursor: null });
@@ -87,7 +89,7 @@ it("keeps auxiliary read failures recoverable inside the destination rather than
 });
 
 it("renders prepared settings immediately and retains their controls during revalidation", async () => {
-  vi.mocked(api.getExtractionSettings).mockResolvedValue({ agent: "none", runtime: { model: null, provider: null, effort: null } });
+  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.getWorkspaceSettings).mockResolvedValue({ noending_home: "/tmp/isolated", default_workspace: "/tmp/isolated/workspace", pending_home: null, restart_required: false, db_path: "/tmp/isolated/noending.db", home_source: "default_home" });
   await prepareNavigation({ view: "settings" });
   vi.mocked(api.getExtractionSettings).mockImplementation(pending);

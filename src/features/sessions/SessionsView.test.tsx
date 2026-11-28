@@ -35,7 +35,7 @@ function session(over: Partial<Session> = {}): Session {
   return {
     id: "s1",
     agent: "codex",
-    root_agent_session_id: "a1",
+    root_native_session_id: "a1",
     title: "会话",
     cwd: "/repo",
     workspace_path_id: null,

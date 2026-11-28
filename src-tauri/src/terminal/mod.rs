@@ -160,7 +160,7 @@ struct TerminalRecord {
     session_access: (String, std::time::Instant),
     /// Current native root identity, supplied by the launch or an agent tool event.
     /// It also retains a switched-to identity while its source is not ingested.
-    root_agent_session_id: Option<String>,
+    root_native_session_id: Option<String>,
     identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
     scrollback: Scrollback,
     cols: u16,
@@ -551,7 +551,7 @@ impl TerminalRegistry {
                 .as_ref()
                 .is_some_and(|signal| !signal.starts_turn))
                 && record
-                    .root_agent_session_id
+                    .root_native_session_id
                     .as_deref()
                     .is_some_and(|id| id != event.native_id)
             {
@@ -564,7 +564,7 @@ impl TerminalRegistry {
                     let peer = peer.lock().ok()?;
                     (peer.summary.live
                         && peer.summary.agent == record.summary.agent
-                        && peer.root_agent_session_id.as_deref() == Some(&event.native_id))
+                        && peer.root_native_session_id.as_deref() == Some(&event.native_id))
                     .then(|| id.clone())
                 });
             if let Some(owner) = conflict {
@@ -572,14 +572,14 @@ impl TerminalRegistry {
                 return None;
             }
             let identity_changed =
-                record.root_agent_session_id.as_deref() != Some(event.native_id.as_str());
+                record.root_native_session_id.as_deref() != Some(event.native_id.as_str());
             let cwd_changed = event
                 .cwd
                 .as_ref()
                 .is_some_and(|cwd| record.summary.cwd.as_ref() != Some(cwd));
             if identity_changed {
                 record.summary.activity.reset();
-                record.root_agent_session_id = Some(event.native_id.clone());
+                record.root_native_session_id = Some(event.native_id.clone());
                 record.summary.session_id = None;
                 record.summary.session_title = None;
             }
@@ -643,7 +643,7 @@ impl TerminalRegistry {
         summary: &TerminalSummary,
         native_id: &str,
     ) {
-        if let Ok(Some(session)) = db.find_session_by_root_agent_id(summary.agent, native_id) {
+        if let Ok(Some(session)) = db.find_session_by_root_native_id(summary.agent, native_id) {
             self.finish_native_binding(db, summary, native_id, &session);
         }
     }
@@ -666,7 +666,7 @@ impl TerminalRegistry {
         let Ok(Some(current)) = db.get_session(&session.id) else {
             return;
         };
-        if current.agent != session.agent || current.root_agent_session_id != native_id {
+        if current.agent != session.agent || current.root_native_session_id != native_id {
             return;
         }
         let bound = {
@@ -680,10 +680,10 @@ impl TerminalRegistry {
                 return;
             };
             if record.summary.identity_revision != expected.identity_revision
-                || record.root_agent_session_id.as_deref() != Some(native_id)
+                || record.root_native_session_id.as_deref() != Some(native_id)
                 || record.summary.session_id.is_some()
                 || record.summary.agent != session.agent
-                || session.root_agent_session_id != native_id
+                || session.root_native_session_id != native_id
             {
                 return;
             }
@@ -732,7 +732,7 @@ impl TerminalRegistry {
                     }
                     Some((
                         record.summary.clone(),
-                        record.root_agent_session_id.clone()?,
+                        record.root_native_session_id.clone()?,
                     ))
                 })
                 .collect()
@@ -1036,7 +1036,7 @@ impl TerminalRegistry {
     fn register(
         &self,
         summary: TerminalSummary,
-        root_agent_session_id: Option<String>,
+        root_native_session_id: Option<String>,
         identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
         session_access: (String, std::time::Instant),
         scrollback: Scrollback,
@@ -1059,7 +1059,7 @@ impl TerminalRegistry {
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
             summary: summary.clone(),
             session_access,
-            root_agent_session_id,
+            root_native_session_id,
             identity_bridge,
             scrollback,
             cols: INITIAL_COLS,
@@ -1081,9 +1081,9 @@ impl TerminalRegistry {
                 (peer.summary.live
                     && (summary.session_id.is_some()
                         && peer.summary.session_id == summary.session_id
-                        || incoming.root_agent_session_id.is_some()
+                        || incoming.root_native_session_id.is_some()
                             && peer.summary.agent == summary.agent
-                            && peer.root_agent_session_id == incoming.root_agent_session_id))
+                            && peer.root_native_session_id == incoming.root_native_session_id))
                     .then(|| id.clone())
             });
             drop(incoming);
@@ -1222,7 +1222,7 @@ pub struct EmbeddedTarget<'a> {
     pub require_cwd: bool,
     /// Prespecified ID for NEW, or the known native ID for Resume. Future
     /// agent tool events replace this identity when its TUI switches conversations.
-    pub root_agent_session_id: Option<&'a str>,
+    pub root_native_session_id: Option<&'a str>,
     pub agent: AgentTool,
 }
 
@@ -1295,7 +1295,7 @@ pub fn spawn_embedded(
         .registry
         .register(
             summary,
-            target.root_agent_session_id.map(str::to_string),
+            target.root_native_session_id.map(str::to_string),
             bridge.clone(),
             session_access,
             Scrollback::default(),
@@ -1616,7 +1616,7 @@ mod tests {
             registry,
             session_id: Some(session),
             require_cwd: false,
-            root_agent_session_id: None,
+            root_native_session_id: None,
             agent: AgentTool::Codex,
         }
     }
@@ -1683,7 +1683,7 @@ mod tests {
                 exit_code: None,
                 session_title: None,
             },
-            root_agent_session_id: native_id.map(str::to_string),
+            root_native_session_id: native_id.map(str::to_string),
             session_access: (new_id(), std::time::Instant::now() + SESSION_ACCESS_TTL),
             identity_bridge: None,
             scrollback: Scrollback::default(),
@@ -1946,7 +1946,7 @@ mod tests {
             crate::ingestion::reconcile_source(&db, &source, &|_| {}).unwrap();
         assert_eq!((discovered, messages), (1, 1));
         let session = db
-            .find_session_by_root_agent_id(AgentTool::Codex, &native)
+            .find_session_by_root_native_id(AgentTool::Codex, &native)
             .unwrap()
             .unwrap();
         attach_fixture_paths(&db);
@@ -2003,7 +2003,7 @@ mod tests {
         attach_fixture_paths(&db);
         registry.bind_discovered(&db);
         assert!(
-            db.find_session_by_root_agent_id(AgentTool::Codex, &native)
+            db.find_session_by_root_native_id(AgentTool::Codex, &native)
                 .unwrap()
                 .is_none(),
             "metadata alone must wait for a real message"
@@ -2023,7 +2023,7 @@ mod tests {
         attach_fixture_paths(&db);
         registry.bind_discovered(&db);
         let session = db
-            .find_session_by_root_agent_id(AgentTool::Codex, &native)
+            .find_session_by_root_native_id(AgentTool::Codex, &native)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -2036,7 +2036,7 @@ mod tests {
             Some(session.id.as_str())
         );
         assert!(db
-            .find_session_by_root_agent_id(AgentTool::Codex, &unrelated)
+            .find_session_by_root_native_id(AgentTool::Codex, &unrelated)
             .unwrap()
             .is_none());
         assert_eq!(
@@ -2058,7 +2058,7 @@ mod tests {
                 registry: &registry,
                 session_id: None,
                 require_cwd: false,
-                root_agent_session_id: Some("spawned-native"),
+                root_native_session_id: Some("spawned-native"),
                 agent: AgentTool::Pi,
             },
         )
@@ -2769,7 +2769,7 @@ mod tests {
                 registry: &registry,
                 session_id: None,
                 require_cwd: false,
-                root_agent_session_id: Some("root-born-identity"),
+                root_native_session_id: Some("root-born-identity"),
                 agent: AgentTool::Pi,
             },
         )
@@ -2820,7 +2820,7 @@ mod tests {
                 registry: &registry,
                 session_id: Some("s-live"),
                 require_cwd: false,
-                root_agent_session_id: None,
+                root_native_session_id: None,
                 agent: AgentTool::Codex,
             },
         )

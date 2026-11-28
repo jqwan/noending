@@ -35,13 +35,13 @@ pub fn workstream(id: Id, title: impl Into<String>) -> Workstream {
     }
 }
 
-/// An ownerless Logical Session with no source facts. `root_agent_session_id`
+/// An ownerless Logical Session with no source facts. `root_native_session_id`
 /// is the source's AgentTool-side Resume identity.
-pub fn session(id: Id, agent: AgentTool, root_agent_session_id: impl Into<String>) -> Session {
+pub fn session(id: Id, agent: AgentTool, root_native_session_id: impl Into<String>) -> Session {
     Session {
         id,
         agent,
-        root_agent_session_id: root_agent_session_id.into(),
+        root_native_session_id: root_native_session_id.into(),
         title: None,
         cwd: None,
         workspace_path_id: None,
@@ -73,9 +73,9 @@ pub fn ensure_session(
     db: &noending::storage::Db,
     id: Id,
     agent: AgentTool,
-    root_agent_session_id: impl Into<String>,
+    root_native_session_id: impl Into<String>,
 ) -> Session {
-    let root_id = root_agent_session_id.into();
+    let root_id = root_native_session_id.into();
     let (row_id, _) = db
         .upsert_logical_session_unchecked(agent, &root_id, None, None, None, None, None, None)
         .expect("ensure logical session");
@@ -88,13 +88,13 @@ pub fn ensure_session(
 pub fn ensure_session_source(
     db: &noending::storage::Db,
     agent: AgentTool,
-    root_agent_session_id: &str,
+    root_native_session_id: &str,
     source_path: &str,
 ) -> String {
     let (session_id, _) = db
         .upsert_logical_session(
             agent,
-            root_agent_session_id,
+            root_native_session_id,
             None,
             None,
             None,
@@ -130,13 +130,13 @@ pub fn parsed_message(
 pub fn seed_conversation(
     db: &noending::storage::Db,
     agent: AgentTool,
-    root_agent_session_id: &str,
+    root_native_session_id: &str,
     messages: &[noending::domain::ParsedSessionMessage],
 ) -> (Session, Vec<noending::domain::SessionMessage>) {
     let (session_id, _) = db
         .upsert_logical_session_unchecked(
             agent,
-            root_agent_session_id,
+            root_native_session_id,
             None,
             None,
             None,

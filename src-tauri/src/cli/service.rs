@@ -26,6 +26,18 @@ impl Kind {
         }
     }
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObjectFilters {
+    pub kind: Kind,
+    pub project: Option<String>,
+    pub scope: String,
+    pub tool: Option<String>,
+    pub title: Option<String>,
+    pub path: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
@@ -138,14 +150,12 @@ pub(crate) enum Command {
         session: Option<String>,
     },
     List {
-        kind: Kind,
-        project: Option<String>,
-        scope: String,
-        tool: Option<String>,
-        title: Option<String>,
-        path: Option<String>,
+        filters: ObjectFilters,
         cursor: Option<String>,
         limit: usize,
+    },
+    Count {
+        filters: ObjectFilters,
     },
     Search {
         query: String,
@@ -197,11 +207,6 @@ pub(crate) enum Command {
         task: String,
         item_id: String,
         revision: i64,
-    },
-    Extract {
-        kind: Kind,
-        id: String,
-        regenerate: bool,
     },
     CreateTask {
         title: String,
@@ -255,7 +260,6 @@ impl Command {
                 | Self::UpdateTaskItem { .. }
                 | Self::AppendTaskItemNote { .. }
                 | Self::DeleteTaskItem { .. }
-                | Self::Extract { .. }
                 | Self::SubmitExtraction { .. }
                 | Self::CreateTask { .. }
                 | Self::UpdateTask { .. }
@@ -623,7 +627,7 @@ impl Service {
                 }
                 let session = self
                     .db
-                    .find_session_by_root_agent_id(tool, &native_id)?
+                    .find_session_by_root_native_id(tool, &native_id)?
                     .ok_or_else(|| {
                         CliError::new(
                             "not_found",
@@ -631,7 +635,7 @@ impl Service {
                         )
                     })?;
                 let mut value = session_value(&session);
-                value["native_id"] = json!(session.root_agent_session_id);
+                value["native_id"] = json!(session.root_native_session_id);
                 Ok(value)
             }
             Command::ExtractionContext { kind, id, mode } => {
@@ -657,12 +661,12 @@ impl Service {
                 context_id,
                 submission,
             } => context::interactive::submit(&self.db, &self.home, &context_id, submission),
-            Command::ExtractionSettings => Ok(super::extraction_settings::view(
+            Command::ExtractionSettings => super::extraction_settings::output(
                 crate::sync::extractor::ExtractionSettings::from_settings(&self.db)?,
-            )),
-            Command::ConfigureExtraction { patch } => Ok(super::extraction_settings::view(
+            ),
+            Command::ConfigureExtraction { patch } => super::extraction_settings::output(
                 super::extraction_settings::update(&self.db, patch)?,
-            )),
+            ),
             Command::ResolveProject { path } => {
                 existing_directory(&path)?;
                 let projection = self.layer.projection();
@@ -708,15 +712,11 @@ impl Service {
                     })
             }
             Command::List {
-                kind,
-                project,
-                scope,
-                tool,
-                title,
-                path,
+                filters,
                 cursor,
                 limit,
-            } => self.list(kind, project, scope, tool, title, path, cursor, limit),
+            } => self.list(filters, cursor, limit),
+            Command::Count { filters } => self.count(filters),
             Command::Search {
                 query,
                 project,
@@ -852,14 +852,6 @@ impl Service {
             } => {
                 crate::workspace::task_items::delete(&self.db, &task, &item_id, revision)?;
                 Ok(json!({"task_id":task,"item_id":item_id,"deleted":true}))
-            }
-            Command::Extract {
-                kind,
-                id,
-                regenerate,
-            } => {
-                self.require(kind, &id)?;
-                self.extract(kind, &id, regenerate)
             }
             Command::CreateTask {
                 title,
@@ -1033,74 +1025,59 @@ impl Service {
             }
         })
     }
-    fn extract(&self, kind: Kind, id: &str, regenerate: bool) -> CliResult<Value> {
-        Ok(match (kind, regenerate) {
-            (Kind::Session, false) => {
-                json!(context::update_session(&self.db, id, Some(&self.home))?)
-            }
-            (Kind::Session, true) => {
-                json!(context::regenerate_session(&self.db, id, Some(&self.home))?)
-            }
-            (Kind::Task, false) => {
-                json!(context::update_workstream(&self.db, id, Some(&self.home))?)
-            }
-            (Kind::Task, true) => json!(context::regenerate_workstream(
-                &self.db,
-                id,
-                Some(&self.home)
-            )?),
-            (Kind::Project, false) => {
-                json!(context::update_project(&self.db, id, Some(&self.home))?)
-            }
-            (Kind::Project, true) => {
-                json!(context::regenerate_project(&self.db, id, Some(&self.home))?)
-            }
-        })
-    }
-    fn list(
-        &self,
-        kind: Kind,
-        project: Option<String>,
-        scope: String,
-        tool: Option<String>,
-        title: Option<String>,
-        path: Option<String>,
-        cursor: Option<String>,
-        limit: usize,
-    ) -> CliResult<Value> {
-        if !(1..=50).contains(&limit)
-            || !matches!(scope.as_str(), "unarchived" | "archived" | "all")
+    fn object_query(&self, mut filters: ObjectFilters) -> CliResult<(String, ObjectFilters)> {
+        if !matches!(filters.scope.as_str(), "unarchived" | "archived" | "all") {
+            return Err(CliError::new("invalid_arguments", "无效的归档范围"));
+        }
+        if filters.kind == Kind::Project && (filters.project.is_some() || filters.tool.is_some())
+            || filters.kind == Kind::Task && filters.tool.is_some()
         {
             return Err(CliError::new(
                 "invalid_arguments",
-                "无效的范围或分页大小（1～50）",
+                "此类对象不支持指定过滤条件",
             ));
         }
-        if kind == Kind::Project && (project.is_some() || tool.is_some())
-            || kind == Kind::Task && tool.is_some()
-        {
-            return Err(CliError::new(
-                "invalid_arguments",
-                "此列表不支持指定过滤条件",
-            ));
-        }
-        if let Some(id) = &project {
+        if let Some(id) = &filters.project {
             self.require(Kind::Project, id)?;
         }
-        if title.as_ref().is_some_and(|s| s.trim().is_empty()) {
+        if filters.title.as_ref().is_some_and(|s| s.trim().is_empty()) {
             return Err(CliError::new("invalid_arguments", "标题筛选不能为空"));
         }
-        let path = path
-            .map(|s| {
-                crate::workspace::identity::normalize_path(&s)
+        filters.path = filters
+            .path
+            .map(|path| {
+                crate::workspace::identity::normalize_path(&path)
                     .ok_or_else(|| CliError::new("invalid_arguments", "--path 需要绝对工作路径"))
             })
             .transpose()?;
-        let agent = parse_tool(tool)?;
-        let sql=match kind {
-            Kind::Session=>"SELECT s.id FROM sessions s LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id WHERE s.id>?1 AND (?2 IS NULL OR EXISTS(SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?2)) AND (?3 IS NULL OR s.agent=?3) AND (?4='all' OR (?4='archived' AND s.archived_at IS NOT NULL) OR (?4='unarchived' AND s.archived_at IS NULL)) AND (?6 IS NULL OR instr(lower(s.title),lower(?6))>0) AND (?7 IS NULL OR COALESCE(wp.canonical_path,s.cwd)=?7 COLLATE NOCASE) ORDER BY s.id LIMIT ?5",
-            Kind::Task=>"SELECT s.id FROM workstreams s WHERE s.id>?1 AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=s.id AND p.project_id=?2)) AND (?4='all' OR (?4='archived' AND s.visibility='archived') OR (?4='unarchived' AND s.visibility='normal')) AND ?3 IS NULL AND (?6 IS NULL OR instr(lower(s.title),lower(?6))>0) AND (?7 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p JOIN workspace_paths wp ON wp.project_id=p.project_id WHERE p.workstream_id=s.id AND wp.canonical_path=?7 COLLATE NOCASE)) ORDER BY s.id LIMIT ?5",
-            Kind::Project=>"SELECT id FROM projects WHERE id>?1 AND ?2 IS NULL AND ?3 IS NULL AND (?4='all' OR (?4='archived' AND visibility='archived') OR (?4='unarchived' AND visibility='normal')) AND (?6 IS NULL OR instr(lower(name),lower(?6))>0) AND (?7 IS NULL OR EXISTS(SELECT 1 FROM workspace_paths wp WHERE wp.project_id=projects.id AND wp.canonical_path=?7 COLLATE NOCASE)) ORDER BY id LIMIT ?5",
+        filters.tool = parse_tool(filters.tool)?;
+        let sql = match filters.kind {
+            Kind::Session => "SELECT s.id FROM sessions s
+                LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id
+                WHERE (?1 IS NULL OR EXISTS(
+                    SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?1))
+                AND (?2 IS NULL OR s.agent_tool=?2)
+                AND (?3='all' OR (?3='archived' AND s.archived_at IS NOT NULL)
+                    OR (?3='unarchived' AND s.archived_at IS NULL))
+                AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
+                AND (?5 IS NULL OR COALESCE(wp.canonical_path,s.cwd)=?5 COLLATE NOCASE)",
+            Kind::Task => "SELECT s.id FROM workstreams s
+                WHERE (?1 IS NULL OR EXISTS(
+                    SELECT 1 FROM workstream_projects p WHERE p.workstream_id=s.id AND p.project_id=?1))
+                AND ?2 IS NULL
+                AND (?3='all' OR (?3='archived' AND s.visibility='archived')
+                    OR (?3='unarchived' AND s.visibility='normal'))
+                AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
+                AND (?5 IS NULL OR EXISTS(
+                    SELECT 1 FROM workstream_projects p JOIN workspace_paths wp ON wp.project_id=p.project_id
+                    WHERE p.workstream_id=s.id AND wp.canonical_path=?5 COLLATE NOCASE))",
+            Kind::Project => "SELECT s.id FROM projects s
+                WHERE ?1 IS NULL AND ?2 IS NULL
+                AND (?3='all' OR (?3='archived' AND s.visibility='archived')
+                    OR (?3='unarchived' AND s.visibility='normal'))
+                AND (?4 IS NULL OR instr(lower(s.name),lower(?4))>0)
+                AND (?5 IS NULL OR EXISTS(
+                    SELECT 1 FROM workspace_paths wp WHERE wp.project_id=s.id AND wp.canonical_path=?5 COLLATE NOCASE))",
         };
         let sql = sql.replace(
             "COLLATE NOCASE",
@@ -1110,18 +1087,65 @@ impl Service {
                 "COLLATE BINARY"
             },
         );
+        Ok((sql, filters))
+    }
+
+    fn count(&self, filters: ObjectFilters) -> CliResult<Value> {
+        let (sql, filters) = self.object_query(filters)?;
+        let params = params![
+            filters.project,
+            filters.tool,
+            filters.scope,
+            filters.title,
+            filters.path
+        ];
+        let conn = self.db.read();
+        if filters.kind == Kind::Project {
+            let (count, agent_count): (i64, i64) = conn.query_row(
+                &format!(
+                    "SELECT COUNT(*), COUNT(a.project_id) FROM ({sql}) p
+                          LEFT JOIN project_agents a ON a.project_id=p.id"
+                ),
+                params,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok(
+                json!({"kind":filters.kind,"scope":filters.scope,"count":count,"agent_count":agent_count}),
+            )
+        } else {
+            let count: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM ({sql})"), params, |row| {
+                    row.get(0)
+                })?;
+            Ok(json!({"kind":filters.kind,"scope":filters.scope,"count":count}))
+        }
+    }
+
+    fn list(
+        &self,
+        filters: ObjectFilters,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> CliResult<Value> {
+        if !(1..=50).contains(&limit) {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "分页大小必须在 1～50 之间",
+            ));
+        }
+        let (sql, filters) = self.object_query(filters)?;
         let ids = {
             let conn = self.db.read();
-            let mut st = conn.prepare(&sql)?;
+            let mut st = conn.prepare(&format!("{sql} AND s.id>?6 ORDER BY s.id LIMIT ?7"))?;
             let rows = st.query_map(
                 params![
+                    filters.project,
+                    filters.tool,
+                    filters.scope,
+                    filters.title,
+                    filters.path,
                     cursor.as_deref().unwrap_or(""),
-                    project,
-                    agent,
-                    scope,
-                    (limit + 1) as i64,
-                    title,
-                    path
+                    (limit + 1) as i64
                 ],
                 |r| r.get::<_, String>(0),
             )?;
@@ -1130,7 +1154,7 @@ impl Service {
         let more = ids.len() > limit;
         let mut items = Vec::new();
         for id in ids.iter().take(limit) {
-            match kind {
+            match filters.kind {
                 Kind::Session => {
                     if let Some(session) = self.db.get_session(id)? {
                         items.push(session_value(&session));

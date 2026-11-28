@@ -120,7 +120,7 @@ fn logical_session_schema_enforces_its_invariants() {
     let insert_session = |db: &Db, id: &str, root: &str| {
         db.write()
             .execute(
-                "INSERT INTO sessions (id, agent, root_agent_session_id, source_kind, source_path)
+                "INSERT INTO sessions (id, agent_tool, root_native_session_id, source_kind, source_path)
                  VALUES (?1, 'codex', ?2, 'test', '/tmp/source')",
                 rusqlite::params![id, root],
             )
@@ -155,16 +155,16 @@ fn logical_session_schema_enforces_its_invariants() {
         "UNIQUE(session_id, source_identity_hash) must refuse a re-ingested message"
     );
 
-    // UNIQUE(agent, root_agent_session_id) — one Logical Session per root
+    // UNIQUE(agent, root_native_session_id) — one Logical Session per root
     // Resume identity; re-discovery updates in place instead of duplicating.
     let dup_session = db.write().execute(
-        "INSERT INTO sessions (id, agent, root_agent_session_id, source_kind, source_path)
+        "INSERT INTO sessions (id, agent_tool, root_native_session_id, source_kind, source_path)
          VALUES ('s-dup', 'codex', 'root-1', 'test', '/tmp/source')",
         [],
     );
     assert!(
         dup_session.is_err(),
-        "a (agent, root_agent_session_id) pair must be unique"
+        "a (agent, root_native_session_id) pair must be unique"
     );
 
     // CASCADE — deleting the session takes everything with it in one step:
@@ -447,7 +447,7 @@ fn runtime_defaults_are_reconciled_on_every_start() {
     // A source the user added: reconciliation must never touch it.
     db.write()
         .execute(
-            "INSERT INTO ingest_sources (id, agent, path, origin)
+            "INSERT INTO ingest_sources (id, agent_tool, path, origin)
              VALUES ('user-src', 'codex', '/mine', 'user')",
             [],
         )
@@ -494,6 +494,29 @@ fn matching_version_does_not_bypass_baseline_or_development_definition_checks() 
         drop(db);
         let bytes = std::fs::read(path.path()).unwrap();
         assert!(open_error(path.path()).contains(expected));
+        assert_eq!(std::fs::read(path.path()).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn matching_definition_does_not_bypass_agent_and_tool_column_checks() {
+    for (table, column) in [
+        ("sessions", "agent_tool"),
+        ("sessions", "root_native_session_id"),
+        ("agent_tool_installations", "agent_tool"),
+        ("ingest_sources", "agent_tool"),
+        ("agent_mailbox_messages", "agent_project_id"),
+    ] {
+        let path = db_path(table);
+        let db = Db::open(path.path()).unwrap();
+        db.write()
+            .execute_batch(&format!(
+                "ALTER TABLE {table} RENAME COLUMN {column} TO damaged"
+            ))
+            .unwrap();
+        drop(db);
+        let bytes = std::fs::read(path.path()).unwrap();
+        assert!(open_error(path.path()).contains(&format!("{table}.{column}")));
         assert_eq!(std::fs::read(path.path()).unwrap(), bytes);
     }
 }

@@ -267,7 +267,7 @@ impl AgentTool {
 
 /// A Logical Session: the one user-visible conversation, one root source, one
 /// cursor, one fact frontier. Not an agent tool thread — it is keyed by the root
-/// source's real Resume identity (`root_agent_session_id`). Child/side sources
+/// source's real Resume identity (`root_native_session_id`). Child/side sources
 /// an agent tool spawns alongside are recognized at discovery and skipped silently.
 ///
 /// - `workspace_path_id` is the authoritative link to the physical workspace,
@@ -282,7 +282,7 @@ pub struct Session {
     pub agent: AgentTool,
     /// The root source's agent tool-side Resume identity. Authority for
     /// terminal binding and `resume`.
-    pub root_agent_session_id: String,
+    pub root_native_session_id: String,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub workspace_path_id: Option<Id>,
@@ -341,7 +341,7 @@ pub struct Session {
 pub struct SessionListItem {
     pub id: Id,
     pub agent: AgentTool,
-    pub root_agent_session_id: String,
+    pub root_native_session_id: String,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub workspace_path_id: Option<Id>,

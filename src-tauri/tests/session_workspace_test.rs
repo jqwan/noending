@@ -142,7 +142,7 @@ fn discover_via_reconcile(
     }
     let _ = shared_attacher();
     reconcile_all(db, &|_| {}).unwrap();
-    db.find_session_by_root_agent_id(AgentTool::Codex, agent_session_id)
+    db.find_session_by_root_native_id(AgentTool::Codex, agent_session_id)
         .unwrap()
         .expect("discovered through the real adapter")
 }
@@ -445,7 +445,7 @@ fn project_membership_changes_without_refreshing_session_rows() {
     // No Session update or cache refresh is needed after a path's Project changes.
     assert_eq!(stored(&db, &a).project_id.as_deref(), Some("p2"));
     assert_eq!(
-        db.find_session_by_root_agent_id(AgentTool::Codex, "refresh-root")
+        db.find_session_by_root_native_id(AgentTool::Codex, "refresh-root")
             .unwrap()
             .unwrap()
             .project_id
@@ -749,7 +749,7 @@ fn the_source_verdict_follows_the_file_on_disk() {
     let session_at = |path: &Path| Session {
         id: "s".into(),
         agent: AgentTool::Codex,
-        root_agent_session_id: "root".into(),
+        root_native_session_id: "root".into(),
         title: None,
         cwd: None,
         workspace_path_id: None,

@@ -119,7 +119,7 @@ fn cli_resolves_exact_native_identity_across_agents_and_archive_states() {
     let f = Fixture::new();
     let sid = f.session();
     let session = f.db().get_session(&sid).unwrap().unwrap();
-    let native = &session.root_agent_session_id;
+    let native = &session.root_native_session_id;
     let other = f
         .db()
         .upsert_logical_session(
@@ -436,10 +436,14 @@ fn cli_lists_paginate_without_losing_sessions() {
         second["items"][0]["id"].as_str().unwrap().to_string(),
     ];
     ids.sort();
-    let mut expected = vec![sid, other];
+    let mut expected = vec![sid.clone(), other];
     expected.sort();
     assert_eq!(ids, expected);
     assert_eq!(second["end"], true);
+    assert_eq!(
+        f.call(&["session", "count"]).unwrap(),
+        json!({"kind":"session","scope":"unarchived","count":2})
+    );
     let claude = f
         .db()
         .upsert_logical_session(
@@ -462,7 +466,28 @@ fn cli_lists_paginate_without_losing_sessions() {
         let result = f.call(&["session", "list", "--tool", spelling]).unwrap();
         assert_eq!(result["items"].as_array().unwrap().len(), 1);
         assert_eq!(result["items"][0]["id"], claude);
+        assert_eq!(
+            f.call(&["session", "count", "--tool", spelling]).unwrap()["count"],
+            1
+        );
     }
+    f.call(&["session", "archive", &sid]).unwrap();
+    assert_eq!(f.call(&["session", "count"]).unwrap()["count"], 2);
+    assert_eq!(
+        f.call(&["session", "count", "--scope", "all"]).unwrap()["count"],
+        3
+    );
+    assert_eq!(
+        f.call(&["session", "count", "--scope", "archived"])
+            .unwrap()["count"],
+        1
+    );
+    assert_eq!(
+        f.call(&["session", "count", "--limit", "1"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
 }
 #[test]
 fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
@@ -474,7 +499,6 @@ fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
     );
     for args in [
         vec!["job", "list"],
-        vec!["summary", "update", "session", "id", "--wait"],
         vec!["status", "--connection", "unused"],
         vec!["extraction", "inputs"],
         vec!["extraction", "submit", "--connection", "unused"],
@@ -601,30 +625,6 @@ fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
             .unwrap()
             .is_empty()
     );
-}
-
-#[test]
-fn cli_extraction_returns_backend_failure_without_claiming_summary_was_saved() {
-    let f = Fixture::new();
-    let sid = f.session();
-    f.db()
-        .set_setting(
-            "context.extraction",
-            r#"{"agent":"none","runtime":{"model":null,"provider":null,"effort":null}}"#,
-        )
-        .unwrap();
-    let error = f.call(&["summary", "update", "session", &sid]).unwrap_err();
-    assert_eq!(error.code, "agent_not_configured");
-    let receipt = f
-        .call(&[
-            "request",
-            "show",
-            error.details.unwrap()["request_id"].as_str().unwrap(),
-        ])
-        .unwrap();
-    assert_eq!(receipt["status"], "completed");
-    assert_eq!(receipt["response"]["error"]["code"], "agent_not_configured");
-    assert!(f.db().get_session_context(&sid).unwrap().is_none());
 }
 
 #[test]

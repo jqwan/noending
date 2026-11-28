@@ -70,7 +70,7 @@ impl OperationStatus {
             let roots = crate::adapters::source_discovery_roots(&source);
             let conn = db.read();
             let mut statement =
-                conn.prepare("SELECT id,source_path FROM sessions WHERE agent=?1")?;
+                conn.prepare("SELECT id,source_path FROM sessions WHERE agent_tool=?1")?;
             let rows = statement.query_map([source.agent.as_str()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?;
@@ -87,7 +87,7 @@ impl OperationStatus {
         Ok(status)
     }
     pub fn native(db: &Db, agent: AgentTool, native_id: &str) -> Result<Self> {
-        Ok(match db.find_session_by_root_agent_id(agent, native_id)? {
+        Ok(match db.find_session_by_root_native_id(agent, native_id)? {
             Some(session) => Self::sync("session", &session.id, Some(agent)),
             None => Self::sync("native", native_id, Some(agent)),
         })

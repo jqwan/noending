@@ -2,7 +2,11 @@
 use super::{CliError, CliResult};
 use crate::{domain::AgentTool, storage::Db, sync::extractor::ExtractionSettings};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+
+pub(super) fn output(mut settings: ExtractionSettings) -> CliResult<serde_json::Value> {
+    settings.session = None;
+    Ok(serde_json::to_value(settings)?)
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,10 +24,6 @@ impl Patch {
             && self.effort.is_none()
     }
 }
-pub(super) fn view(settings: ExtractionSettings) -> Value {
-    json!({"tool": settings.agent, "runtime": settings.runtime})
-}
-
 pub(super) fn update(db: &Db, patch: Patch) -> CliResult<ExtractionSettings> {
     if patch.is_empty() {
         return Err(CliError::new(
@@ -41,13 +41,13 @@ pub(super) fn update(db: &Db, patch: Patch) -> CliResult<ExtractionSettings> {
                 .as_str()
                 .to_string()
         };
-        let previous = AgentTool::parse(&settings.agent)
+        let previous = AgentTool::parse(&settings.tool)
             .map(|a| a.as_str())
-            .unwrap_or(&settings.agent);
+            .unwrap_or(&settings.tool);
         if agent != previous {
             settings.runtime = Default::default();
         }
-        settings.agent = agent;
+        settings.tool = agent;
     }
     if let Some(value) = patch.model {
         settings.runtime.model = Some(value);
@@ -58,7 +58,7 @@ pub(super) fn update(db: &Db, patch: Patch) -> CliResult<ExtractionSettings> {
     if let Some(value) = patch.effort {
         settings.runtime.effort = Some(value);
     }
-    if settings.agent == "none" && !settings.runtime.normalized().is_default() {
+    if settings.tool == "none" && !settings.runtime.normalized().is_default() {
         return Err(CliError::new(
             "invalid_arguments",
             "停用提取时不能指定运行参数",
@@ -67,5 +67,5 @@ pub(super) fn update(db: &Db, patch: Patch) -> CliResult<ExtractionSettings> {
     settings
         .exec_options()
         .map_err(|error| CliError::new("invalid_arguments", error))?;
-    Ok(settings.save(db)?)
+    Ok(settings.save_runtime(db)?)
 }

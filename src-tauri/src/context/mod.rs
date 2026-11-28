@@ -265,8 +265,6 @@ fn extract<T: serde::de::DeserializeOwned>(
             );
             other("context home unavailable")
         })?;
-        let launch = ContextLaunchConfig::from_db(db)?;
-        operation.record_config(&launch.raw_agent, launch.agent, launch.opts.as_ref());
         operation.set_stage("input_preparation");
         let root = diagnostics::prepare_runtime_dir(home)?;
         let mut scope = interactive::Scope::new(db, home, kind, id, regenerate.into())?;
@@ -291,33 +289,47 @@ fn extract<T: serde::de::DeserializeOwned>(
         if let Some(progress) = scope.project_summary_progress() {
             activity.set_project_summary_progress(progress)?;
         }
-        let mut cli = require_cli(&launch, &mut operation)?;
+        let settings = ExtractionSettings::from_settings(db)?;
+        let mut cli = require_cli(db, &settings, &mut operation)?;
+        let profile = settings
+            .agent_id
+            .filter(|_| settings.session.is_none())
+            .map(|id| crate::agent::extraction_profile(db, home, id))
+            .transpose()
+            .map_err(|error| {
+                operation.fail_with(
+                    "input_preparation",
+                    "extraction_agent_unavailable",
+                    "所选提取智能体不可用，请检查档案或在设置中重新选择。",
+                );
+                error
+            })?;
         cli.timeout_secs = if kind == "session" { 30 * 60 } else { 90 * 60 };
         operation.set_stage("model_call");
-        let execution =
-            tools::run(
-                db,
-                &mut scope,
-                home,
-                &root,
-                &mut activity,
-                |prompt, dir| match runner(&cli, prompt, dir) {
-                    Ok(()) => {
-                        operation.set_cli_result(true, Some(0), None);
-                        Ok(())
-                    }
-                    Err(failure) => {
-                        operation.set_cli_result(
-                            failure.spawned,
-                            failure.exit_code,
-                            failure.io_error_kind,
-                        );
-                        let (code, message) = diagnostics::cli_failure(failure.kind);
-                        operation.record_cli_failure(code, message);
-                        Err(other("context model call failed"))
-                    }
-                },
-            );
+        let execution = tools::run(
+            db,
+            &mut scope,
+            home,
+            &root,
+            &mut activity,
+            profile.as_ref(),
+            |prompt, dir| match runner(&cli, prompt, dir) {
+                Ok(()) => {
+                    operation.set_cli_result(true, Some(0), None);
+                    Ok(())
+                }
+                Err(failure) => {
+                    operation.set_cli_result(
+                        failure.spawned,
+                        failure.exit_code,
+                        failure.io_error_kind,
+                    );
+                    let (code, message) = diagnostics::cli_failure(failure.kind);
+                    operation.record_cli_failure(code, message);
+                    Err(other("context model call failed"))
+                }
+            },
+        );
         operation.record_session_failures(scope.failures());
         if let Some(outcome) = scope.outcome(db)? {
             return Ok(outcome);
@@ -345,32 +357,38 @@ fn task_projects(conn: &rusqlite::Connection, id: &str) -> Result<Vec<String>> {
     crate::storage::workstream_projects::project_ids_for_workstream(conn, id)
 }
 
-/// A single settings snapshot is used for logging and CLI invocation.
-struct ContextLaunchConfig {
-    raw_agent: String,
-    agent: Option<crate::domain::AgentTool>,
-    opts: Option<crate::adapters::ExecOptions>,
-}
-
-impl ContextLaunchConfig {
-    fn from_db(db: &Db) -> Result<Self> {
-        let settings = ExtractionSettings::from_settings(db)?;
-        let agent = crate::domain::AgentTool::parse(&settings.agent);
-        let opts = settings.exec_options().ok().flatten().map(|(_, opts)| opts);
-        let raw_agent = settings.agent;
-        Ok(Self {
-            raw_agent,
-            agent,
-            opts,
-        })
-    }
-}
-
 fn require_cli(
-    launch: &ContextLaunchConfig,
+    db: &Db,
+    settings: &ExtractionSettings,
     operation: &mut diagnostics::ContextOperation,
 ) -> Result<CliExtractor> {
-    if launch.raw_agent == "none" {
+    if let Some(selection) = &settings.session {
+        let (agent, id) = selection.resolve(db).map_err(|error| {
+            operation.fail_with(
+                "runtime_configuration",
+                "extraction_session_unavailable",
+                "所选提取会话不可用，请在设置 → 摘要中重新选择。",
+            );
+            error
+        })?;
+        let opts = crate::agent_runtime::runtime_exec_options(db, agent).map_err(|error| {
+            operation.fail_with(
+                "runtime_configuration",
+                "runtime_configuration_invalid",
+                "提取会话的运行参数无效，请检查该运行工具的设置。",
+            );
+            error
+        })?;
+        operation.record_config(agent.as_str(), Some(agent), Some(&opts));
+        let mut cli = CliExtractor::new(agent, opts);
+        cli.native_session_id = Some(id);
+        return Ok(cli);
+    }
+
+    let agent = crate::domain::AgentTool::parse(&settings.tool);
+    let opts = settings.exec_options().ok().flatten().map(|(_, opts)| opts);
+    operation.record_config(&settings.tool, agent, opts.as_ref());
+    if settings.tool == "none" {
         operation.fail_with(
             "runtime_configuration",
             "agent_not_configured",
@@ -380,7 +398,7 @@ fn require_cli(
             "未选择 Context 运行工具".into(),
         )));
     }
-    let Some(agent) = launch.agent else {
+    let Some(agent) = agent else {
         operation.fail_with(
             "runtime_configuration",
             "agent_configuration_invalid",
@@ -390,7 +408,7 @@ fn require_cli(
             "运行工具 配置无效".into(),
         )));
     };
-    let Some(opts) = launch.opts.as_ref() else {
+    let Some(opts) = opts else {
         operation.fail_with(
             "runtime_configuration",
             "runtime_configuration_invalid",
@@ -400,7 +418,7 @@ fn require_cli(
             "运行工具 Runtime 配置不可用".into(),
         )));
     };
-    Ok(CliExtractor::new(agent, opts.clone()))
+    Ok(CliExtractor::new(agent, opts))
 }
 
 #[cfg(test)]

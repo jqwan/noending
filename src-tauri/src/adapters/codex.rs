@@ -281,7 +281,7 @@ impl CodexAdapter {
         } else {
             Some(DiscoveredMember {
                 agent: AgentTool::Codex,
-                source_member_id: session.root_agent_session_id.clone(),
+                source_member_id: session.root_native_session_id.clone(),
                 kind: DiscoveredMemberKind::Root,
                 parent_source_member_id: None,
                 root_hint: None,
@@ -433,7 +433,7 @@ impl CodexAdapter {
                 continue;
             }
             let known = sessions.iter().find(|s| {
-                s.root_agent_session_id == head.thread_id
+                s.root_native_session_id == head.thread_id
                     && history::same_path(&resolve_rollout(Path::new(&s.source_path)), &head.path)
                     && s.title.is_some()
                     && !s.source_prefix_hash.is_empty()
@@ -572,10 +572,10 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
     ) -> Result<MemberReadDelta> {
         let path = self.session_source_path(session);
         let catalog = history::Catalog::load(&history::roots_for(&path))?;
-        let selected = catalog.selected(Some(&session.root_agent_session_id))?;
+        let selected = catalog.selected(Some(&session.root_native_session_id))?;
         let head = selected
             .into_iter()
-            .find(|r| r.thread_id == session.root_agent_session_id)
+            .find(|r| r.thread_id == session.root_native_session_id)
             .ok_or_else(|| crate::error::other("Codex 当前转录身份不存在或已变化"))?;
         let physical = catalog.physical_cursor(head, cursor)?;
         let before = catalog.identity(head)?;
@@ -611,7 +611,7 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
     fn session_source_path(&self, session: &Session) -> PathBuf {
         let path = Path::new(&session.source_path);
         let active = history::active_paths(&history::roots_for(path))
-            .remove(&session.root_agent_session_id)
+            .remove(&session.root_native_session_id)
             .unwrap_or_else(|| resolve_rollout(path));
         // Codex persists the current rollout in its Windows verbatim spelling.
         crate::platform::paths::normalize_external_path(&active)
@@ -726,6 +726,35 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
         })
     }
 
+    fn build_session_extraction_command(
+        &self,
+        install: &AgentToolInstallation,
+        opts: &ExecOptions,
+        prompt: &str,
+        runtime_dir: &Path,
+        native_session_id: uuid::Uuid,
+    ) -> Result<AgentToolCommand> {
+        let mut args = vec![
+            "exec".into(),
+            "-s".into(),
+            "workspace-write".into(),
+            "-C".into(),
+            runtime_dir.to_string_lossy().into_owned(),
+            "-c".into(),
+            "approval_policy=\"never\"".into(),
+            "fork".into(),
+            "--ephemeral".into(),
+            "--skip-git-repo-check".into(),
+        ];
+        args.extend(runtime_args(opts));
+        args.extend([native_session_id.to_string(), "--".into(), prompt.into()]);
+        Ok(AgentToolCommand {
+            program: install.executable_path.clone(),
+            args,
+            cwd: Some(runtime_dir.to_path_buf()),
+        })
+    }
+
     /// ChatGPT (the Codex desktop app) and CLI share `~/.codex`.
     /// Continue still defaults to terminal; Windows uses the codex URI handler.
     fn desktop_app_name(&self) -> Option<&'static str> {
@@ -748,7 +777,7 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
             });
         }
         ResumeRoute::Desktop(DesktopResume {
-            uri: format!("codex://threads/{}", session.root_agent_session_id),
+            uri: format!("codex://threads/{}", session.root_native_session_id),
             note: "将在 ChatGPT（Codex 桌面端）中打开该会话".into(),
         })
     }
@@ -981,7 +1010,7 @@ mod rollout_tests {
         Session {
             id: "sess-codex".into(),
             agent: AgentTool::Codex,
-            root_agent_session_id: SESSION_ID.into(),
+            root_native_session_id: SESSION_ID.into(),
             title: None,
             cwd: None,
             workspace_path_id: None,

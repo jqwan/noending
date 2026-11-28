@@ -57,7 +57,7 @@ function session(id: string): Session {
   return {
     id,
     agent: "codex",
-    root_agent_session_id: `${id}-agent`,
+    root_native_session_id: `${id}-agent`,
     title: "重构会话消息",
     cwd: null,
     project_id: null,

@@ -190,7 +190,7 @@ impl Db {
             if !ids.is_empty() {
                 let placeholders = vec!["?"; ids.len()].join(",");
                 let mut lookup = tx.prepare(&format!(
-                    "SELECT id,title,agent FROM sessions WHERE id IN ({placeholders})"
+                    "SELECT id,title,agent_tool FROM sessions WHERE id IN ({placeholders})"
                 ))?;
                 let senders = lookup
                     .query_map(rusqlite::params_from_iter(ids), |r| {

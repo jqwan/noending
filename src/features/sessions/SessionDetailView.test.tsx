@@ -83,7 +83,7 @@ function session(id: string, over: Partial<Session> = {}): Session {
   return {
     id,
     agent: "codex",
-    root_agent_session_id: `${id}-agent`,
+    root_native_session_id: `${id}-agent`,
     title: null,
     cwd: null,
     project_id: null,
@@ -268,7 +268,7 @@ function preview(over: Partial<LocalDeletePreview> = {}): LocalDeletePreview {
     session_id: "me",
     session_title: "会话一",
     agent: "codex",
-    root_agent_session_id: "me-agent",
+    root_native_session_id: "me-agent",
     root_source_status: "missing",
     message_count: 3,
     session_context_count: 0,
@@ -453,7 +453,7 @@ it("copies a labeled NoEnding session ID and preserves the raw AgentTool ID", as
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 
   const me = session("session-123", {
-    root_agent_session_id: "agent-root-456",
+    root_native_session_id: "agent-root-456",
     source_path: "/path/to/source.jsonl",
   });
   await renderDetail(detail(me));
