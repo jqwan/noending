@@ -215,7 +215,13 @@ fn assignment_uses_the_current_agent_profile_and_rejects_an_archived_agent() {
     let archive = crate::agent::directory(&home).join(agent_id.to_string());
     std::fs::create_dir_all(&archive).unwrap();
     std::fs::write(archive.join("SOUL.md"), "先归纳证据").unwrap();
-    std::fs::write(archive.join("ROLE.md"), "整理用户授权的摘要").unwrap();
+    let write_role = |prompt: &str| {
+        std::fs::write(
+            archive.join("ROLE.toml"),
+            format!("schema_version = 1\n[[roles]]\nid = \"{agent_id}\"\nname = \"自定义职责\"\nprompt = \"{prompt}\"\n"),
+        ).unwrap();
+    };
+    write_role("整理用户授权的摘要");
     std::fs::write(archive.join("USER.md"), "用户私有印象").unwrap();
     let path_id = crate::agent::archive_path_id(&home, agent_id).unwrap();
     {
@@ -242,7 +248,7 @@ fn assignment_uses_the_current_agent_profile_and_rejects_an_archived_agent() {
         previous_runtime.save_runtime(f.db()).unwrap().agent_id,
         Some(agent_id)
     );
-    std::fs::write(archive.join("ROLE.md"), "整理最近确认的项目进展").unwrap();
+    write_role("整理最近确认的项目进展");
 
     let id = f.add_session(1, 20);
     let mut profile_file = PathBuf::new();
@@ -252,7 +258,7 @@ fn assignment_uses_the_current_agent_profile_and_rejects_an_archived_agent() {
         assert!(prompt.contains("agent-profile.json"));
         profile_file = dir.join("agent-profile.json");
         let profile: Value = serde_json::from_slice(&std::fs::read(&profile_file).unwrap()).unwrap();
-        assert_eq!(profile, json!({"id":agent_id,"name":"提取同事","soul":"先归纳证据","role":"整理最近确认的项目进展"}));
+        assert_eq!(profile, json!({"id":agent_id,"name":"提取同事","soul":"先归纳证据","role":"## 自定义职责\n\n整理最近确认的项目进展\n\n"}));
         result(dir, "session", &id, "已保存结论");
         Ok(())
     }).unwrap();

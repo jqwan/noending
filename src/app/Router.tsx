@@ -37,6 +37,9 @@ const modules = {
   "conversation": deferredRoute(() => import("../features/sessions/SessionConversationView")),
   "terminal": deferredRoute(() => import("../features/sessions/SessionTerminalView")),
   "projects": deferredRoute(() => import("../features/projects/ProjectsView")),
+  "team-roles": deferredRoute(() => import("../features/teams/TeamsRolesView")),
+  "team": deferredRoute(() => import("../features/teams/TeamDetailView")),
+  "role-template": deferredRoute(() => import("../features/teams/RoleTemplateDetailView")),
   "project": deferredRoute(() => import("../features/projects/ProjectDetail")),
   "settings": deferredRoute(() => import("../features/settings/SettingsView")),
   "agent-tools": deferredRoute(() => import("../features/agent-tools/AgentToolsView")),
@@ -54,6 +57,9 @@ const SessionDetailView = modules["session"].View;
 const SessionConversationView = modules["conversation"].View;
 const SessionTerminalView = modules["terminal"].View;
 const ProjectsView = modules["projects"].View;
+const TeamsRolesView = modules["team-roles"].View;
+const TeamDetailView = modules.team.View;
+const RoleTemplateDetailView = modules["role-template"].View;
 const ProjectDetail = modules["project"].View;
 const SettingsView = modules["settings"].View;
 const AgentToolsView = modules["agent-tools"].View;
@@ -162,6 +168,12 @@ function renderRoute(
       );
     case "projects":
       return <ProjectsView key={route.agentOnly ? "agents" : "projects"} navigate={navigate} scope={route.scope} agentOnly={route.agentOnly} />;
+    case "team-roles":
+      return <TeamsRolesView tab={route.tab} navigate={navigate} />;
+    case "team":
+      return <TeamDetailView key={route.teamId} teamId={route.teamId} initialTitle={route.initialTitle} navigate={navigate} />;
+    case "role-template":
+      return <RoleTemplateDetailView key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} navigate={navigate} />;
     case "project":
       return <ProjectDetail key={route.projectId} projectId={route.projectId} initialTitle={route.initialTitle ?? projectDetailCache.get(route.projectId)?.project.name} navigate={navigate} entry={route.entry} fromAgents={route.fromAgents} />;
     case "agent-tools":

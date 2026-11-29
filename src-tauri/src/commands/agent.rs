@@ -77,6 +77,130 @@ pub async fn prepare_agent_files(
 }
 
 #[tauri::command]
+pub fn list_role_templates(app: AppHandle) -> Result<RoleTemplateCatalog> {
+    agent::list_role_templates(&home(&app)?)
+}
+
+#[tauri::command]
+pub async fn get_role_template(app: AppHandle, id: String) -> Result<Option<RoleTemplate>> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::get_role_template(&home, &id)).await?
+}
+
+#[tauri::command]
+pub async fn role_template_applications(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: AgentRoleVersion,
+) -> Result<RoleTemplateApplications> {
+    let home = home(&app)?;
+    let db = state.db.clone();
+    run_on_blocking_worker(move || agent::role_template_applications(&db, &home, &version)).await?
+}
+
+#[tauri::command]
+pub async fn save_role_template(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: RoleTemplateInput,
+    version: Option<AgentRoleVersion>,
+) -> Result<RoleTemplate> {
+    change_roles(app, state, move |_, home| {
+        agent::save_role_template(home, input, version)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_role_template(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: AgentRoleVersion,
+) -> Result<()> {
+    change_roles(app, state, move |_, home| {
+        agent::delete_role_template(home, version)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_role_template(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: AgentRoleVersion,
+    roles: Vec<RoleApplicationVersion>,
+    team_roles: Vec<TeamRoleApplicationVersion>,
+) -> Result<AgentRoleChange> {
+    change_roles(app, state, move |db, home| {
+        agent::apply_role_template(db, home, version, roles, team_roles)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_teams(app: AppHandle) -> Result<TeamCatalog> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::list_teams(&home)).await?
+}
+
+#[tauri::command]
+pub async fn get_team(app: AppHandle, id: String) -> Result<Option<Team>> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::get_team(&home, &id)).await?
+}
+
+#[tauri::command]
+pub async fn create_team(app: AppHandle, input: TeamInput) -> Result<Team> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::create_team(&home, input)).await?
+}
+
+#[tauri::command]
+pub async fn change_team(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: AgentRoleVersion,
+    edit: TeamEdit,
+) -> Result<Team> {
+    let db = state.db.clone();
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::change_team(&db, &home, version, edit)).await?
+}
+
+#[tauri::command]
+pub async fn delete_team(app: AppHandle, version: AgentRoleVersion) -> Result<()> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::delete_team(&home, version)).await?
+}
+
+#[tauri::command]
+pub async fn change_agent_role(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    edit: AgentRoleEdit,
+) -> Result<AgentRoleChange> {
+    change_roles(app, state, move |db, home| {
+        agent::change_agent_role(db, home, &project_id, edit)
+    })
+    .await
+}
+
+async fn change_roles<T: Send + 'static>(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    change: impl FnOnce(&crate::storage::Db, &crate::workspace::home::NoEndingHome) -> Result<T>
+        + Send
+        + 'static,
+) -> Result<T> {
+    let home = home(&app)?;
+    let db = state.db.clone();
+    let result = run_on_blocking_worker(move || change(&db, &home)).await??;
+    changed(&app);
+    Ok(result)
+}
+
+#[tauri::command]
 pub fn agent_mailbox_list(
     app: AppHandle,
     state: State<AppState>,

@@ -4,8 +4,12 @@
 mod files;
 mod models;
 mod profiles;
+mod roles;
+mod teams;
 pub use models::*;
 pub use profiles::*;
+pub use roles::*;
+pub use teams::*;
 
 use crate::workspace::home::NoEndingHome;
 use std::path::PathBuf;

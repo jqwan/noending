@@ -406,6 +406,17 @@ impl SessionLauncher {
             let install = resolve_install(db, prepared.agent)?;
             let adapter = crate::adapters::adapter_for(prepared.agent);
             let cwd_path = prepared.cwd.as_deref().map(PathBuf::from);
+            let launch_agent_id = if require_cwd {
+                Some(
+                    prepared
+                        .cwd
+                        .as_deref()
+                        .and_then(crate::agent::archive_id)
+                        .ok_or_else(|| other("智能体档案身份无效"))?,
+                )
+            } else {
+                None
+            };
 
             // A CLI that accepts a prespecified session id (claude / pi) gets
             // a UUID generated HERE, before spawn: the session file is born
@@ -443,6 +454,7 @@ impl SessionLauncher {
                     &crate::terminal::EmbeddedTarget {
                         registry: embedded.registry,
                         session_id: None,
+                        launch_agent_id,
                         require_cwd,
                         root_native_session_id: expected_root_session_id.as_deref(),
                         agent: prepared.agent,
@@ -550,6 +562,7 @@ impl SessionLauncher {
                     &crate::terminal::EmbeddedTarget {
                         registry: embedded.registry,
                         session_id: Some(session_id),
+                        launch_agent_id: None,
                         require_cwd: false,
                         root_native_session_id: Some(&session.root_native_session_id),
                         agent: session.agent,

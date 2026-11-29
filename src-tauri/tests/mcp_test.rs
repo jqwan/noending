@@ -648,7 +648,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender-native','jsonl','/sender'),('target','codex','target-native','jsonl','/target')").unwrap();
     let _host=DesktopHost::start(&f.home,move|command,sender_terminal|match command {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
-        ControlCommand::VerifyAgentSession{..}=>unreachable!(),
+        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}=>unreachable!(),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
             Ok(json!({"session_id":"sender"}))
@@ -1480,7 +1480,7 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
 }
 
 #[test]
-fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
+fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session() {
     use noending_lib::{
         agent,
         cli::CliError,
@@ -1531,6 +1531,45 @@ fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
     };
     let (project_id, archive, recipient) = create("交付协调员");
     let (_, sender_archive, sender_agent) = create("发布顾问");
+    let team = noending_lib::agent::create_team(
+        &f.home,
+        noending_lib::agent::TeamInput {
+            name: "发布组".into(),
+            description: String::new(),
+            guidelines: "提交验收证据。".into(),
+        },
+    )
+    .unwrap();
+    let team = serde_json::to_value(team).unwrap();
+    let version = |team: &Value| noending_lib::agent::AgentRoleVersion {
+        id: team["id"].as_str().unwrap().into(),
+        revision: team["revision"].as_str().unwrap().into(),
+    };
+    let team = noending_lib::agent::change_team(
+        &db,
+        &f.home,
+        version(&team),
+        noending_lib::agent::TeamEdit::CreatePosition {
+            input: noending_lib::agent::AgentRoleInput {
+                name: "核对交付".into(),
+                description: String::new(),
+                prompt: "检查测试记录。".into(),
+            },
+            template: None,
+        },
+    )
+    .unwrap();
+    let team = serde_json::to_value(team).unwrap();
+    noending_lib::agent::change_team(
+        &db,
+        &f.home,
+        version(&team),
+        noending_lib::agent::TeamEdit::SetMembers {
+            position_id: serde_json::from_value(team["positions"][0]["id"].clone()).unwrap(),
+            members: vec![recipient.parse().unwrap()],
+        },
+    )
+    .unwrap();
     std::fs::write(
         std::path::Path::new(&archive.canonical_path).join("INTRO.md"),
         "我可以核对交付。",
@@ -1561,18 +1600,37 @@ fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
 
     let switched = Arc::new(AtomicBool::new(false));
     let switch = switched.clone();
+    let startup_bound = Arc::new(AtomicBool::new(false));
+    let startup = startup_bound.clone();
+    let receiver_agent_id = recipient.clone();
+    let sender_agent_id = sender_agent.clone();
     let (manager_bound, peer_bound, sender_bound) = (manager.clone(), peer.clone(), sender.clone());
     let _host = DesktopHost::start(&f.home, move |command, terminal| {
-        let ControlCommand::VerifyAgentSession { access } = command else {
-            unreachable!()
+        let (access, profile) = match command {
+            ControlCommand::VerifyAgentSession { access } => (access, false),
+            ControlCommand::VerifyAgentProfile { access } => (access, true),
+            _ => unreachable!(),
         };
-        let (session_id, revision) = match (terminal.as_deref(), access.as_str()) {
+        let (session_id, revision, agent_id) = match (terminal.as_deref(), access.as_str()) {
             (Some("manager"), "manager-test-access") if switch.load(Ordering::Acquire) => {
-                (&peer_bound, 1)
+                (Some(&peer_bound), 1, &receiver_agent_id)
             }
-            (Some("manager"), "manager-test-access") => (&manager_bound, 0),
-            (Some("peer"), "peer-test-access") => (&peer_bound, 0),
-            (Some("sender"), "sender-test-access") => (&sender_bound, 0),
+            (Some("manager"), "manager-test-access") => {
+                (Some(&manager_bound), 0, &receiver_agent_id)
+            }
+            (Some("peer"), "peer-test-access") => (Some(&peer_bound), 0, &receiver_agent_id),
+            (Some("sender"), "sender-test-access") => (Some(&sender_bound), 0, &sender_agent_id),
+            (Some("startup"), "startup-test-access") if startup.load(Ordering::Acquire) => {
+                (Some(&manager_bound), 1, &receiver_agent_id)
+            }
+            (Some("startup"), "startup-test-access") if profile => (None, 0, &receiver_agent_id),
+            (Some("startup"), "startup-test-access") => {
+                return Err(CliError {
+                    code: "sender_unbound".into(),
+                    message: "fixture not yet bound".into(),
+                    details: None,
+                });
+            }
             _ => {
                 return Err(CliError {
                     code: "session_access_denied".into(),
@@ -1581,7 +1639,7 @@ fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
                 })
             }
         };
-        Ok(json!({"session_id":session_id,"identity_revision":revision}))
+        Ok(json!({"session_id":session_id,"identity_revision":revision,"agent_id":agent_id}))
     })
     .unwrap();
     let bound = |terminal: &str, credential: &str| {
@@ -1644,6 +1702,28 @@ fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
     wrong.finish();
 
     let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+        .args(["--home", f.home.root.to_str().unwrap(), "agent", "self"])
+        .env("NOENDING_TERMINAL_ID", "startup")
+        .env("NOENDING_SESSION_ACCESS", "startup-test-access")
+        .output()
+        .unwrap();
+    let initial: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{initial}");
+    let identity = json!({"id":recipient,"name":"交付协调员"});
+    assert_eq!(initial["data"], identity);
+
+    let mut startup_client = bound("startup", "startup-test-access");
+    assert_eq!(startup_client.ok("agent_self", json!({})), identity);
+    assert_eq!(
+        startup_client.call("agent_mailbox_list", json!({}))["error"]["code"],
+        "sender_unbound"
+    );
+    startup_bound.store(true, Ordering::Release);
+    assert_eq!(startup_client.ok("agent_self", json!({})), identity);
+    assert!(startup_client.ok("agent_mailbox_list", json!({}))["items"].is_array());
+    startup_client.finish();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ne"))
         .args([
             "--home",
             f.home.root.to_str().unwrap(),
@@ -1667,8 +1747,8 @@ fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
 
     let mut sender_client = bound("sender", "sender-test-access");
     assert_eq!(
-        sender_client.ok("agent_self", json!({}))["id"],
-        sender_agent
+        sender_client.ok("agent_self", json!({})),
+        json!({"id":sender_agent,"name":"发布顾问"})
     );
     assert_eq!(
         sender_client.call("agent_mailbox_list", json!({"agent":recipient}))["error"]["code"],
@@ -1690,9 +1770,7 @@ fn agent_access_is_verified_and_receipts_follow_the_bound_session() {
     assert_eq!(shown["response"]["data"]["message_id"], letter);
 
     let mut manager_client = bound("manager", "manager-test-access");
-    let profile = manager_client.ok("agent_self", json!({}));
-    assert_eq!(profile["id"], recipient);
-    assert_eq!(profile["files"]["user"]["content"], "私有印象");
+    assert_eq!(manager_client.ok("agent_self", json!({})), identity);
     assert_eq!(
         manager_client.call("request_get", json!({"id":"delivery"}))["error"]["code"],
         "not_found"

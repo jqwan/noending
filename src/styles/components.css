@@ -250,7 +250,7 @@ p.ws-card-body.muted { color: var(--text-muted); }
   gap: var(--space-md);
 }
 .project-card .ws-card-head { align-items: center; gap: var(--space-sm); }
-.project-card-open {
+.board-card-open {
   padding: 0;
   border: 0;
   background: transparent;
@@ -664,6 +664,11 @@ button.detail-list-open:hover { background: var(--bg-hover); }
   background: transparent;
   cursor: pointer;
 }
+.page-head .actions .settings-seg:not(.icon-seg) > button {
+  width: auto;
+  padding-inline: var(--space-sm);
+  white-space: nowrap;
+}
 :is(.rail-button, .history-controls > button, .page-head .actions button.icon-button, .page-head .actions .settings-seg > button) {
   user-select: none;
   transition: color var(--duration-fast) ease, background var(--duration-fast) ease,
@@ -693,6 +698,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
 /* 所有看板共用的列表行和内容入口，不依赖会话页样式加载。 */
 
 
+.board-list,
 .session-list,
 .task-list,
 .project-list,
@@ -701,6 +707,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
 .package-list {
   border-top: 1px solid var(--border-subtle);
 }
+.board-list-row,
 .session-list-row,
 .task-list-row,
 .project-list-row,
@@ -717,6 +724,8 @@ button.detail-list-open:hover { background: var(--bg-hover); }
   content-visibility: auto;
   contain-intrinsic-size: auto 68px;
 }
+.board-list-row:hover,
+.board-list-row:focus-within,
 .session-list-row:hover,
 .session-list-row:focus-within,
 .task-list-row:hover,
@@ -731,6 +740,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
 .package-list-row:focus-within {
   background: var(--bg-hover);
 }
+.board-row-open,
 .session-open,
 .task-open,
 .project-open,
@@ -750,6 +760,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
   text-align: left;
   cursor: pointer;
 }
+.board-list-title,
 .session-list-title,
 .task-list-title,
 .project-list-title,
@@ -763,6 +774,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
   min-width: 0;
   font-weight: var(--weight-semibold);
 }
+.board-list-title > span,
 .session-list-title > span,
 .task-list-title > span,
 .project-list-title > span,
@@ -774,6 +786,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
   white-space: nowrap;
   min-width: 0;
 }
+.board-list-meta,
 .session-list-meta,
 .task-list-meta,
 .project-list-meta,
@@ -787,6 +800,7 @@ button.detail-list-open:hover { background: var(--bg-hover); }
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
 }
+.board-list-description,
 .task-list-summary,
 .skill-list-desc {
   color: var(--text-muted);

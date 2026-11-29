@@ -115,7 +115,7 @@ pub(crate) fn public_card(
     }))
 }
 
-fn project_archive_by_id(
+pub(super) fn project_archive_by_id(
     db: &Db,
     home: &NoEndingHome,
     id: uuid::Uuid,
@@ -149,22 +149,22 @@ pub(crate) fn extraction_profile(
             id,
             name: project.name,
         },
+        super::roles::extraction_roles(&root)?,
     )
 }
 
-pub(crate) fn private_profile(
+pub(crate) fn agent_identity(
     db: &Db,
     home: &NoEndingHome,
-    session: &str,
-) -> Result<Option<AgentPrivateProfile>> {
-    let Some(path) = session_archive(&db.read(), session)? else {
+    id: uuid::Uuid,
+) -> Result<Option<Agent>> {
+    let Some((project, path)) = project_archive_by_id(db, home, id)? else {
         return Ok(None);
     };
-    let id = archive_identity(&path)?.1;
-    let root = validate_directory(home, &path)?;
-    Ok(Some(AgentPrivateProfile {
+    validate_directory(home, &path)?;
+    Ok(Some(Agent {
         id,
-        files: files::inspect(&root),
+        name: project.name,
     }))
 }
 
@@ -178,7 +178,7 @@ fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathB
     Ok(expected)
 }
 
-fn validate_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
+pub(super) fn validate_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
     let expected = expected_directory(home, path)?;
     let metadata = fs::symlink_metadata(&expected)?;
     if !metadata.is_dir() {
@@ -286,7 +286,26 @@ pub fn create_profile_with_roots(
 ) -> Result<Project> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    create_profile_locked(db, home, layer, input, roots, None)
+    let role = input
+        .role_md
+        .filter(|prompt| !prompt.trim().is_empty())
+        .map(|prompt| AgentRoleInput {
+            name: "自定义职责".into(),
+            description: String::new(),
+            prompt,
+        });
+    create_profile_locked(
+        db,
+        home,
+        layer,
+        roots,
+        ProfileSeed {
+            name: &input.name,
+            soul: input.soul_md.as_deref(),
+            role,
+            preset_intro: None,
+        },
+    )
 }
 
 pub fn open_noending_profile(
@@ -319,34 +338,49 @@ pub fn open_noending_profile_with_roots(
         db,
         home,
         layer,
-        AgentCreate {
-            name: "NoEnding 助手".into(),
-            soul_md: Some(include_str!("templates/noending/SOUL.md").into()),
-            role_md: Some(include_str!("templates/noending/ROLE.md").into()),
-        },
         roots,
-        Some(include_str!("templates/noending/INTRO.md")),
+        ProfileSeed {
+            name: "NoEnding 助手",
+            soul: Some(include_str!("templates/noending/SOUL.md")),
+            role: Some(AgentRoleInput {
+                name: "NoEnding 工作区助手".into(),
+                description: "解答产品用法、核对工作区进展、按请求整理摘要。".into(),
+                prompt: include_str!("templates/noending/role-prompt.md").into(),
+            }),
+            preset_intro: Some(include_str!("templates/noending/INTRO.md")),
+        },
     )
+}
+
+struct ProfileSeed<'a> {
+    name: &'a str,
+    soul: Option<&'a str>,
+    role: Option<AgentRoleInput>,
+    preset_intro: Option<&'a str>,
 }
 
 fn create_profile_locked(
     db: &Db,
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
-    input: AgentCreate,
     roots: &crate::skills::Roots,
-    preset_intro: Option<&str>,
+    seed: ProfileSeed<'_>,
 ) -> Result<Project> {
-    crate::storage::ensure_not_empty("智能体名称", &input.name)?;
+    crate::storage::ensure_not_empty("智能体名称", seed.name)?;
     let id = new_id();
     ensure_profile_parent(home)?;
     let root = directory(home).join(&id);
     let staging = home.runtime_dir.join(format!("agent-create-{id}"));
     fs::create_dir(&staging)?;
     let preparation = (|| {
-        files::initialize(&staging, input.soul_md.as_deref(), input.role_md.as_deref())?;
-        files::sync_identity(&staging, &id, input.name.trim())?;
-        if let Some(intro) = preset_intro {
+        files::initialize(&staging, seed.soul)?;
+        super::roles::create_roles(
+            &staging,
+            uuid::Uuid::parse_str(&id).expect("new_id is a UUID"),
+            seed.role,
+        )?;
+        files::sync_identity(&staging, &id, seed.name.trim())?;
+        if let Some(intro) = seed.preset_intro {
             files::seed_intro(&staging, intro)?;
         }
         prepare_default_skill(db, home, roots, &staging)
@@ -370,9 +404,9 @@ fn create_profile_locked(
     let registered = db.tx(|tx| {
         let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?.path;
         let project =
-            crate::storage::workspace::rename_project_conn(tx, &path.project_id, &input.name)?;
+            crate::storage::workspace::rename_project_conn(tx, &path.project_id, seed.name)?;
         repo::register(tx, &path)?;
-        if preset_intro.is_some() {
+        if seed.preset_intro.is_some() {
             tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [NOENDING_PRESET_ID, &id],
@@ -391,16 +425,29 @@ pub(crate) fn project_agent(
     project_id: &str,
     paths: &[WorkspacePath],
 ) -> Result<Option<ProjectAgentDetail>> {
-    let path_id = repo::path_for_project(&db.read(), project_id)?;
+    let conn = db.read();
+    let path_id = repo::path_for_project(&conn, project_id)?;
     path_id
         .map(|id| {
             let path = paths
                 .iter()
                 .find(|path| path.id == id)
                 .ok_or_else(|| other("智能体档案目录未登记"))?;
+            let root = Path::new(&path.canonical_path);
+            let agent_id = archive_identity(path)?.1;
+            let home = root
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| other("智能体档案目录位置无效。"))?;
+            let (roles, role_error) = match super::roles::archive_roles(root, home) {
+                Ok(roles) => (roles, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
             Ok(ProjectAgentDetail {
-                files: files::inspect(Path::new(&path.canonical_path)),
-                id: archive_identity(path)?.1,
+                files: files::inspect(root),
+                id: agent_id,
+                roles,
+                role_error,
                 workspace_path_id: id,
             })
         })
@@ -445,7 +492,8 @@ pub fn prepare_profile_files(
         &archive_identity(&path)?.1.to_string(),
         &project.name,
     )?;
-    files::initialize(&root, None, None)?;
+    files::initialize(&root, None)?;
+    super::roles::ensure_role_file(&root)?;
     Ok(files::inspect(&root))
 }
 

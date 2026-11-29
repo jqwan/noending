@@ -4,7 +4,7 @@ import { withoutAction, type Route } from "../app/routes";
 import { isRemovedRoute } from "../app/removedTargets";
 import { preloadAgentToolsCache } from "../features/agent-tools/agentToolsCache";
 
-export type RailSection = "sessions" | "workstreams" | "projects" | "agents" | "agent-tools" | "skills" | "packages" | "settings";
+export type RailSection = "sessions" | "workstreams" | "projects" | "agents" | "team-roles" | "agent-tools" | "skills" | "packages" | "settings";
 
 export function isSessionRoute(route: Route): boolean {
   return ["new-session", "sessions", "session", "terminal"].includes(route.view);
@@ -15,6 +15,7 @@ function getRouteSection(route: Route): RailSection | null {
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
   if (route.view === "projects") return route.agentOnly ? "agents" : "projects";
   if (route.view === "project") return route.fromAgents ? "agents" : "projects";
+  if (route.view === "team-roles" || route.view === "team" || route.view === "role-template") return "team-roles";
   if (route.view === "agent-tools") return "agent-tools";
   if (route.view === "skills" || route.view === "skill") return "skills";
   if (route.view === "packages" || route.view === "package") return "packages";
@@ -32,6 +33,8 @@ function getSectionRootRoute(section: RailSection): Route {
       return { view: "projects" };
     case "agents":
       return { view: "projects", agentOnly: true };
+    case "team-roles":
+      return { view: "team-roles" };
     case "agent-tools":
       return { view: "agent-tools" };
     case "skills":
@@ -65,7 +68,9 @@ export default function NavigationRail({ route, navigate }: {
     const activeSection = getRouteSection(route);
     if (activeSection === targetSection) {
       // 点击当前界面的固定栏所属图标，跳转到所属看板界面
-      navigate(getSectionRootRoute(targetSection));
+      navigate(targetSection === "team-roles" && (route.view === "role-template" || (route.view === "team-roles" && route.tab === "templates"))
+        ? { view: "team-roles", tab: "templates" }
+        : getSectionRootRoute(targetSection));
     } else {
       // 点击固定栏其他图标，跳转到上次离开该图标界面时的某个子界面（若无记录则跳看板）
       const remembered = lastRoutes.current[targetSection];
@@ -83,6 +88,7 @@ export default function NavigationRail({ route, navigate }: {
     { section: "workstreams", label: "任务", icon: "tasks", active: ["workstreams", "workstream"].includes(route.view) },
     { section: "projects", label: "项目", icon: "project", active: currentSection === "projects" },
     { section: "agents", label: "智能体", icon: "spark", active: currentSection === "agents" },
+    { section: "team-roles", label: "团队与角色", icon: "team", active: currentSection === "team-roles" },
     { section: "agent-tools", label: "运行工具", icon: "agent", active: route.view === "agent-tools" },
     { section: "skills", label: "技能", icon: "skill", active: currentSection === "skills" },
     { section: "packages", label: "插件包", icon: "puzzle", active: currentSection === "packages" },

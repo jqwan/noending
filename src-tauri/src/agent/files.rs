@@ -10,7 +10,7 @@ use std::{
 
 const AGENTS: &str = "AGENTS.md";
 const SOUL: &str = "SOUL.md";
-const ROLE: &str = "ROLE.md";
+
 const USER: &str = "USER.md";
 const INTRO: &str = "INTRO.md";
 const IDENTITY: &str = "IDENTITY.md";
@@ -25,18 +25,22 @@ pub(super) fn seed_intro(root: &Path, content: &str) -> Result<()> {
     Ok(create_document(root, INTRO, content)?)
 }
 
-pub(super) fn extraction_profile(root: &Path, agent: Agent) -> Result<ExtractionAgentProfile> {
+pub(super) fn extraction_profile(
+    root: &Path,
+    agent: Agent,
+    role: String,
+) -> Result<ExtractionAgentProfile> {
     let read = |file| -> Result<String> {
         Ok(read_document(root, file)?.map_or_else(String::new, |(content, _)| content))
     };
     Ok(ExtractionAgentProfile {
         agent,
         soul: read(SOUL)?,
-        role: read(ROLE)?,
+        role,
     })
 }
 
-fn read_document(root: &Path, name: &str) -> Result<Option<(String, String)>> {
+pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec<u8>, String)>> {
     let path = root.join(name);
     match fs::symlink_metadata(root) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -50,9 +54,21 @@ fn read_document(root: &Path, name: &str) -> Result<Option<(String, String)>> {
         Ok(metadata) if !metadata.is_file() => return Err(other(format!("{name} 必须是普通文件"))),
         Ok(_) => {}
     }
-    let instructions = fs::read_to_string(&path)?;
-    let revision = format!("{:x}", Sha256::digest(instructions.as_bytes()));
+    let instructions = fs::read(&path)?;
+    let revision = document_hash(&instructions);
     Ok(Some((instructions, revision)))
+}
+
+pub(super) fn read_document(root: &Path, name: &str) -> Result<Option<(String, String)>> {
+    read_document_bytes(root, name)?
+        .map(|(bytes, revision)| {
+            Ok((
+                String::from_utf8(bytes)
+                    .map_err(|_| other(format!("{name} 不是有效的 UTF-8 文件")))?,
+                revision,
+            ))
+        })
+        .transpose()
 }
 
 pub fn inspect(root: &Path) -> ProjectAgent {
@@ -65,7 +81,6 @@ pub fn inspect(root: &Path) -> ProjectAgent {
         ),
         agents,
         soul: inspect_document(root, SOUL),
-        role: inspect_document(root, ROLE),
         user: inspect_document(root, USER),
         intro: inspect_document(root, INTRO),
     }
@@ -90,7 +105,7 @@ fn inspect_document(root: &Path, name: &str) -> AgentFile {
     }
 }
 
-pub fn initialize(root: &Path, soul: Option<&str>, role: Option<&str>) -> Result<()> {
+pub fn initialize(root: &Path, soul: Option<&str>) -> Result<()> {
     if let Some((content, revision)) = read_document(root, AGENTS)? {
         if content != STANDARD_ENTRY {
             save_document(root, AGENTS, &revision, STANDARD_ENTRY)?;
@@ -99,7 +114,6 @@ pub fn initialize(root: &Path, soul: Option<&str>, role: Option<&str>) -> Result
     for (name, content) in [
         (AGENTS, STANDARD_ENTRY),
         (SOUL, soul.unwrap_or(include_str!("templates/SOUL.md"))),
-        (ROLE, role.unwrap_or_default()),
         (CLAUDE, "@AGENTS.md\n"),
     ] {
         match create_document(root, name, content) {
@@ -122,15 +136,16 @@ pub(super) fn sync_identity(root: &Path, id: &str, name: &str) -> Result<()> {
 }
 
 fn create_document(root: &Path, name: &str, content: &str) -> std::io::Result<()> {
+    create_document_bytes(root, name, content.as_bytes())
+}
+
+fn create_document_bytes(root: &Path, name: &str, content: &[u8]) -> std::io::Result<()> {
     let path = root.join(name);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)?;
-    if let Err(error) = file
-        .write_all(content.as_bytes())
-        .and_then(|_| file.sync_all())
-    {
+    if let Err(error) = file.write_all(content).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&path);
         return Err(error);
@@ -138,11 +153,38 @@ fn create_document(root: &Path, name: &str, content: &str) -> std::io::Result<()
     Ok(())
 }
 
-pub fn save(root: &Path, revision: &str, patch: AgentPatch) -> Result<()> {
+pub(super) fn document_hash(content: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(content))
+}
+
+pub(super) fn write_document(
+    root: &Path,
+    name: &str,
+    previous: Option<&str>,
+    content: &str,
+) -> Result<()> {
+    match previous {
+        Some(revision) => save_document(root, name, revision, content),
+        None => {
+            let temporary = format!(".{name}-{}.tmp", crate::storage::new_id());
+            create_document(root, &temporary, content)?;
+            let staged = root.join(temporary);
+            let result = match fs::hard_link(&staged, root.join(name)) {
+                Err(error) if error.kind() == ErrorKind::Unsupported => {
+                    create_document(root, name, content)
+                }
+                result => result,
+            };
+            let _ = fs::remove_file(staged);
+            Ok(result?)
+        }
+    }
+}
+
+pub(super) fn save(root: &Path, revision: &str, patch: AgentPatch) -> Result<()> {
     let (name, content) = match patch {
         AgentPatch::Agents { content } => (AGENTS, content),
         AgentPatch::Soul { content } => (SOUL, content),
-        AgentPatch::Role { content } => (ROLE, content),
     };
     save_document(root, name, revision, &content)
 }
@@ -158,7 +200,7 @@ fn save_document(root: &Path, name: &str, revision: &str, content: &str) -> Resu
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        if !read_document(root, name)?.is_some_and(|(_, current)| current == revision) {
+        if !read_document_bytes(root, name)?.is_some_and(|(_, current)| current == revision) {
             return Err(other(format!("{name} 已变化，请重新读取")));
         }
         fs::set_permissions(&temporary, fs::symlink_metadata(&path)?.permissions())?;

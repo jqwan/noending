@@ -28,19 +28,12 @@ pub(crate) struct ExtractionAgentProfile {
     pub role: String,
 }
 
-#[derive(Serialize)]
-pub(crate) struct AgentPrivateProfile {
-    pub id: uuid::Uuid,
-    pub files: ProjectAgent,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectAgent {
     pub guide_is_default: bool,
     pub claude_md_missing: bool,
     pub agents: AgentFile,
     pub soul: AgentFile,
-    pub role: AgentFile,
     pub user: AgentFile,
     pub intro: AgentFile,
 }
@@ -51,6 +44,8 @@ pub struct ProjectAgentDetail {
     pub files: ProjectAgent,
     pub id: uuid::Uuid,
     pub workspace_path_id: String,
+    pub roles: Vec<super::AgentRole>,
+    pub role_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,5 +61,4 @@ pub struct AgentCreate {
 pub enum AgentPatch {
     Agents { content: String },
     Soul { content: String },
-    Role { content: String },
 }

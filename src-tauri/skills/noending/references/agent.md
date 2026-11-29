@@ -8,7 +8,9 @@
 
 再按[身份发现](identity.md)找到本次对话的 NoEnding 会话 ID。查收和回复本次来信、加入协作室都使用这个 ID。新对话还在等待绑定时，可以先读档案和用户指定的任务。
 
-用具有本次会话凭证的 `ne agent self` 或 `agent_self {}` 查阅自己的档案。
+从 NoEnding 内嵌终端也可以用 `ne agent self` 或 `agent_self {}` 核对自己的公开 ID 和名称。内嵌和外置会话都直接从档案目录读取 `SOUL.md`、`USER.md` 和 `ROLE.toml`。职位文件无法解析时，告诉用户出错的文件和位置。
+
+需要确认团队职责时，在当前 NoEnding Home 的 `teams/<团队 ID>.toml` 中，按自己的智能体 ID 查找 `positions[].members`。匹配后读取该项的 `role` 和对应团队的 `team.guidelines`。处理该团队的工作时参考职位和协作约定，操作权限仍由 NoEnding 的授权决定。
 
 ## 找到合作者
 

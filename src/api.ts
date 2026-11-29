@@ -353,6 +353,24 @@ export const api = {
     invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
   prepareAgentFiles: (id: string) =>
     invoke<import("./types").ProjectAgent>("prepare_agent_files", { id }),
+  listRoleTemplates: () => invoke<import("./types").RoleTemplateCatalog>("list_role_templates"),
+  getRoleTemplate: (id: string) => invoke<import("./types").RoleTemplate | null>("get_role_template", { id }),
+  roleTemplateApplications: (version: import("./types").AgentRoleVersion) =>
+    invoke<import("./types").RoleTemplateApplications>("role_template_applications", { version }),
+  saveRoleTemplate: (input: { template_name: string; content: import("./types").AgentRoleInput }, version?: import("./types").AgentRoleVersion) =>
+    invoke<import("./types").RoleTemplate>("save_role_template", { input, version: version ?? null }),
+  deleteRoleTemplate: (version: import("./types").AgentRoleVersion) =>
+    invoke<void>("delete_role_template", { version }),
+  applyRoleTemplate: (version: import("./types").AgentRoleVersion, roles: import("./types").RoleApplicationVersion[], teamRoles: import("./types").TeamRoleApplicationVersion[]) =>
+    invoke<import("./types").AgentRoleChange>("apply_role_template", { version, roles, teamRoles }),
+  listTeams: () => invoke<import("./types").TeamCatalog>("list_teams"),
+  getTeam: (id: string) => invoke<import("./types").Team | null>("get_team", { id }),
+  createTeam: (input: import("./types").TeamInput) => invoke<import("./types").Team>("create_team", { input }),
+  changeTeam: (version: import("./types").AgentRoleVersion, edit: import("./types").TeamEdit) =>
+    invoke<import("./types").Team>("change_team", { version, edit }),
+  deleteTeam: (version: import("./types").AgentRoleVersion) => invoke<void>("delete_team", { version }),
+  changeAgentRole: (projectId: string, edit: import("./types").AgentRoleEdit) =>
+    invoke<import("./types").AgentRoleChange>("change_agent_role", { projectId, edit }),
 };
 
 export type { AgentTool };

@@ -158,6 +158,7 @@ impl Scrollback {
 struct TerminalRecord {
     summary: TerminalSummary,
     session_access: (String, std::time::Instant),
+    launch_agent_id: Option<uuid::Uuid>,
     /// Current native root identity, supplied by the launch or an agent tool event.
     /// It also retains a switched-to identity while its source is not ingested.
     root_native_session_id: Option<String>,
@@ -172,6 +173,12 @@ struct TerminalRecord {
     started_turns: u64,
     master: Box<dyn portable_pty::MasterPty + Send>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
+}
+
+pub(crate) struct VerifiedTerminalAccess {
+    pub session_id: Option<String>,
+    pub identity_revision: u64,
+    pub launch_agent_id: Option<uuid::Uuid>,
 }
 
 /// The backend's set of embedded terminals, keyed by `terminal_id`.
@@ -577,6 +584,21 @@ impl TerminalRegistry {
                 .cwd
                 .as_ref()
                 .is_some_and(|cwd| record.summary.cwd.as_ref() != Some(cwd));
+            if record.launch_agent_id.is_some()
+                && (identity_changed && record.root_native_session_id.is_some()
+                    || cwd_changed
+                        && event
+                            .cwd
+                            .as_deref()
+                            .and_then(crate::workspace::path_identity_of)
+                            != record
+                                .summary
+                                .cwd
+                                .as_deref()
+                                .and_then(crate::workspace::path_identity_of))
+            {
+                record.launch_agent_id = None;
+            }
             if identity_changed {
                 record.summary.activity.reset();
                 record.root_native_session_id = Some(event.native_id.clone());
@@ -818,9 +840,10 @@ impl TerminalRegistry {
         &self,
         terminal: &str,
         access: &str,
-    ) -> crate::cli::CliResult<TerminalSummary> {
+    ) -> crate::cli::CliResult<VerifiedTerminalAccess> {
         let denied =
             || crate::cli::CliError::new("session_access_denied", "会话凭证无效、已过期或已撤销");
+        let _identity = self.identity_mutations.lock().map_err(|_| denied())?;
         let records = self.records.lock().map_err(|_| denied())?;
         let record = records
             .get(terminal)
@@ -833,7 +856,11 @@ impl TerminalRegistry {
         {
             return Err(denied());
         }
-        Ok(record.summary.clone())
+        Ok(VerifiedTerminalAccess {
+            session_id: record.summary.session_id.clone(),
+            identity_revision: record.summary.identity_revision,
+            launch_agent_id: record.launch_agent_id,
+        })
     }
 
     fn snapshot(&self, terminal_id: &str, consumer: Option<&str>) -> Result<TerminalSnapshot> {
@@ -1035,10 +1062,12 @@ impl TerminalRegistry {
     /// registry lock is never held across a thread's work.
     fn register(
         &self,
+        identity: std::sync::MutexGuard<'_, ()>,
         summary: TerminalSummary,
         root_native_session_id: Option<String>,
         identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
         session_access: (String, std::time::Instant),
+        launch_agent_id: Option<uuid::Uuid>,
         scrollback: Scrollback,
         master: Box<dyn portable_pty::MasterPty + Send>,
         writer: Box<dyn std::io::Write + Send>,
@@ -1059,6 +1088,7 @@ impl TerminalRegistry {
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
             summary: summary.clone(),
             session_access,
+            launch_agent_id,
             root_native_session_id,
             identity_bridge,
             scrollback,
@@ -1073,7 +1103,6 @@ impl TerminalRegistry {
             killer,
         }));
         let conflict = {
-            let _identity = self.identity_mutations.lock().unwrap();
             let mut records = self.records.lock().unwrap();
             let incoming = record.lock().unwrap();
             let conflict = records.iter().find_map(|(id, peer)| {
@@ -1094,6 +1123,7 @@ impl TerminalRegistry {
             }
             conflict
         };
+        drop(identity);
         #[cfg(windows)]
         if conflict.is_some() {
             if let Some(flow) = self.output_flows.lock().unwrap().remove(&terminal_id) {
@@ -1219,6 +1249,8 @@ pub struct EmbeddedTarget<'a> {
     /// registry entry starts unbound and binds when its native identity is
     /// available in the ingested Session store.
     pub session_id: Option<&'a str>,
+    /// The exact registered archive chosen by a new launch, if any.
+    pub launch_agent_id: Option<uuid::Uuid>,
     pub require_cwd: bool,
     /// Prespecified ID for NEW, or the known native ID for Resume. Future
     /// agent tool events replace this identity when its TUI switches conversations.
@@ -1264,6 +1296,12 @@ pub fn spawn_embedded(
     wrapped.env("TERM", "xterm-256color");
     #[cfg(windows)]
     wrapped.env("COLORTERM", "truecolor");
+    // Credential verification waits until the just-started child is registered.
+    let identity = target
+        .registry
+        .identity_mutations
+        .lock()
+        .map_err(|_| other("terminal identity lock poisoned"))?;
     let child = pty.spawn_command(&wrapped)?;
     let pid = child.process_id();
     let reader = pty
@@ -1294,10 +1332,12 @@ pub fn spawn_embedded(
     let summary = target
         .registry
         .register(
+            identity,
             summary,
             target.root_native_session_id.map(str::to_string),
             bridge.clone(),
             session_access,
+            target.launch_agent_id,
             Scrollback::default(),
             pty.into_master(),
             writer,
@@ -1615,6 +1655,7 @@ mod tests {
         EmbeddedTarget {
             registry,
             session_id: Some(session),
+            launch_agent_id: None,
             require_cwd: false,
             root_native_session_id: None,
             agent: AgentTool::Codex,
@@ -1684,6 +1725,7 @@ mod tests {
                 session_title: None,
             },
             root_native_session_id: native_id.map(str::to_string),
+            launch_agent_id: None,
             session_access: (new_id(), std::time::Instant::now() + SESSION_ACCESS_TTL),
             identity_bridge: None,
             scrollback: Scrollback::default(),
@@ -1736,6 +1778,33 @@ mod tests {
         registry.close(&terminal);
         assert!(registry
             .verify_session_access(&terminal, &credential)
+            .is_err());
+    }
+
+    #[test]
+    fn a_new_archive_terminal_verifies_its_profile_until_the_native_conversation_switches() {
+        let db = binding_db();
+        let registry = registry();
+        let terminal = identity_terminal(&registry, AgentTool::Codex, None, None);
+        let record = registry.records.lock().unwrap()[&terminal].clone();
+        let agent_id = uuid::Uuid::new_v4();
+        let credential = {
+            let mut record = record.lock().unwrap();
+            record.launch_agent_id = Some(agent_id);
+            record.session_access.0.clone()
+        };
+        let verify = || {
+            let current = registry.verify_session_access(&terminal, &credential)?;
+            crate::session_control::resolve_profile_access(&db, current)
+        };
+        assert_eq!(verify().unwrap().agent_id, agent_id);
+        assert!(verify().unwrap().session_id.is_none());
+        registry.report_native_identity(&db, &terminal, &native_event("initial-native"));
+        assert_eq!(verify().unwrap().agent_id, agent_id);
+        registry.report_native_identity(&db, &terminal, &native_event("other-native"));
+        assert_eq!(verify().err().unwrap().code, "sender_unbound");
+        assert!(registry
+            .verify_session_access(&terminal, &terminal)
             .is_err());
     }
 
@@ -2057,6 +2126,7 @@ mod tests {
             &EmbeddedTarget {
                 registry: &registry,
                 session_id: None,
+                launch_agent_id: None,
                 require_cwd: false,
                 root_native_session_id: Some("spawned-native"),
                 agent: AgentTool::Pi,
@@ -2768,6 +2838,7 @@ mod tests {
             &EmbeddedTarget {
                 registry: &registry,
                 session_id: None,
+                launch_agent_id: None,
                 require_cwd: false,
                 root_native_session_id: Some("root-born-identity"),
                 agent: AgentTool::Pi,
@@ -2819,6 +2890,7 @@ mod tests {
             &EmbeddedTarget {
                 registry: &registry,
                 session_id: Some("s-live"),
+                launch_agent_id: None,
                 require_cwd: false,
                 root_native_session_id: None,
                 agent: AgentTool::Codex,

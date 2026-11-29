@@ -103,6 +103,230 @@ fn profile_session(f: &Fixture, profile: &Profile, native: &str) -> String {
         .0
 }
 
+fn role_input(name: &str, prompt: &str) -> agent::AgentRoleInput {
+    agent::AgentRoleInput {
+        name: name.into(),
+        description: String::new(),
+        prompt: prompt.into(),
+    }
+}
+
+#[test]
+fn role_templates_apply_explicitly_and_keep_local_titles_and_other_roles() {
+    use agent::AgentRoleEdit::*;
+    let f = Fixture::new();
+    let a = create_profile(&f, "甲");
+    let b = create_profile(&f, "乙");
+    let root = PathBuf::from(&a.workspace_path.canonical_path);
+    let write = |project: &Project, edit| {
+        agent::change_agent_role(f.db(), &f.home, &project.id, edit).unwrap()
+    };
+    let roles = |project: &Project| f.project_detail(&project.id).unwrap().agent.unwrap().roles;
+    let current_template = || {
+        agent::list_role_templates(&f.home)
+            .unwrap()
+            .templates
+            .remove(0)
+    };
+    write(
+        &a.project,
+        Create {
+            input: role_input("首席审阅员", "第一版"),
+            template: None,
+        },
+    );
+    let local = roles(&a.project).remove(0);
+    assert!(local.template.is_none());
+    write(
+        &a.project,
+        SaveAsTemplate {
+            version: local.version,
+            template_name: "发布审阅 · 通用".into(),
+        },
+    );
+    let template = current_template();
+    assert_eq!(template.template_name, "发布审阅 · 通用");
+    assert_eq!(template.content.name, "首席审阅员");
+    write(
+        &b.project,
+        Create {
+            input: role_input("发布审阅员", "第一版"),
+            template: Some(template.version.clone()),
+        },
+    );
+    let local = roles(&a.project).remove(0);
+    write(
+        &a.project,
+        Update {
+            version: local.version,
+            input: role_input("首席审阅员", "个性化"),
+        },
+    );
+    let local = roles(&a.project).remove(0);
+    assert!(local.customized);
+    assert_eq!(current_template().content.prompt, "第一版");
+    write(
+        &a.project,
+        Publish {
+            version: local.version,
+            template: template.version,
+        },
+    );
+    assert_eq!(current_template().content.prompt, "个性化");
+    assert_eq!(roles(&b.project)[0].content.prompt, "第一版");
+
+    let template = current_template();
+    agent::save_role_template(
+        &f.home,
+        agent::RoleTemplateInput {
+            template_name: template.template_name,
+            content: role_input("审阅者", "管理员发布的新要求"),
+        },
+        Some(template.version),
+    )
+    .unwrap();
+    let template = current_template();
+    let applications = agent::role_template_applications(f.db(), &f.home, &template.version)
+        .unwrap()
+        .applications;
+    assert_eq!(applications.len(), 2);
+    let a_version = applications
+        .iter()
+        .find(|entry| entry.agent_name == "甲")
+        .unwrap()
+        .role
+        .version
+        .clone();
+    let b_version = applications
+        .iter()
+        .find(|entry| entry.agent_name == "乙")
+        .unwrap()
+        .role
+        .version
+        .clone();
+    write(
+        &b.project,
+        Update {
+            version: b_version.clone(),
+            input: role_input("发布审阅员", "保留自定义"),
+        },
+    );
+    assert!(agent::apply_role_template(
+        f.db(),
+        &f.home,
+        template.version.clone(),
+        vec![
+            agent::RoleApplicationVersion {
+                project_id: a.project.id.clone(),
+                role: a_version.clone()
+            },
+            agent::RoleApplicationVersion {
+                project_id: b.project.id.clone(),
+                role: b_version
+            }
+        ],
+        vec![]
+    )
+    .is_err());
+    assert_eq!(roles(&a.project)[0].content.prompt, "个性化");
+    assert!(agent::apply_role_template(
+        f.db(),
+        &f.home,
+        template.version.clone(),
+        vec![agent::RoleApplicationVersion {
+            project_id: a.project.id.clone(),
+            role: a_version
+        }],
+        vec![]
+    )
+    .unwrap()
+    .write_failures
+    .is_empty());
+    assert_eq!(roles(&a.project)[0].content.prompt, "管理员发布的新要求");
+    let local_b = roles(&b.project).remove(0);
+    assert_eq!(local_b.content.prompt, "保留自定义");
+    write(
+        &b.project,
+        Restore {
+            version: local_b.version,
+            template: template.version.clone(),
+        },
+    );
+    let restored = roles(&b.project).remove(0);
+    assert_eq!(restored.content.name, "发布审阅员");
+    assert_eq!(restored.content.prompt, "管理员发布的新要求");
+    assert!(!restored.customized);
+    agent::delete_role_template(&f.home, template.version).unwrap();
+    assert!(roles(&a.project)[0].template.is_none());
+    assert!(roles(&b.project)[0].template.is_none());
+    assert!(std::fs::read_to_string(root.join("ROLE.toml"))
+        .unwrap()
+        .contains("管理员发布的新要求"));
+}
+
+#[test]
+fn role_document_preserves_direct_toml_edits_and_rejects_invalid_saves() {
+    let f = Fixture::new();
+    let profile = create_profile(&f, "甲");
+    let root = PathBuf::from(&profile.workspace_path.canonical_path);
+    let file = root.join("ROLE.toml");
+    let project_id = &profile.project.id;
+    let detail = || f.project_detail(project_id).unwrap().agent.unwrap();
+    let prompt = "手写职责。\r\n\r\n";
+    agent::change_agent_role(
+        f.db(),
+        &f.home,
+        project_id,
+        agent::AgentRoleEdit::Create {
+            input: role_input("自定义职责", prompt),
+            template: None,
+        },
+    )
+    .unwrap();
+    let original = std::fs::read_to_string(&file).unwrap();
+    assert!(original.contains("[[roles]]"));
+    assert_eq!(detail().roles[0].content.prompt, prompt);
+
+    let stale = detail().roles.remove(0).version;
+    let edited = original.replace("自定义职责", "记录员");
+    std::fs::write(&file, &edited).unwrap();
+    assert_eq!(detail().roles[0].content.name, "记录员");
+    assert!(agent::change_agent_role(
+        f.db(),
+        &f.home,
+        project_id,
+        agent::AgentRoleEdit::Delete { version: stale }
+    )
+    .is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+
+    let broken = "schema_version = 1\n[[roles]\n";
+    std::fs::write(&file, broken).unwrap();
+    let problem = detail().role_error.unwrap();
+    assert!(problem.contains("ROLE.toml"));
+    assert!(problem.contains("line 2"));
+    assert!(agent::change_agent_role(
+        f.db(),
+        &f.home,
+        project_id,
+        agent::AgentRoleEdit::Create {
+            input: role_input("新职位", "新的提示词"),
+            template: None,
+        }
+    )
+    .is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    std::fs::write(&file, &edited).unwrap();
+    let reopened = Db::open(&f.home.db_path).unwrap();
+    let view = project::project_detail(&reopened, project_id, f.layer.projection().policy())
+        .unwrap()
+        .unwrap()
+        .agent
+        .unwrap();
+    assert!(view.role_error.is_none());
+    assert_eq!(view.roles[0].content.name, "记录员");
+}
+
 #[test]
 fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
     let f = Fixture::new();
@@ -120,7 +344,8 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
     let detail = f.project_detail(&preset.id).unwrap();
     let profile = detail.agent.unwrap();
     assert!(profile.files.guide_is_default);
-    assert!(profile.files.role.content.contains("按用户要求提取"));
+    assert_eq!(profile.roles[0].content.name, "NoEnding 工作区助手");
+    assert!(profile.roles[0].content.prompt.contains("按用户要求提取"));
     assert!(profile.files.intro.content.contains("NoEnding 怎么用"));
     assert!(profile.files.user.content.is_empty());
     let archive = detail
@@ -300,8 +525,9 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         .unwrap()
     );
     assert_eq!(profile.files.soul.content, "角色代号：Curator");
-    assert_eq!(profile.files.role.state, "current");
-    assert_eq!(std::fs::read_to_string(root.join("ROLE.md")).unwrap(), "");
+    assert!(std::fs::read_to_string(root.join("ROLE.toml"))
+        .unwrap()
+        .contains("schema_version = 1"));
     assert_eq!(
         std::fs::read_to_string(&claude_entry).unwrap(),
         "@AGENTS.md\n"
@@ -330,7 +556,7 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         },
     )
     .is_err());
-    std::fs::remove_file(root.join("ROLE.md")).unwrap();
+    std::fs::remove_file(root.join("ROLE.toml")).unwrap();
     std::fs::remove_file(&claude_entry).unwrap();
     std::fs::remove_file(&identity).unwrap();
     let external = f
@@ -343,7 +569,6 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
     assert_eq!(external.agents.state, "current");
     assert_eq!(external.agents.content, custom_guide);
     assert!(external.claude_md_missing);
-    assert_eq!(external.role.state, "missing");
     let prepared = agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
     assert!(prepared.guide_is_default);
     assert_eq!(
@@ -356,8 +581,9 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         "@AGENTS.md\n"
     );
     assert_eq!(std::fs::read_to_string(&guide).unwrap(), guide_template);
-    assert_eq!(prepared.role.state, "current");
-    assert!(prepared.role.content.is_empty());
+    assert!(std::fs::read_to_string(root.join("ROLE.toml"))
+        .unwrap()
+        .contains("schema_version = 1"));
     assert_eq!(prepared.soul.revision, profile.files.soul.revision);
 
     std::fs::write(root.join("SOUL.md"), "外部更新自我定义").unwrap();
@@ -371,33 +597,39 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         },
     )
     .is_err());
-    let edited = agent::update_profile(
+    agent::change_agent_role(
         f.db(),
         &f.home,
         &profile.project.id,
-        prepared.role.revision.as_deref().unwrap(),
-        agent::AgentPatch::Role {
-            content: "接手后核对交付\n".into(),
+        agent::AgentRoleEdit::Create {
+            input: role_input("验收", "接手后核对交付"),
+            template: None,
         },
     )
     .unwrap();
+    let edited = f
+        .project_detail(&profile.project.id)
+        .unwrap()
+        .agent
+        .unwrap();
     let repaired = agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
-    assert_eq!(repaired.role.content, "接手后核对交付\n");
+    assert!(std::fs::read_to_string(root.join("ROLE.toml"))
+        .unwrap()
+        .contains("接手后核对交付"));
     assert_eq!(repaired.soul.content, "外部更新自我定义");
-    assert_eq!(repaired.role.revision, edited.role.revision);
 
-    let cleared = agent::update_profile(
+    agent::change_agent_role(
         f.db(),
         &f.home,
         &profile.project.id,
-        edited.role.revision.as_deref().unwrap(),
-        agent::AgentPatch::Role {
-            content: String::new(),
+        agent::AgentRoleEdit::Delete {
+            version: edited.roles[0].version.clone(),
         },
     )
     .unwrap();
-    assert_eq!(cleared.role.state, "current");
-    assert_eq!(std::fs::read_to_string(root.join("ROLE.md")).unwrap(), "");
+    assert!(!std::fs::read_to_string(root.join("ROLE.toml"))
+        .unwrap()
+        .contains("接手后核对交付"));
 }
 
 #[test]
@@ -1030,4 +1262,146 @@ fn agent_mail_has_one_handler_and_survives_detached_conversations() {
             .completed_at,
         completed.completed_at
     );
+}
+
+#[test]
+fn team_positions_persist_members_and_apply_templates_only_on_request() {
+    use agent::TeamEdit::*;
+    use serde_json::{json, to_value, Value};
+
+    let f = Fixture::new();
+    let profile = create_profile(&f, "验收员");
+    let member = f
+        .project_detail(&profile.project.id)
+        .unwrap()
+        .agent
+        .unwrap()
+        .id;
+    let team = agent::create_team(
+        &f.home,
+        agent::TeamInput {
+            name: " 发布组 ".into(),
+            description: "交付前核对".into(),
+            guidelines: "验收后记录证据。".into(),
+        },
+    )
+    .unwrap();
+    let team = to_value(team).unwrap();
+    let team_id = team["id"].as_str().unwrap().to_owned();
+    let version = |value: &Value| agent::AgentRoleVersion {
+        id: value["id"].as_str().unwrap().into(),
+        revision: value["revision"].as_str().unwrap().into(),
+    };
+    let read = || to_value(agent::get_team(&f.home, &team_id).unwrap().unwrap()).unwrap();
+    let change = |read: &Value, edit| agent::change_team(f.db(), &f.home, version(read), edit);
+    let initial = agent::save_role_template(
+        &f.home,
+        agent::RoleTemplateInput {
+            template_name: "交付模板".into(),
+            content: role_input("默认验收", "核对第一版"),
+        },
+        None,
+    )
+    .unwrap();
+
+    change(
+        &team,
+        CreatePosition {
+            input: role_input("本地验收", "核对第一版"),
+            template: Some(initial.version.clone()),
+        },
+    )
+    .unwrap();
+    let first = read();
+    let position_id = serde_json::from_value(first["positions"][0]["id"].clone()).unwrap();
+    assert_eq!(first["name"], "发布组");
+    assert_eq!(first["positions"][0]["members"], json!([]));
+    assert!(change(&team, DeletePosition { position_id }).is_err());
+    assert!(change(
+        &first,
+        SetMembers {
+            position_id,
+            members: vec![uuid::Uuid::new_v4()]
+        }
+    )
+    .is_err());
+    assert!(change(
+        &first,
+        SetMembers {
+            position_id,
+            members: vec![member, member]
+        }
+    )
+    .is_err());
+    change(
+        &first,
+        SetMembers {
+            position_id,
+            members: vec![member],
+        },
+    )
+    .unwrap();
+
+    change(
+        &read(),
+        CreatePosition {
+            input: role_input("交接记录", ""),
+            template: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(read()["positions"][1]["template"], Value::Null);
+
+    let updated = agent::save_role_template(
+        &f.home,
+        agent::RoleTemplateInput {
+            template_name: initial.template_name,
+            content: role_input("默认验收", "核对第二版"),
+        },
+        Some(initial.version),
+    )
+    .unwrap();
+    assert_eq!(read()["positions"][0]["prompt"], "核对第一版");
+    let associations =
+        agent::role_template_applications(f.db(), &f.home, &updated.version).unwrap();
+    let associations = to_value(associations).unwrap();
+    let role = &associations["team_applications"][0]["role"];
+    assert_eq!(role["customized"], false);
+    let selection = json!({
+        "team_id": team_id, "id": role["id"], "revision": role["revision"],
+    });
+    let result = agent::apply_role_template(
+        f.db(),
+        &f.home,
+        updated.version.clone(),
+        vec![],
+        vec![serde_json::from_value(selection).unwrap()],
+    )
+    .unwrap();
+    assert!(result.write_failures.is_empty());
+    assert_eq!(read()["positions"][0]["prompt"], "核对第二版");
+    assert_eq!(read()["positions"][0]["name"], "本地验收");
+    assert_eq!(read()["positions"][0]["members"], json!([member]));
+    assert_eq!(read()["positions"][1]["name"], "交接记录");
+
+    agent::delete_role_template(&f.home, updated.version).unwrap();
+    assert_eq!(read()["positions"][0]["template"], Value::Null);
+    assert_eq!(read()["positions"][0]["prompt"], "核对第二版");
+    change(
+        &read(),
+        SetMembers {
+            position_id,
+            members: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(read()["positions"][0]["members"], json!([]));
+    let before_delete = read();
+    agent::delete_team(&f.home, version(&before_delete)).unwrap();
+    assert!(agent::get_team(&f.home, &team_id).unwrap().is_none());
+    assert_eq!(
+        to_value(agent::list_teams(&f.home).unwrap()).unwrap()["teams"],
+        json!([])
+    );
+    assert!(f.project_detail(&profile.project.id).is_some());
 }

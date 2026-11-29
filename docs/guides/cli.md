@@ -31,13 +31,13 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 桌面应用启动时在技能库提供统一的 `noending` 技能，默认不为运行工具或项目启用。在项目详情的「配置技能」或技能详情中启用，也可配置用户级启用；之后新建或重新启动对应运行工具会话以加载。
 
-统一入口按请求选择记忆检索、任务管理、会话信箱和摘要提取参考，共用身份发现、访问入口及写入规则。检索不自动创建任务、发信或刷新摘要；后台委托提取和当前会话自主提取均保留。桌面应用只为终端控制等交互功能提供运行入口，数据操作可独立执行。
+统一入口按请求选择产品帮助、智能体档案、记忆检索、任务管理、会话信箱和摘要提取参考，共用身份发现、访问入口及写入规则。检索不自动创建任务、发信或刷新摘要。终端控制、`ne agent self` 和智能体相关信箱操作需要同一 Home 的桌面端在线。
 
 内置技能的 `references/access.json` 提供固定到当前 Home 的 CLI 绝对路径，入口随技能分发，不修改全局 PATH，也不自动配置 MCP。该入口已带 `--home`，调用时不重复追加；独立安装的普通 `ne` 命令仍可按本文方式选择 Home。已有 MCP 连接应核对 `status.home` 与技能 Home 一致。
 
 应用更新只维护内置定义、操作参考及访问入口，保留其他支持文件；项目／用户级停用和删除源文件的卸载不会在重启时被恢复。存储位置变更后保留现有技能源和加载链接，更新它们访问的 Home。同名、未经应用管理的目录会保留，不自动覆盖。
 
-通过 NoEnding 新建或继续的终端会话，默认使用各自的完全访问模式：Codex 使用 `--dangerously-bypass-approvals-and-sandbox`；Claude Code 使用 `--dangerously-skip-permissions`，并在支持沙箱的非 Windows 平台通过本次启动的 `--settings` 关闭沙箱；Antigravity 使用 `--dangerously-skip-permissions --sandbox=false`。Pi 原生按当前系统账户权限执行工具，无需额外权限参数。这些启动参数不依赖助手项目或记忆技能是否启用，不修改运行工具的持久配置，也不改变后台摘要提取的权限策略。
+通过 NoEnding 新建或继续的终端会话，默认使用各自的完全访问模式：Codex 使用 `--dangerously-bypass-approvals-and-sandbox`；Claude Code 使用 `--dangerously-skip-permissions`，并在支持沙箱的非 Windows 平台通过本次启动的 `--settings` 关闭沙箱；Antigravity 使用 `--dangerously-skip-permissions --sandbox=false`。Pi 原生按当前系统账户权限执行工具，无需额外权限参数。这些启动参数适用于本次终端会话。后台摘要提取采用独立的权限策略。
 
 参数依据：[Codex CLI](https://developers.openai.com/codex/cli/reference)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 与[沙箱说明](https://code.claude.com/docs/en/sandboxing)、[Antigravity CLI 权限](https://www.antigravity.google/docs/permissions?tab=cli)、[Pi 安全模型](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md)。
 
@@ -210,7 +210,9 @@ ne agent-mailbox claim --message-id LETTER_ID --revision N
 
 `ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。用返回的 ID 投递，或通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
 
-`ne agent self` 和信箱操作需要运行中的 NoEnding 桌面端签发的会话凭证。内嵌终端自动继承。收发信时后台验证真实会话，旧的 `--from-session` 参数只用于核对。读或处理智能体来信时默认使用自己的档案。兼容的 `--agent` 参数也必须指向同一档案。智能体档案对话使用普通会话信箱时，同样验证会话身份。
+`ne agent self` 和信箱操作需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。内嵌和外置会话从本地文件读取私有档案和职位，具体位置见[智能体档案、团队与职位](agent-roles.md)。
+
+收发信需要终端绑定实际会话，旧的 `--from-session` 参数只用于核对。读或处理智能体来信时默认使用自己的智能体 ID。兼容的 `--agent` 参数也必须指向同一智能体。智能体档案对话使用普通会话信箱时，同样验证会话身份。
 
 CLI 和 MCP 的智能体信箱写入回执按来源会话隔离。在同一会话中查询 `request show` 或重试写入。来信和投递回执可以包含 `sender_agent_id`，发件对话属于某个智能体时，用它给该智能体回信。智能体项目的重命名、归档和恢复由桌面端执行。
 
@@ -347,6 +349,6 @@ ne summary submit <context_id> --file result.json --request-id extraction-1
 
 在桌面端的「设置 → 摘要」中，可以先选择项目或智能体，再将它的一个未归档 Codex 会话设为提取会话。后台提取使用支持 `exec fork --ephemeral` 的 Codex CLI 临时继承所选会话的历史，按 Codex 运行工具设置执行一次并通过专用连接提交。原会话继续保留原有对话记录。所选会话失效时，下一次需要实际提取时会提示重新选择。会话选择通过桌面端管理。
 
-选择「独立后台提取」后，可通过「提取智能体」带入选定档案的名称、`SOUL.md` 和 `ROLE.md`，并使用摘要设置里的运行工具和模型。所选档案归档、删除或不可用后，下一次需要实际提取时会提示重新选择。`summary config show` 在独立提取配置中指定智能体时返回其公开 `agent_id`。当前会话通过 `summary context/read/submit` 自行提取时，仍使用它自己的上下文。
+选择「独立后台提取」后，使用摘要设置里的运行工具和模型。通过「提取智能体」可带入选定智能体的名称、`SOUL.md` 和 `ROLE.toml` 中的个人职位。所选档案归档、删除或不可用后，下一次需要实际提取时会提示重新选择。`summary config show` 展示独立提取配置，其中 `agent_id` 是所选智能体的公开 ID。当前会话通过 `summary context/read/submit` 自行提取时，使用它自己的上下文。
 
 `task summary` 返回协作摘要，`processed_through_seq` 为已整理的房间消息位置，`pending_messages` 为未整理消息数；不表示成员已读。项目摘要仍供用户阅读，独立于协作摘要。

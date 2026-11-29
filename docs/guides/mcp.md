@@ -36,7 +36,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
-| 智能体档案与信箱 | `agent_list`、`agent_get`、`agent_self`、`agent_mailbox_list`、`agent_mailbox_read`、`agent_mailbox_send`、`agent_mailbox_change` |
+| 智能体身份与信箱 | `agent_list`、`agent_get`、`agent_self`、`agent_mailbox_list`、`agent_mailbox_read`、`agent_mailbox_send`、`agent_mailbox_change` |
 | 会话信箱 | `mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需桌面运行） | `session_terminals`、`session_start` |
 | 历史与证据 | `session_search`、`session_messages` |
@@ -95,7 +95,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 写入返回变更后的任务事项及新版本；删除返回 item_id 和 deleted。任务事项的 revision 与摘要无关，始终按稳定 ID 定位。描述表达目标与验收要求，细则表达真实进展、结果、阻碍和验证依据，不是待办子项。协作摘要提取可把事项标题和描述作为背景。各写操作支持 request_id 去重，版本冲突重读，不影响其他事项或提取进度，也不启动会话或发送通知。
 
-后台提取由桌面端发起。`summary_config_get` 可返回独立提取配置中所选智能体的公开 `agent_id`，用 `summary_config_set` 调整独立提取运行参数时保留桌面端的选择。指定提取会话的配置通过桌面端管理。
+后台提取由桌面端发起。`summary_config_get` 查看独立后台提取配置，其中 `agent_id` 是所选智能体的公开 ID。`summary_config_set` 调整独立提取的运行参数，智能体和提取会话在桌面端的「设置 → 摘要」管理。
 
 `summary_config_set` 只修改提供的字段，切换运行工具清空旧覆盖值；运行参数传空字符串清除覆盖，`tool=none` 停用提取。它不触发模型调用。`sync` 可指定 `source` 或 `session`，两者互斥；都不指定则处理全部已登记来源，部分失败会保留成功摄入的数据并返回明细。
 
@@ -129,9 +129,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件对话。运行期自动查信提醒由用户控制，模型无设置接口。普通自动查信提醒在 Idle／Completed／Unknown 排队提交；`mailbox_send` 可选 `notify_immediately=true`（默认 false），请求统一的查信提醒，使用与手动通知相同的原生插队快捷键，在 Idle／Completed／Unknown／Working 可发，Waiting 时不发送。仍须用户开启自动查信提醒，Unknown 允许开启并尝试发送，不代表输入框已就绪；Interrupted／Failed 仍关闭自动查信提醒。多条请求合并，不指定单条消息或改变信箱顺序；开启自动查信提醒时检查现有未读请求，写入前复查未读状态。手动通知只提供整个信箱的查信提醒，允许在 Working／Unknown／Interrupted／Failed 插队，Waiting 时不可手动发送。不确认送达、不核对源文件、不自动重启重发。没有 TUI 的运行工具仍正常收信。操作细则见 CLI 指南及统一技能中的[信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
-### 智能体档案与信箱
+### 智能体身份与信箱
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段是 `id`、`name` 和来自 `INTRO.md` 的 `intro`。未绑定的 MCP 可以查名录和名片。`agent_self` 读取当前会话所属的档案。私有档案和信箱操作由桌面端验证会话凭证。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段是 `id`、`name` 和来自 `INTRO.md` 的 `intro`。未绑定的 MCP 可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案和职位从本地文件读取，具体位置见[智能体档案、团队与职位](agent-roles.md)。
 
 | 工具 | 参数 |
 | --- | --- |
@@ -145,9 +145,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 发送时 `agent` 用公开 ID。查阅和处理默认使用自己的档案。兼容的 `agent` 和 `from_session` 参数必须与已验证的身份一致。来信和发信回执可以带 `sender_agent_id`。每封信最多有一个接手对话，接手方可以放回或完成，桌面用户可以转交。
 
-受信宿主从 NoEnding 内嵌终端启动 stdio MCP，并继承 `NOENDING_TERMINAL_ID` 和 `NOENDING_SESSION_ACCESS`。会话凭证随终端签发，有效期为 8 小时，终端关闭时撤销。MCP 首次验证后固定在该会话，终端切换会话时重连。私有接口每次请求都重新验证，同一会话内使用原请求编号重试或查询回执。创建智能体档案对话、改名和归档需通过桌面端。
+受信宿主从 NoEnding 内嵌终端启动 stdio MCP，并继承 `NOENDING_TERMINAL_ID` 和 `NOENDING_SESSION_ACCESS`。会话凭证随终端签发，有效期为 8 小时，终端关闭时撤销。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「开始对话」可新建内嵌会话，也可在这里改名和归档。
 
-这套检查覆盖智能体档案、智能体信箱和智能体对话的信箱。通用历史查询仍使用本地 Home 的访问边界。原生运行工具的文件访问由操作系统和启动权限决定。
+`agent_self`、智能体信箱和智能体对话的信箱在每次请求时重新验证凭证。信箱操作使用已绑定的会话。通用历史查询仍使用本地 Home 的访问边界。原生运行工具的文件访问由操作系统和启动权限决定。
 
 ### 当前会话自行提取摘要
 

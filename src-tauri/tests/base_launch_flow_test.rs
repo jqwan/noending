@@ -764,6 +764,7 @@ fn reconnect_fixture(
             require_cwd: false,
             registry,
             session_id: Some(sid),
+            launch_agent_id: None,
             root_native_session_id: Some(&session.root_native_session_id),
             agent: session.agent,
         },

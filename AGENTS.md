@@ -27,7 +27,7 @@ NoEnding 是一个本地智能体工作区，使用以下技术构建：
 * `sync/` — 同步与提取
 * `context/` — 显式 Context 更新服务与读取投影
 * `agent_runtime/` — 模型、供应商和推理强度等运行配置（默认值由运行工具管理，覆盖值由 NoEnding 管理）
-* `agent/` — 智能体身份、档案和公开名片
+* `agent/` — 智能体身份、档案、公开名片、团队与职位模板
 * `search/` — FTS5 搜索
 * `launcher/` — 新建与恢复会话的启动流程
 * `lifecycle/` — 会话生命周期

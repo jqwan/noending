@@ -12,7 +12,6 @@ import { MD_COMPONENTS } from "../sessions/SessionMessage";
 import "./agents.css";
 
 const documents = [
-  { file: "role", filename: "ROLE.md", title: "角色与职责", empty: "尚未设定角色与职责。" },
   { file: "soul", filename: "SOUL.md", title: "性格与交流方式", empty: "尚未设定性格与交流方式。" },
   { file: "agents", filename: "AGENTS.md", title: "运行指南", empty: "运行指南为空。" },
 ] as const;

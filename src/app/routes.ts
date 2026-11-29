@@ -19,6 +19,7 @@ export type WorkstreamEntry = "detail" | "collaboration";
 
 /** 智能体项目的子页，省略即项目详情。 */
 export type ProjectEntry = "agent";
+export type TeamRolesTab = "teams" | "templates";
 
 export type Route =
   | { view: "new-session"; agent?: AgentTool; projectId?: string; archivePathId?: string }
@@ -45,6 +46,9 @@ export type Route =
   | { view: "packages" }
   | { view: "package"; packageId: string; initialTitle?: string; agent?: AgentTool }
   | { view: "projects"; scope?: "unarchived" | "archived"; agentOnly?: boolean }
+  | { view: "team-roles"; tab?: TeamRolesTab }
+  | { view: "team"; teamId: string; initialTitle?: string }
+  | { view: "role-template"; templateId: string; initialTitle?: string }
   | { view: "project"; projectId: string; initialTitle?: string; entry?: ProjectEntry; fromAgents?: boolean }
   | { view: "settings" };
 

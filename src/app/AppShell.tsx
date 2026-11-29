@@ -39,6 +39,11 @@ function sameRoute(a: Route, b: Route): boolean {
   if (left.view === "workstreams" && right.view === "workstreams") {
     return (left.scope ?? "active") === (right.scope ?? "active");
   }
+  if (left.view === "team-roles" && right.view === "team-roles") {
+    return (left.tab ?? "teams") === (right.tab ?? "teams");
+  }
+  if (left.view === "team" && right.view === "team") return left.teamId === right.teamId;
+  if (left.view === "role-template" && right.view === "role-template") return left.templateId === right.templateId;
   if (left.view === "session" && right.view === "session") {
     return left.sessionId === right.sessionId && left.entry === right.entry;
   }

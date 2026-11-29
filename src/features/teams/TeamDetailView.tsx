@@ -1,0 +1,249 @@
+import { useId, useState } from "react";
+import { api } from "../../api";
+import { invalidateTargets } from "../../app/removedTargets";
+import type { Route } from "../../app/routes";
+import { Field } from "../../components/common";
+import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
+import { DetailContent, DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
+import DialogActions from "../../components/DialogActions";
+import Icon from "../../components/Icon";
+import PageHeader from "../../layout/PageHeader";
+import type { AgentRoleInput, AgentRoleVersion, ExtractionAgent, RoleTemplate, TeamEdit, TeamPosition } from "../../types";
+import { ContentPreview, emptyRole, inputOf, RoleFields, TemplatePicker, versionOf } from "../agents/AgentRoles";
+import { PromptContent } from "./TeamPrompt";
+import { ReadFailure, TeamActionDialog, TeamForm } from "./TeamForms";
+import { forgetTeam, rememberTeam, teamAgentsResource, teamResource } from "./teamResources";
+import { useTeamRead } from "./useTeamRead";
+
+type TeamDialogView =
+  | { mode: "edit-team" | "delete-team" | "pick-template" }
+  | { mode: "edit-position"; position?: TeamPosition; template?: RoleTemplate }
+  | { mode: "members" | "delete-position" | "restore-position"; position: TeamPosition };
+type TeamDialog = TeamDialogView & { version: AgentRoleVersion };
+
+const dialogTitles = {
+  "edit-team": "编辑团队",
+  "delete-team": "删除团队？",
+  "pick-template": "从模板添加职位",
+  "edit-position": "编辑职位",
+  members: "分配智能体",
+  "delete-position": "删除职位？",
+  "restore-position": "从模板恢复",
+};
+
+export default function TeamDetailView({ teamId, initialTitle, navigate }: {
+  teamId: string; initialTitle?: string; navigate: (route: Route) => void;
+}) {
+  const { value: team, error, retry } = useTeamRead(teamResource, teamId);
+  const agents = useTeamRead(teamAgentsResource, "agents");
+  const [dialog, setDialog] = useState<TeamDialog | null>(null);
+  const singleId = useId();
+  const memberRoles = new Map<string, string[]>();
+  for (const position of team?.positions ?? []) {
+    for (const id of position.members) {
+      const roles = memberRoles.get(id) ?? [];
+      roles.push(position.name);
+      memberRoles.set(id, roles);
+    }
+  }
+  const memberNames = new Map((agents.value ?? []).map(agent => [agent.id, agent.name]));
+  const displayName = (id: string) => memberNames.get(id) ?? `不可用的智能体 · ${id.slice(0, 8)}`;
+  const close = () => setDialog(null);
+  const open = (view: TeamDialogView) => {
+    if (team) setDialog({ ...view, version: dialog?.version ?? versionOf(team) });
+  };
+  const board = { view: "team-roles" } as const;
+
+  return <DetailPanelProvider kind="team"><div className="main detail-page">
+    <PageHeader title={team?.name ?? initialTitle ?? "团队"} icon={<Icon name="team" />} actions={team && <>
+      <button type="button" className="btn ghost icon-button" aria-label="刷新团队" title="刷新团队" onClick={() => {
+        retry();
+        agents.retry();
+      }}><Icon name="refresh" /></button>
+      <button type="button" className="btn ghost icon-button" aria-label="编辑团队" title="编辑团队"
+        onClick={() => open({ mode: "edit-team" })}><Icon name="edit" /></button>
+      <button type="button" className="btn ghost icon-button danger" aria-label="删除团队" title="删除团队"
+        onClick={() => open({ mode: "delete-team" })}><Icon name="trash" /></button>
+    </>} />
+    {error && <ReadFailure message={`读取团队失败。${error}`} retry={retry} />}
+    {team === undefined && !error && <DetailLoading>正在读取团队…</DetailLoading>}
+    {team === null && <p className="detail-empty">此团队已移除。</p>}
+    {team && <DetailLayout panel={<>
+      <DetailSection sectionId="properties" label="属性" title={<><Icon name="info" />属性</>}>
+        <DetailFields>
+          <Field label="团队名称"><span>{team.name}</span></Field>
+          <Field label="职位"><span>{team.positions.length} 个</span></Field>
+          <Field label="空缺"><span>{team.positions.filter(position => !position.members.length).length} 个</span></Field>
+          <Field label="团队 ID" copyValue={team.id} copyTitle="复制团队 ID"><span className="mono">{team.id}</span></Field>
+        </DetailFields>
+      </DetailSection>
+      <DetailSection sectionId="members" label="成员" title={<><Icon name="team" />成员</>}
+        actions={<span className="small muted">{memberRoles.size} 名</span>}>
+        {agents.error && <ReadFailure message={`读取智能体失败。${agents.error}`} retry={agents.retry} />}
+        {memberRoles.size > 0 ? <DetailList label="团队成员">
+          {[...memberRoles].map(([id, positions]) => <DetailListRow key={id} icon={<Icon name="spark" />}
+            title={agents.value ? displayName(id) : id.slice(0, 8)} description={positions.join("、")} />)}
+        </DetailList> : <p className="detail-empty">还没有成员。可以在职位内分配智能体。</p>}
+      </DetailSection>
+    </>}>
+      <DetailSection sectionId="overview" label="团队概况" title={<><Icon name="info" />团队概况</>}>
+        {team.description ? <DetailContent label="团队目标"><p className="detail-description">{team.description}</p></DetailContent>
+          : <p className="detail-empty">尚未填写团队目标。</p>}
+      </DetailSection>
+      <DetailSection sectionId="positions" label="团队职位" title={<><Icon name="file" />职位</>} actions={<>
+        <button type="button" className="btn ghost small" onClick={() => open({ mode: "pick-template" })}>从模板添加</button>
+        <button type="button" className="btn ghost small" onClick={() => open({ mode: "edit-position" })}><Icon name="plus" />新建职位</button>
+      </>}>
+        {team.positions.length ? <DetailList label="团队职位列表">
+          {team.positions.map(position => {
+            const template = position.template;
+            return <div key={position.id}>
+              <DetailListRow icon={<Icon name="file" />} title={position.name}
+                description={position.description}
+                meta={position.members.length ? <span className="truncate" title={position.members.map(displayName).join("、")}>
+                  {agents.value ? position.members.map(displayName).join("、") : `${position.members.length} 名成员`}
+                </span> : <span className="badge warn">空缺</span>}
+                actions={<>
+                  <button type="button" className="btn ghost small" aria-label={`分配智能体到 ${position.name}`}
+                    onClick={() => open({ mode: "members", position })}>分配智能体</button>
+                  <button type="button" className="btn ghost icon-button small" aria-label={`编辑职位 ${position.name}`} title="编辑职位"
+                    onClick={() => open({ mode: "edit-position", position })}><Icon name="edit" /></button>
+                </>} />
+              {(template || position.prompt.trim()) && <details className="agent-role-document">
+                <summary>查看职位内容</summary>
+                {template && <button type="button" className="link small" onClick={() =>
+                  navigate({ view: "role-template", templateId: template.id, initialTitle: template.template_name })}>
+                  来源模板 · {template.template_name}
+                </button>}
+                {position.prompt.trim() && <PromptContent label={`${position.name}提示词`} text={position.prompt} />}
+              </details>}
+            </div>;
+          })}
+        </DetailList> : <p className="detail-empty">尚未设立职位。</p>}
+      </DetailSection>
+      <DetailSection sectionId="guidelines" label="协作约定" title={<><Icon name="chatLines" />协作约定</>}>
+        {team.guidelines.trim() ? <PromptContent label="协作约定内容" text={team.guidelines} />
+          : <p className="detail-empty">尚未填写协作约定。</p>}
+      </DetailSection>
+    </DetailLayout>}
+    {team && dialog?.mode === "pick-template" && <TemplatePicker onClose={close}
+      onPick={template => open({ mode: "edit-position", template })} />}
+    {team && dialog && dialog.mode !== "pick-template" && <TeamActionDialog key={dialog.mode}
+      title={dialog.mode === "edit-position" && !dialog.position ? "新建职位" : dialogTitles[dialog.mode]} onClose={close}>
+      {({ busy, onCancel, run }) => {
+        const save = (edit: TeamEdit) => void run(async () => {
+          rememberTeam(await api.changeTeam(dialog.version, edit));
+        });
+        switch (dialog.mode) {
+          case "edit-team":
+            return <TeamForm team={team} busy={busy} onCancel={onCancel} onSave={input => save({ action: "update", input })} />;
+          case "delete-team":
+            return <>
+              <p>删除「{team.name}」会同时移除团队内的职位和任命。</p>
+              <Confirmation label="确认删除团队" danger busy={busy} onCancel={onCancel} onConfirm={() => void run(async () => {
+                await api.deleteTeam(dialog.version);
+                forgetTeam(team.id);
+                invalidateTargets({ teamIds: [team.id], replacement: board });
+              })} />
+            </>;
+          case "edit-position":
+            return <PositionForm position={dialog.position} template={dialog.template} busy={busy} onCancel={onCancel}
+              onRestore={position => open({ mode: "restore-position", position })}
+              onDelete={position => open({ mode: "delete-position", position })}
+              onSave={input => save(dialog.position
+                ? { action: "update_position", position_id: dialog.position.id, input }
+                : { action: "create_position", input, template: dialog.template ? versionOf(dialog.template) : null })} />;
+          case "members":
+            return <MembersForm position={dialog.position} agents={agents.value} error={agents.error} retry={agents.retry}
+              id={singleId} busy={busy} onCancel={onCancel}
+              onSave={members => save({ action: "set_members", position_id: dialog.position.id, members })} />;
+          case "delete-position":
+            return <>
+              <p>删除「{dialog.position.name}」会移除此职位及其所有任命。</p>
+              <Confirmation label="确认删除职位" danger busy={busy} onCancel={onCancel}
+                onConfirm={() => save({ action: "delete_position", position_id: dialog.position.id })} />
+            </>;
+          case "restore-position": {
+            const template = dialog.position.template;
+            return template && <>
+              <p>将「{template.template_name}」的简介和提示词应用到此职位，保留职位名称和任命。</p>
+              <ContentPreview current={dialog.position} next={template} />
+              <Confirmation label="确认恢复" busy={busy} onCancel={onCancel}
+                onConfirm={() => save({ action: "restore_position", position_id: dialog.position.id, template: versionOf(template) })} />
+            </>;
+          }
+        }
+      }}
+    </TeamActionDialog>}
+  </div></DetailPanelProvider>;
+}
+
+function PositionForm({ position, template, busy, onCancel, onSave, onRestore, onDelete }: {
+  position?: TeamPosition; template?: RoleTemplate; busy: boolean; onCancel: () => void; onSave: (input: AgentRoleInput) => void;
+  onRestore: (position: TeamPosition) => void; onDelete: (position: TeamPosition) => void;
+}) {
+  const source = position ?? template;
+  const [input, setInput] = useState(source ? inputOf(source) : emptyRole);
+  return <form className="agent-role-form" onSubmit={event => { event.preventDefault(); if (input.name.trim()) onSave(input); }}>
+    {template && <p className="muted small">来源模板 · {template.template_name}</p>}
+    <RoleFields value={input} disabled={busy} onChange={setInput} />
+    {position && <div className="agent-editor-actions">
+      {position.template && <button type="button" className="btn ghost small" disabled={busy} onClick={() => onRestore(position)}>从模板恢复</button>}
+      <button type="button" className="btn ghost small danger" disabled={busy} onClick={() => onDelete(position)}>删除职位</button>
+    </div>}
+    <DialogActions>
+      <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
+      <button type="submit" className="btn primary" disabled={busy || !input.name.trim()}>保存职位</button>
+    </DialogActions>
+  </form>;
+}
+
+function MembersForm({ position, agents, error, retry, id, busy, onCancel, onSave }: {
+  position: TeamPosition; agents?: ExtractionAgent[]; error: string; retry: () => void;
+  id: string; busy: boolean; onCancel: () => void; onSave: (members: string[]) => void;
+}) {
+  const [members, setMembers] = useState(new Set(position.members));
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase();
+  const options = [...(agents ?? [])];
+  if (agents) options.push(...position.members.filter(id => !agents.some(agent => agent.id === id))
+    .map(id => ({ id, name: `不可用的智能体 · ${id.slice(0, 8)}` })));
+  const counts = new Map<string, number>();
+  for (const agent of options) counts.set(agent.name, (counts.get(agent.name) ?? 0) + 1);
+  const visible = options.filter(agent => agent.name.toLocaleLowerCase().includes(term) || agent.id.includes(term));
+  return <>
+    <p>选择承担「{position.name}」的智能体。清空选择可以保留职位空缺。</p>
+    {error && <ReadFailure message={`读取智能体失败。${error}`} retry={retry} />}
+    {!agents && !error && <DetailLoading>正在读取智能体…</DetailLoading>}
+    {agents && <>
+      <div className="agent-role-form">
+        <label htmlFor={id} className="label bold">搜索智能体</label>
+        <input id={id} type="text" className="input" value={query} onChange={event => setQuery(event.target.value)} />
+      </div>
+      {visible.length > 0 ? <DetailList label="可选智能体">
+        {visible.map(agent => <label key={agent.id} className="agent-role-option agent-role-application">
+          <input type="checkbox" disabled={busy} checked={members.has(agent.id)} onChange={event => {
+            const next = new Set(members);
+            if (event.target.checked) next.add(agent.id);
+            else next.delete(agent.id);
+            setMembers(next);
+          }} />
+          <span>{agent.name}{(counts.get(agent.name) ?? 0) > 1 && ` · ${agent.id.slice(0, 8)}`}</span>
+        </label>)}
+      </DetailList> : <p className="detail-empty">{term ? "没有匹配的智能体。" : "当前没有可分配的智能体。"}</p>}
+    </>}
+    <DialogActions>
+      <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
+      <button type="button" className="btn primary" disabled={busy || !agents} onClick={() => onSave([...members])}>保存任命</button>
+    </DialogActions>
+  </>;
+}
+
+function Confirmation({ label, danger, busy, onCancel, onConfirm }: {
+  label: string; danger?: boolean; busy: boolean; onCancel: () => void; onConfirm: () => void;
+}) {
+  return <DialogActions>
+    <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
+    <button type="button" className={danger ? "btn danger" : "btn primary"} disabled={busy} onClick={onConfirm}>{label}</button>
+  </DialogActions>;
+}

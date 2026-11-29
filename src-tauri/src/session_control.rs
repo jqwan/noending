@@ -36,13 +36,17 @@ pub enum ControlCommand {
     List { session: Option<String> },
     Identity { claimed: Option<String> },
     VerifyAgentSession { access: String },
+    VerifyAgentProfile { access: String },
     Start(StartSession),
 }
 impl ControlCommand {
     pub(crate) fn is_write(&self) -> bool {
         !matches!(
             self,
-            Self::List { .. } | Self::Identity { .. } | Self::VerifyAgentSession { .. }
+            Self::List { .. }
+                | Self::Identity { .. }
+                | Self::VerifyAgentSession { .. }
+                | Self::VerifyAgentProfile { .. }
         )
     }
 }
@@ -144,7 +148,20 @@ fn request_as(
 /// first verified binding fixes its session until the process reconnects.
 pub(crate) struct AgentCaller {
     credentials: Option<(String, String)>,
-    binding: std::sync::Mutex<Option<(String, u64)>>,
+    binding: std::sync::Mutex<CallerBinding>,
+}
+
+#[derive(Default)]
+struct CallerBinding {
+    session: Option<(String, u64)>,
+    agent_id: Option<uuid::Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ProfileAccess {
+    pub agent_id: uuid::Uuid,
+    pub session_id: Option<String>,
+    pub identity_revision: u64,
 }
 
 impl AgentCaller {
@@ -164,42 +181,107 @@ impl AgentCaller {
     }
 
     pub(crate) fn verify(&self, home: &NoEndingHome) -> CliResult<String> {
-        let (terminal, access) = self.credentials.as_ref().ok_or_else(|| {
-            CliError::new(
-                "session_access_required",
-                "此操作需要 NoEnding 签发的会话凭证",
-            )
-        })?;
-        let current = request_as(
-            home,
-            ControlCommand::VerifyAgentSession {
-                access: access.clone(),
-            },
-            None,
-            Some(terminal.clone()),
-        )?;
+        let current = self
+            .request_verification(home, |access| ControlCommand::VerifyAgentSession { access })?;
         let session = current["session_id"]
             .as_str()
             .ok_or_else(|| CliError::new("sender_unbound", "来源终端尚未绑定会话"))?;
         let revision = current["identity_revision"]
             .as_u64()
             .ok_or_else(|| CliError::new("protocol_mismatch", "桌面端未返回会话身份版本"))?;
+        let agent_id = serde_json::from_value(current["agent_id"].clone())
+            .map_err(|_| CliError::new("protocol_mismatch", "桌面端未返回有效的智能体档案身份"))?;
+        self.bind(Some(session), revision, agent_id)?;
+        Ok(session.to_owned())
+    }
+
+    pub(crate) fn verify_profile(&self, home: &NoEndingHome) -> CliResult<uuid::Uuid> {
+        let current = self
+            .request_verification(home, |access| ControlCommand::VerifyAgentProfile { access })?;
+        let profile: ProfileAccess = serde_json::from_value(current)
+            .map_err(|_| CliError::new("protocol_mismatch", "桌面端未返回有效的智能体档案身份"))?;
+        self.bind(
+            profile.session_id.as_deref(),
+            profile.identity_revision,
+            Some(profile.agent_id),
+        )?;
+        Ok(profile.agent_id)
+    }
+
+    fn request_verification(
+        &self,
+        home: &NoEndingHome,
+        command: impl FnOnce(String) -> ControlCommand,
+    ) -> CliResult<Value> {
+        let (terminal, access) = self.credentials.as_ref().ok_or_else(|| {
+            CliError::new(
+                "session_access_required",
+                "此操作需要 NoEnding 签发的会话凭证",
+            )
+        })?;
+        request_as(home, command(access.clone()), None, Some(terminal.clone()))
+    }
+
+    fn bind(
+        &self,
+        session: Option<&str>,
+        revision: u64,
+        agent_id: Option<uuid::Uuid>,
+    ) -> CliResult<()> {
         let mut binding = self
             .binding
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some((old_session, old_revision)) = binding.as_ref() {
-            if old_session != session || *old_revision != revision {
-                return Err(CliError::new(
-                    "sender_identity_changed",
-                    "终端已切换会话，请重连 NoEnding",
-                ));
-            }
-        } else {
-            *binding = Some((session.to_owned(), revision));
+        if binding
+            .session
+            .as_ref()
+            .is_some_and(|(old_session, old_revision)| {
+                Some(old_session.as_str()) != session || *old_revision != revision
+            })
+            || binding.agent_id.is_some_and(|old| agent_id != Some(old))
+        {
+            return Err(CliError::new(
+                "sender_identity_changed",
+                "终端已切换身份，请重连 NoEnding",
+            ));
         }
-        Ok(session.to_owned())
+        if let Some(session) = session {
+            binding.session = Some((session.to_owned(), revision));
+        }
+        if agent_id.is_some() {
+            binding.agent_id = agent_id;
+        }
+        Ok(())
     }
+}
+
+pub(crate) fn resolve_profile_access(
+    db: &crate::storage::Db,
+    current: crate::terminal::VerifiedTerminalAccess,
+) -> CliResult<ProfileAccess> {
+    let agent_id = if let Some(session) = current.session_id.as_deref() {
+        let bound = crate::agent::session_agent_id(db, session)?
+            .ok_or_else(|| CliError::new("permission_denied", "当前对话不属于智能体档案"))?;
+        if current
+            .launch_agent_id
+            .is_some_and(|launched| launched != bound)
+        {
+            return Err(CliError::new(
+                "permission_denied",
+                "当前对话与启动时的智能体档案不一致",
+            ));
+        }
+        bound
+    } else {
+        current
+            .launch_agent_id
+            .ok_or_else(|| CliError::new("sender_unbound", "来源终端尚未绑定会话"))?
+    };
+    Ok(ProfileAccess {
+        agent_id,
+        session_id: current.session_id,
+        identity_revision: current.identity_revision,
+    })
 }
 
 pub struct DesktopHost {
@@ -358,7 +440,22 @@ pub(crate) fn dispatch(
             let session = current
                 .session_id
                 .ok_or_else(|| CliError::new("sender_unbound", "来源终端尚未绑定会话"))?;
-            Ok(json!({"session_id":session,"identity_revision":current.identity_revision}))
+            let agent_id = crate::agent::session_agent_id(&state.db, &session)?;
+            Ok(
+                json!({"session_id":session,"identity_revision":current.identity_revision,"agent_id":agent_id}),
+            )
+        }
+        ControlCommand::VerifyAgentProfile { access } => {
+            let terminal = sender_terminal
+                .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
+            let mut current = registry.verify_session_access(terminal, &access)?;
+            if current.session_id.is_none() && current.launch_agent_id.is_none() {
+                registry.bind_discovered(&state.db);
+                current = registry.verify_session_access(terminal, &access)?;
+            }
+            Ok(serde_json::to_value(resolve_profile_access(
+                &state.db, current,
+            )?)?)
         }
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();

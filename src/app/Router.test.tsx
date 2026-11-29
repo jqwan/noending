@@ -14,6 +14,9 @@ vi.mock("../features/sessions/SessionConversationView", () => ({ default: conver
 vi.mock("../features/sessions/SessionTerminalView", () => ({ default: terminal }));
 vi.mock("../features/skills/SkillDetailView", () => ({ default: skill }));
 vi.mock("../features/packages/PackageDetailView", () => ({ default: () => <div>已预载的插件包详情</div> }));
+vi.mock("../features/teams/TeamsRolesView", () => ({ default: () => <div>已预载的团队与角色看板</div> }));
+vi.mock("../features/teams/TeamDetailView", () => ({ default: () => <div>已预载的团队详情</div> }));
+vi.mock("../features/teams/RoleTemplateDetailView", () => ({ default: () => <div>已预载的模板详情</div> }));
 vi.mock("../features/sessions/NewSessionView", () => ({
   default: ({ agent, projectId, archivePathId }: { agent?: AgentTool; projectId?: string; archivePathId?: string }) => (
     <div>
@@ -65,9 +68,13 @@ it("dispatches the skill detail route", async () => {
   await waitFor(() => expect(skill).toHaveBeenCalled());
 });
 
-it("renders a prepared route on its first commit without an empty Suspense frame", async () => {
-  const route = { view: "package" as const, packageId: "package-1" };
+it.each([
+  [{ view: "package" as const, packageId: "package-1" }, "已预载的插件包详情"],
+  [{ view: "team-roles" as const }, "已预载的团队与角色看板"],
+  [{ view: "team" as const, teamId: "team-1" }, "已预载的团队详情"],
+  [{ view: "role-template" as const, templateId: "template-1" }, "已预载的模板详情"],
+])("renders the prepared %j route on its first commit", async (route, expected) => {
   await prepareRouteModule(route);
   render(<Router route={route} navigate={vi.fn()} goBack={vi.fn()} actionSeq={0} />);
-  expect(screen.getByText("已预载的插件包详情")).toBeTruthy();
+  expect(screen.getByText(expected)).toBeTruthy();
 });

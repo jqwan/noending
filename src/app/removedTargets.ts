@@ -9,6 +9,8 @@ export type RemovedTargets = {
   terminalIds?: readonly string[];
   workstreamIds?: readonly string[];
   projectIds?: readonly string[];
+  teamIds?: readonly string[];
+  roleTemplateIds?: readonly string[];
   replacement?: Route;
 };
 
@@ -16,6 +18,7 @@ export type RemovedTargets = {
 export const removedTargets = {
   sessions: new Set<string>(), terminals: new Set<string>(),
   workstreams: new Set<string>(), projects: new Set<string>(),
+  teams: new Set<string>(), roleTemplates: new Set<string>(),
 };
 
 export function isRemovedRoute(route: Route): boolean {
@@ -24,6 +27,8 @@ export function isRemovedRoute(route: Route): boolean {
     case "terminal": return removedTargets.terminals.has(route.terminalId);
     case "workstream": return removedTargets.workstreams.has(route.workstreamId);
     case "project": return removedTargets.projects.has(route.projectId);
+    case "team": return removedTargets.teams.has(route.teamId);
+    case "role-template": return removedTargets.roleTemplates.has(route.templateId);
     case "new-session": return !!route.projectId && removedTargets.projects.has(route.projectId);
     case "skills":
     case "skill": return !!route.projectId && removedTargets.projects.has(route.projectId);
@@ -44,6 +49,8 @@ export function invalidateTargets(targets: RemovedTargets) {
   }
   for (const id of targets.workstreamIds ?? []) removedTargets.workstreams.add(id);
   for (const id of targets.projectIds ?? []) removedTargets.projects.add(id);
+  for (const id of targets.teamIds ?? []) removedTargets.teams.add(id);
+  for (const id of targets.roleTemplateIds ?? []) removedTargets.roleTemplates.add(id);
   for (const [id, route] of sessionPages) if (isRemovedRoute(route)) sessionPages.delete(id);
   for (const [id, terminalId] of sessionTerminals) if (removedTargets.terminals.has(terminalId)) sessionTerminals.delete(id);
   const prefixes = [

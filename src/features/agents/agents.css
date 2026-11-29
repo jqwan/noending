@@ -16,3 +16,34 @@
 .notice .agent-editor-actions {
   margin-top: var(--space-sm);
 }
+
+.agent-role-form {
+  display: grid;
+  gap: var(--space-sm);
+}
+
+.agent-role-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  overflow-wrap: anywhere;
+}
+
+.agent-role-document,
+.agent-role-application {
+  margin-top: var(--space-sm);
+}
+
+.agent-role-application {
+  padding: var(--space-sm);
+}
+
+.agent-role-preview dd {
+  margin: var(--space-xs) 0 var(--space-sm);
+  overflow-wrap: anywhere;
+}
+
+.agent-role-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

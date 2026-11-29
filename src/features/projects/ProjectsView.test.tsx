@@ -83,6 +83,7 @@ describe("Projects Board", () => {
 
     render(<ProjectsView navigate={navigate} agentOnly />);
     expect(await screen.findByRole("heading", { name: "智能体" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "职位模板管理" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: /^架构评审/ }));
     expect(screen.queryByText("NoEnding")).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, entry: "agent", fromAgents: true });

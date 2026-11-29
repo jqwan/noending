@@ -444,12 +444,12 @@ impl Service {
                 Ok(serde_json::to_value(card)?)
             }
             Command::AgentSelf => {
-                let caller = self.agent_session(None)?;
-                let profile = crate::agent::private_profile(&self.db, &self.home, &caller)?
+                let agent_id = self.agent_caller.verify_profile(&self.home)?;
+                let identity = crate::agent::agent_identity(&self.db, &self.home, agent_id)?
                     .ok_or_else(|| {
-                        CliError::new("permission_denied", "当前对话不属于智能体档案")
+                        CliError::new("permission_denied", "已验证的智能体档案不存在")
                     })?;
-                Ok(serde_json::to_value(profile)?)
+                Ok(serde_json::to_value(identity)?)
             }
             Command::AgentMailboxList(p) => {
                 let caller = self.agent_session(p.from_session.as_deref())?;

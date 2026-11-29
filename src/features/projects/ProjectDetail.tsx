@@ -13,6 +13,7 @@ import { GitStateBadge, MissingBadge, PathError } from "../workstreams/Workspace
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentMailbox from "../agents/AgentMailbox";
 import ProjectAgentSection, { AgentReadOnlyDocument } from "../agents/ProjectAgentSection";
+import { AgentRolesSection } from "../agents/AgentRoles";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -113,7 +114,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
           guide_is_default: !file || file === "agents" ? updated.guide_is_default : agent.guide_is_default,
           claude_md_missing: file ? agent.claude_md_missing : updated.claude_md_missing,
           soul: file === "soul" || (!file && agent.soul.state === "missing") ? updated.soul : agent.soul,
-          role: file === "role" || (!file && agent.role.state === "missing") ? updated.role : agent.role,
         },
       };
       projectDetailCache.set(projectId, next);
@@ -361,6 +361,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
           <AgentReadOnlyDocument file="intro" document={agent.intro} onRefresh={refresh} />
           <AgentMailbox key={agent.id} agentId={agent.id} name={project.name}
             active={agentView} archived={project.visibility === "archived"} sessions={displayedSessions} />
+          {agentView && <AgentRolesSection key={`roles-${agent.id}`} projectId={projectId} roles={agent.roles ?? []}
+            roleError={agent.role_error ?? null} archived={project.visibility === "archived"} onRefresh={refresh} />}
           <ProjectAgentSection projectId={projectId} agent={agent} active={agentView}
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
         </div>}

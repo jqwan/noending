@@ -422,7 +422,7 @@ function ProjectCard({ card, navigate, onOpen, onChanged, onRequestDelete }: {
       }}
     >
       <div className="ws-card-head">
-        <button type="button" className="ws-card-title project-card-open" title={card.name}
+        <button type="button" className="ws-card-title board-card-open" title={card.name}
           aria-label={card.name} onClick={onOpen}>
           <Icon name={card.is_agent ? "spark" : "project"} />
           <span className="truncate">{card.name}</span>

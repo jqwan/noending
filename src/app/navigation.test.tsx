@@ -11,6 +11,7 @@ import ProjectsView from "../features/projects/ProjectsView";
 import WorkstreamDetailView from "../features/workstreams/WorkstreamDetailView";
 import SettingsView from "../features/settings/SettingsView";
 import PackagesView from "../features/packages/PackagesView";
+import TeamsRolesView from "../features/teams/TeamsRolesView";
 import TerminalMailbox from "../features/sessions/TerminalMailbox";
 import { setPackageCatalogCache } from "../features/packages/packageDetailCache";
 
@@ -19,7 +20,7 @@ vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(),
   listExtractionAgents: vi.fn(),
-  listPackages: vi.fn(), mailboxList: vi.fn(), mailboxNotificationHint: vi.fn(),
+  listPackages: vi.fn(), mailboxList: vi.fn(), mailboxNotificationHint: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
 const task = { id: "task", title: "统一首屏加载", description: "目标：稳定首屏。\n现状：已接入公共导航。", visibility: "normal" as const, created_at: "2026-11-08", updated_at: "2026-11-08" };
@@ -59,6 +60,20 @@ it("renders a cold project board with real content on its first commit while bac
   expect(screen.getByText("首帧可见项目")).toBeTruthy();
   expect(screen.getByText("共 1 项")).toBeTruthy();
   expect(screen.getByRole("button", { name: "新增项目" })).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
+});
+
+it("prepares the selected team and role board without reading the inactive tab", async () => {
+  vi.mocked(api.listRoleTemplates).mockResolvedValue({
+    templates: [{ id: "template", revision: "version", template_name: "通用审阅", name: "审阅员", description: "", prompt: "" }],
+    unreadable_templates: [],
+  });
+  await prepareNavigation({ view: "team-roles", tab: "templates" });
+  expect(api.listTeams).not.toHaveBeenCalled();
+  vi.mocked(api.listRoleTemplates).mockImplementation(pending);
+  render(<TeamsRolesView tab="templates" navigate={vi.fn()} />);
+  expect(screen.getByRole("heading", { name: "团队与角色" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "通用审阅" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
 });
 

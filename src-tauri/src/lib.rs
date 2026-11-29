@@ -327,6 +327,18 @@ pub fn run() {
             commands::agent::open_noending_agent,
             commands::agent::update_agent_profile,
             commands::agent::prepare_agent_files,
+            commands::agent::list_role_templates,
+            commands::agent::get_role_template,
+            commands::agent::role_template_applications,
+            commands::agent::save_role_template,
+            commands::agent::delete_role_template,
+            commands::agent::apply_role_template,
+            commands::agent::change_agent_role,
+            commands::agent::list_teams,
+            commands::agent::get_team,
+            commands::agent::create_team,
+            commands::agent::change_team,
+            commands::agent::delete_team,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
