@@ -112,6 +112,60 @@ fn role_input(name: &str, prompt: &str) -> agent::AgentRoleInput {
 }
 
 #[test]
+fn preset_role_templates_keep_user_edits_deletions_and_same_named_templates() {
+    let f = Fixture::new();
+    let custom = agent::save_role_template(
+        &f.home,
+        agent::RoleTemplateInput {
+            template_name: "项目推进与交接".into(),
+            content: role_input("协调员", "保留自定义内容"),
+        },
+        None,
+    )
+    .unwrap();
+    agent::prepare_role_templates(&f.home).unwrap();
+    let catalog = agent::list_role_templates(&f.home).unwrap();
+    assert!(catalog.unreadable_templates.is_empty());
+    assert_eq!(catalog.templates.len(), 6);
+    assert_eq!(
+        catalog
+            .templates
+            .iter()
+            .filter(|t| t.template_name == custom.template_name)
+            .count(),
+        2
+    );
+    let preset = catalog
+        .templates
+        .iter()
+        .find(|t| t.content.name == "项目经理")
+        .unwrap();
+    assert!(preset.content.prompt.contains("交接"));
+    let edited = agent::save_role_template(
+        &f.home,
+        agent::RoleTemplateInput {
+            template_name: "本组交接".into(),
+            content: role_input("项目经理", "先查交接清单"),
+        },
+        Some(preset.version.clone()),
+    )
+    .unwrap();
+    let removed = catalog
+        .templates
+        .iter()
+        .find(|t| t.content.name == "开发工程师")
+        .unwrap();
+    agent::delete_role_template(&f.home, removed.version.clone()).unwrap();
+    agent::prepare_role_templates(&f.home).unwrap();
+    let retained = agent::list_role_templates(&f.home).unwrap().templates;
+    assert_eq!(retained.len(), 5);
+    assert!(retained
+        .iter()
+        .any(|t| t.version.revision == edited.version.revision));
+    assert!(retained.iter().all(|t| t.version.id != removed.version.id));
+}
+
+#[test]
 fn role_templates_apply_explicitly_and_keep_local_titles_and_other_roles() {
     use agent::AgentRoleEdit::*;
     let f = Fixture::new();
@@ -332,15 +386,18 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
     let f = Fixture::new();
     let roots = profile_roots(&f);
     let same_name = create_profile(&f, "NoEnding 助手");
-    let open =
-        || agent::open_noending_profile_with_roots(f.db(), &f.home, &f.layer, &roots).unwrap();
-    let preset = std::thread::scope(|scope| {
-        let first = scope.spawn(&open);
-        let second = open();
-        assert_eq!(first.join().unwrap().id, second.id);
-        second
+    let prepare = || agent::prepare_noending_profile(f.db(), &f.home, &f.layer, &roots).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(&prepare);
+        prepare();
     });
-    assert_ne!(same_name.project.id, preset.id);
+    let projects = f.db().list_projects().unwrap();
+    assert_eq!(projects.len(), 2);
+    let preset = projects
+        .iter()
+        .find(|p| p.id != same_name.project.id)
+        .unwrap();
+    assert_eq!(preset.name, "NoEnding 助手");
     let detail = f.project_detail(&preset.id).unwrap();
     let profile = detail.agent.unwrap();
     assert!(profile.files.guide_is_default);
@@ -366,12 +423,13 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
     ).unwrap();
     let merged = project::merge_projects(f.db(), &preset.id, "older").unwrap();
     assert_eq!(merged.survivor, "older");
-    assert_eq!(open().id, merged.survivor);
+    prepare();
     project::rename_project(f.db(), &f.home, &merged.survivor, "工作区助手").unwrap();
     project::set_project_archived(f.db(), &merged.survivor, true).unwrap();
     let reopened = Db::open(&f.home.db_path).unwrap();
-    let archived =
-        agent::open_noending_profile_with_roots(&reopened, &f.home, &f.layer, &roots).unwrap();
+    agent::prepare_noending_profile(&reopened, &f.home, &f.layer, &roots).unwrap();
+    assert_eq!(reopened.list_projects().unwrap().len(), 2);
+    let archived = reopened.get_project(&merged.survivor).unwrap().unwrap();
     assert_eq!(
         (
             archived.id.as_str(),
@@ -380,6 +438,15 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
         ),
         (merged.survivor.as_str(), "工作区助手", "archived")
     );
+    let board = agent::board_profiles(&reopened, &f.home).unwrap();
+    let card = board
+        .iter()
+        .find(|card| card.project_id == merged.survivor)
+        .unwrap();
+    assert_eq!(card.id, profile.id);
+    assert_eq!(card.roles, ["NoEnding 工作区助手"]);
+    assert_eq!(card.intro, "我在这里帮你查工作记录。");
+    assert!(card.warning.is_none());
     let retained = f.project_detail(&merged.survivor).unwrap().agent.unwrap();
     assert_eq!(retained.id, profile.id);
     assert_eq!(retained.files.intro.content, "我在这里帮你查工作记录。\n");
@@ -391,10 +458,10 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
         Some(&f.home),
     )
     .unwrap();
-    let replacement = open();
-    assert_ne!(replacement.id, merged.survivor);
-    assert_ne!(replacement.id, same_name.project.id);
-    assert_eq!(open().id, replacement.id);
+    prepare();
+    let remaining = f.db().list_projects().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, same_name.project.id);
 }
 
 #[test]

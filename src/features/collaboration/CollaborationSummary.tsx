@@ -1,3 +1,4 @@
+import SummaryExtractionActions from "../sessions/SummaryExtractionActions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { DetailContent, DetailLoading, DetailSection } from "../../components/DetailSection";
@@ -42,11 +43,9 @@ export default function CollaborationSummary({ taskId }: { taskId: string }) {
       <SummaryControls expansion={expansion} />
       {view?.summary && <button type="button" className="btn ghost icon-button small" title="复制摘要" aria-label="复制摘要"
         onClick={async () => showToast((await copyToClipboard(summaryMarkdown(view.summary!))) ? "已复制摘要" : "复制失败")}><Icon name="copy" /></button>}
-      <button type="button" className="btn ghost icon-button small" title="重新生成" aria-label="重新生成"
-        disabled={disabled || !view || (view.processed_through_seq === 0 && view.pending_messages === 0)} onClick={() => void update(true)}>
-        <Icon name="refresh" className={busy === "regenerate" ? "spinning" : ""} /></button>
-      {view?.pending && <button type="button" className="btn primary icon-button small" title="更新摘要" aria-label="更新摘要" disabled={disabled} onClick={() => void update(false)}>
-        <Icon name="spark" className={busy === "update" || operation.busy ? "spinning" : ""} /></button>}
+      <SummaryExtractionActions key={taskId} kind="task" id={taskId} showUpdate={!!view?.pending}
+        disableRegenerate={view?.processed_through_seq === 0 && view.pending_messages === 0}
+        disabled={disabled} statusError={operation.error} busy={busy} running={operation.busy} onBackground={update} />
     </>} status={<>
       {view?.pending_messages ? <p className="muted small" role="status">有 {view.pending_messages} 条协作消息待整理</p> : null}
       {error && <div role="alert"><p>{error.message}</p><button type="button" className="btn small ghost" onClick={() => { setError(null); refresh(); }}>重试读取</button><button type="button" className="btn small ghost" onClick={async () => { await copyToClipboard(contextUpdateErrorCopyText(error)); }}>复制错误详情</button></div>}

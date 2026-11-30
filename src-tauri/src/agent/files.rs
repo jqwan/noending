@@ -1,5 +1,5 @@
 //! The archive files are the source of the content shown in the project.
-use super::{Agent, AgentFile, AgentPatch, ExtractionAgentProfile, ProjectAgent};
+use super::{AgentFile, AgentPatch, ProjectAgent};
 use crate::error::{other, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,21 +23,6 @@ pub(super) fn read_intro(root: &Path) -> String {
 
 pub(super) fn seed_intro(root: &Path, content: &str) -> Result<()> {
     Ok(create_document(root, INTRO, content)?)
-}
-
-pub(super) fn extraction_profile(
-    root: &Path,
-    agent: Agent,
-    role: String,
-) -> Result<ExtractionAgentProfile> {
-    let read = |file| -> Result<String> {
-        Ok(read_document(root, file)?.map_or_else(String::new, |(content, _)| content))
-    };
-    Ok(ExtractionAgentProfile {
-        agent,
-        soul: read(SOUL)?,
-        role,
-    })
 }
 
 pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec<u8>, String)>> {

@@ -84,14 +84,67 @@ pub(crate) fn session_agent_id(db: &Db, session: &str) -> Result<Option<uuid::Uu
 
 pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
     let filter = name.unwrap_or_default().trim().to_lowercase();
-    let rows = repo::active_names_and_paths(&db.read())?;
-    rows.into_iter()
-        .filter(|(name, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
-        .map(|(name, path)| {
-            let id = archive_id(&path).ok_or_else(|| other("智能体档案目录名称无效"))?;
-            Ok(Agent { id, name })
+    repo::registered_agents(&db.read(), false)?
+        .into_iter()
+        .filter(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter))
+        .map(|row| {
+            let id = archive_id(&row.path).ok_or_else(|| other("智能体档案目录名称无效"))?;
+            Ok(Agent { id, name: row.name })
         })
         .collect()
+}
+
+pub(crate) fn list_team_agents(db: &Db) -> Result<Vec<TeamAgent>> {
+    Ok(repo::registered_agents(&db.read(), true)?
+        .into_iter()
+        .filter_map(|row| {
+            let id = archive_id(&row.path)?;
+            Some(TeamAgent {
+                agent: Agent { id, name: row.name },
+                project_id: row.project_id,
+                archived: row.archived,
+            })
+        })
+        .collect())
+}
+
+pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProfile>> {
+    let rows = repo::registered_agents(&db.read(), true)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let id = archive_id(&row.path)?;
+            let mut profile = AgentBoardProfile {
+                id,
+                project_id: row.project_id,
+                intro: String::new(),
+                roles: Vec::new(),
+                warning: None,
+            };
+            match validated_archive_root(home, Path::new(&row.path)) {
+                Ok(root) => {
+                    let intro = files::read_intro(&root);
+                    let lines = || intro.lines().map(str::trim).filter(|line| !line.is_empty());
+                    let excerpt = lines()
+                        .find(|line| !line.starts_with('#'))
+                        .or_else(|| lines().next())
+                        .unwrap_or("")
+                        .trim_start_matches('#')
+                        .trim();
+                    profile.intro = excerpt.chars().take(200).collect();
+                    if excerpt.chars().nth(200).is_some() {
+                        profile.intro.push('…');
+                    }
+                    match super::roles::role_names(&root) {
+                        Ok(names) => profile.roles = names,
+                        Err(_) => profile.warning = Some("职位档案无法读取".into()),
+                    }
+                }
+                Err(_) => profile.warning = Some("档案目录不可用".into()),
+            }
+            Some(profile)
+        })
+        .collect())
 }
 
 pub(crate) fn public_card(
@@ -132,27 +185,6 @@ pub(super) fn project_archive_by_id(
     Ok(Some((project, path)))
 }
 
-pub(crate) fn extraction_profile(
-    db: &Db,
-    home: &NoEndingHome,
-    id: uuid::Uuid,
-) -> Result<ExtractionAgentProfile> {
-    let (project, path) = project_archive_by_id(db, home, id)?
-        .ok_or_else(|| other("所选提取智能体已不存在，请在设置中重新选择。"))?;
-    if project.visibility == "archived" {
-        return Err(other("所选提取智能体已归档，请在设置中重新选择。"));
-    }
-    let root = validate_directory(home, &path)?;
-    files::extraction_profile(
-        &root,
-        Agent {
-            id,
-            name: project.name,
-        },
-        super::roles::extraction_roles(&root)?,
-    )
-}
-
 pub(crate) fn agent_identity(
     db: &Db,
     home: &NoEndingHome,
@@ -180,11 +212,15 @@ fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathB
 
 pub(super) fn validate_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
     let expected = expected_directory(home, path)?;
-    let metadata = fs::symlink_metadata(&expected)?;
+    validated_archive_root(home, &expected)
+}
+
+fn validated_archive_root(home: &NoEndingHome, expected: &Path) -> Result<PathBuf> {
+    let metadata = fs::symlink_metadata(expected)?;
     if !metadata.is_dir() {
         return Err(other("智能体档案目录已被替换"));
     }
-    let canonical = fs::canonicalize(&expected)?;
+    let canonical = fs::canonicalize(expected)?;
     let parent = fs::canonicalize(directory(home))?;
     let home_parent = fs::canonicalize(&home.root)?.join(ARCHIVE_DIRECTORY_NAME);
     if crate::workspace::path_identity_of(&parent.to_string_lossy())
@@ -308,31 +344,17 @@ pub fn create_profile_with_roots(
     )
 }
 
-pub fn open_noending_profile(
-    db: &Db,
-    home: &NoEndingHome,
-    layer: &WorkspaceLayer,
-) -> Result<Project> {
-    open_noending_profile_with_roots(db, home, layer, &crate::skills::Roots::current()?)
-}
-
-/// Open the same preset after a restart, including after a rename or archive.
-pub fn open_noending_profile_with_roots(
+/// Seed each Home once. Keep the recorded identity even after permanent deletion.
+pub fn prepare_noending_profile(
     db: &Db,
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
-) -> Result<Project> {
+) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    if let Some(id) = db.get_setting(NOENDING_PRESET_ID)? {
-        let id = uuid::Uuid::parse_str(&id).map_err(|_| other("NoEnding 助手的身份设置无效"))?;
-        let path_id = archive_path_id(home, id)?;
-        let conn = db.read();
-        if let Some(project_id) = repo::project_for_path(&conn, &path_id)? {
-            return crate::storage::workspace::get_project_conn(&conn, &project_id)?
-                .ok_or_else(|| other("NoEnding 助手所属项目不存在"));
-        }
+    if db.get_setting(NOENDING_PRESET_ID)?.is_some() {
+        return Ok(());
     }
     create_profile_locked(
         db,
@@ -349,7 +371,8 @@ pub fn open_noending_profile_with_roots(
             }),
             preset_intro: Some(include_str!("templates/noending/INTRO.md")),
         },
-    )
+    )?;
+    Ok(())
 }
 
 struct ProfileSeed<'a> {
@@ -408,7 +431,7 @@ fn create_profile_locked(
         repo::register(tx, &path)?;
         if seed.preset_intro.is_some() {
             tx.execute(
-                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                "INSERT INTO settings(key,value) VALUES(?1,?2)",
                 [NOENDING_PRESET_ID, &id],
             )?;
         }

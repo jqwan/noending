@@ -290,46 +290,33 @@ fn extract<T: serde::de::DeserializeOwned>(
             activity.set_project_summary_progress(progress)?;
         }
         let settings = ExtractionSettings::from_settings(db)?;
-        let mut cli = require_cli(db, &settings, &mut operation)?;
-        let profile = settings
-            .agent_id
-            .filter(|_| settings.session.is_none())
-            .map(|id| crate::agent::extraction_profile(db, home, id))
-            .transpose()
-            .map_err(|error| {
-                operation.fail_with(
-                    "input_preparation",
-                    "extraction_agent_unavailable",
-                    "所选提取智能体不可用，请检查档案或在设置中重新选择。",
-                );
-                error
-            })?;
+        let mut cli = require_cli(&settings, &mut operation)?;
         cli.timeout_secs = if kind == "session" { 30 * 60 } else { 90 * 60 };
         operation.set_stage("model_call");
-        let execution = tools::run(
-            db,
-            &mut scope,
-            home,
-            &root,
-            &mut activity,
-            profile.as_ref(),
-            |prompt, dir| match runner(&cli, prompt, dir) {
-                Ok(()) => {
-                    operation.set_cli_result(true, Some(0), None);
-                    Ok(())
-                }
-                Err(failure) => {
-                    operation.set_cli_result(
-                        failure.spawned,
-                        failure.exit_code,
-                        failure.io_error_kind,
-                    );
-                    let (code, message) = diagnostics::cli_failure(failure.kind);
-                    operation.record_cli_failure(code, message);
-                    Err(other("context model call failed"))
-                }
-            },
-        );
+        let execution =
+            tools::run(
+                db,
+                &mut scope,
+                home,
+                &root,
+                &mut activity,
+                |prompt, dir| match runner(&cli, prompt, dir) {
+                    Ok(()) => {
+                        operation.set_cli_result(true, Some(0), None);
+                        Ok(())
+                    }
+                    Err(failure) => {
+                        operation.set_cli_result(
+                            failure.spawned,
+                            failure.exit_code,
+                            failure.io_error_kind,
+                        );
+                        let (code, message) = diagnostics::cli_failure(failure.kind);
+                        operation.record_cli_failure(code, message);
+                        Err(other("context model call failed"))
+                    }
+                },
+            );
         operation.record_session_failures(scope.failures());
         if let Some(outcome) = scope.outcome(db)? {
             return Ok(outcome);
@@ -358,33 +345,9 @@ fn task_projects(conn: &rusqlite::Connection, id: &str) -> Result<Vec<String>> {
 }
 
 fn require_cli(
-    db: &Db,
     settings: &ExtractionSettings,
     operation: &mut diagnostics::ContextOperation,
 ) -> Result<CliExtractor> {
-    if let Some(selection) = &settings.session {
-        let (agent, id) = selection.resolve(db).map_err(|error| {
-            operation.fail_with(
-                "runtime_configuration",
-                "extraction_session_unavailable",
-                "所选提取会话不可用，请在设置 → 摘要中重新选择。",
-            );
-            error
-        })?;
-        let opts = crate::agent_runtime::runtime_exec_options(db, agent).map_err(|error| {
-            operation.fail_with(
-                "runtime_configuration",
-                "runtime_configuration_invalid",
-                "提取会话的运行参数无效，请检查该运行工具的设置。",
-            );
-            error
-        })?;
-        operation.record_config(agent.as_str(), Some(agent), Some(&opts));
-        let mut cli = CliExtractor::new(agent, opts);
-        cli.native_session_id = Some(id);
-        return Ok(cli);
-    }
-
     let agent = crate::domain::AgentTool::parse(&settings.tool);
     let opts = settings.exec_options().ok().flatten().map(|(_, opts)| opts);
     operation.record_config(&settings.tool, agent, opts.as_ref());
@@ -392,7 +355,7 @@ fn require_cli(
         operation.fail_with(
             "runtime_configuration",
             "agent_not_configured",
-            "未选择提取 运行工具，请在设置 → 摘要提取中选择。",
+            "后台提取已停用，请在「设置 → 摘要」中选择运行工具。",
         );
         return Err(AppError::context(ContextUpdateError::AiUnavailable(
             "未选择 Context 运行工具".into(),
@@ -402,7 +365,7 @@ fn require_cli(
         operation.fail_with(
             "runtime_configuration",
             "agent_configuration_invalid",
-            "运行工具 配置无效，请重新选择 运行工具。",
+            "运行工具配置无效，请在「设置 → 摘要」中重新选择。",
         );
         return Err(AppError::context(ContextUpdateError::AiUnavailable(
             "运行工具 配置无效".into(),
@@ -412,7 +375,7 @@ fn require_cli(
         operation.fail_with(
             "runtime_configuration",
             "runtime_configuration_invalid",
-            "提取运行参数无效，请检查设置 → 摘要提取。",
+            "提取运行参数无效，请检查「设置 → 摘要」中的模型与推理配置。",
         );
         return Err(AppError::context(ContextUpdateError::AiUnavailable(
             "运行工具 Runtime 配置不可用".into(),

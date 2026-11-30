@@ -661,12 +661,12 @@ impl Service {
                 context_id,
                 submission,
             } => context::interactive::submit(&self.db, &self.home, &context_id, submission),
-            Command::ExtractionSettings => super::extraction_settings::output(
+            Command::ExtractionSettings => Ok(serde_json::to_value(
                 crate::sync::extractor::ExtractionSettings::from_settings(&self.db)?,
-            ),
-            Command::ConfigureExtraction { patch } => super::extraction_settings::output(
+            )?),
+            Command::ConfigureExtraction { patch } => Ok(serde_json::to_value(
                 super::extraction_settings::update(&self.db, patch)?,
-            ),
+            )?),
             Command::ResolveProject { path } => {
                 existing_directory(&path)?;
                 let projection = self.layer.projection();

@@ -1,9 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../../api";
 import { Modal } from "../../components/common";
-import { DetailContent, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
+import { DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
@@ -84,12 +84,15 @@ export function AgentRolesSection({ projectId, roles, roleError, archived, onRef
   const [view, setView] = useState<AgentView | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
   return <>
-    <DetailSection sectionId="agent-roles" label="职位" title={<><Icon name="file" /><span>职位</span></>}
+    <DetailSection sectionId="agent-roles" label="职位"
+      title={<><Icon name="file" /><span>{roles.length ? `职位（${roles.length}）` : "职位"}</span></>}
       actions={<>
         <button className="btn ghost icon-button small" type="button" aria-label="刷新职位" title="刷新职位" onClick={onRefresh}><Icon name="refresh" /></button>
         {!archived && <>
-          <button className="btn ghost small" disabled={!!roleError} onClick={() => setView({ mode: "pick" })}>从模板添加</button>
-          <button className="btn ghost small" disabled={!!roleError} onClick={() => setView({ mode: "edit" })}>新建职位</button>
+          <button type="button" className="btn ghost icon-button small" disabled={!!roleError}
+            aria-label="从模板添加职位" title="从模板添加职位" onClick={() => setView({ mode: "pick" })}><Icon name="adopt" /></button>
+          <button type="button" className="btn ghost icon-button small" disabled={!!roleError}
+            aria-label="新建职位" title="新建职位" onClick={() => setView({ mode: "edit" })}><Icon name="plus" /></button>
         </>}
       </>}>
       {roleError && <Notice tone="error">
@@ -97,19 +100,9 @@ export function AgentRolesSection({ projectId, roles, roleError, archived, onRef
         <pre className="agent-role-error">{roleError}</pre>
       </Notice>}
       <FileWarnings failures={failures} message="职位操作有未完成的文件更新。" />
-      {roles.length ? <DetailList label="智能体职位列表">
-        {roles.map(role => <div key={role.id}>
-          <DetailListRow title={role.name} description={role.description}
-            meta={role.template && <span title={role.template.id}>来源 · {role.template.template_name}</span>}
-            actions={!archived && <button className="btn ghost small" aria-label={`编辑职位 ${role.name}`}
-              onClick={() => setView({ mode: "edit", role })}>编辑</button>} />
-          {role.prompt.trim() && <details className="agent-role-document">
-            <summary>查看提示词</summary>
-            <DetailContent label={`${role.name}提示词`} className="md-body agent-intro-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{role.prompt}</ReactMarkdown>
-            </DetailContent>
-          </details>}
-        </div>)}
+      {roles.length ? <DetailList label="智能体职位列表" compact>
+        {roles.map(role => <RoleListRow key={role.id} role={role}
+          onEdit={archived ? undefined : () => setView({ mode: "edit", role })} />)}
       </DetailList> : !roleError && <p className="detail-empty">尚未添加职位。</p>}
     </DetailSection>
     {view?.mode === "pick" && !archived && <TemplatePicker onClose={() => setView(null)} onPick={template => setView({ mode: "edit", template })} />}
@@ -121,6 +114,46 @@ export function AgentRolesSection({ projectId, roles, roleError, archived, onRef
         onRefresh();
       }} />}
   </>;
+}
+
+export function RoleListRow({ role, meta, actions, onEdit, onOpenTemplate }: {
+  role: AgentRole;
+  meta?: ReactNode;
+  actions?: ReactNode;
+  onEdit?: () => void;
+  onOpenTemplate?: (template: RoleTemplate) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailId = useId();
+  const hasPrompt = Boolean(role.prompt.trim());
+  const template = role.template;
+  const templateLabel = template && <>模板 · {template.template_name}{role.customized && " · 已自定义"}</>;
+  const templateLink = template && onOpenTemplate && (
+    <button type="button" className="link small agent-role-template-link" onClick={() => onOpenTemplate(template)}>{templateLabel}</button>
+  );
+  const templateDescription = templateLink ? null : templateLabel;
+  const canExpand = hasPrompt || Boolean(templateLink);
+  return <div className="agent-role-item">
+    <DetailListRow icon={<Icon name="file" />} title={role.name} meta={meta}
+      description={(role.description || templateDescription) && <>
+        {role.description && <span>{role.description}</span>}
+        {templateDescription && <span className="agent-role-template">{templateDescription}</span>}
+      </>}
+      onOpen={canExpand ? () => setExpanded(open => !open) : undefined}
+      openLabel={role.name} disclosure={canExpand ? { expanded, controls: detailId } : undefined}
+      actions={(actions || onEdit) && <>
+        {actions}
+        {onEdit && <button type="button" className="btn ghost icon-button small"
+          aria-label={`编辑职位 ${role.name}`} title="编辑职位" onClick={onEdit}><Icon name="edit" /></button>}
+      </>} />
+    {canExpand && <div id={detailId} role="region" aria-label={`${role.name}${templateLink ? "职位内容" : "提示词"}`}
+      className="agent-role-details" hidden={!expanded}>
+      {templateLink}
+      {hasPrompt && <div className="md-body agent-intro-body agent-role-prompt">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{role.prompt}</ReactMarkdown>
+      </div>}
+    </div>}
+  </div>;
 }
 
 export function TemplatePicker({ onClose, onPick }: { onClose: () => void; onPick: (template: RoleTemplate) => void }) {
@@ -181,10 +214,12 @@ function AgentRoleEditor({ role, template, onClose, onSave }: {
       {role && <div className="agent-editor-actions">
         {source && <>
           <button type="button" className="btn ghost small" disabled={busy} onClick={() => choose("publish")}>更新来源模板</button>
-          <button type="button" className="btn ghost small" disabled={busy} onClick={() => choose("restore")}>从模板恢复</button>
+          <button type="button" className="btn ghost icon-button small" disabled={busy} aria-label="从模板恢复" title="从模板恢复"
+            onClick={() => choose("restore")}><Icon name="undo" /></button>
         </>}
         <button type="button" className="btn ghost small" disabled={busy} onClick={() => choose("save_as_template")}>另存为模板</button>
-        <button type="button" className="btn ghost small danger" disabled={busy} onClick={() => choose("delete")}>删除职位</button>
+        <button type="button" className="btn ghost icon-button small danger" disabled={busy} aria-label="删除职位" title="删除职位"
+          onClick={() => choose("delete")}><Icon name="trash" /></button>
       </div>}
       <DialogActions>
         <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>

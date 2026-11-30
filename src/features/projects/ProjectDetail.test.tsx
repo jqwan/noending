@@ -10,6 +10,7 @@ import type { SkillInventory, ProjectDetailData, OperationStatus } from "../../t
 
 vi.mock("../../api", () => ({
   api: {
+    getExtractionSettings: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getProjectDetail: vi.fn(),
@@ -18,6 +19,8 @@ vi.mock("../../api", () => ({
     enableSkillProjects: vi.fn(),
     disableSkillProjects: vi.fn(),
     listProjectCards: vi.fn(),
+    listSessions: vi.fn(),
+    mailboxSend: vi.fn(),
     createWorkstream: vi.fn(),
     renameProject: vi.fn(),
     cleanMissingProjectPaths: vi.fn(),
@@ -34,6 +37,8 @@ vi.mock("../../api", () => ({
     agentMailboxRead: vi.fn(),
     agentMailboxSend: vi.fn(),
     agentMailboxChange: vi.fn(),
+    getAgentHeartbeat: vi.fn(),
+    setAgentHeartbeat: vi.fn(),
     archiveProject: vi.fn(),
     deleteProjectPermanently: vi.fn(),
   },
@@ -61,6 +66,7 @@ it("keeps project skills visible on return and after a failed fresh read", async
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   clearProjectDetailCache();
   navigate.mockReset();
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
@@ -78,6 +84,8 @@ beforeEach(() => {
   vi.mocked(api.agentMailboxRead).mockReset();
   vi.mocked(api.agentMailboxSend).mockReset();
   vi.mocked(api.agentMailboxChange).mockReset();
+  vi.mocked(api.getAgentHeartbeat).mockReset().mockResolvedValue(null);
+  vi.mocked(api.setAgentHeartbeat).mockReset();
   vi.mocked(api.archiveProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([]);
@@ -191,16 +199,23 @@ describe("ProjectDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存职位" }));
     await screen.findByText("记录员");
     expect(api.changeAgentRole).toHaveBeenLastCalledWith("p1", { action: "create", input: { name: "记录员", description: "", prompt: "" }, template: null });
-    fireEvent.click(screen.getByRole("button", { name: "从模板添加" }));
+    fireEvent.click(screen.getByRole("button", { name: "从模板添加职位" }));
     fireEvent.click(await screen.findByRole("button", { name: "选择模板 发布 · 通用" }));
     expect(screen.getByRole("textbox", { name: "职位名称" })).toHaveProperty("value", "审阅者");
     fireEvent.change(screen.getByRole("textbox", { name: "职位名称" }), { target: { value: "发布审阅员" } });
     fireEvent.click(screen.getByRole("button", { name: "保存职位" }));
+    const roles = screen.getByRole("region", { name: "智能体职位列表" });
+    const preview = await within(roles).findByRole("button", { name: "发布审阅员", expanded: false });
+    expect(within(roles).getByText("模板 · 发布 · 通用")).toBeTruthy();
+    expect(within(roles).queryByRole("region", { name: "发布审阅员提示词" })).toBeNull();
+    fireEvent.click(preview);
+    expect(within(within(roles).getByRole("region", { name: "发布审阅员提示词" })).getByText("核对证据")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "编辑职位 发布审阅员" }));
     fireEvent.click(screen.getByRole("button", { name: "从模板恢复" }));
     await screen.findByText(/保留职位名称/);
     fireEvent.click(screen.getByRole("button", { name: "确认" }));
     expect(api.changeAgentRole).toHaveBeenLastCalledWith("p1", { action: "restore", version: { id: "linked", revision: "role-rev" }, template: { id: "t", revision: "t-rev" } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
   it("switches project subpages in the title bar with shared sessions and skills", async () => {
     const detail = agentProject();
@@ -232,14 +247,18 @@ describe("ProjectDetail", () => {
     expect(within(archiveDirectory).getByTitle("/a/linked/worktree")).toBeTruthy();
     expect(screen.queryByTitle("/z/main/worktree")).toBeNull();
     expect(screen.getByRole("region", { name: "技能" })).toBe(skills);
-    expect(screen.getByRole("button", { name: "档案会话" })).toBeTruthy();
+    const sessions = screen.getByRole("region", { name: "会话" });
+    expect(within(sessions).getByRole("button", { name: "档案会话" })).toBeTruthy();
+    expect(sessions.compareDocumentPosition(screen.getByRole("region", { name: "职位" }))
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(screen.getByRole("complementary", { name: "详情栏" })).getByRole("region", { name: "智能体心跳" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Session 1" })).toBeNull();
     expect(screen.getByRole("region", { name: "性格与交流方式" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "职位" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "AGENTS.md" })).toBeNull();
     expect(screen.queryByRole("region", { name: "所属项目" })).toBeNull();
     expect(within(archiveDirectory).getByRole("button", { name: "打开档案目录" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
+    fireEvent.click(within(sessions).getByRole("button", { name: "开始对话" }));
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1", archivePathId: "wp-linked" });
     fireEvent.click(projectTab);
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p1", initialTitle: "Test Project" });
@@ -293,7 +312,7 @@ describe("ProjectDetail", () => {
     expect(await within(reader).findByText("已处理 · 由 档案会话 处理")).toBeTruthy();
   });
 
-  it("refreshes the agent-written introduction and renders it above the inbox", async () => {
+  it("refreshes the introduction in the agent detail sidebar", async () => {
     const detail = agentProject();
     const intro = { content: "### 什么时候找我\n\n- 我可以帮你核对发布验收。", revision: "intro-hash", state: "current" } as const;
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
@@ -302,9 +321,8 @@ describe("ProjectDetail", () => {
     expect(screen.queryByRole("region", { name: "自我介绍" })).toBeNull();
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
 
-    const section = screen.getByRole("region", { name: "自我介绍" });
-    const mailbox = screen.getByRole("region", { name: "智能体信箱" });
-    expect(section.compareDocumentPosition(mailbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const sidebar = screen.getByRole("complementary", { name: "详情栏" });
+    const section = within(sidebar).getByRole("region", { name: "自我介绍" });
     expect(within(section).getByText("智能体还没有写自我介绍。")).toBeTruthy();
 
     vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, intro } });
@@ -314,18 +332,46 @@ describe("ProjectDetail", () => {
     expect(within(section).queryByRole("button", { name: /编辑|添加/ })).toBeNull();
   });
 
-  it("refreshes the agent's impressions from disk and keeps the section read-only", async () => {
+  it("configures and disables heartbeat using a conversation from the agent archive", async () => {
+    vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
+    vi.mocked(api.setAgentHeartbeat).mockImplementation(async (_id, settings) =>
+      settings && { settings, next_at: 1796040000, last: null });
+    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "配置心跳" }));
+    const editor = screen.getByRole("dialog", { name: "配置智能体心跳" });
+    fireEvent.click(within(editor).getByRole("button", { name: "心跳会话：选择会话" }));
+    const choices = within(screen.getByRole("listbox", { name: "心跳会话" }));
+    expect(choices.queryByRole("option", { name: "Session 1" })).toBeNull();
+    fireEvent.click(choices.getByRole("option", { name: "档案会话" }));
+    fireEvent.change(within(editor).getByRole("spinbutton", { name: "心跳间隔（分钟）" }), { target: { value: "45" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "保存心跳" }));
+    const section = await screen.findByRole("region", { name: "智能体心跳" });
+    await within(section).findByText("45 分钟");
+    expect(api.setAgentHeartbeat).toHaveBeenCalledWith("archive-id", {
+      session_id: "archive-session", interval_minutes: 45,
+    });
+
+    fireEvent.click(within(section).getByRole("button", { name: "配置心跳" }));
+    fireEvent.click(screen.getByRole("button", { name: "停用心跳" }));
+    await within(section).findByText("心跳已停用。");
+    expect(api.setAgentHeartbeat).toHaveBeenLastCalledWith("archive-id", null);
+  });
+
+  it("opens the folded read-only impressions and refreshes their rendered Markdown", async () => {
     const detail = agentProject();
-    const user = { content: "用户多次先问交付结论，再追问风险。", revision: "user-hash", state: "current" } as const;
+    const user = { content: "### 沟通偏好\n\n- 用户多次先问交付结论，再追问风险。", revision: "user-hash", state: "current" } as const;
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
 
     const section = await screen.findByRole("region", { name: "用户印象" });
+    fireEvent.click(within(section).getByRole("button", { name: "用户印象", expanded: false }));
     expect(within(section).getByText("智能体还没有记录对用户的印象。")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "重置运行指南" })).toBeNull();
     vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, user } });
     fireEvent.click(within(section).getByRole("button", { name: "刷新用户印象" }));
-    expect(await within(section).findByText(user.content)).toBeTruthy();
+    expect(await within(section).findByRole("heading", { name: "沟通偏好" })).toBeTruthy();
+    expect(within(section).getByRole("listitem").textContent).toBe("用户多次先问交付结论，再追问风险。");
     expect(within(section).queryByRole("button", { name: /编辑|添加/ })).toBeNull();
   });
 
@@ -348,10 +394,18 @@ describe("ProjectDetail", () => {
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
 
     const guide = screen.getByRole("region", { name: "运行指南" });
+    const archive = screen.getByRole("region", { name: "档案文档" });
+    const archiveToggle = within(archive).getByRole("button", { name: "档案文档" });
+    expect(within(archive).getByRole("region", { name: "运行指南" })).toBe(guide);
+    expect(within(guide).getByRole("button", { name: "运行指南", expanded: false })).toBeTruthy();
     fireEvent.click(within(guide).getByRole("button", { name: "编辑运行指南" }));
     const editor = within(guide).getByRole("textbox", { name: "AGENTS.md" });
     expect(editor).toHaveProperty("value", detail.agent.agents.content);
     fireEvent.change(editor, { target: { value: content } });
+    fireEvent.click(archiveToggle);
+    expect(screen.queryByRole("textbox", { name: "AGENTS.md" })).toBeNull();
+    fireEvent.click(archiveToggle);
+    expect(within(guide).getByRole("textbox", { name: "AGENTS.md" })).toHaveProperty("value", content);
     fireEvent.click(within(guide).getByRole("button", { name: "保存修改" }));
     expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "guide-hash", { file: "agents", content });
     expect(await within(guide).findByText(content)).toBeTruthy();
@@ -541,6 +595,8 @@ describe("ProjectDetail", () => {
     expect(api.regenerateProjectContext).not.toHaveBeenCalled();
     vi.mocked(api.updateProjectContext).mockResolvedValue({project_id: "p1", status: "partial", context_revision: 1, updated_sessions: [], skipped_session_ids: [], failed_sessions: [{session_id: "s1", error: "读取失败"}], remaining_pending: 1, remaining_session_summaries: 1,});
     fireEvent.click(screen.getByRole("button", {name: "更新摘要"}));
+    await screen.findByText(/使用 Codex/);
+    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
     await screen.findByText(/1 个会话待提取/);
     await screen.findByText(/Session 1：读取失败/);
     expect(screen.getByText("当前结论")).toBeTruthy();
@@ -549,10 +605,59 @@ describe("ProjectDetail", () => {
     vi.mocked(api.getProjectContextState).mockResolvedValue({project_id: "p1", summary: { items: [{ id: "ProjectDetail.test-item-3", title: "重新生成的结论", description: "", details: [] }] }, context_revision: 3, updated_at: null, pending: false, pending_sessions: 0, pending_session_summaries: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },});
     vi.mocked(api.regenerateProjectContext).mockResolvedValue({project_id: "p1", status: "updated", context_revision: 3, updated_sessions: ["s1"], skipped_session_ids: [], failed_sessions: [], remaining_pending: 0, remaining_session_summaries: 0,});
     fireEvent.click(screen.getByRole("button", {name: "重新生成"}));
+    await screen.findByText(/使用 Codex/);
+    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
     await screen.findByText("重新生成的结论");
     expect(api.regenerateProjectContext).toHaveBeenCalledWith("p1");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", {name: "更新摘要"})).toBeNull();
+  });
+
+  it("can delegate regeneration to another project's session even with background extraction disabled", async () => {
+    const detail = mockDetail();
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "none", runtime: { model: null, effort: null, provider: null } });
+    vi.mocked(api.listProjectCards).mockResolvedValue(["p1", "p2"].map(id => ({
+      ...detail.project, id, name: id === "p1" ? "原项目" : "整理项目", kind: "single_directory",
+      path_count: 1, missing_path_count: 0, search_paths: [], representative_paths: [],
+      workstream_count: 0, session_count: 1, last_activity_at: null,
+    })));
+    vi.mocked(api.listSessions).mockImplementation(async projectId => [{
+      ...detail.sessions[0], id: projectId + "-recipient", project_id: projectId!, title: projectId + " 对话",
+    }]);
+    vi.mocked(api.mailboxSend).mockRejectedValueOnce("投递失败").mockImplementationOnce(async (id, body) => ({
+      id: "letter", recipient_session_id: id, sender_session_id: null, body, created_at: "", read_at: null, revision: 1, notify_immediately: false,
+    }));
+    render(<ProjectDetail projectId="p1" navigate={navigate} />);
+    const trigger = await screen.findByRole("button", { name: "重新生成" });
+    await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+    fireEvent.click(trigger);
+    await screen.findByText(/后台提取已停用/);
+    expect(screen.getByRole("button", { name: "开始后台提取" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(api.mailboxSend).not.toHaveBeenCalled();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("radio", { name: "发信给会话" }));
+    const send = screen.getByRole("button", { name: "发送提取请求" });
+    for (const [name, id] of [["原项目", "p1"], ["整理项目", "p2"]]) {
+      const project = screen.getByRole("button", { name: /^收件项目/ });
+      await waitFor(() => expect(project).toHaveProperty("disabled", false));
+      fireEvent.click(project);
+      fireEvent.click(screen.getByRole("option", { name }));
+      expect(send).toHaveProperty("disabled", true);
+      const session = screen.getByRole("button", { name: /^收件会话/ });
+      await waitFor(() => expect(session).toHaveProperty("disabled", false));
+      fireEvent.click(session);
+      fireEvent.click(screen.getByRole("option", { name: id + " 对话" }));
+    }
+    fireEvent.click(send);
+    await screen.findByText("投递失败");
+    fireEvent.click(send);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.mailboxSend).toHaveBeenCalledWith("p2-recipient", expect.stringContaining("目标类型 project，目标 ID p1，模式 regenerate"));
+    expect(api.regenerateProjectContext).not.toHaveBeenCalled();
+    expect(api.updateProjectContext).not.toHaveBeenCalled();
   });
 
   it("shows live summary progress for the current project while preserving its existing summary", async () => {
@@ -764,11 +869,15 @@ describe("ProjectDetail", () => {
     const {rerender} = render(<ProjectDetail projectId="p1" navigate={navigate} />);
     await screen.findByText("p1 当前结论");
     fireEvent.click(screen.getByRole("button", {name: "更新摘要"}));
+    await screen.findByText(/使用 Codex/);
+    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
     await screen.findByRole("alert");
     expect(screen.getByText("p1 当前结论")).toBeTruthy();
     let finish!: (value: Awaited<ReturnType<typeof api.updateProjectContext>>) => void;
     vi.mocked(api.updateProjectContext).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     fireEvent.click(screen.getByRole("button", {name: "更新摘要"}));
+    await screen.findByText(/使用 Codex/);
+    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
     await waitFor(() => expect(api.updateProjectContext).toHaveBeenCalledTimes(2));
     rerender(<ProjectDetail projectId="p2" navigate={navigate} />);
     await screen.findByText("p2 当前结论");

@@ -329,7 +329,6 @@ export const api = {
   getDefaultTool: () => invoke<AgentTool | null>("get_default_tool"),
 
   getExtractionSettings: () => invoke<import("./types").ExtractionSettings>("get_extraction_settings"),
-  listExtractionAgents: () => invoke<import("./types").ExtractionAgent[]>("list_extraction_agents"),
   setExtractionSettings: (settings: import("./types").ExtractionSettings) =>
     invoke<import("./types").ExtractionSettings>("set_extraction_settings", { settings }),
 
@@ -340,6 +339,10 @@ export const api = {
 
   agentMailboxList: (agentId: string, cursor?: number) =>
     invoke<import("./types").AgentMailboxPage>("agent_mailbox_list", { agentId, cursor }),
+  getAgentHeartbeat: (agentId: string) =>
+    invoke<import("./types").AgentHeartbeatSchedule | null>("get_agent_heartbeat", { agentId }),
+  setAgentHeartbeat: (agentId: string, settings: import("./types").AgentHeartbeatSettings | null) =>
+    invoke<import("./types").AgentHeartbeatSchedule | null>("set_agent_heartbeat", { agentId, settings }),
   agentMailboxRead: (agentId: string, messageId: string) =>
     invoke<import("./types").AgentMailboxMessage>("agent_mailbox_read", { agentId, messageId }),
   agentMailboxSend: (agentId: string, body: string) =>
@@ -348,7 +351,6 @@ export const api = {
     invoke<import("./types").AgentMailboxMessage>("agent_mailbox_change", { agentId, change }),
   createAgentProfile: (input: import("./types").CreateAgentInput) =>
     invoke<Project>("create_agent_profile", { input }),
-  openNoEndingAgent: () => invoke<Project>("open_noending_agent"),
   updateAgentProfile: (id: string, revision: string, patch: import("./types").AgentPatch) =>
     invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
   prepareAgentFiles: (id: string) =>
@@ -364,6 +366,8 @@ export const api = {
   applyRoleTemplate: (version: import("./types").AgentRoleVersion, roles: import("./types").RoleApplicationVersion[], teamRoles: import("./types").TeamRoleApplicationVersion[]) =>
     invoke<import("./types").AgentRoleChange>("apply_role_template", { version, roles, teamRoles }),
   listTeams: () => invoke<import("./types").TeamCatalog>("list_teams"),
+  listAgentBoardProfiles: () => invoke<import("./types").AgentBoardProfile[]>("list_agent_board_profiles"),
+  listTeamAgents: () => invoke<import("./types").TeamAgent[]>("list_team_agents"),
   getTeam: (id: string) => invoke<import("./types").Team | null>("get_team", { id }),
   createTeam: (input: import("./types").TeamInput) => invoke<import("./types").Team>("create_team", { input }),
   changeTeam: (version: import("./types").AgentRoleVersion, edit: import("./types").TeamEdit) =>

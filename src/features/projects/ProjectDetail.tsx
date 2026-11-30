@@ -12,6 +12,7 @@ import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, open
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentMailbox from "../agents/AgentMailbox";
+import AgentHeartbeat from "../agents/AgentHeartbeat";
 import ProjectAgentSection, { AgentReadOnlyDocument } from "../agents/ProjectAgentSection";
 import { AgentRolesSection } from "../agents/AgentRoles";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
@@ -279,6 +280,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       />
 
       <DetailLayout panel={<>
+        {agent && <div hidden={!agentView}>
+          <AgentReadOnlyDocument file="intro" document={agent.intro} onRefresh={refresh} />
+        </div>}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>
               <Icon name="info" />
@@ -348,24 +352,17 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 titleHint={p.canonical_path} openLabel={agentView ? "打开档案目录" : undefined} onOpen={() => void openPath(p.canonical_path)}
                 meta={<>
                   {!p.exists && <MissingBadge />}
-                  <GitStateBadge state={p.git_state} kind={p.git_kind} />
+                  {!agentView && <GitStateBadge state={p.git_state} kind={p.git_kind} />}
                 </>}
               />
             ))}
             </DetailList>
           </DetailSection>
+          {agentView && agent && <AgentHeartbeat key={agent.id} agentId={agent.id}
+            archived={project.visibility === "archived"} sessions={displayedSessions} />}
           <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
-        {agent && <div hidden={!agentView}>
-          <AgentReadOnlyDocument file="intro" document={agent.intro} onRefresh={refresh} />
-          <AgentMailbox key={agent.id} agentId={agent.id} name={project.name}
-            active={agentView} archived={project.visibility === "archived"} sessions={displayedSessions} />
-          {agentView && <AgentRolesSection key={`roles-${agent.id}`} projectId={projectId} roles={agent.roles ?? []}
-            roleError={agent.role_error ?? null} archived={project.visibility === "archived"} onRefresh={refresh} />}
-          <ProjectAgentSection projectId={projectId} agent={agent} active={agentView}
-            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
-        </div>}
         {!agentView && <>
           <ProjectSummary key={projectId} projectId={projectId} sessions={detail.sessions} />
           <DetailSection sectionId="tasks" label="关联任务" title={<>
@@ -391,16 +388,24 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             )}
           </DetailSection>
         </>}
-          <DetailSection sectionId="sessions" label={agentView ? "对话记录" : "会话"} className="project-sessions-section" title={<>
+          <DetailSection sectionId="sessions" label="会话" className="project-sessions-section" title={<>
                 <Icon name="chat" />
-                <span>{agentView ? "对话记录" : "会话"}（{displayedSessions.length}）</span>
+                <span>会话（{displayedSessions.length}）</span>
               </>} actions={project.visibility !== "archived" && !isDirectoryGroupProject(detail) && (
                 <NewProjectSessionButton projectId={project.id} navigate={navigate}
                   archivePathId={agentView ? agent?.workspace_path_id : undefined} />
               )}>
             <SessionMiniList sessions={displayedSessions}
-              emptyText={agentView ? "还没有和这位智能体的对话。" : "这个项目下还没有会话。"} navigate={navigate} />
+              emptyText={agentView ? "这个智能体还没有会话。" : "这个项目下还没有会话。"} navigate={navigate} />
           </DetailSection>
+        {agent && <div className="agent-detail-sections" hidden={!agentView}>
+          <AgentMailbox key={agent.id} agentId={agent.id} name={project.name}
+            active={agentView} archived={project.visibility === "archived"} sessions={displayedSessions} />
+          {agentView && <AgentRolesSection key={`roles-${agent.id}`} projectId={projectId} roles={agent.roles ?? []}
+            roleError={agent.role_error ?? null} archived={project.visibility === "archived"} onRefresh={refresh} />}
+          <ProjectAgentSection projectId={projectId} agent={agent} active={agentView}
+            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
+        </div>}
       </DetailLayout>
 
       {!agentView && newTaskOpen && (

@@ -29,13 +29,14 @@ export const liveTerminals = new Map<string, LiveTerminal>();
 export function applyNotificationInputOwnership(terminalId: string, notification: TerminalNotifications) {
   const live = liveTerminals.get(terminalId);
   if (!live || notification.input_revision < (live.inputRevision ?? -1)) return;
-  const readOnly = notification.enabled || notification.writing || live.exited;
+  const managed = notification.enabled || Boolean(notification.heartbeat_input) || notification.writing;
+  const readOnly = managed || live.exited;
   if (live.inputReadOnly !== readOnly) {
     if (readOnly) live.manualCursorInactiveStyle = live.term.options.cursorInactiveStyle;
     live.term.options.cursorInactiveStyle = readOnly ? "none" : live.manualCursorInactiveStyle ?? "outline";
   }
   live.inputReadOnly = readOnly;
-  live.managed = notification.enabled || notification.writing;
+  live.managed = managed;
   live.inputRevision = notification.input_revision;
   live.inputReady = true;
   if (live.term.textarea) live.term.textarea.readOnly = readOnly;

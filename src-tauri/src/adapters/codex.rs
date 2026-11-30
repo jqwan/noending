@@ -726,35 +726,6 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
         })
     }
 
-    fn build_session_extraction_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &ExecOptions,
-        prompt: &str,
-        runtime_dir: &Path,
-        native_session_id: uuid::Uuid,
-    ) -> Result<AgentToolCommand> {
-        let mut args = vec![
-            "exec".into(),
-            "-s".into(),
-            "workspace-write".into(),
-            "-C".into(),
-            runtime_dir.to_string_lossy().into_owned(),
-            "-c".into(),
-            "approval_policy=\"never\"".into(),
-            "fork".into(),
-            "--ephemeral".into(),
-            "--skip-git-repo-check".into(),
-        ];
-        args.extend(runtime_args(opts));
-        args.extend([native_session_id.to_string(), "--".into(), prompt.into()]);
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: Some(runtime_dir.to_path_buf()),
-        })
-    }
-
     /// ChatGPT (the Codex desktop app) and CLI share `~/.codex`.
     /// Continue still defaults to terminal; Windows uses the codex URI handler.
     fn desktop_app_name(&self) -> Option<&'static str> {

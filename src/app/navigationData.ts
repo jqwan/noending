@@ -8,7 +8,7 @@ import { sessionPages } from "../features/sessions/sessionNavigation";
 import type { Route } from "./routes";
 import { isRemovedRoute, removedTargets } from "./removedTargets";
 import { preloadAgentToolsCache } from "../features/agent-tools/agentToolsCache";
-import { projectCardsCache } from "../features/projects/projectCardsCache";
+import { agentBoardProfilesResource, projectCardsCache } from "../features/projects/projectCardsCache";
 import { workstreamCardsCache } from "../features/workstreams/useWorkstreamCards";
 import { sessionsCache } from "../features/sessions/sessionsCache";
 import { skillDetailCache, skillProjectsCache, setSkillProjectsCache } from "../features/skills/skillDetailCache";
@@ -139,6 +139,10 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
   if (route.view === "settings") {
     add(extractionSettingsResource.ensure("settings"));
     add(workspaceSettingsResource.ensure("settings"));
+  }
+  if (route.view === "projects" && route.agentOnly) {
+    add(agentBoardProfilesResource.ensure("agents"));
+    add(teamCatalogResource.ensure("catalog"));
   }
   if (route.view === "team-roles") {
     add(route.tab === "templates" ? roleTemplateCatalogResource.ensure("catalog") : teamCatalogResource.ensure("catalog"));

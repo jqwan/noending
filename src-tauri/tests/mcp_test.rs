@@ -359,13 +359,14 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
 #[test]
 fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_arguments() {
     let f = Fixture::new();
-    let extraction_session = json!({"project_id":"desktop-project","session_id":"desktop-session"});
+    let legacy_settings = json!({
+        "tool": "codex", "runtime": {"model":"summary-model","effort":"high"},
+        "agent_id": "00000000-0000-4000-8000-000000000001",
+        "session": {"project_id":"desktop-project","session_id":"desktop-session"}
+    });
     Db::open(&f.home.db_path)
         .unwrap()
-        .set_setting(
-            "context.extraction",
-            &json!({"tool":"codex","runtime":{},"session":extraction_session}).to_string(),
-        )
+        .set_setting("context.extraction", &legacy_settings.to_string())
         .unwrap();
     let project_dir = f.root.join("project");
     std::fs::create_dir_all(project_dir.join("src")).unwrap();
@@ -453,6 +454,11 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         )["error"]["code"],
         "invalid_arguments"
     );
+    let initial = client.ok("summary_config_get", json!({}));
+    assert_eq!(initial["tool"], "codex");
+    assert_eq!(initial["runtime"]["model"], "summary-model");
+    assert_eq!(initial["runtime"]["effort"], "high");
+    assert!(initial.get("session").is_none() && initial.get("agent_id").is_none());
     let configured = client.ok(
         "summary_config_set",
         json!({"tool":"pi","provider":"local","model":"test-model"}),
@@ -473,11 +479,9 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     assert_eq!(configured["runtime"]["model"], "test-model");
     assert!(configured.get("session").is_none());
     let db = Db::open(&f.home.db_path).unwrap();
-    let settings = noending_lib::sync::extractor::ExtractionSettings::from_settings(&db).unwrap();
-    assert_eq!(
-        serde_json::to_value(settings).unwrap()["session"],
-        extraction_session
-    );
+    let stored: Value =
+        serde_json::from_str(&db.get_setting("context.extraction").unwrap().unwrap()).unwrap();
+    assert_eq!(stored, configured);
     assert_eq!(next.ok("task_item_create", create_args)["id"], item["id"]);
     assert_eq!(next.ok("task_item_update", update_args)["revision"], 2);
     let note = "保留旧结论并补充验证";

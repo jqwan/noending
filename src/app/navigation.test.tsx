@@ -19,8 +19,7 @@ vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(),
-  listExtractionAgents: vi.fn(),
-  listPackages: vi.fn(), mailboxList: vi.fn(), mailboxNotificationHint: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(),
+  listPackages: vi.fn(), mailboxList: vi.fn(), mailboxNotificationHint: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
 const task = { id: "task", title: "统一首屏加载", description: "目标：稳定首屏。\n现状：已接入公共导航。", visibility: "normal" as const, created_at: "2026-11-08", updated_at: "2026-11-08" };
@@ -30,7 +29,8 @@ beforeEach(() => {
   setPackageCatalogCache(null);
   vi.mocked(api.getDefaultTool).mockResolvedValue(null);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
-  vi.mocked(api.listExtractionAgents).mockResolvedValue([]);
+  vi.mocked(api.listTeamAgents).mockResolvedValue([]);
+  vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
   vi.mocked(api.getWorkstreamContext).mockResolvedValue({ workstream: task, projects: [] });
   vi.mocked(api.collaborationRoomGet).mockResolvedValue({ task_id: "task", title: task.title, room: null, run: null, members: [] });
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [], next_cursor: null });

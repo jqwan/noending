@@ -223,7 +223,6 @@ fn extraction_settings_persist_independently_and_name_the_actual_runtime() {
     let settings = ExtractionSettings {
         tool: "codex".into(),
         runtime: overrides(Some("summary-model"), None, Some("high")),
-        ..Default::default()
     };
     settings.save(&db).unwrap();
     assert_eq!(
@@ -263,7 +262,6 @@ fn invalid_extraction_settings_are_rejected_without_overwriting_saved_settings()
         ExtractionSettings {
             tool: "claude_code".into(),
             runtime: overrides(None, Some("openai"), None),
-            ..Default::default()
         },
         ExtractionSettings {
             tool: "qoder".into(),

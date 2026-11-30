@@ -7,15 +7,44 @@ use crate::{
 };
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
+use uuid::Uuid;
 fn home(app: &AppHandle) -> Result<crate::workspace::home::NoEndingHome> {
     noending_home(app).ok_or_else(|| other("NoEnding Home 未初始化"))
 }
 fn changed(app: &AppHandle) {
     let _ = app.emit("cli-data-changed", ());
 }
+
 #[tauri::command]
-pub(crate) fn list_extraction_agents(state: State<AppState>) -> Result<Vec<Agent>> {
-    agent::list_public_agents(&state.db, None)
+pub(crate) fn get_agent_heartbeat(
+    state: State<AppState>,
+    agent_id: Uuid,
+) -> Result<Option<heartbeat::HeartbeatSchedule>> {
+    heartbeat::get(&state.db, agent_id)
+}
+
+#[tauri::command]
+pub(crate) async fn set_agent_heartbeat(
+    app: AppHandle,
+    agent_id: Uuid,
+    settings: Option<heartbeat::HeartbeatSettings>,
+) -> Result<Option<heartbeat::HeartbeatSchedule>> {
+    use tauri::Manager;
+    let home = home(&app)?;
+    let handle = app.clone();
+    let result = run_on_blocking_worker(move || {
+        let db = &handle.state::<AppState>().db;
+        handle.state::<heartbeat::HeartbeatWorker>().configure(
+            db,
+            &home,
+            agent_id,
+            settings,
+            &handle.state::<crate::terminal::TerminalRegistry>(),
+        )
+    })
+    .await??;
+    let _ = app.emit("agent-heartbeat-changed", agent_id);
+    Ok(result)
 }
 #[tauri::command(rename_all = "snake_case")]
 pub async fn create_agent_profile(
@@ -29,20 +58,6 @@ pub async fn create_agent_profile(
     let layer = layer.inner().clone();
     let result =
         run_on_blocking_worker(move || agent::create_profile(&db, &home, &layer, input)).await??;
-    changed(&app);
-    Ok(result)
-}
-#[tauri::command]
-pub async fn open_noending_agent(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    layer: State<'_, Arc<crate::workspace::wiring::WorkspaceLayer>>,
-) -> Result<Project> {
-    let home = home(&app)?;
-    let db = state.db.clone();
-    let layer = layer.inner().clone();
-    let result =
-        run_on_blocking_worker(move || agent::open_noending_profile(&db, &home, &layer)).await??;
     changed(&app);
     Ok(result)
 }
@@ -141,6 +156,21 @@ pub async fn apply_role_template(
 pub async fn list_teams(app: AppHandle) -> Result<TeamCatalog> {
     let home = home(&app)?;
     run_on_blocking_worker(move || agent::list_teams(&home)).await?
+}
+
+#[tauri::command]
+pub(crate) async fn list_agent_board_profiles(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<AgentBoardProfile>> {
+    let home = home(&app)?;
+    let db = state.db.clone();
+    run_on_blocking_worker(move || agent::board_profiles(&db, &home)).await?
+}
+
+#[tauri::command]
+pub(crate) fn list_team_agents(state: State<AppState>) -> Result<Vec<TeamAgent>> {
+    agent::list_team_agents(&state.db)
 }
 
 #[tauri::command]

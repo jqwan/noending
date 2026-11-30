@@ -362,13 +362,14 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     applyNotificationInputOwnership(terminalId, notification);
     if (live.exited) live.term.blur();
     const previous = inputOwnership.current;
-    if (!previous || previous.terminalId !== terminalId || previous.managed !== (notification.enabled || notification.writing)) {
-      inputOwnership.current = { terminalId, managed: (notification.enabled || notification.writing) };
+    const managed = live.managed === true;
+    if (!previous || previous.terminalId !== terminalId || previous.managed !== managed) {
+      inputOwnership.current = { terminalId, managed };
       // The takeover dialog restores its previous focus when it closes. Apply
       // the new input owner's focus after that cleanup, without moving the TUI cursor.
       requestAnimationFrame(() => {
-        if (!mountedRef.current || liveTerminals.get(terminalId) !== live || live.managed !== (notification.enabled || notification.writing)) return;
-        if ((notification.enabled || notification.writing)) {
+        if (!mountedRef.current || liveTerminals.get(terminalId) !== live || live.managed !== managed) return;
+        if (managed) {
           live.term.blur();
           focusMailboxInput();
         } else if (previous?.terminalId === terminalId && previous.managed && !live.exited) {
@@ -407,7 +408,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   };
 
   return (
-    <DetailPanelProvider kind="terminal" hint={notification?.enabled ? "自动查信提醒已开启，终端只读" : undefined}><div className="main fill detail-page">
+    <DetailPanelProvider kind="terminal" hint={notification?.heartbeat_input ? "此终端由智能体心跳使用，可在智能体详情停用" : notification?.enabled ? "自动查信提醒已开启，终端只读" : undefined}><div className="main fill detail-page">
       <PageHeader
         title={headerTitle} icon={headerAgent ? <AgentToolIcon agent={headerAgent} size={18} /> : <Icon name="terminal" />}
         navigation={<SessionSubpageTabs sessionId={boundSessionId} title={headerTitle} terminalId={terminalId} terminalLive={state.kind === "ready" ? !exited : undefined}

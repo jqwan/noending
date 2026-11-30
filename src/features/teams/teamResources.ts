@@ -6,7 +6,7 @@ export const teamCatalogResource = createReadResource(() => api.listTeams());
 export const roleTemplateCatalogResource = createReadResource(() => api.listRoleTemplates());
 export const teamResource = createReadResource(id => api.getTeam(id));
 export const roleTemplateResource = createReadResource(id => api.getRoleTemplate(id));
-export const teamAgentsResource = createReadResource(() => api.listExtractionAgents());
+export const teamAgentsResource = createReadResource(() => api.listTeamAgents());
 
 export function rememberTeam(team: Team) {
   teamResource.set(team.id, team);

@@ -3,11 +3,6 @@ use super::{CliError, CliResult};
 use crate::{domain::AgentTool, storage::Db, sync::extractor::ExtractionSettings};
 use serde::{Deserialize, Serialize};
 
-pub(super) fn output(mut settings: ExtractionSettings) -> CliResult<serde_json::Value> {
-    settings.session = None;
-    Ok(serde_json::to_value(settings)?)
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Patch {
@@ -67,5 +62,5 @@ pub(super) fn update(db: &Db, patch: Patch) -> CliResult<ExtractionSettings> {
     settings
         .exec_options()
         .map_err(|error| CliError::new("invalid_arguments", error))?;
-    Ok(settings.save_runtime(db)?)
+    Ok(settings.save(db)?)
 }

@@ -38,7 +38,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
       }}><Icon name="refresh" /></button>
       <button type="button" className="btn ghost icon-button" aria-label="编辑模板" title="编辑模板"
         onClick={() => setDialog({ mode: "edit", template })}><Icon name="edit" /></button>
-      <button type="button" className="btn ghost icon-button" aria-label="批量应用" title="批量应用模板" disabled={!applications.value}
+      <button type="button" className="btn ghost icon-button" aria-label="批量应用模板" title="批量应用模板" disabled={!applications.value}
         onClick={() => { if (applications.value) setDialog({ mode: "apply", template, applications: applications.value }); }}><Icon name="adopt" /></button>
       <button type="button" className="btn ghost icon-button danger" aria-label="删除模板" title="删除模板"
         onClick={() => setDialog({ mode: "delete", template })}><Icon name="trash" /></button>

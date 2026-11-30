@@ -16,7 +16,7 @@ const SectionContext = createContext<SectionControls | null>(null);
 export function useDetailSectionControls() { return useContext(SectionContext); }
 
 /** 同类详情共用折叠偏好；正文保持挂载，保留草稿和运行中的操作。 */
-export function DetailSection({ sectionId, label, title, actions, status, children, className = "", defaultExpanded = true }: {
+export function DetailSection({ sectionId, label, title, actions, status, children, className = "", defaultExpanded = true, variant = "card" }: {
   sectionId: string;
   label: string;
   title: ReactNode;
@@ -25,6 +25,7 @@ export function DetailSection({ sectionId, label, title, actions, status, childr
   children: ReactNode;
   className?: string;
   defaultExpanded?: boolean;
+  variant?: "card" | "row";
 }) {
   const kind = useDetailSectionKind();
   const [expanded, setExpanded] = useViewPreference(`details.${kind}.sections.${sectionId}`, defaultExpanded, booleanPreference);
@@ -36,8 +37,9 @@ export function DetailSection({ sectionId, label, title, actions, status, childr
     if (expanded && body.current?.contains(document.activeElement)) button.current?.focus();
     setExpanded(value => !value);
   };
-  return <SectionContext.Provider value={controls}><section className={`card detail-section ${className}`} aria-label={label}>
-    <DetailSectionHeader title={<button ref={button} type="button" className="detail-section-toggle"
+  const sectionClass = variant === "row" ? "detail-section detail-section-row" : "card detail-section";
+  return <SectionContext.Provider value={controls}><section className={`${sectionClass} ${className}`} aria-label={label}>
+    <DetailSectionHeader heading={variant === "row" ? "h3" : "h2"} title={<button ref={button} type="button" className="detail-section-toggle"
       aria-expanded={expanded} aria-controls={id} title={`${expanded ? "收起" : "展开"}${label}`}
       onClick={toggle}>
       {title}<Icon name={expanded ? "chevronDown" : "chevronRight"} />
@@ -48,12 +50,13 @@ export function DetailSection({ sectionId, label, title, actions, status, childr
 }
 
 /** 详情卡片标题与操作共用一行；窄卡片允许操作自然换行。 */
-function DetailSectionHeader({ title, actions }: {
+function DetailSectionHeader({ title, actions, heading: Heading }: {
   title: ReactNode;
   actions?: ReactNode;
+  heading: "h2" | "h3";
 }) {
   return <header className="detail-section-header">
-    <h2 className="detail-section-title">{title}</h2>
+    <Heading className="detail-section-title">{title}</Heading>
     {actions && <div className="detail-section-actions">{actions}</div>}
   </header>;
 }
@@ -68,7 +71,7 @@ export function DetailContent({ children, label, className = "" }: { children: R
 }
 
 /** 主入口与行尾操作是相邻控件，避免整行点击与嵌套按钮互相干扰。 */
-export function DetailListRow({ icon, title, description, meta, actions, onOpen, titleHint, openLabel }: {
+export function DetailListRow({ icon, title, description, meta, actions, onOpen, titleHint, openLabel, disclosure }: {
   icon?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
@@ -77,18 +80,23 @@ export function DetailListRow({ icon, title, description, meta, actions, onOpen,
   onOpen?: () => void;
   titleHint?: string;
   openLabel?: string;
+  disclosure?: { expanded: boolean; controls: string };
 }) {
   const hint = titleHint ?? (typeof title === "string" ? title : undefined);
   const content = <>
     {icon && <span className="detail-list-icon">{icon}</span>}
     <span className="detail-list-copy">
-      <span className="detail-list-title">{title}</span>
+      {disclosure ? <span className="detail-list-disclosure">
+        <span className="detail-list-title">{title}</span>
+        <Icon name={disclosure.expanded ? "chevronDown" : "chevronRight"} />
+      </span> : <span className="detail-list-title">{title}</span>}
       {description && <span className="detail-list-description">{description}</span>}
     </span>
   </>;
   return <div className="detail-list-row">
     {onOpen
-      ? <button type="button" className="detail-list-open" title={hint} aria-label={openLabel} onClick={onOpen}>{content}</button>
+      ? <button type="button" className="detail-list-open" title={hint} aria-label={openLabel}
+          aria-expanded={disclosure?.expanded} aria-controls={disclosure?.controls} onClick={onOpen}>{content}</button>
       : <div className="detail-list-content" title={hint}>{content}</div>}
     {(meta || actions) && <div className="detail-list-trailing">
       {meta && <div className="detail-list-meta">{meta}</div>}

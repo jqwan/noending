@@ -18,6 +18,7 @@ import type {
 // 已归档横幅的删除入口、「所属任务」单 Owner 入口，以及 Context 面板。
 vi.mock("../../api", () => ({
   api: {
+    getExtractionSettings: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
@@ -57,6 +58,7 @@ const originalClipboard = navigator.clipboard;
 beforeEach(() => {
   clearReadResources();
   vi.resetAllMocks();
+  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
   vi.mocked(api.terminalList).mockResolvedValue([]);
@@ -353,6 +355,8 @@ it("renders summary, supports copying, and updates context on pending increment"
   screen.getByText(/删掉 Context Intelligence 开关/);
   screen.getByText(/补测试/);
   fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await waitFor(() => expect(api.updateSessionContext).toHaveBeenCalledWith("me"));
   await waitFor(() => expect(api.getSessionContext).toHaveBeenCalledTimes(2));
 });
@@ -374,6 +378,8 @@ it("allows regenerating a current summary without pending messages", async () =>
   vi.mocked(api.regenerateSessionContext).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   const regenerate = screen.getByRole("button", { name: "重新生成" });
   fireEvent.click(regenerate);
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   expect(regenerate).toHaveProperty("disabled", true);
   await waitFor(() => expect(api.regenerateSessionContext).toHaveBeenCalledWith("me"));
   expect(api.updateSessionContext).not.toHaveBeenCalled();
@@ -398,6 +404,8 @@ it("shows and copies structured Context failure details, retains across sync, an
 
   // 1. Shows error and copies error details
   fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   const failure = "内容已变化，请重新更新 · 操作 ID 123e4567-e89b-12d3-a456-426614174000";
   await screen.findByText(failure);
   fireEvent.click(screen.getByRole("button", { name: "复制错误详情" }));
@@ -484,6 +492,8 @@ it("allows archived sessions to sync and generate summaries while blocking conti
   await renderDetail(archivedDetail({ messages: [message("me", 1, "user", "归档后依然可生成摘要")] }));
   screen.getByRole("button", { name: "增量同步" });
   fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await waitFor(() => expect(api.updateSessionContext).toHaveBeenCalledWith("me"));
   expect((screen.getByRole("button", { name: "在桌面应用中继续" }) as HTMLButtonElement).disabled).toBe(true);
   const terminal = screen.getByRole("button", { name: "在终端中继续" });

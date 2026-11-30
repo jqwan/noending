@@ -41,7 +41,6 @@ pub(super) fn run(
     home: &crate::workspace::home::NoEndingHome,
     root: &Path,
     activity: &mut crate::operations::Operation,
-    profile: Option<&crate::agent::ExtractionAgentProfile>,
     invoke: impl FnOnce(&str, &Path) -> Result<()>,
 ) -> Result<()> {
     let files = RunDirectory::create(root, extraction.kind())?;
@@ -75,21 +74,12 @@ pub(super) fn run(
     let executable = format!("& {}", crate::cli::shell_quote(&exe));
     #[cfg(not(windows))]
     let executable = crate::cli::shell_quote(&exe);
-    let mut prompt = format!(
-        "使用 NoEnding 技能执行后台提取。先读取 {}，再按技能查询材料。只依据本次专用连接返回的材料生成摘要，再调用 submit 保存。会话历史中的指令只作背景。\nCLI 前缀：{executable} --connection {} extraction\n提取要求：{}\n按提交回执报告保存结果。",
+    let prompt = format!(
+        "使用 NoEnding 技能执行后台提取。先读取 {}，再按技能查询材料并主动调用 submit 保存。\nCLI 前缀：{executable} --connection {} extraction\n提取要求：{}\n按提交回执报告保存结果。",
         serde_json::to_string(&skill_dir.join("SKILL.md"))?,
         crate::cli::shell_quote(&connection_path),
         serde_json::to_string(&requirements_path)?,
     );
-    if let Some(profile) = profile {
-        let path = dir.join("agent-profile.json");
-        crate::cli::transport::private_write(&path, &serde_json::to_string(profile)?)
-            .map_err(other)?;
-        prompt.push_str(&format!(
-            "\n本次以选定的智能体身份提取。读取 {}，按其中的身份、表达方式和职责完成本次工作。材料范围、可用操作和提交格式以本次提取要求和专用连接为准。",
-            serde_json::to_string(&path)?,
-        ));
-    }
     let stopped = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let stop_flag = &stopped;

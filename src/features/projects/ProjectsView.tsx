@@ -5,12 +5,16 @@ import { EVT_REMOVED, removedTargets } from "../../app/removedTargets";
 import Icon from "../../components/Icon";
 import CustomSelect from "../../components/CustomSelect";
 import { useViewState, useViewScroll, useViewPreference, preferenceValues } from "../../hooks/useViewState";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import "../workstreams/workstreams.css";
 import { api } from "../../api";
 
 import PageHeader from "../../layout/PageHeader";
+import AgentBoardSummary, { type AgentBoardDetails } from "../agents/AgentBoardSummary";
+import { teamCatalogResource } from "../teams/teamResources";
+import { useTeamRead } from "../teams/useTeamRead";
+import { ReadFailure } from "../teams/TeamForms";
 import CreateAgentModal from "../agents/CreateAgentModal";
 import EmptyState from "../../components/EmptyState";
 import { showToast } from "../../components/Toast";
@@ -46,13 +50,80 @@ const SORTERS: Record<SortKey, (a: ProjectCardData, b: ProjectCardData) => numbe
   paths: (a, b) => b.path_count - a.path_count || a.name.localeCompare(b.name, "zh-Hans"),
 };
 
-import { projectCardsCache, clearProjectCardsCache } from "./projectCardsCache";
+import { agentBoardProfilesResource, projectCardsCache, clearProjectCardsCache } from "./projectCardsCache";
 export { clearProjectCardsCache };
 
-export default function ProjectsView({ navigate, scope, agentOnly = false }: {
+type BoardProps = {
   navigate: (r: Route) => void;
   scope?: "unarchived" | "archived";
   agentOnly?: boolean;
+};
+
+export default function ProjectsView(props: BoardProps) {
+  return props.agentOnly ? <AgentsBoard {...props} /> : <ProjectsBoard {...props} />;
+}
+
+function AgentsBoard(props: BoardProps) {
+  const teams = useTeamRead(teamCatalogResource, "catalog");
+  const agents = useTeamRead(agentBoardProfilesResource, "agents");
+  const [choice, setChoice] = useViewPreference("agents.team", "all", (value): value is string => typeof value === "string");
+  const retry = () => { teams.retry(); agents.retry(); };
+  useRefreshSignal(retry);
+  const options = [
+    { value: "all", label: "全部团队" },
+    { value: "none", label: "未加入团队", disabled: Boolean(teams.value?.unreadable_teams.length) },
+    ...(teams.value?.teams ?? []).map(team => ({ value: team.id, label: team.name })),
+  ];
+  const selected = teams.value && !options.some(option => option.value === choice && !option.disabled) ? "all" : choice;
+  const details = useMemo(() => {
+    const byAgent = new Map<string, AgentBoardDetails>();
+    const byProject = new Map<string, AgentBoardDetails>();
+    for (const profile of agents.value ?? []) {
+      const detail = { profile, teams: [] };
+      byAgent.set(profile.id, detail);
+      byProject.set(profile.project_id, detail);
+    }
+    for (const team of teams.value?.teams ?? []) {
+      const positions = new Map<string, string[]>();
+      for (const position of team.positions) {
+        for (const member of position.members) {
+          const names = positions.get(member);
+          if (names) names.push(position.name);
+          else positions.set(member, [position.name]);
+        }
+      }
+      for (const [member, names] of positions) {
+        byAgent.get(member)?.teams.push({ id: team.id, label: `${team.name} · ${names.join("、")}` });
+      }
+    }
+    return byProject;
+  }, [agents.value, teams.value]);
+  const projectIds = useMemo(() => {
+    if (selected === "all") return undefined;
+    if (!teams.value || !agents.value) return null;
+    return new Set([...details].filter(([, detail]) => selected === "none"
+      ? detail.teams.length === 0 : detail.teams.some(team => team.id === selected)).map(([id]) => id));
+  }, [selected, teams.value, agents.value, details]);
+  return <ProjectsBoard {...props} agentDetails={details} teamProjects={projectIds} clearTeam={() => setChoice("all")}
+    teamControl={<div className="ws-control">
+      <span className="muted small">所属团队</span>
+      <CustomSelect ariaLabel="所属团队" value={selected} options={options} onChange={setChoice}
+        placeholder="正在读取…" disabled={!teams.value || !agents.value} />
+    </div>}
+    teamFeedback={<>
+      {projectIds === null && !teams.error && !agents.error && <p className="small muted" role="status">正在读取团队成员…</p>}
+      {(teams.error || agents.error) && <ReadFailure message={`读取智能体档案或团队失败。${teams.error || agents.error}`}
+        retry={retry} />}
+      {!!teams.value?.unreadable_teams.length && <p className="muted small">部分团队无法读取，暂时无法筛选未加入团队的智能体。</p>}
+    </>} />;
+}
+
+function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamProjects, teamControl, teamFeedback, clearTeam }: BoardProps & {
+  agentDetails?: Map<string, AgentBoardDetails>;
+  teamProjects?: Set<string> | null;
+  teamControl?: React.ReactNode;
+  teamFeedback?: React.ReactNode;
+  clearTeam?: () => void;
 }) {
   const archivedMode = scope === "archived";
   const label = agentOnly ? "智能体" : "项目";
@@ -66,15 +137,13 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
   const [deleteTarget, setDeleteTarget] = useState<LifecycleProject | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
-  const [openingAssistant, setOpeningAssistant] = useState(false);
-  const assistantRequest = useRef<AbortController | null>(null);
   const [cards, setCards] = useState<ProjectCardData[] | null>(projectCardsCache.cards);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useViewState(`${board}.query`, "");
-  const [filter, setFilter] = useViewPreference<FilterKey>(`${board}.filter`, "all", preferenceValues("all", "ok", "missing"));
-  const [kindFilter, setKindFilter] = useViewPreference<ProjectKindFilter>(`${board}.kindFilter`, "all", preferenceValues("all", "git", "single_directory", "directory_group"));
-  const effectiveKindFilter = kindFilter === "all" || kindFilter in projectKindLabels ? kindFilter : "all";
-  const [sort, setSort] = useViewPreference<SortKey>(`${board}.sort`, "recent", preferenceValues("recent", "name", "paths"));
+  const [filter, setFilter] = useViewPreference<FilterKey>("projects.filter", "all", preferenceValues("all", "ok", "missing"));
+  const [kindFilter, setKindFilter] = useViewPreference<ProjectKindFilter>("projects.kindFilter", "all", preferenceValues("all", "git", "single_directory", "directory_group"));
+  const hasFilters = Boolean(query) || (agentOnly ? teamProjects !== undefined : filter !== "all" || kindFilter !== "all");
+  const [sort, setSort] = useViewPreference<SortKey>(`${board}.sort`, "recent", agentOnly ? preferenceValues("recent", "name") : preferenceValues("recent", "name", "paths"));
   const [viewMode, setViewMode] = useViewPreference<"cards" | "list">(`${board}.viewMode`, "cards", preferenceValues("cards", "list"));
 
   const refresh = useCallback(() => {
@@ -128,8 +197,11 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
 
   const scopedCards = useMemo(() => cards?.filter(c => c.visibility === (archivedMode ? "archived" : "normal")
     && (!agentOnly || c.is_agent)) ?? null, [cards, archivedMode, agentOnly]);
-  const candidates = useMemo(() => scopedCards?.filter(FILTERS[filter])
-      .filter((c) => effectiveKindFilter === "all" || c.kind === effectiveKindFilter) ?? null, [scopedCards, filter, effectiveKindFilter]);
+  const candidates = useMemo(() => {
+    if (!scopedCards || teamProjects === null) return null;
+    if (agentOnly) return teamProjects ? scopedCards.filter(card => teamProjects.has(card.id)) : scopedCards;
+    return scopedCards.filter(card => FILTERS[filter](card) && (kindFilter === "all" || card.kind === kindFilter));
+  }, [scopedCards, agentOnly, teamProjects, filter, kindFilter]);
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("project", query, cards, candidateIds);
   const list = useMemo(() => {
@@ -158,28 +230,6 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
     }
   };
 
-  useEffect(() => () => assistantRequest.current?.abort(), [archivedMode]);
-
-  const openNoEndingAssistant = async () => {
-    if (assistantRequest.current) return;
-    const request = new AbortController();
-    assistantRequest.current = request;
-    setOpeningAssistant(true);
-    try {
-      const project = await api.openNoEndingAgent();
-      clearProjectCardsCache();
-      if (!request.signal.aborted) {
-        refresh();
-        openProject(project.id, project.name);
-      }
-    } catch (error) {
-      if (!request.signal.aborted) showToast(`打开 NoEnding 助手失败：${String(error)}`);
-    } finally {
-      assistantRequest.current = null;
-      setOpeningAssistant(false);
-    }
-  };
-
   const scrollRef = useViewScroll(`${board}.scroll`, scopedCards !== null);
 
   return (
@@ -196,15 +246,11 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
             {archivedMode ? (
               <BulkProjectDeleteAction projects={scopedCards ?? []} label={agentOnly ? "智能体项目" : "项目"}
                 replacement={agentOnly ? scopeRoute("archived") : undefined} />
-            ) : agentOnly ? (<>
-              <button type="button" className="btn ghost" disabled={openingAssistant} aria-label="打开 NoEnding 助手"
-                onClick={() => void openNoEndingAssistant()}>
-                <Icon name="spark" />{openingAssistant ? "正在打开…" : "NoEnding 助手"}
-              </button>
+            ) : agentOnly ? (
               <button className="btn ghost icon-button" aria-label="新建智能体" title="新建智能体" onClick={() => setCreatingAgent(true)}>
                 <Icon name="plus" />
               </button>
-            </>) : (
+            ) : (
               <button className="btn ghost icon-button" disabled={addingProject} aria-label="新增项目" title="新增项目" onClick={handleAddProject}>
                 <Icon name="plus" />
               </button>
@@ -214,37 +260,39 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
       />
 
       <div className="board-scroll" ref={scrollRef}>
-        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索${label}…（名称或工作目录）`} query={query} onQueryChange={setQuery}>
+        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索${label}…（名称或${agentOnly ? "档案目录" : "工作目录"}）`} query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
-            <div className="ws-control">
-              <span className="muted small">筛选</span>
-              <CustomSelect
-                value={filter}
-                onChange={(val) => setFilter(val as FilterKey)}
-                ariaLabel="筛选"
-                options={[
-                  { value: "all", label: "全部" },
-                  { value: "ok", label: "正常" },
-                  { value: "missing", label: "有目录缺失" },
-                ]}
-              />
-            </div>
-            <div className="ws-control">
-              <span className="muted small">项目类型</span>
-              <CustomSelect
-                value={effectiveKindFilter}
-                onChange={(val) => setKindFilter(val as ProjectKindFilter)}
-                ariaLabel="项目类型"
-                options={[
-                  { value: "all", label: "全部类型" },
-                  ...Object.entries(projectKindLabels).map(([kind, label]) => ({
-                    value: kind,
-                    label,
-                  })),
-                ]}
-              />
-            </div>
+            {agentOnly ? teamControl : <>
+              <div className="ws-control">
+                <span className="muted small">筛选</span>
+                <CustomSelect
+                  value={filter}
+                  onChange={(val) => setFilter(val as FilterKey)}
+                  ariaLabel="筛选"
+                  options={[
+                    { value: "all", label: "全部" },
+                    { value: "ok", label: "正常" },
+                    { value: "missing", label: "有目录缺失" },
+                  ]}
+                />
+              </div>
+              <div className="ws-control">
+                <span className="muted small">项目类型</span>
+                <CustomSelect
+                  value={kindFilter}
+                  onChange={(val) => setKindFilter(val as ProjectKindFilter)}
+                  ariaLabel="项目类型"
+                  options={[
+                    { value: "all", label: "全部类型" },
+                    ...Object.entries(projectKindLabels).map(([kind, label]) => ({
+                      value: kind,
+                      label,
+                    })),
+                  ]}
+                />
+              </div>
+            </>}
             <div className="ws-control">
               <span className="muted small">排序</span>
               <CustomSelect
@@ -254,20 +302,20 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
                 options={[
                   { value: "recent", label: "最近活动" },
                   { value: "name", label: "名称" },
-                  { value: "paths", label: "目录数" },
+                  ...(!agentOnly ? [{ value: "paths", label: "目录数" }] : []),
                 ]}
               />
             </div>
-            {(query || filter !== "all" || effectiveKindFilter !== "all") && (
+            {hasFilters && (
               <button
-                className="btn small ghost"
+                className={agentOnly ? "btn small ghost icon-button" : "btn small ghost"} aria-label="清除筛选" title="清除筛选"
                 onClick={() => {
                   setQuery("");
-                  setFilter("all");
-                  setKindFilter("all");
+                  if (agentOnly) clearTeam?.();
+                  else { setFilter("all"); setKindFilter("all"); }
                 }}
               >
-                清除筛选
+                {agentOnly ? <Icon name="close" /> : "清除筛选"}
               </button>
             )}
           </div>
@@ -275,7 +323,7 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
           <div className="ws-controls-meta">
             {list !== null && (
               <span className="muted small">
-                {(query || filter !== "all" || effectiveKindFilter !== "all")
+                {hasFilters
                   ? `显示 ${list.length} / 共 ${scopedCards?.length ?? 0} 项`
                   : `共 ${list.length} 项`}
               </span>
@@ -305,6 +353,7 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
 
         </BoardToolbar>
 
+        {teamFeedback}
         <ObjectSearchFeedback search={search} />
         <BoardLoading loading={cards === null && !listError} viewMode={viewMode} />
         {listError !== "" && (
@@ -332,6 +381,8 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
               <ProjectCard
                 key={c.id}
                 card={c}
+                agentOnly={agentOnly}
+                agentDetail={agentDetails?.get(c.id)}
                 navigate={navigate}
                 onOpen={() => openProject(c.id, c.name)}
                 onChanged={refresh}
@@ -351,18 +402,18 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
                   <div className="project-list-title" title={c.name}>
                     <Icon name={c.is_agent ? "spark" : "project"} />
                     <span>{c.name}</span>
-                    {c.is_agent && <span className="badge accent">智能体</span>}
-                    {c.missing_path_count > 0 && isProjectAllPathsMissing(c) && (
+                    {!agentOnly && c.is_agent && <span className="badge accent">智能体</span>}
+                    {!agentOnly && c.missing_path_count > 0 && isProjectAllPathsMissing(c) && (
                       <span className="badge warn">全部目录缺失</span>
                     )}
                   </div>
+                  {agentOnly && <AgentBoardSummary details={agentDetails?.get(c.id)} />}
                   <div className="project-list-meta">
-                    <span>{c.path_count} 目录</span>
-                    <span>{c.workstream_count} 任务</span>
+                    {!agentOnly && <><span>{c.path_count} 目录</span><span>{c.workstream_count} 任务</span></>}
                     <span>{c.session_count} 会话</span>
                     <span title={c.last_activity_at ?? c.updated_at ?? undefined}>{timeAgo(c.last_activity_at ?? c.updated_at)}</span>
                   </div>
-                  {c.representative_paths.length > 0 && (
+                  {!agentOnly && c.representative_paths.length > 0 && (
                     <div className="project-list-path mono" title={c.representative_paths[0]}>
                       <Icon name="folder" />
                       <span>{c.representative_paths[0]}</span>
@@ -407,8 +458,10 @@ export default function ProjectsView({ navigate, scope, agentOnly = false }: {
 }
 
 /** 信息密度受控的卡片：名字、可用性、计数、最近活动。 */
-function ProjectCard({ card, navigate, onOpen, onChanged, onRequestDelete }: {
+function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged, onRequestDelete }: {
   card: ProjectCardData;
+  agentOnly: boolean;
+  agentDetail?: AgentBoardDetails;
   onChanged: () => void;
   navigate: (r: Route) => void;
   onOpen: () => void;
@@ -426,9 +479,9 @@ function ProjectCard({ card, navigate, onOpen, onChanged, onRequestDelete }: {
           aria-label={card.name} onClick={onOpen}>
           <Icon name={card.is_agent ? "spark" : "project"} />
           <span className="truncate">{card.name}</span>
-          {card.is_agent && <span className="badge accent">智能体</span>}
+          {!agentOnly && card.is_agent && <span className="badge accent">智能体</span>}
         </button>
-        {card.missing_path_count > 0 && isProjectAllPathsMissing(card) && (
+        {!agentOnly && card.missing_path_count > 0 && isProjectAllPathsMissing(card) && (
           <div className="ws-card-side">
             <span className="badge warn">全部目录缺失</span>
           </div>
@@ -436,14 +489,14 @@ function ProjectCard({ card, navigate, onOpen, onChanged, onRequestDelete }: {
       </div>
 
       <div className="ws-card-body">
-        <div className="board-stats">
+        {agentOnly ? <AgentBoardSummary details={agentDetail} /> : <div className="board-stats">
           <span title="工作目录"><Icon name="folder" />{card.path_count}<span>目录</span></span>
           <span title="与本项目有工作路径关联的任务"><Icon name="tasks" />{card.workstream_count}<span>任务</span></span>
           <span title="会话"><Icon name="chat" />{card.session_count}<span>会话</span></span>
-        </div>
+        </div>}
       </div>
       <div className="ws-card-meta">
-        <span className="muted small">{timeAgo(card.last_activity_at ?? card.updated_at)}</span>
+        <span className="muted small">{agentOnly && `${card.session_count} 会话 · `}{timeAgo(card.last_activity_at ?? card.updated_at)}</span>
         <div className="ws-card-actions" onClick={(e) => e.stopPropagation()}>
           <ProjectLifecycleActions project={card} onChanged={onChanged} onRequestDelete={onRequestDelete} />
           {card.visibility !== "archived" && !isDirectoryGroupProject(card) && (

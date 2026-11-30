@@ -1,0 +1,19 @@
+.summary-extraction-fields, .summary-extraction-field {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+}
+.summary-extraction-field { gap: var(--space-xs); }
+.summary-extraction-fields p { margin: 0; }
+.summary-extraction-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-lg);
+}
+.summary-extraction-methods label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--control-height);
+}
+.summary-extraction-methods input { margin: 0; }

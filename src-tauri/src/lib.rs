@@ -144,7 +144,16 @@ pub fn run() {
                 {
                     eprintln!("[noending] NoEnding skill unavailable: {error}");
                 }
+                if let Err(error) = agent::prepare_role_templates(&home) {
+                    eprintln!("[noending] could not prepare role templates: {error}");
+                }
+                if let Err(error) = skills::Roots::current().and_then(|roots| {
+                    agent::prepare_noending_profile(&state.db, &home, &layer, &roots)
+                }) {
+                    eprintln!("[noending] could not prepare preset agent: {error}");
+                }
             }
+            app.manage(agent::heartbeat::HeartbeatWorker::start(app.handle().clone(), home.clone()));
 
             // Application Reconcile: at every startup, queue a background
             // ingestion pass (`ReconcileAll`). Ingestion never calls AI; the
@@ -302,6 +311,8 @@ pub fn run() {
         commands::agent::agent_mailbox_read,
         commands::agent::agent_mailbox_send,
         commands::agent::agent_mailbox_change,
+            commands::agent::get_agent_heartbeat,
+            commands::agent::set_agent_heartbeat,
         commands::mailbox_list,
             commands::mailbox_notification_hint,
             commands::mailbox_send,
@@ -322,9 +333,7 @@ pub fn run() {
             commands::refresh_tool_runtime_options,
             commands::get_extraction_settings,
             commands::set_extraction_settings,
-            commands::agent::list_extraction_agents,
             commands::agent::create_agent_profile,
-            commands::agent::open_noending_agent,
             commands::agent::update_agent_profile,
             commands::agent::prepare_agent_files,
             commands::agent::list_role_templates,
@@ -335,6 +344,8 @@ pub fn run() {
             commands::agent::apply_role_template,
             commands::agent::change_agent_role,
             commands::agent::list_teams,
+            commands::agent::list_agent_board_profiles,
+            commands::agent::list_team_agents,
             commands::agent::get_team,
             commands::agent::create_team,
             commands::agent::change_team,
@@ -346,6 +357,9 @@ pub fn run() {
             // Documented product behavior: closing NoEnding ends every
             // embedded agent tool. The external-terminal path is unaffected.
             if let tauri::RunEvent::Exit = event {
+                if let Some(heartbeat) = app.try_state::<agent::heartbeat::HeartbeatWorker>() {
+                    heartbeat.shutdown();
+                }
                 if let Some(watcher) = app.try_state::<cli::ChangeWatcher>() {
                     watcher.shutdown();
                 }

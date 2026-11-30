@@ -68,10 +68,6 @@
   gap: var(--space-sm);
   min-width: 0;
 }
-.extraction-select {
-  max-width: 16rem;
-  min-width: 0;
-}
 .extraction-control-label {
   font-size: var(--font-size-base);
   font-weight: var(--weight-medium);

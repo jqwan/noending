@@ -494,13 +494,27 @@ pub(crate) fn wake_mailbox_terminal(
     if unread == 0 && require_unread {
         return Ok(());
     }
+    resume_in_background(
+        app,
+        session,
+        (unread > 0).then_some(crate::terminal::notifications::UNREAD_REMINDER),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn resume_in_background(
+    app: &AppHandle,
+    session: &str,
+    prompt: Option<&str>,
+) -> Result<String> {
+    let state = app.state::<AppState>();
+    let terminal = app.state::<crate::terminal::TerminalRegistry>();
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(app);
     let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
     prepared.desktop_open = None;
     prepared.embedded = true;
-    prepared.initial_message =
-        (unread > 0).then(|| crate::terminal::notifications::UNREAD_REMINDER.to_owned());
+    prepared.initial_message = prompt.map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
         registry: &terminal,
         reconnect: None,
@@ -509,7 +523,6 @@ pub(crate) fn wake_mailbox_terminal(
     launcher
         .launch_prepared_in(&state.db, &prepared, &workspace, Some(&embedded))?
         .terminal_id
-        .map(|_| ())
         .ok_or_else(|| other("未获得会话终端"))
 }
 
@@ -902,25 +915,11 @@ pub fn get_extraction_settings(
 
 #[tauri::command]
 pub async fn set_extraction_settings(
-    app: AppHandle,
     state: State<'_, AppState>,
     settings: crate::sync::extractor::ExtractionSettings,
 ) -> Result<crate::sync::extractor::ExtractionSettings> {
     let db = state.db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || {
-        if let Some(id) = settings.agent_id {
-            if crate::sync::extractor::ExtractionSettings::from_settings(&db)?.agent_id != Some(id)
-            {
-                let home = home
-                    .as_ref()
-                    .ok_or_else(|| other("NoEnding Home 未初始化"))?;
-                crate::agent::extraction_profile(&db, home, id)?;
-            }
-        }
-        settings.save(&db)
-    })
-    .await?
+    run_on_blocking_worker(move || settings.save(&db)).await?
 }
 
 // ---------------- Agent ----------------

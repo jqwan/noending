@@ -1,3 +1,4 @@
+import SummaryExtractionActions from "./SummaryExtractionActions";
 import SessionDetailPanel from "./SessionDetailPanel";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailSection } from "../../components/DetailSection";
@@ -252,30 +253,10 @@ export default function SessionDetailView({
                     <Icon name="copy" />
                   </button>
                 )}
-                {canRegenerateSummary && (
-                  <button
-                    type="button"
-                    className="btn ghost icon-button small"
-                    disabled={operation.busy || operation.checking || Boolean(ctxBusy)}
-                    title={operation.error ? "无法读取更新状态" : ctxBusy === "regenerate" || operation.busy ? "重新生成中…" : "重新生成"}
-                    aria-label="重新生成"
-                    onClick={() => updateSummary(true)}
-                  >
-                    <Icon name="refresh" className={ctxBusy === "regenerate" || (operation.busy && !ctxBusy) ? "spinning" : ""} />
-                  </button>
-                )}
-                {canUpdateSummary && (
-                  <button
-                    type="button"
-                    className="btn primary icon-button small"
-                    disabled={operation.busy || operation.checking || Boolean(ctxBusy)}
-                    title={operation.error ? "无法读取更新状态" : ctxBusy === "update" || operation.busy ? "更新中…" : "更新摘要"}
-                    aria-label="更新摘要"
-                    onClick={() => updateSummary()}
-                  >
-                    <Icon name="spark" className={ctxBusy === "update" || operation.busy ? "spinning" : ""} />
-                  </button>
-                )}
+                <SummaryExtractionActions key={sessionId} kind="session" id={sessionId}
+                  showUpdate={canUpdateSummary} showRegenerate={canRegenerateSummary}
+                  disabled={operation.checking || operation.busy || !!ctxBusy} statusError={operation.error}
+                  busy={ctxBusy} running={operation.busy} onBackground={updateSummary} />
               </>} status={<>
       {sessionCtx?.pending && (
               <div className="small muted">

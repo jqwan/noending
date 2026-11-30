@@ -2,6 +2,7 @@
 //! Each profile owns a registered directory; native sessions reuse the shared
 //! launcher, ingestion, project and Skill loading services.
 mod files;
+pub(crate) mod heartbeat;
 mod models;
 mod profiles;
 mod roles;

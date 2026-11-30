@@ -10,6 +10,7 @@ import type { WorkstreamContext, WorkstreamContextView } from "../../types";
 // 只覆盖「页面把编辑入口收敛到弹窗」；命令怎么走由 WorkstreamFormModal.test.tsx 覆盖。
 vi.mock("../../api", () => ({
   api: {
+    getExtractionSettings: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn().mockResolvedValue({}),
@@ -40,6 +41,7 @@ vi.mock("../../api", () => ({
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   viewState.clear(); localStorage.clear();
   vi.mocked(api.collaborationRoomGet).mockResolvedValue({ task_id: "w1", title: "接口设计", room: null, run: null, members: [] });
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [], next_cursor: null });
@@ -178,6 +180,8 @@ it("shows 更新摘要 with the pending collaboration message count and calls th
 
   screen.getByText("有 2 条协作消息待整理");
   fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await waitFor(() => expect(api.updateWorkstreamContext).toHaveBeenCalledWith("w1"));
 });
 
@@ -196,6 +200,8 @@ it("offers a copyable operation id after a structured Context update failure", a
   await screen.findByText("任务描述");
 
   fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await screen.findByText("运行工具 CLI 超时，请重试或检查 CLI 状态。");
   fireEvent.click(screen.getByRole("button", { name: "复制错误详情" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(
@@ -213,6 +219,8 @@ it("renders structured topics and regenerates through the separate action even w
   expect(summary.queryByRole("button", { name: /编辑事项|新增事项|删除事项|更新摘要/ })).toBeNull();
   expect(screen.getByRole("button", { name: "新增事项" })).toBeTruthy();
   fireEvent.click(summary.getByRole("button", { name: "重新生成" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await waitFor(() => expect(api.regenerateWorkstreamContext).toHaveBeenCalledWith("w1"));
   expect(api.updateWorkstreamContext).not.toHaveBeenCalled();
 });
@@ -222,6 +230,8 @@ it("keeps the collaboration summary visible after an extraction failure", async 
   vi.mocked(api.updateWorkstreamContext).mockRejectedValue({code:"invalid_output",message:"无法完整读取消息"});
   render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "更新摘要" }));
+  await screen.findByText(/使用 Codex/);
+  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await screen.findByText(/无法完整读取消息/);
   expect(screen.getByRole("heading", { name: /协作摘要（1）/ })).toBeTruthy();
   expect(screen.getByText("当前进展")).toBeTruthy();

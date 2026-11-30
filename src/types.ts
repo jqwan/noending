@@ -642,13 +642,6 @@ export interface AgentRuntimeOverrides {
 export interface ExtractionSettings {
   tool: "codex" | "claude_code" | "pi" | "antigravity" | "none";
   runtime: AgentRuntimeOverrides;
-  agent_id?: string | null;
-  session?: { project_id: string; session_id: string } | null;
-}
-
-export interface ExtractionAgent {
-  id: string;
-  name: string;
 }
 
 /** dynamic = 来自 AgentTool CLI；suggested = NoEnding 建议值；unavailable = 获取失败。 */
@@ -706,6 +699,7 @@ export interface MailboxMessage {
 }
 export interface MailboxPage { items: MailboxMessage[]; total: number; unread: number; next_cursor: number | null }
 export interface TerminalNotifications {
+  heartbeat_input?: boolean;
   terminal_id: string;
   session_id: string | null;
   enabled: boolean;
@@ -868,6 +862,14 @@ export interface RoleApplicationVersion extends AgentRoleVersion { project_id: s
 export interface TeamRoleApplicationVersion extends AgentRoleVersion { team_id: string }
 
 export interface TeamInput { name: string; description: string; guidelines: string }
+export interface AgentBoardProfile {
+  id: string;
+  project_id: string;
+  intro: string;
+  roles: string[];
+  warning: string | null;
+}
+export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean }
 export interface TeamPosition extends AgentRole { members: string[] }
 export interface Team extends TeamInput, AgentRoleVersion { positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
@@ -888,6 +890,17 @@ export type AgentRoleEdit =
 
 export interface AgentRoleChange {
   write_failures: string[];
+}
+
+export interface AgentHeartbeatSettings {
+  session_id: string;
+  interval_minutes: number;
+}
+
+export interface AgentHeartbeatSchedule {
+  settings: AgentHeartbeatSettings;
+  next_at: number;
+  last: { at: number; status: "dispatching" | "sent" | "skipped" | "failed"; detail: string | null } | null;
 }
 
 export interface AgentMailboxMessage {

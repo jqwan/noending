@@ -1,3 +1,4 @@
+import SummaryExtractionActions from "../sessions/SummaryExtractionActions";
 import { DetailContent, DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useOperationState, refreshOperationStatus } from "../../hooks/useOperationState";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -101,28 +102,9 @@ export default function ProjectSummary({ projectId, sessions }: { projectId: str
               <Icon name="copy" />
             </button>
           )}
-          <button
-            type="button"
-            className="btn ghost icon-button small"
-            disabled={operation.busy || operation.checking || Boolean(busy) || !view}
-            title={operation.error ? "无法读取更新状态" : busy === "regenerate" || operation.busy ? "重新生成中…" : "重新生成"}
-            aria-label="重新生成"
-            onClick={() => update(true)}
-          >
-            <Icon name="refresh" className={busy === "regenerate" || (operation.busy && !busy) ? "spinning" : ""} />
-          </button>
-          {view?.pending && (
-            <button
-              type="button"
-              className="btn primary icon-button small"
-              disabled={operation.busy || operation.checking || Boolean(busy)}
-              title={operation.error ? "无法读取更新状态" : busy === "update" || operation.busy ? "更新中…" : "更新摘要"}
-              aria-label="更新摘要"
-              onClick={() => update()}
-            >
-              <Icon name="spark" className={busy === "update" || operation.busy ? "spinning" : ""} />
-            </button>
-          )}
+          <SummaryExtractionActions key={projectId} kind="project" id={projectId} showUpdate={!!view?.pending}
+            disabled={!view || operation.checking || operation.busy || !!busy} statusError={operation.error}
+            busy={busy} running={operation.busy} onBackground={update} />
         </>} status={<>
       {progress ? <p className="muted small" style={{ margin: 0 }} role="status">
         {progress.summary_saved ? "项目摘要已保存" : progress.remaining > 0

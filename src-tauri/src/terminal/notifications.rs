@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager};
 #[derive(Default)]
 pub(super) struct NotificationState {
     pub enabled: bool,
+    pub heartbeat_input: bool,
     pub writing: bool,
     pub input_revision: u64,
     pending: bool,
@@ -21,6 +22,7 @@ pub(super) struct NotificationState {
 impl NotificationState {
     pub fn reset(&mut self) {
         self.enabled = false;
+        self.heartbeat_input = false;
         self.pending = false;
         self.manual_check = false;
         self.immediate_ids.clear();
@@ -28,9 +30,10 @@ impl NotificationState {
     }
     pub fn observe(&mut self, state: ActivityState) {
         if matches!(state, ActivityState::Failed | ActivityState::Interrupted)
-            && (self.enabled || self.pending)
+            && (self.enabled || self.pending || self.heartbeat_input)
         {
             self.enabled = false;
+            self.heartbeat_input = false;
             self.pending = false;
             self.immediate_ids.clear();
             self.input_revision += 1;
@@ -42,6 +45,7 @@ pub struct NotificationSnapshot {
     pub terminal_id: String,
     pub session_id: Option<String>,
     pub enabled: bool,
+    pub heartbeat_input: bool,
     pub writing: bool,
     pub input_revision: u64,
     pub identity_revision: u64,
@@ -52,18 +56,29 @@ pub struct NotificationSnapshot {
 pub(super) enum ReminderKind {
     Automatic,
     Manual,
+    Heartbeat(u64),
 }
 impl ReminderKind {
     fn eligible(self, state: ActivityState, immediate: bool) -> bool {
         use ActivityState::*;
+        if matches!(self, Self::Heartbeat(_)) {
+            return matches!(state, Idle | Completed);
+        }
         matches!(state, Idle | Completed | Unknown)
             || match self {
                 Self::Manual => matches!(state, Working | Interrupted | Failed),
                 Self::Automatic => immediate && state == Working,
+                Self::Heartbeat(_) => false,
             }
     }
+
+    fn input_available(self, state: &NotificationState) -> bool {
+        self == Self::Manual
+            || state.enabled
+            || matches!(self, Self::Heartbeat(_)) && state.heartbeat_input
+    }
 }
-pub(crate) const UNREAD_REMINDER: &str = "本次对话有未读来信，请查收 NoEnding 信箱。";
+pub(crate) const UNREAD_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
 impl TerminalRegistry {
     pub fn notification_state(&self, id: &str) -> Result<NotificationSnapshot> {
@@ -77,12 +92,44 @@ impl TerminalRegistry {
             terminal_id: id.into(),
             session_id: r.summary.session_id.clone(),
             enabled: r.notification.enabled,
+            heartbeat_input: r.notification.heartbeat_input,
             writing: r.notification.writing,
             input_revision: r.notification.input_revision,
             identity_revision: r.summary.identity_revision,
             error: r.notification.error.clone(),
             revision: r.notification.input_revision,
         })
+    }
+    pub(crate) fn allow_heartbeat_input(&self, terminal: &str, session: &str) {
+        let records = self.records.lock().unwrap();
+        if let Some(record) = records.get(terminal) {
+            let mut record = record.lock().unwrap();
+            if record.summary.live && record.summary.session_id.as_deref() == Some(session) {
+                record.notification.heartbeat_input = true;
+                record.notification.input_revision += 1;
+            }
+        }
+        drop(records);
+        self.emit_notifications();
+    }
+
+    pub(crate) fn release_heartbeat_input(&self, session: &str) {
+        let records = self.records.lock().unwrap();
+        let mut changed = false;
+        for record in records.values() {
+            let mut record = record.lock().unwrap();
+            if record.summary.session_id.as_deref() == Some(session)
+                && record.notification.heartbeat_input
+            {
+                record.notification.heartbeat_input = false;
+                record.notification.input_revision += 1;
+                changed = true;
+            }
+        }
+        drop(records);
+        if changed {
+            self.emit_notifications();
+        }
     }
     pub fn set_auto_notifications(
         &self,
@@ -296,9 +343,22 @@ impl TerminalRegistry {
             drop(records);
             self.emit_notifications();
         }
-        result
+        result.map(drop)
     }
-    fn write_reminder(&self, db: &Db, id: &str, kind: ReminderKind) -> Result<()> {
+
+    pub(crate) fn submit_heartbeat(
+        &self,
+        db: &Db,
+        terminal: &super::TerminalSummary,
+    ) -> Result<bool> {
+        self.write_reminder(
+            db,
+            &terminal.terminal_id,
+            ReminderKind::Heartbeat(terminal.identity_revision),
+        )
+    }
+
+    fn write_reminder(&self, db: &Db, id: &str, kind: ReminderKind) -> Result<bool> {
         // One local operation owns the writer; no lock is retained for a model response.
         let _action = self
             .notification_actions
@@ -311,6 +371,7 @@ impl TerminalRegistry {
             .get(id)
             .cloned()
             .ok_or_else(|| other("终端不存在"))?;
+        let heartbeat = matches!(kind, ReminderKind::Heartbeat(_));
         let (summary, writer, immediate_ids) = {
             let r = record.lock().unwrap();
             if !r.summary.live
@@ -318,18 +379,24 @@ impl TerminalRegistry {
                     r.summary.activity.state,
                     !r.notification.immediate_ids.is_empty(),
                 )
-                || kind != ReminderKind::Manual && !r.notification.enabled
+                || !kind.input_available(&r.notification)
+                || matches!(kind, ReminderKind::Heartbeat(revision)
+                    if r.summary.identity_revision != revision || r.notification.pending)
             {
                 return if kind == ReminderKind::Manual {
                     Err(other("当前 运行工具 状态不允许提醒"))
                 } else {
-                    Ok(())
+                    Ok(false)
                 };
             }
             (
                 r.summary.clone(),
                 r.writer.clone().ok_or_else(|| other("终端输入不可用"))?,
-                r.notification.immediate_ids.clone(),
+                if heartbeat {
+                    Default::default()
+                } else {
+                    r.notification.immediate_ids.clone()
+                },
             )
         };
         let session = summary
@@ -337,18 +404,22 @@ impl TerminalRegistry {
             .as_deref()
             .ok_or_else(|| other("终端尚未绑定会话"))?;
         let mut input = writer.lock().map_err(|_| other("终端输入不可用"))?;
-        let unread = db.mailbox_unread(session)?;
+        let unread = if heartbeat {
+            0
+        } else {
+            db.mailbox_unread(session)?
+        };
         let unread_immediate: std::collections::HashSet<_> = if immediate_ids.is_empty() {
             Default::default()
         } else {
             db.mailbox_immediate_unread(session)?.into_iter().collect()
         };
         let immediate = immediate_ids.iter().any(|id| unread_immediate.contains(id));
-        if unread == 0 {
+        if !heartbeat && unread == 0 {
             let mut r = record.lock().unwrap();
             r.notification.pending = false;
             r.notification.immediate_ids.clear();
-            return Ok(());
+            return Ok(false);
         }
         let delivery = if kind == ReminderKind::Manual || immediate {
             messaging::MessageDelivery::Steer
@@ -364,22 +435,29 @@ impl TerminalRegistry {
             if !r.summary.live
                 || r.summary.identity_revision != summary.identity_revision
                 || !kind.eligible(r.summary.activity.state, immediate)
-                || kind != ReminderKind::Manual && !r.notification.enabled
+                || !kind.input_available(&r.notification)
             {
                 return if kind == ReminderKind::Manual {
                     Err(other("通知条件已变化"))
                 } else {
-                    Ok(())
+                    Ok(false)
                 };
             }
             r.notification.writing = true;
             r.notification.input_revision += 1;
-            r.notification.pending = false;
-            r.notification.immediate_ids.clear();
+            if !heartbeat {
+                r.notification.pending = false;
+                r.notification.immediate_ids.clear();
+            }
         }
         self.emit_notifications();
         let result = (|| -> std::io::Result<()> {
-            input.write_all(format!("\x1b[200~{UNREAD_REMINDER}\x1b[201~").as_bytes())?;
+            let prompt = if heartbeat {
+                crate::agent::heartbeat::PROMPT
+            } else {
+                UNREAD_REMINDER
+            };
+            input.write_all(format!("\x1b[200~{prompt}\x1b[201~").as_bytes())?;
             if let Some(gap) = messaging::reminder_submit_gap(summary.agent) {
                 input.flush()?;
                 // Keep user input locked out via `writing`, but let terminal
@@ -396,7 +474,7 @@ impl TerminalRegistry {
                     return Err(std::io::Error::other("终端已关闭或身份变化"));
                 }
                 if !kind.eligible(r.summary.activity.state, immediate)
-                    || kind != ReminderKind::Manual && !r.notification.enabled
+                    || !kind.input_available(&r.notification)
                 {
                     return Err(std::io::Error::other("通知条件已变化"));
                 }
@@ -413,7 +491,9 @@ impl TerminalRegistry {
             }
         }
         self.emit_notifications();
-        result.map_err(|e| other(format!("提醒写入失败：{e}")))
+        result
+            .map(|_| true)
+            .map_err(|e| other(format!("提醒写入失败：{e}")))
     }
     pub fn edit_mailbox(
         &self,

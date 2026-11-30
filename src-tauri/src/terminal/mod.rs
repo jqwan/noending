@@ -989,10 +989,13 @@ impl TerminalRegistry {
         let reply = messaging::terminal_reply(data);
         if !reply
             && (record.notification.enabled
+                || record.notification.heartbeat_input
                 || record.notification.writing
                 || input_revision.is_some_and(|epoch| epoch != record.notification.input_revision))
         {
-            return Err(other("终端自动通知已开启或输入状态已变化，请使用信箱"));
+            return Err(other(
+                "终端正由自动通知或心跳管理，或输入状态已变化，请使用信箱",
+            ));
         }
         drop(record);
         // Never hold a record lock across blocking PTY I/O.
@@ -2955,11 +2958,42 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_sends_only_to_an_idle_managed_terminal_without_requiring_mail() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let terminal = registry.for_session(&session).unwrap();
+        assert!(!registry.submit_heartbeat(&db, &terminal).unwrap());
+        assert!(bytes.lock().unwrap().is_empty());
+
+        registry.allow_heartbeat_input(&id, &session);
+        assert!(registry.write(&id, "人工输入").is_err());
+        assert!(registry.submit_heartbeat(&db, &terminal).unwrap());
+        let expected = format!("\x1b[200~{}\x1b[201~\t", crate::agent::heartbeat::PROMPT);
+        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
+        assert!(!registry.notification_state(&id).unwrap().enabled);
+
+        let mut event = native_event("mailbox-native");
+        event.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            turn_id: None,
+            starts_turn: true,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        assert!(!registry.submit_heartbeat(&db, &terminal).unwrap());
+        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
+
+        registry.release_heartbeat_input(&session);
+        assert!(!registry.notification_state(&id).unwrap().heartbeat_input);
+        assert!(registry.write(&id, "人工输入").is_ok());
+    }
+
+    const EXPECTED_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
+
+    #[test]
     fn collaboration_invitations_remind_live_terminals_only_for_terminal_members() {
         use crate::storage::collaboration::{SelectedMember, WAKE_DESKTOP, WAKE_TERMINAL};
 
-        let reminder = "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\t";
-        for (wake_method, expected) in [(WAKE_TERMINAL, reminder), (WAKE_DESKTOP, "")] {
+        let reminder = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t");
+        for (wake_method, expected) in [(WAKE_TERMINAL, reminder.as_str()), (WAKE_DESKTOP, "")] {
             let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
             let peer = ingested_native(&db, AgentTool::Codex, "collaboration-peer");
             let task = selected_task(&db, "协作任务");
@@ -2998,7 +3032,7 @@ mod tests {
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             &*bytes.lock().unwrap(),
-            "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\t".as_bytes()
+            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t").as_bytes()
         );
         assert!(db
             .mailbox_read(&session, &first.id)
@@ -3009,7 +3043,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes.lock().unwrap().clone())
                 .unwrap()
-                .matches("本次对话有未读来信，请查收 NoEnding 信箱。")
+                .matches(EXPECTED_REMINDER)
                 .count(),
             1
         );
@@ -3018,7 +3052,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes.lock().unwrap().clone())
                 .unwrap()
-                .matches("本次对话有未读来信，请查收 NoEnding 信箱。")
+                .matches(EXPECTED_REMINDER)
                 .count(),
             2
         );
@@ -3046,7 +3080,7 @@ mod tests {
             registry.check_mailboxes(&db).unwrap();
             assert_eq!(
                 &*bytes.lock().unwrap(),
-                "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\r".as_bytes()
+                format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r").as_bytes()
             );
             assert_eq!(registry.attach(&id).unwrap().summary.activity.state, state);
             assert!(!registry.notification_state(&id).unwrap().enabled);
@@ -3095,8 +3129,7 @@ mod tests {
             registry.report_native_identity(&db, &id, &event);
             registry.check_mailboxes(&db).unwrap();
             let key = if immediate { "\r" } else { "\t" };
-            let first_frame =
-                format!("\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~{key}");
+            let first_frame = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~{key}");
             assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
             assert_eq!(
                 registry.attach(&id).unwrap().summary.activity.state,
@@ -3127,9 +3160,7 @@ mod tests {
             event.activity.as_mut().unwrap().state = Unknown;
             registry.report_native_identity(&db, &id, &event);
             registry.check_mailboxes(&db).unwrap();
-            let frames = format!(
-                "{first_frame}\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~{key}"
-            );
+            let frames = format!("{first_frame}\x1b[200~{EXPECTED_REMINDER}\x1b[201~{key}");
             assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
             assert!(registry.notification_state(&id).unwrap().enabled);
             assert_eq!(
@@ -3266,7 +3297,7 @@ mod tests {
             .is_err());
         assert_eq!(
             &*bytes.lock().unwrap(),
-            "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~".as_bytes()
+            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~").as_bytes()
         );
         assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
         assert!(!registry.notification_state(&id).unwrap().writing);
@@ -3286,13 +3317,13 @@ mod tests {
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             &*bytes.lock().unwrap(),
-            "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\r".as_bytes()
+            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r").as_bytes()
         );
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             String::from_utf8(bytes.lock().unwrap().clone())
                 .unwrap()
-                .matches("本次对话有未读来信，请查收 NoEnding 信箱。")
+                .matches(EXPECTED_REMINDER)
                 .count(),
             1
         );
@@ -3374,7 +3405,7 @@ mod tests {
         e.activity.as_mut().unwrap().starts_turn = true;
         registry.report_native_identity(&db, &id, &e);
         registry.check_mailboxes(&db).unwrap();
-        let expected = "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\r";
+        let expected = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r");
         assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
         let page = db.mailbox_list(&session, "unread", None, 50).unwrap();
         assert_eq!(
@@ -3397,8 +3428,7 @@ mod tests {
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             *bytes.lock().unwrap(),
-            format!("{expected}\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\t")
-                .as_bytes()
+            format!("{expected}\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t").as_bytes()
         );
     }
     #[test]
@@ -3432,7 +3462,7 @@ mod tests {
                 .set_auto_notifications(&db, &id, identity, true)
                 .unwrap();
             registry.check_mailboxes(&db).unwrap();
-            let expected = "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\r";
+            let expected = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r");
             assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
             registry.check_mailboxes(&db).unwrap();
             assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
@@ -3477,7 +3507,7 @@ mod tests {
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             *bytes.lock().unwrap(),
-            "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\t".as_bytes()
+            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t").as_bytes()
         );
     }
     #[test]
@@ -3516,7 +3546,7 @@ mod tests {
             registry.check_mailboxes(&db).unwrap();
             assert_eq!(
                 *bytes.lock().unwrap(),
-                "\x1b[200~本次对话有未读来信，请查收 NoEnding 信箱。\x1b[201~\r".as_bytes()
+                format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r").as_bytes()
             );
         }
     }

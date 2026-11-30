@@ -95,7 +95,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 写入返回变更后的任务事项及新版本；删除返回 item_id 和 deleted。任务事项的 revision 与摘要无关，始终按稳定 ID 定位。描述表达目标与验收要求，细则表达真实进展、结果、阻碍和验证依据，不是待办子项。协作摘要提取可把事项标题和描述作为背景。各写操作支持 request_id 去重，版本冲突重读，不影响其他事项或提取进度，也不启动会话或发送通知。
 
-后台提取由桌面端发起。`summary_config_get` 查看独立后台提取配置，其中 `agent_id` 是所选智能体的公开 ID。`summary_config_set` 调整独立提取的运行参数，智能体和提取会话在桌面端的「设置 → 摘要」管理。
+后台提取由桌面端发起。`summary_config_get` 查看运行工具和模型、推理参数，`summary_config_set` 调整这些设置。
 
 `summary_config_set` 只修改提供的字段，切换运行工具清空旧覆盖值；运行参数传空字符串清除覆盖，`tool=none` 停用提取。它不触发模型调用。`sync` 可指定 `source` 或 `session`，两者互斥；都不指定则处理全部已登记来源，部分失败会保留成功摄入的数据并返回明细。
 

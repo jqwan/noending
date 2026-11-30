@@ -8,8 +8,8 @@ import { DetailContent, DetailFields, DetailList, DetailListRow, DetailLoading, 
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import PageHeader from "../../layout/PageHeader";
-import type { AgentRoleInput, AgentRoleVersion, ExtractionAgent, RoleTemplate, TeamEdit, TeamPosition } from "../../types";
-import { ContentPreview, emptyRole, inputOf, RoleFields, TemplatePicker, versionOf } from "../agents/AgentRoles";
+import type { AgentRoleInput, AgentRoleVersion, RoleTemplate, TeamAgent, TeamEdit, TeamPosition } from "../../types";
+import { ContentPreview, emptyRole, inputOf, RoleFields, RoleListRow, TemplatePicker, versionOf } from "../agents/AgentRoles";
 import { PromptContent } from "./TeamPrompt";
 import { ReadFailure, TeamActionDialog, TeamForm } from "./TeamForms";
 import { forgetTeam, rememberTeam, teamAgentsResource, teamResource } from "./teamResources";
@@ -46,8 +46,8 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
       memberRoles.set(id, roles);
     }
   }
-  const memberNames = new Map((agents.value ?? []).map(agent => [agent.id, agent.name]));
-  const displayName = (id: string) => memberNames.get(id) ?? `不可用的智能体 · ${id.slice(0, 8)}`;
+  const agentsById = new Map((agents.value ?? []).map(agent => [agent.id, agent]));
+  const displayName = (id: string) => agentsById.get(id)?.name ?? `不可用的智能体 · ${id.slice(0, 8)}`;
   const close = () => setDialog(null);
   const open = (view: TeamDialogView) => {
     if (team) setDialog({ ...view, version: dialog?.version ?? versionOf(team) });
@@ -77,12 +77,18 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
           <Field label="团队 ID" copyValue={team.id} copyTitle="复制团队 ID"><span className="mono">{team.id}</span></Field>
         </DetailFields>
       </DetailSection>
-      <DetailSection sectionId="members" label="成员" title={<><Icon name="team" />成员</>}
-        actions={<span className="small muted">{memberRoles.size} 名</span>}>
+      <DetailSection sectionId="members" label="成员" title={<><Icon name="team" /><span>成员（{memberRoles.size}）</span></>}>
         {agents.error && <ReadFailure message={`读取智能体失败。${agents.error}`} retry={agents.retry} />}
         {memberRoles.size > 0 ? <DetailList label="团队成员">
-          {[...memberRoles].map(([id, positions]) => <DetailListRow key={id} icon={<Icon name="spark" />}
-            title={agents.value ? displayName(id) : id.slice(0, 8)} description={positions.join("、")} />)}
+          {[...memberRoles].map(([id, positions]) => {
+            const agent = agentsById.get(id);
+            return <DetailListRow key={id} icon={<Icon name="spark" />}
+              title={agents.value ? displayName(id) : id.slice(0, 8)} description={positions.join("、")}
+              meta={agent?.archived && <span className="badge warn">已归档</span>}
+              onOpen={agent && (() => navigate({
+                view: "project", projectId: agent.project_id, initialTitle: agent.name, entry: "agent", fromAgents: true,
+              }))} />;
+          })}
         </DetailList> : <p className="detail-empty">还没有成员。可以在职位内分配智能体。</p>}
       </DetailSection>
     </>}>
@@ -90,34 +96,22 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
         {team.description ? <DetailContent label="团队目标"><p className="detail-description">{team.description}</p></DetailContent>
           : <p className="detail-empty">尚未填写团队目标。</p>}
       </DetailSection>
-      <DetailSection sectionId="positions" label="团队职位" title={<><Icon name="file" />职位</>} actions={<>
-        <button type="button" className="btn ghost small" onClick={() => open({ mode: "pick-template" })}>从模板添加</button>
-        <button type="button" className="btn ghost small" onClick={() => open({ mode: "edit-position" })}><Icon name="plus" />新建职位</button>
+      <DetailSection sectionId="positions" label="团队职位"
+        title={<><Icon name="file" /><span>{team.positions.length ? `职位（${team.positions.length}）` : "职位"}</span></>} actions={<>
+        <button type="button" className="btn ghost icon-button small" aria-label="从模板添加职位" title="从模板添加职位"
+          onClick={() => open({ mode: "pick-template" })}><Icon name="adopt" /></button>
+        <button type="button" className="btn ghost icon-button small" aria-label="新建职位" title="新建职位"
+          onClick={() => open({ mode: "edit-position" })}><Icon name="plus" /></button>
       </>}>
-        {team.positions.length ? <DetailList label="团队职位列表">
+        {team.positions.length ? <DetailList label="团队职位列表" compact>
           {team.positions.map(position => {
-            const template = position.template;
-            return <div key={position.id}>
-              <DetailListRow icon={<Icon name="file" />} title={position.name}
-                description={position.description}
-                meta={position.members.length ? <span className="truncate" title={position.members.map(displayName).join("、")}>
-                  {agents.value ? position.members.map(displayName).join("、") : `${position.members.length} 名成员`}
-                </span> : <span className="badge warn">空缺</span>}
-                actions={<>
-                  <button type="button" className="btn ghost small" aria-label={`分配智能体到 ${position.name}`}
-                    onClick={() => open({ mode: "members", position })}>分配智能体</button>
-                  <button type="button" className="btn ghost icon-button small" aria-label={`编辑职位 ${position.name}`} title="编辑职位"
-                    onClick={() => open({ mode: "edit-position", position })}><Icon name="edit" /></button>
-                </>} />
-              {(template || position.prompt.trim()) && <details className="agent-role-document">
-                <summary>查看职位内容</summary>
-                {template && <button type="button" className="link small" onClick={() =>
-                  navigate({ view: "role-template", templateId: template.id, initialTitle: template.template_name })}>
-                  来源模板 · {template.template_name}
-                </button>}
-                {position.prompt.trim() && <PromptContent label={`${position.name}提示词`} text={position.prompt} />}
-              </details>}
-            </div>;
+            const members = agents.value ? position.members.map(displayName).join("、") : `${position.members.length} 名成员`;
+            return <RoleListRow key={position.id} role={position}
+              meta={position.members.length ? <span className="truncate" title={members}>{members}</span> : <span className="badge warn">空缺</span>}
+              actions={<button type="button" className="btn ghost icon-button small" aria-label={`分配智能体到 ${position.name}`} title="分配智能体"
+                onClick={() => open({ mode: "members", position })}><Icon name="userPlus" /></button>}
+              onEdit={() => open({ mode: "edit-position", position })}
+              onOpenTemplate={template => navigate({ view: "role-template", templateId: template.id, initialTitle: template.template_name })} />;
           })}
         </DetailList> : <p className="detail-empty">尚未设立职位。</p>}
       </DetailSection>
@@ -188,8 +182,10 @@ function PositionForm({ position, template, busy, onCancel, onSave, onRestore, o
     {template && <p className="muted small">来源模板 · {template.template_name}</p>}
     <RoleFields value={input} disabled={busy} onChange={setInput} />
     {position && <div className="agent-editor-actions">
-      {position.template && <button type="button" className="btn ghost small" disabled={busy} onClick={() => onRestore(position)}>从模板恢复</button>}
-      <button type="button" className="btn ghost small danger" disabled={busy} onClick={() => onDelete(position)}>删除职位</button>
+      {position.template && <button type="button" className="btn ghost icon-button small" disabled={busy} aria-label="从模板恢复" title="从模板恢复"
+        onClick={() => onRestore(position)}><Icon name="undo" /></button>}
+      <button type="button" className="btn ghost icon-button small danger" disabled={busy} aria-label="删除职位" title="删除职位"
+        onClick={() => onDelete(position)}><Icon name="trash" /></button>
     </div>}
     <DialogActions>
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
@@ -199,15 +195,16 @@ function PositionForm({ position, template, busy, onCancel, onSave, onRestore, o
 }
 
 function MembersForm({ position, agents, error, retry, id, busy, onCancel, onSave }: {
-  position: TeamPosition; agents?: ExtractionAgent[]; error: string; retry: () => void;
+  position: TeamPosition; agents?: TeamAgent[]; error: string; retry: () => void;
   id: string; busy: boolean; onCancel: () => void; onSave: (members: string[]) => void;
 }) {
   const [members, setMembers] = useState(new Set(position.members));
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase();
-  const options = [...(agents ?? [])];
+  const options = (agents ?? []).filter(agent => !agent.archived || position.members.includes(agent.id))
+    .map(agent => ({ id: agent.id, name: agent.name, archived: agent.archived }));
   if (agents) options.push(...position.members.filter(id => !agents.some(agent => agent.id === id))
-    .map(id => ({ id, name: `不可用的智能体 · ${id.slice(0, 8)}` })));
+    .map(id => ({ id, name: `不可用的智能体 · ${id.slice(0, 8)}`, archived: false })));
   const counts = new Map<string, number>();
   for (const agent of options) counts.set(agent.name, (counts.get(agent.name) ?? 0) + 1);
   const visible = options.filter(agent => agent.name.toLocaleLowerCase().includes(term) || agent.id.includes(term));
@@ -228,7 +225,7 @@ function MembersForm({ position, agents, error, retry, id, busy, onCancel, onSav
             else next.delete(agent.id);
             setMembers(next);
           }} />
-          <span>{agent.name}{(counts.get(agent.name) ?? 0) > 1 && ` · ${agent.id.slice(0, 8)}`}</span>
+          <span>{agent.name}{(counts.get(agent.name) ?? 0) > 1 && ` · ${agent.id.slice(0, 8)}`}{agent.archived && "（已归档）"}</span>
         </label>)}
       </DetailList> : <p className="detail-empty">{term ? "没有匹配的智能体。" : "当前没有可分配的智能体。"}</p>}
     </>}

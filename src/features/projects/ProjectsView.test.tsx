@@ -1,4 +1,5 @@
 import { invalidateTargets, removedTargets } from "../../app/removedTargets";
+import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
@@ -10,14 +11,13 @@ import type { ProjectCardData } from "../../types";
 
 vi.mock("../../api", () => ({
   api: { matchObjects: vi.fn().mockResolvedValue([]),
-    listProjectCards: vi.fn(),
+    listProjectCards: vi.fn(), listTeams: vi.fn(), listAgentBoardProfiles: vi.fn(),
     getProjectDetail: vi.fn(),
     addProjectPath: vi.fn(),
     archiveProject: vi.fn(),
     restoreProject: vi.fn(),
     deleteProjectPermanently: vi.fn(),
     createAgentProfile: vi.fn(),
-    openNoEndingAgent: vi.fn(),
   },
 }));
 
@@ -36,8 +36,10 @@ beforeEach(() => {
   vi.mocked(api.restoreProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.createAgentProfile).mockReset();
-  vi.mocked(api.openNoEndingAgent).mockReset();
   vi.mocked(api.matchObjects).mockReset().mockResolvedValue([]);
+  clearReadResources();
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
+  vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
   clearProjectCardsCache();
   viewState.clear(); localStorage.clear();
   vi.mocked(api.listProjectCards).mockReset();
@@ -66,15 +68,14 @@ function card(over: Partial<ProjectCardData> = {}): ProjectCardData {
 
 describe("Projects Board", () => {
   it("opens project and agent details for the same project from cards and lists", async () => {
-    const role = card({ id: "role-project", name: "架构评审", is_agent: true });
+    const role = card({ id: "role-project", name: "NoEnding 助手", is_agent: true });
     vi.mocked(api.listProjectCards).mockResolvedValue([role, card()]);
     const unfiltered = render(<ProjectsView navigate={navigate} />);
     expect(await screen.findByText("NoEnding")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "打开 NoEnding 助手" })).toBeNull();
     expect(api.getProjectDetail).not.toHaveBeenCalled();
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
-      const project = screen.getByRole("button", { name: /^架构评审/ });
+      const project = screen.getByRole("button", { name: /^NoEnding 助手/ });
       expect(within(project).getByText("智能体").tagName).toBe("SPAN");
       fireEvent.click(project);
       expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name });
@@ -83,12 +84,54 @@ describe("Projects Board", () => {
 
     render(<ProjectsView navigate={navigate} agentOnly />);
     expect(await screen.findByRole("heading", { name: "智能体" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "打开 NoEnding 助手" })).toBeNull();
     expect(screen.queryByRole("button", { name: "职位模板管理" })).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: /^架构评审/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^NoEnding 助手/ }));
     expect(screen.queryByText("NoEnding")).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, entry: "agent", fromAgents: true });
     fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: role.id });
+  });
+
+  it("filters agents by team membership using archive IDs and ignores old project filters", async () => {
+    viewState.set("agents.kindFilter", "directory_group");
+    viewState.set("agents.filter", "missing");
+    viewState.set("agents.sort", "paths");
+    vi.mocked(api.listProjectCards).mockResolvedValue([
+      card({ id: "one", name: "验收员", is_agent: true }), card({ id: "two", name: "记录员", is_agent: true }),
+    ]);
+    vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([
+      { id: "archive-a", project_id: "one", intro: "核对交付记录。", roles: ["核查员"], warning: null },
+      { id: "archive-b", project_id: "two", intro: "", roles: [], warning: null },
+    ]);
+    vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
+      id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
+      positions: [{ id: "p", name: "验收", revision: "1", description: "", prompt: "", template: null,
+        customized: false, members: ["archive-a"] }],
+    }], unreadable_teams: [] });
+    render(<ProjectsView navigate={navigate} agentOnly />);
+    await screen.findByText("验收员");
+    for (const view of ["卡片视图", "列表视图"]) {
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      const agent = within((await screen.findByText("核对交付记录。")).closest("article")!);
+      expect(agent.getByText("发布组 · 验收")).toBeTruthy();
+      expect(agent.getByText("核查员")).toBeTruthy();
+      expect(agent.queryByText(/目录|3 任务/)).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: /^项目类型：/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "排序：最近活动" })).toBeTruthy();
+    const select = screen.getByRole("button", { name: /^所属团队：/ });
+    await waitFor(() => expect(select).toHaveProperty("disabled", false));
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "发布组" }));
+    expect(screen.getByText("验收员")).toBeTruthy();
+    expect(screen.queryByText("记录员")).toBeNull();
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "未加入团队" }));
+    expect(screen.getByText("记录员")).toBeTruthy();
+    expect(screen.queryByText("验收员")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getByText("共 2 项")).toBeTruthy();
   });
 
   it("opens a newly created agent by its project ID", async () => {
@@ -100,16 +143,6 @@ describe("Projects Board", () => {
     fireEvent.click(screen.getByRole("button", { name: "新建智能体" }));
     fireEvent.change(screen.getByRole("textbox", { name: /名称/ }), { target: { value: project.name } });
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
-  });
-
-  it("opens the NoEnding assistant through the normal agent detail route", async () => {
-    vi.mocked(api.listProjectCards).mockResolvedValue([]);
-    const stamp = "2026-11-19T00:00:00Z";
-    const project = { id: "preset-agent", name: "NoEnding 助手", visibility: "normal" as const, git_id: null, name_customized: true, created_at: stamp, updated_at: stamp };
-    vi.mocked(api.openNoEndingAgent).mockResolvedValue(project);
-    render(<ProjectsView navigate={navigate} agentOnly />);
-    fireEvent.click(screen.getByRole("button", { name: "打开 NoEnding 助手" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
   });
 

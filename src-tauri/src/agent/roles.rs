@@ -365,23 +365,6 @@ pub(super) fn ensure_role_file(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn extraction_roles(root: &Path) -> Result<String> {
-    let roles = load_roles(root)?.document.roles;
-    let mut output = String::new();
-    for role in roles {
-        output.push_str(&format!("## {}\n", role.name));
-        for text in [&role.description, &role.prompt] {
-            if !text.is_empty() {
-                output.push('\n');
-                output.push_str(text);
-                output.push('\n');
-            }
-        }
-        output.push('\n');
-    }
-    Ok(output)
-}
-
 pub(super) fn template_directory(home: &Path) -> PathBuf {
     home.join(TEMPLATE_DIRECTORY)
 }
@@ -421,6 +404,33 @@ pub(super) fn load_current_template(
     load_template(root, template_id(&version.id)?)?
         .filter(|(_, revision)| *revision == version.revision)
         .ok_or_else(|| other("模板已修改或删除，请重新读取。"))
+}
+
+/// Each Home receives editable copies once. On an interrupted first run,
+/// resume by stable template ID, preserving any files already published.
+pub fn prepare_role_templates(home: &NoEndingHome) -> Result<()> {
+    let _access = home.acquire_access()?;
+    let _lock = lock(home)?;
+    let root = template_directory(&home.root);
+    create_role_directory(&root)?;
+    let marker = ".presets-initialized";
+    if files::read_document(&root, marker)?.is_some() {
+        return Ok(());
+    }
+    for text in [
+        include_str!("templates/positions/project-coordination.toml"),
+        include_str!("templates/positions/requirements.toml"),
+        include_str!("templates/positions/implementation.toml"),
+        include_str!("templates/positions/verification.toml"),
+        include_str!("templates/positions/decision-records.toml"),
+    ] {
+        let preset: StoredTemplate = parse("预置职位模板", text)?;
+        let filename = template_filename(preset.id);
+        if !root.join(&filename).try_exists()? {
+            files::write_document(&root, &filename, None, text)?;
+        }
+    }
+    files::write_document(&root, marker, None, "1\n")
 }
 
 pub fn list_role_templates(home: &NoEndingHome) -> Result<RoleTemplateCatalog> {
@@ -472,6 +482,15 @@ pub(super) fn resolve_template(home: &Path, id: Uuid) -> Option<RoleTemplate> {
         .ok()
         .flatten()
         .map(|(stored, revision)| stored.project(revision))
+}
+
+pub(super) fn role_names(root: &Path) -> Result<Vec<String>> {
+    Ok(load_roles(root)?
+        .document
+        .roles
+        .into_iter()
+        .map(|role| role.name)
+        .collect())
 }
 
 pub(super) fn archive_roles(root: &Path, home: &Path) -> Result<Vec<AgentRole>> {

@@ -4,9 +4,6 @@ use crate::adapters::ExecOptions;
 use crate::domain::AgentTool;
 use crate::error::{other, Result};
 use crate::storage::Db;
-use rusqlite::{params, OptionalExtension};
-
-const EXTRACTION_SETTING: &str = "context.extraction";
 
 pub fn supports_extraction(agent: AgentTool) -> bool {
     matches!(
@@ -20,43 +17,6 @@ pub fn supports_extraction(agent: AgentTool) -> bool {
 pub struct ExtractionSettings {
     pub tool: String,
     pub runtime: crate::agent_runtime::AgentRuntimeOverrides,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<uuid::Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<ExtractionSession>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ExtractionSession {
-    pub project_id: String,
-    pub session_id: String,
-}
-
-impl ExtractionSession {
-    pub(crate) fn resolve(&self, db: &Db) -> Result<(AgentTool, uuid::Uuid)> {
-        let project = db
-            .get_project(&self.project_id)?
-            .filter(|project| project.visibility == "normal")
-            .ok_or_else(|| other("所选项目或智能体已归档或不存在。"))?;
-        let session = db
-            .get_session(&self.session_id)?
-            .filter(|session| !session.is_archived())
-            .ok_or_else(|| other("所选会话已归档或不存在。"))?;
-        if session.project_id.as_deref() != Some(project.id.as_str()) {
-            return Err(other("所选会话不属于该项目或智能体。"));
-        }
-        if session.agent != AgentTool::Codex {
-            return Err(other("指定会话提取目前仅支持 Codex。"));
-        }
-        let native_id = uuid::Uuid::parse_str(&session.root_native_session_id)
-            .map_err(|_| other("所选会话的原生 ID 无效。"))?;
-        if crate::lifecycle::root_source_status(&session)?
-            != Some(crate::domain::SourceAvailability::Present)
-        {
-            return Err(other("所选会话的源记录不可用。"));
-        }
-        Ok((session.agent, native_id))
-    }
 }
 
 impl Default for ExtractionSettings {
@@ -64,26 +24,13 @@ impl Default for ExtractionSettings {
         Self {
             tool: "codex".into(),
             runtime: Default::default(),
-            agent_id: None,
-            session: None,
         }
     }
 }
 
 impl ExtractionSettings {
     pub fn from_settings(db: &Db) -> Result<Self> {
-        Self::from_connection(&db.read())
-    }
-
-    fn from_connection(conn: &rusqlite::Connection) -> Result<Self> {
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key=?1",
-                [EXTRACTION_SETTING],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match raw {
+        match db.get_setting("context.extraction")? {
             Some(raw) => {
                 serde_json::from_str(&raw).map_err(|e| other(format!("摘要提取配置已损坏：{e}")))
             }
@@ -105,45 +52,20 @@ impl ExtractionSettings {
     }
 
     pub fn save(&self, db: &Db) -> Result<Self> {
-        let value = self.normalized()?;
-        if let Some(session) = &value.session {
-            session.resolve(db)?;
-        }
-        db.set_setting(
-            EXTRACTION_SETTING,
-            &serde_json::to_string(&value).map_err(|e| other(e.to_string()))?,
-        )?;
-        Ok(value)
-    }
-
-    /// Runtime-only edits must preserve the current desktop selection, even if it changed after the caller read its settings.
-    pub(crate) fn save_runtime(&self, db: &Db) -> Result<Self> {
-        let mut value = self.normalized()?;
-        db.tx(|tx| {
-            let current = Self::from_connection(tx)?;
-            value.agent_id = current.agent_id;
-            value.session = current.session;
-            let json = serde_json::to_string(&value).map_err(|e| other(e.to_string()))?;
-            tx.execute(
-                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![EXTRACTION_SETTING, json],
-            )?;
-            Ok(value)
-        })
-    }
-
-    fn normalized(&self) -> Result<Self> {
         self.exec_options()?;
-        Ok(Self {
+        let value = Self {
             tool: self.tool.clone(),
-            agent_id: self.agent_id,
-            session: self.session.clone(),
             runtime: if self.tool == "none" {
                 Default::default()
             } else {
                 self.runtime.normalized()
             },
-        })
+        };
+        db.set_setting(
+            "context.extraction",
+            &serde_json::to_string(&value).map_err(|e| other(e.to_string()))?,
+        )?;
+        Ok(value)
     }
 }
 
@@ -152,7 +74,6 @@ pub struct CliExtractor {
     pub agent: AgentTool,
     pub opts: ExecOptions,
     pub timeout_secs: u64,
-    pub(crate) native_session_id: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +109,6 @@ impl CliExtractor {
             agent,
             opts,
             timeout_secs: 120,
-            native_session_id: None,
         }
     }
 
@@ -238,24 +158,14 @@ impl CliExtractor {
             }
         })?;
         let adapter = crate::adapters::adapter_for(self.agent);
-        let cmd = match self.native_session_id {
-            Some(id) => adapter.build_session_extraction_command(
-                &install,
-                &self.opts,
-                prompt,
-                runtime_dir,
-                id,
-            ),
-            None => {
-                adapter.build_context_extraction_command(&install, &self.opts, prompt, runtime_dir)
-            }
-        }
-        .map_err(|_| ContextCallFailure {
-            kind: ContextCallFailureKind::UnsupportedAgent,
-            spawned: false,
-            exit_code: None,
-            io_error_kind: None,
-        })?;
+        let cmd = adapter
+            .build_context_extraction_command(&install, &self.opts, prompt, runtime_dir)
+            .map_err(|_| ContextCallFailure {
+                kind: ContextCallFailureKind::UnsupportedAgent,
+                spawned: false,
+                exit_code: None,
+                io_error_kind: None,
+            })?;
         if cmd.cwd.as_deref() != Some(runtime_dir) {
             return Err(ContextCallFailure {
                 kind: ContextCallFailureKind::CommandInvalid,

@@ -8,12 +8,13 @@ import type { Route } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import type { RoleTemplate, RoleTemplateApplications, Team } from "../../types";
+import TeamDetailView from "./TeamDetailView";
 
 vi.mock("../../api", () => ({ api: {
   listRoleTemplates: vi.fn(), getRoleTemplate: vi.fn(), saveRoleTemplate: vi.fn(), deleteRoleTemplate: vi.fn(),
   roleTemplateApplications: vi.fn(), applyRoleTemplate: vi.fn(),
   listTeams: vi.fn(), getTeam: vi.fn(), createTeam: vi.fn(), changeTeam: vi.fn(), deleteTeam: vi.fn(),
-  listExtractionAgents: vi.fn(),
+  listTeamAgents: vi.fn(),
 } }));
 
 const template: RoleTemplate = {
@@ -39,7 +40,7 @@ beforeEach(() => {
   removedTargets.roleTemplates.clear();
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [], unreadable_templates: [] });
-  vi.mocked(api.listExtractionAgents).mockResolvedValue([]);
+  vi.mocked(api.listTeamAgents).mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -80,7 +81,7 @@ it("opens a named template from its subboard, edits details and previews both ki
   fireEvent.change(screen.getByRole("textbox", { name: "职位提示词（可选）" }), { target: { value: "验收证据" } });
   fireEvent.click(screen.getByRole("button", { name: "保存模板" }));
   await screen.findByText("验收证据");
-  const apply = screen.getByRole("button", { name: "批量应用" });
+  const apply = screen.getByRole("button", { name: "批量应用模板" });
   await waitFor(() => expect(apply).toHaveProperty("disabled", false));
   fireEvent.click(apply);
   expect(await screen.findByRole("checkbox", { name: "发布组 · 本地职位名", checked: true })).toBeTruthy();
@@ -96,11 +97,13 @@ it("opens a named template from its subboard, edits details and previews both ki
   expect(screen.getByRole("button", { name: "职位模板", pressed: true })).toBeTruthy();
 });
 
-it("creates a team, fills and vacates a job from a template, and adds an independent job", async () => {
+it("previews a team position separately from editing and assignment, and opens its source template", async () => {
   let team: Team | null = null;
   let revision = 0;
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [template], unreadable_templates: [] });
-  vi.mocked(api.listExtractionAgents).mockResolvedValue([{ id: "reviewer", name: "小诺" }]);
+  vi.mocked(api.getRoleTemplate).mockResolvedValue(template);
+  vi.mocked(api.roleTemplateApplications).mockResolvedValue({ applications: [], team_applications: [], unreadable_archives: [], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "reviewer", name: "小诺", project_id: "review-project", archived: false }]);
   vi.mocked(api.createTeam).mockImplementation(async input => team = { ...input, id: "team", revision: "r0", positions: [] });
   vi.mocked(api.getTeam).mockImplementation(async () => team);
   vi.mocked(api.changeTeam).mockImplementation(async (version, edit) => {
@@ -123,14 +126,24 @@ it("creates a team, fills and vacates a job from a template, and adds an indepen
   fireEvent.change(screen.getByRole("textbox", { name: "团队目标（可选）" }), { target: { value: "交付前核对变更" } });
   fireEvent.click(screen.getByRole("button", { name: "保存团队" }));
   await screen.findByRole("heading", { name: "发布组" });
+  expect(screen.getByRole("heading", { name: "成员（0）" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "从模板添加" }));
+  fireEvent.click(screen.getByRole("button", { name: "从模板添加职位" }));
   fireEvent.click(await screen.findByRole("button", { name: "选择模板 通用审阅" }));
   expect(screen.getByRole("textbox", { name: "职位名称" })).toHaveProperty("value", "审阅者");
   fireEvent.change(screen.getByRole("textbox", { name: "职位名称" }), { target: { value: "发布验收" } });
   fireEvent.click(screen.getByRole("button", { name: "保存职位" }));
   const positions = await screen.findByRole("region", { name: "团队职位列表" });
   expect(within(positions).getByText("空缺")).toBeTruthy();
+  const preview = within(positions).getByRole("button", { name: "发布验收", expanded: false });
+  expect(within(positions).queryByRole("region", { name: "发布验收职位内容" })).toBeNull();
+  fireEvent.click(preview);
+  const content = within(positions).getByRole("region", { name: "发布验收职位内容" });
+  expect(within(content).getByText("检查交付记录")).toBeTruthy();
+  fireEvent.click(within(positions).getByRole("button", { name: "编辑职位 发布验收" }));
+  const editor = screen.getByRole("dialog", { name: "编辑职位" });
+  fireEvent.click(within(editor).getByRole("button", { name: "取消" }));
+  expect(within(positions).getByRole("button", { name: "发布验收", expanded: true })).toBe(preview);
   const fill = within(positions).getByRole("button", { name: "分配智能体到 发布验收" });
   fireEvent.click(fill);
   fireEvent.click(await screen.findByRole("checkbox", { name: "小诺" }));
@@ -147,5 +160,82 @@ it("creates a team, fills and vacates a job from a template, and adds an indepen
   fireEvent.change(screen.getByRole("textbox", { name: "职位名称" }), { target: { value: "交接记录" } });
   fireEvent.click(screen.getByRole("button", { name: "保存职位" }));
   expect(await within(positions).findByText("交接记录")).toBeTruthy();
+  expect(within(positions).queryByRole("button", { name: "交接记录" })).toBeNull();
   expect(team!.positions[1].template).toBeNull();
+  fireEvent.click(preview);
+  expect(within(positions).queryByRole("region", { name: "发布验收职位内容" })).toBeNull();
+  fireEvent.click(preview);
+  fireEvent.click(within(content).getByRole("button", { name: "模板 · 通用审阅" }));
+  expect(await screen.findByRole("heading", { name: "通用审阅" })).toBeTruthy();
+});
+
+it("counts distinct members in the card title and opens their agent project", async () => {
+  const navigate = vi.fn();
+  const position = { ...template, template: null, customized: false };
+  vi.mocked(api.getTeam).mockResolvedValue({
+    id: "team", revision: "r1", name: "发布组", description: "", guidelines: "",
+    positions: [
+      { ...position, id: "review", name: "验收", members: ["reviewer", "former", "removed"] },
+      { ...position, id: "record", name: "记录", members: ["reviewer"] },
+    ],
+  });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([
+    { id: "reviewer", project_id: "review-project", name: "测试员", archived: false },
+    { id: "former", project_id: "archived-project", name: "旧成员", archived: true },
+    { id: "other-archived", project_id: "unassigned-project", name: "归档候选人", archived: true },
+  ]);
+  render(<TeamDetailView teamId="team" navigate={navigate} />);
+
+  expect(await screen.findByRole("heading", { name: "成员（3）" })).toBeTruthy();
+  const members = within(screen.getByRole("region", { name: "团队成员" }));
+  fireEvent.click(await members.findByRole("button", { name: "测试员 验收、记录" }));
+  expect(navigate).toHaveBeenLastCalledWith({
+    view: "project", projectId: "review-project", initialTitle: "测试员", entry: "agent", fromAgents: true,
+  });
+  fireEvent.click(members.getByRole("button", { name: "旧成员 验收" }));
+  expect(navigate).toHaveBeenLastCalledWith({
+    view: "project", projectId: "archived-project", initialTitle: "旧成员", entry: "agent", fromAgents: true,
+  });
+  expect(members.getByText("不可用的智能体 · removed")).toBeTruthy();
+  expect(members.queryByRole("button", { name: /不可用的智能体/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "分配智能体到 验收" }));
+  const assignment = within(screen.getByRole("dialog", { name: "分配智能体" }));
+  expect(assignment.getByRole("checkbox", { name: "旧成员（已归档）", checked: true })).toBeTruthy();
+  expect(assignment.queryByRole("checkbox", { name: /归档候选人/ })).toBeNull();
+});
+
+it("filters staffing independently of template prompts and combines both boards' filters with search", async () => {
+  const role = { ...template, template, customized: false };
+  const team = { id: "t", revision: "1", name: "发布组", description: "", guidelines: "" };
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [
+    { ...team, positions: [{ ...role, members: [] }] },
+    { ...team, id: "filled", name: "验收组", positions: [{ ...role, members: ["agent"] }] },
+    { ...team, id: "empty", name: "新组", positions: [] },
+  ], unreadable_teams: [] });
+  vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [
+    template, { ...template, id: "blank", template_name: "待完善模板", prompt: "  " },
+  ], unreadable_templates: [] });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  await screen.findByText("发布组");
+  for (const [option, teamName] of [["职位均已配备", "验收组"], ["尚未设立职位", "新组"], ["有空缺职位", "发布组"]]) {
+    fireEvent.click(screen.getByRole("button", { name: /^职位配备：/ }));
+    fireEvent.click(screen.getByRole("option", { name: option }));
+    expect(screen.getByText(teamName)).toBeTruthy();
+    expect(screen.getByText("显示 1 / 共 3 项")).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "职位模板" }));
+  await screen.findByText("通用审阅");
+  fireEvent.click(screen.getByRole("button", { name: /^提示词：/ }));
+  fireEvent.click(screen.getByRole("option", { name: "未填写" }));
+  expect(screen.queryByText("通用审阅")).toBeNull();
+  expect(screen.getByText("待完善模板")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索职位模板" }), { target: { value: "交付记录" } });
+  expect(screen.getByText("没有匹配的职位模板")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^提示词：/ }));
+  fireEvent.click(screen.getByRole("option", { name: "已填写" }));
+  expect(screen.getByText("通用审阅")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(screen.getByText("共 2 项")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "团队" }));
+  expect(screen.getByRole("button", { name: "职位配备：有空缺职位" })).toBeTruthy();
 });

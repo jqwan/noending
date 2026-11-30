@@ -1,5 +1,11 @@
 .agent-intro-body { overflow-wrap: anywhere; }
 
+.agent-detail-sections:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+
 .instructions-editor {
   display: flex;
   flex-direction: column;
@@ -29,12 +35,21 @@
   overflow-wrap: anywhere;
 }
 
-.agent-role-document,
-.agent-role-application {
-  margin-top: var(--space-sm);
+.agent-role-item + .agent-role-item { border-top: 1px solid var(--border-subtle); }
+.agent-role-item .detail-list-trailing { flex-wrap: nowrap; }
+.agent-role-item .detail-list-actions { flex-shrink: 0; }
+.agent-role-template { display: block; }
+.agent-role-details:not([hidden]) {
+  display: grid;
+  gap: var(--space-sm);
+  margin-inline-start: calc(var(--icon-size-sm) + var(--space-sm));
+  padding: var(--space-sm) 0 var(--space-md);
 }
+.agent-role-template-link { justify-self: start; text-align: start; overflow-wrap: anywhere; }
+.agent-role-prompt { min-width: 0; overflow-x: auto; }
 
 .agent-role-application {
+  margin-top: var(--space-sm);
   padding: var(--space-sm);
 }
 
@@ -46,4 +61,19 @@
 .agent-role-error {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.agent-board-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-icon);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+.agent-board-line .ui-icon {
+  flex-shrink: 0;
+  width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
 }

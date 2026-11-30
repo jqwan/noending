@@ -14,18 +14,27 @@ pub(crate) struct Agent {
 }
 
 #[derive(Serialize)]
+pub(crate) struct TeamAgent {
+    #[serde(flatten)]
+    pub agent: Agent,
+    pub project_id: String,
+    pub archived: bool,
+}
+
+#[derive(Serialize)]
+pub struct AgentBoardProfile {
+    pub id: uuid::Uuid,
+    pub project_id: String,
+    pub intro: String,
+    pub roles: Vec<String>,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize)]
 pub(crate) struct AgentCard {
     #[serde(flatten)]
     pub agent: Agent,
     pub intro: String,
-}
-
-#[derive(Serialize)]
-pub(crate) struct ExtractionAgentProfile {
-    #[serde(flatten)]
-    pub agent: Agent,
-    pub soul: String,
-    pub role: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
