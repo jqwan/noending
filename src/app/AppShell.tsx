@@ -5,7 +5,7 @@ import { api } from "../api";
 import Sidebar from "../layout/Sidebar";
 import NavigationRail, { isSessionRoute } from "../layout/NavigationRail";
 import WindowsWindowControls from "../layout/WindowsWindowControls";
-import Router, { preloadCommonRoutes } from "./Router";
+import Router from "./Router";
 import { rememberSessionPage } from "../features/sessions/sessionNavigation";
 import CommandPalette from "../components/CommandPalette";
 import ErrorBoundary from "../components/ErrorBoundary";
@@ -69,17 +69,6 @@ export default function AppShell() {
     entries: [{ view: "new-session" }],
     index: 0,
   });
-
-  // 空闲时预热路由；未预热的目标由公共导航等待模块就绪。
-  useEffect(() => {
-    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-      const id = (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number })
-        .requestIdleCallback(() => preloadCommonRoutes(), { timeout: 2000 });
-      return () => (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(id);
-    }
-    const timer = setTimeout(() => preloadCommonRoutes(), 120);
-    return () => clearTimeout(timer);
-  }, []);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(

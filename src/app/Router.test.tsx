@@ -33,7 +33,7 @@ it("routes new-session presets and resets the draft when any preset changes", as
   const navigate = vi.fn();
   const goBack = vi.fn();
   const { rerender } = render(<Router route={{ view: "new-session", agent: "codex" }} navigate={navigate} goBack={goBack} actionSeq={0} />);
-  expect((await screen.findByLabelText("新会话预置")).textContent).toBe("codex::");
+  expect((screen.getByLabelText("新会话预置")).textContent).toBe("codex::");
   for (const preset of [
     { agent: "claude_code" as const },
     { agent: "claude_code" as const, projectId: "p1" },

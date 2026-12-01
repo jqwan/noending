@@ -45,7 +45,7 @@ vi.mock("../features/agent-tools/agentToolsCache", () => ({ preloadAgentToolsCac
 vi.mock("../layout/Sidebar", () => ({ default: ({ collapsed, hidden }: { collapsed?: boolean; hidden?: boolean }) => <aside id="session-sidebar" aria-label="会话侧边栏" hidden={collapsed || hidden} /> }));
 const pageNavigation = vi.hoisted(() => ({ navigate: undefined as undefined | ((route: Route) => void) }));
 const sessionNavigation = vi.hoisted(() => ({ navigate: undefined as undefined | ((route: Route) => void) }));
-vi.mock("./Router", () => ({ prepareRouteModule: modulePreparation, preloadCommonRoutes: vi.fn(), default: ({ route, navigate }: { route: Route; navigate: (route: Route) => void }) => {
+vi.mock("./Router", () => ({ prepareRouteModule: modulePreparation, default: ({ route, navigate }: { route: Route; navigate: (route: Route) => void }) => {
   const [draft, setDraft] = useState("");
   pageNavigation.navigate = navigate;
   if (["new-session", "sessions", "session", "terminal"].includes(route.view)) sessionNavigation.navigate = navigate;

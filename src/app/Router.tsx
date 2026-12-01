@@ -2,6 +2,7 @@ import { createElement, Suspense, type ComponentType } from "react";
 import { workstreamDetailCache } from "../features/workstreams/workstreamDetailCache";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
+import NewSessionView from "../features/sessions/NewSessionView";
 import type { Route } from "./routes";
 import { PageHeaderHost } from "../layout/PageHeader";
 
@@ -29,7 +30,6 @@ function deferredRoute<P extends object>(load: () => Promise<{ default: Componen
 }
 
 const modules = {
-  "new-session": deferredRoute(() => import("../features/sessions/NewSessionView")),
   "workstreams": deferredRoute(() => import("../features/workstreams/WorkstreamsView")),
   "workstream": deferredRoute(() => import("../features/workstreams/WorkstreamDetailView")),
   "sessions": deferredRoute(() => import("../features/sessions/SessionsView")),
@@ -49,7 +49,6 @@ const modules = {
   "package": deferredRoute(() => import("../features/packages/PackageDetailView")),
 };
 
-const NewSessionView = modules["new-session"].View;
 const WorkstreamsView = modules["workstreams"].View;
 const WorkstreamDetailView = modules["workstream"].View;
 const SessionsView = modules["sessions"].View;
@@ -69,13 +68,9 @@ const PackagesView = modules["packages"].View;
 const PackageDetailView = modules["package"].View;
 
 export function prepareRouteModule(route: Route) {
+  if (route.view === "new-session") return;
   const key = route.view === "session" && route.entry === "conversation" ? "conversation" : route.view;
   return modules[key].preload();
-}
-
-export function preloadCommonRoutes() {
-  for (const module of Object.values(modules)) void module.preload()?.catch(() => {});
-  void import("../features/agent-tools/agentToolsCache").then(m => m.preloadAgentToolsCache()).catch(() => {});
 }
 
 export default function Router({ route, navigate, goBack, actionSeq }: {

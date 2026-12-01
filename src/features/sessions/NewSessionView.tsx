@@ -15,7 +15,7 @@ import { showToast } from "../../components/Toast";
 import type { Route } from "../../app/routes";
 import { announceLaunch } from "../launcher/LaunchResultModal";
 import { useLaunchPreview } from "../launcher/useLaunchPreview";
-import { ellipsisPathMiddle } from "./SessionTable";
+import { ellipsisPathMiddle } from "./ellipsisPathMiddle";
 import {
   AGENT_TOOL_LABELS,
   type AgentTool,
