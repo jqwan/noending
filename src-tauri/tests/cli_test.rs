@@ -1655,6 +1655,15 @@ fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() 
         "--request-id",
         "self-extraction",
     ];
+    let mut incomplete = args[..5].to_vec();
+    incomplete.extend(["--delegation", "missing-letter"]);
+    let (ok, rejected) = f.run(exe, &incomplete);
+    assert!(!ok);
+    assert_eq!(rejected["error"]["code"], "invalid_arguments");
+    incomplete.extend(["--from-session", "missing-session"]);
+    let (ok, rejected) = f.run(exe, &incomplete);
+    assert!(!ok);
+    assert_eq!(rejected["error"]["code"], "sender_unavailable");
     let (ok, out) = f.run(exe, &args);
     assert!(ok, "{out}");
     assert_eq!(out["data"]["status"], "updated");

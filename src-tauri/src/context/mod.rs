@@ -1,6 +1,7 @@
 //! Summary reads and extraction, delegated to an agent tool or performed by the
 //! current session. Both paths validate before a snapshot-guarded transaction.
 mod collaboration;
+pub(crate) mod delegation;
 pub(crate) mod diagnostics;
 pub mod freshness;
 pub(crate) mod interactive;

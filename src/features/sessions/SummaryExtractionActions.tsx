@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { notifyDataChanged } from "../../app/routes";
 import { api } from "../../api";
 import CustomSelect from "../../components/CustomSelect";
 import DialogActions from "../../components/DialogActions";
@@ -91,10 +92,8 @@ function ExtractionDialog({ kind, id, mode, disabled, onClose, onBackground }: {
     setSending(true);
     setSendError("");
     try {
-      await api.mailboxSend(recipient.value, [
-        `请${action} NoEnding 中的${summaryNames[kind]}（目标类型 ${kind}，目标 ID ${id}，模式 ${mode}）。`,
-        "请在本会话按 NoEnding Skill 的「整理摘要」指引读取目标材料，自行提取并提交结果，核对保存回执。",
-      ].join("\n"));
+      await api.sendSummaryDelegation(kind, id, mode, recipient.value);
+      notifyDataChanged([]);
       showToast(`提取请求已发至「${recipient.label}」的信箱`);
       onClose();
     } catch (e) {

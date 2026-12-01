@@ -661,6 +661,16 @@ pub(crate) fn submit(
     id: &str,
     submission: Submission,
 ) -> CliResult<Value> {
+    submit_with_delegation(db, home, id, submission, None)
+}
+
+pub(crate) fn submit_with_delegation(
+    db: &Db,
+    home: &NoEndingHome,
+    id: &str,
+    submission: Submission,
+    mail: Option<&str>,
+) -> CliResult<Value> {
     let path = directory(home, id)?;
     let _lock = crate::platform::file_lock::exclusive(&path.join("lock"))?;
     let mut scope = load(&path)?;
@@ -679,6 +689,37 @@ pub(crate) fn submit(
             error.into()
         }
     })?;
+    if let Some(mail) = mail {
+        if submission.session_id.is_some()
+            || !super::delegation::matches(mail, &scope.kind, &scope.target, scope.mode)
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "委托仅适用于指定目标、模式的最终提交",
+            ));
+        }
+        let payload = serde_json::to_vec(&json!({"context":id,"submission":submission}))?;
+        return crate::cli::receipts::execute_at(
+            &super::delegation::receipt_path(home, mail),
+            &payload,
+            || {
+                if scope.final_receipt.is_some() {
+                    return Err(CliError::new(
+                        "invalid_arguments",
+                        "这个上下文已完成，请为本次委托重新取得提取范围",
+                    ));
+                }
+                let value = scope.submit(db, home, submission)?;
+                save(&path, &scope).map_err(|error| {
+                    CliError::new(
+                        "request_interrupted",
+                        format!("摘要已提交，但上下文回执未能写入，请核对摘要：{error}"),
+                    )
+                })?;
+                Ok(value)
+            },
+        );
+    }
     let value = scope.submit(db, home, submission)?;
     save(&path, &scope)?;
     Ok(value)
@@ -723,6 +764,77 @@ mod tests {
             format!("session-{id}"),
             json!({"summary":{"items":[{"title":title,"description":"","details":[]}]}}),
         )])
+    }
+    #[test]
+    fn delegation_tracks_only_its_recipient_and_its_own_final_submission() {
+        use crate::context::delegation;
+        let f = ServiceFixture::new();
+        let db = f.db();
+        let home = f.home();
+        let target = f.add_session(2, 20);
+        let recipient = f.add_session(1, 8);
+        let latest = || delegation::latest(db, &home, "session", &target).unwrap();
+        let send =
+            || delegation::send(db, "session", &target, Mode::Regenerate, &recipient).unwrap();
+        assert!(latest().is_none());
+        send();
+        let first = latest().unwrap();
+        assert_eq!(first.state, "delivered");
+        let mail = &first.message_id;
+        assert!(db
+            .mailbox_read(&recipient, mail)
+            .unwrap()
+            .body
+            .contains(mail));
+        assert!(delegation::verify_recipient(db, mail, &target).is_err());
+        delegation::verify_recipient(db, mail, &recipient).unwrap();
+        db.mailbox_mark(&recipient, mail, 1, true).unwrap();
+        assert_eq!(latest().unwrap().state, "read");
+
+        let ordinary = context(db, &home, "session", &target, Mode::Update).unwrap();
+        read_all(&f, &ordinary);
+        let plain_id = ordinary["context_id"].as_str().unwrap();
+        let submission = || complete(result(&target, "已阅读"));
+        assert!(submit_with_delegation(db, &home, plain_id, submission(), Some(mail)).is_err());
+        submit(db, &home, plain_id, submission()).unwrap();
+        assert_eq!(latest().unwrap().state, "read");
+
+        let c = context(db, &home, "session", &target, Mode::Regenerate).unwrap();
+        let cid = c["context_id"].as_str().unwrap();
+        read_all(&f, &c);
+        let finish = || submit_with_delegation(db, &home, cid, submission(), Some(mail));
+        let saved = finish().unwrap();
+        assert_eq!(saved["status"], "updated");
+        assert_eq!(latest().unwrap().state, "saved");
+        assert_eq!(finish().unwrap(), saved);
+        send();
+        assert_eq!(finish().unwrap(), saved);
+        let second = latest().unwrap();
+        assert_eq!(second.state, "delivered");
+        assert!(
+            submit_with_delegation(db, &home, cid, submission(), Some(&second.message_id)).is_err()
+        );
+        let failed = latest().unwrap();
+        assert_eq!(failed.state, "failed");
+        assert!(failed.error.unwrap().contains("上下文已完成"));
+        send();
+        let third = latest().unwrap();
+        let c = context(db, &home, "session", &target, Mode::Regenerate).unwrap();
+        let report = Submission {
+            session_id: None,
+            reply: json!({"status":"failed","error":"材料缺页"}),
+            results: HashMap::new(),
+        };
+        let err = submit_with_delegation(
+            db,
+            &home,
+            c["context_id"].as_str().unwrap(),
+            report,
+            Some(&third.message_id),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "agent_failed");
+        assert!(latest().unwrap().error.unwrap().contains("材料缺页"));
     }
     #[test]
     fn current_session_reads_and_submits_without_an_extraction_agent_and_appends_stay_pending() {
@@ -915,9 +1027,28 @@ mod tests {
         assert_eq!(next["pending_sessions"][0]["session_id"], b);
         read_input(&f, &next, &format!("session-{b}.jsonl"));
         let next_id = next["context_id"].as_str().unwrap();
+        let latest = || {
+            crate::context::delegation::latest(f.db(), &f.home(), kind, target)
+                .unwrap()
+                .unwrap()
+        };
+        crate::context::delegation::send(f.db(), kind, target, Mode::Update, &outside).unwrap();
+        let mail = latest().message_id;
+        assert!(
+            submit_with_delegation(f.db(), &f.home(), next_id, child(&b), Some(&mail)).is_err()
+        );
         submit(f.db(), &f.home(), next_id, child(&b)).unwrap();
+        assert_eq!(latest().state, "delivered");
         read_input(&f, &next, &project_name);
-        let out = submit(f.db(), &f.home(), next_id, complete(project_result())).unwrap();
+        let out = submit_with_delegation(
+            f.db(),
+            &f.home(),
+            next_id,
+            complete(project_result()),
+            Some(&mail),
+        )
+        .unwrap();
+        assert_eq!(latest().state, "saved");
         assert_eq!(out["status"], "updated");
         assert_eq!(out["remaining_pending"], 0);
         assert_eq!(session_context_view(f.db(), &outside).unwrap().revision, 0);

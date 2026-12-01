@@ -17,3 +17,4 @@
   min-height: var(--control-height);
 }
 .summary-extraction-methods input { margin: 0; }
+.summary-delegation-status { margin: 0; overflow-wrap: anywhere; }

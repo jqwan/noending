@@ -11,6 +11,7 @@ import type { WorkstreamContext, WorkstreamContextView } from "../../types";
 vi.mock("../../api", () => ({
   api: {
     getExtractionSettings: vi.fn(),
+    latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn().mockResolvedValue({}),
@@ -41,6 +42,7 @@ vi.mock("../../api", () => ({
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
   vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   viewState.clear(); localStorage.clear();
   vi.mocked(api.collaborationRoomGet).mockResolvedValue({ task_id: "w1", title: "接口设计", room: null, run: null, members: [] });

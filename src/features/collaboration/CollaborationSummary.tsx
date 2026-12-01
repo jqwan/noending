@@ -1,3 +1,4 @@
+import SummaryDelegationStatus from "../sessions/SummaryDelegationStatus";
 import SummaryExtractionActions from "../sessions/SummaryExtractionActions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
@@ -47,6 +48,7 @@ export default function CollaborationSummary({ taskId }: { taskId: string }) {
         disableRegenerate={view?.processed_through_seq === 0 && view.pending_messages === 0}
         disabled={disabled} statusError={operation.error} busy={busy} running={operation.busy} onBackground={update} />
     </>} status={<>
+      <SummaryDelegationStatus key={taskId} kind="task" id={taskId} onSaved={refresh} />
       {view?.pending_messages ? <p className="muted small" role="status">有 {view.pending_messages} 条协作消息待整理</p> : null}
       {error && <div role="alert"><p>{error.message}</p><button type="button" className="btn small ghost" onClick={() => { setError(null); refresh(); }}>重试读取</button><button type="button" className="btn small ghost" onClick={async () => { await copyToClipboard(contextUpdateErrorCopyText(error)); }}>复制错误详情</button></div>}
     </>}>

@@ -639,6 +639,15 @@ export interface AgentRuntimeOverrides {
   effort: string | null;
 }
 
+export type SummaryTargetKind = "project" | "session" | "task";
+export interface SummaryDelegation {
+  message_id: string;
+  recipient: string;
+  title: string | null;
+  state: "delivered" | "read" | "submitting" | "saved" | "no_change" | "skipped" | "failed" | "interrupted";
+  error: string | null;
+}
+
 export interface ExtractionSettings {
   tool: "codex" | "claude_code" | "pi" | "antigravity" | "none";
   runtime: AgentRuntimeOverrides;

@@ -929,6 +929,7 @@ fn current_session_extraction_uses_scoped_mcp_pages_and_commits_without_an_agent
 #[test]
 fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     use noending_lib::domain::{Project, SessionMessageRole};
+    use sha2::{Digest, Sha256};
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     let project = Project {
@@ -951,6 +952,15 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
             "Decision",
         )],
     );
+    let mail = format!(
+        "summary-mail-{:x}-update-{}",
+        Sha256::digest(format!("project/{}", project.id)),
+        noending_lib::storage::new_id()
+    );
+    db.write().execute(
+        "INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at) VALUES(?1,?2,'请更新项目摘要',?3)",
+        rusqlite::params![mail, session.id, project.created_at],
+    ).unwrap();
     db.tx(|tx| {
         let path = noending_lib::storage::workspace::insert_workspace_path_conn(
             tx,
@@ -996,7 +1006,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
         "Saved decision"
     );
     let receipt = client.ok("summary_submit", json!({
-        "context_id":next["context_id"], "reply":{"status":"completed"},
+        "context_id":next["context_id"], "delegation":mail, "from_session":session.id, "reply":{"status":"completed"},
         "results":{format!("project-{}",project.id):{"summary":{"items":[{"title":"Project decision","description":"","details":[]}]}}}
     }));
     assert_eq!(receipt["context_revision"], 1);

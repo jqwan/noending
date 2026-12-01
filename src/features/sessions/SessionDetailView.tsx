@@ -1,3 +1,4 @@
+import SummaryDelegationStatus from "./SummaryDelegationStatus";
 import SummaryExtractionActions from "./SummaryExtractionActions";
 import SessionDetailPanel from "./SessionDetailPanel";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
@@ -258,6 +259,7 @@ export default function SessionDetailView({
                   disabled={operation.checking || operation.busy || !!ctxBusy} statusError={operation.error}
                   busy={ctxBusy} running={operation.busy} onBackground={updateSummary} />
               </>} status={<>
+      <SummaryDelegationStatus key={sessionId} kind="session" id={sessionId} onSaved={refresh} />
       {sessionCtx?.pending && (
               <div className="small muted">
                 有新消息待并入摘要。

@@ -59,10 +59,13 @@ pub(super) fn show(home: &NoEndingHome, id: &str) -> CliResult<Value> {
     show_for(home, id, None)
 }
 pub(super) fn show_for(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<Value> {
+    show_at(id, &path(home, id, session)?)
+}
+pub(crate) fn show_at(id: &str, path: &std::path::Path) -> CliResult<Value> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
-        .open(path(home, id, session)?)
+        .open(path)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 CliError::new("not_found", "请求记录不存在")
@@ -97,9 +100,15 @@ pub(super) fn execute_for(
     command: &[u8],
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
-    let path = path(home, id, session)?;
+    execute_at(&path(home, id, session)?, command, run)
+}
+pub(crate) fn execute_at(
+    path: &std::path::Path,
+    command: &[u8],
+    run: impl FnOnce() -> CliResult<Value>,
+) -> CliResult<Value> {
     transport::private_dir(path.parent().unwrap())?;
-    let mut file = file_lock::exclusive(&path).map_err(|error| {
+    let mut file = file_lock::exclusive(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::WouldBlock {
             CliError::new("request_running", "请求正在执行，请查询 request show")
         } else {

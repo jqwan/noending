@@ -139,6 +139,10 @@ pub(crate) enum Command {
     SubmitExtraction {
         context_id: String,
         submission: context::summary::Submission,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_session: Option<String>,
     },
     ExtractionSettings,
     ConfigureExtraction {
@@ -660,7 +664,27 @@ impl Service {
             Command::SubmitExtraction {
                 context_id,
                 submission,
-            } => context::interactive::submit(&self.db, &self.home, &context_id, submission),
+                delegation,
+                from_session,
+            } => match (delegation, from_session) {
+                (None, None) => {
+                    context::interactive::submit(&self.db, &self.home, &context_id, submission)
+                }
+                (Some(mail), Some(claimed)) => {
+                    self.verify_delegated_sender(&mail, &claimed)?;
+                    context::interactive::submit_with_delegation(
+                        &self.db,
+                        &self.home,
+                        &context_id,
+                        submission,
+                        Some(&mail),
+                    )
+                }
+                _ => Err(CliError::new(
+                    "invalid_arguments",
+                    "委托编号和收件会话须一起提供",
+                )),
+            },
             Command::ExtractionSettings => Ok(serde_json::to_value(
                 crate::sync::extractor::ExtractionSettings::from_settings(&self.db)?,
             )?),
@@ -946,6 +970,13 @@ impl Service {
         )?
         .path)
     }
+    fn verify_delegated_sender(&self, mail: &str, claimed: &str) -> CliResult<()> {
+        let (actor, _) = self.session_mail_sender(claimed, claimed)?;
+        if actor != claimed {
+            return Err(CliError::new("identity_mismatch", "当前会话与收件会话不符"));
+        }
+        context::delegation::verify_recipient(&self.db, mail, &actor)
+    }
     fn execute_once(self: &Arc<Self>, id: &str, command: Command) -> CliResult<Value> {
         if !command.is_write() {
             return Err(CliError::new("invalid_arguments", "请求编号只支持写操作"));
@@ -965,6 +996,14 @@ impl Service {
             );
         }
         let session = match &command {
+            Command::SubmitExtraction {
+                delegation: Some(mail),
+                from_session: Some(sender),
+                ..
+            } => {
+                self.verify_delegated_sender(mail, sender)?;
+                self.agent_caller.has_credentials().then(|| sender.clone())
+            }
             Command::AgentMailboxSend(p) => Some(self.agent_session(p.from_session.as_deref())?),
             Command::AgentMailboxChange(p) => {
                 let caller = self.agent_session(p.from_session.as_deref())?;

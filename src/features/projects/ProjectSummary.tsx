@@ -1,3 +1,4 @@
+import SummaryDelegationStatus from "../sessions/SummaryDelegationStatus";
 import SummaryExtractionActions from "../sessions/SummaryExtractionActions";
 import { DetailContent, DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useOperationState, refreshOperationStatus } from "../../hooks/useOperationState";
@@ -106,6 +107,7 @@ export default function ProjectSummary({ projectId, sessions }: { projectId: str
             disabled={!view || operation.checking || operation.busy || !!busy} statusError={operation.error}
             busy={busy} running={operation.busy} onBackground={update} />
         </>} status={<>
+      <SummaryDelegationStatus key={projectId} kind="project" id={projectId} onSaved={refresh} />
       {progress ? <p className="muted small" style={{ margin: 0 }} role="status">
         {progress.summary_saved ? "项目摘要已保存" : progress.remaining > 0
           ? `已处理 ${progress.processed} 个会话，剩余 ${progress.remaining} 个`

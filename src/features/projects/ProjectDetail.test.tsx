@@ -1,3 +1,4 @@
+import { notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { refreshOperationStatus } from "../../hooks/useOperationState";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,6 +12,7 @@ import type { SkillInventory, ProjectDetailData, OperationStatus } from "../../t
 vi.mock("../../api", () => ({
   api: {
     getExtractionSettings: vi.fn(),
+    latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getProjectDetail: vi.fn(),
@@ -20,7 +22,7 @@ vi.mock("../../api", () => ({
     disableSkillProjects: vi.fn(),
     listProjectCards: vi.fn(),
     listSessions: vi.fn(),
-    mailboxSend: vi.fn(),
+    sendSummaryDelegation: vi.fn(),
     createWorkstream: vi.fn(),
     renameProject: vi.fn(),
     cleanMissingProjectPaths: vi.fn(),
@@ -66,6 +68,7 @@ it("keeps project skills visible on return and after a failed fresh read", async
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
   vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   clearProjectDetailCache();
   navigate.mockReset();
@@ -625,9 +628,11 @@ describe("ProjectDetail", () => {
     vi.mocked(api.listSessions).mockImplementation(async projectId => [{
       ...detail.sessions[0], id: projectId + "-recipient", project_id: projectId!, title: projectId + " 对话",
     }]);
-    vi.mocked(api.mailboxSend).mockRejectedValueOnce("投递失败").mockImplementationOnce(async (id, body) => ({
-      id: "letter", recipient_session_id: id, sender_session_id: null, body, created_at: "", read_at: null, revision: 1, notify_immediately: false,
-    }));
+    vi.mocked(api.sendSummaryDelegation).mockRejectedValueOnce("投递失败").mockImplementationOnce(async () => {
+      vi.mocked(api.latestSummaryDelegation).mockResolvedValue({
+        message_id: "letter", recipient: "p2-recipient", title: "p2 对话", state: "read", error: null,
+      });
+    });
     render(<ProjectDetail projectId="p1" navigate={navigate} />);
     const trigger = await screen.findByRole("button", { name: "重新生成" });
     await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
@@ -635,7 +640,7 @@ describe("ProjectDetail", () => {
     await screen.findByText(/后台提取已停用/);
     expect(screen.getByRole("button", { name: "开始后台提取" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    expect(api.mailboxSend).not.toHaveBeenCalled();
+    expect(api.sendSummaryDelegation).not.toHaveBeenCalled();
 
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("radio", { name: "发信给会话" }));
@@ -655,7 +660,14 @@ describe("ProjectDetail", () => {
     await screen.findByText("投递失败");
     fireEvent.click(send);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(api.mailboxSend).toHaveBeenCalledWith("p2-recipient", expect.stringContaining("目标类型 project，目标 ID p1，模式 regenerate"));
+    expect(api.sendSummaryDelegation).toHaveBeenCalledWith("project", "p1", "regenerate", "p2-recipient");
+    const status = await screen.findByText(/已读，待提交/);
+    expect(status.textContent).toContain("p2 对话");
+    vi.mocked(api.latestSummaryDelegation).mockResolvedValue({
+      message_id: "letter", recipient: "p2-recipient", title: "p2 对话", state: "saved", error: null,
+    });
+    act(() => notifyDataChanged([]));
+    expect(await screen.findByText(/最近委托.*摘要已保存/)).toBeTruthy();
     expect(api.regenerateProjectContext).not.toHaveBeenCalled();
     expect(api.updateProjectContext).not.toHaveBeenCalled();
   });

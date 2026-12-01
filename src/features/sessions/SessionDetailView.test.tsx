@@ -19,6 +19,7 @@ import type {
 vi.mock("../../api", () => ({
   api: {
     getExtractionSettings: vi.fn(),
+    latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
@@ -58,6 +59,7 @@ const originalClipboard = navigator.clipboard;
 beforeEach(() => {
   clearReadResources();
   vi.resetAllMocks();
+  vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
   vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));

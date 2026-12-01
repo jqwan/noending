@@ -262,6 +262,10 @@ export const api = {
   terminalAutoNotifications: (terminalId: string, identityRevision: number, enabled: boolean) => invoke<import("./types").TerminalNotifications>("terminal_auto_notifications", { terminalId, identityRevision, enabled }),
   /** 界面按最新消息优先分页；CLI/MCP 的查收顺序独立保留。 */
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
+  sendSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string, mode: "update" | "regenerate", recipient: string) =>
+    invoke<void>("send_summary_delegation", { kind, target, mode, recipient }),
+  latestSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string) =>
+    invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { kind, target }),
   mailboxSend: (session: string, body: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),

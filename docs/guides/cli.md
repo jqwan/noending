@@ -343,6 +343,8 @@ ne summary submit <context_id> --file result.json --request-id extraction-1
 
 `summary read` 从 cursor=0 开始，跟随 next_cursor 至 end=true，长消息完整拼接。搜索仅供辅助。范围固定截止位置，期间追加消息留待下次。上下文有效期 24 小时，冲突或过期时重新查询。
 
+从桌面摘要卡发给会话的委托，在来信中提供委托编号及收件会话 ID。最终提交时使用 `ne summary submit CONTEXT_ID --file result.json --delegation LETTER --from-session SELF`。项目的子会话分批提交沿用普通命令。原摘要卡展示最近一次委托的收件人、查收状态及最终提交结果。
+
 `summary submit` 每次提交一个目标。项目提取按 `pending_sessions` 逐个读取并提交，在文件中携带 `session_id`，`results` 仅包含对应的 `session-ID`。会话全部处理完才可读取并提交项目汇总，提交时省略 `session_id`，结果键为 `project-ID`。已提交的会话摘要会在中断后保留。具体回包及跳过、失败规则见[摘要提交协议](../../src-tauri/skills/noending/references/extraction-protocol.md)。
 
 桌面端点击「更新摘要」或「重新生成」后，可为本次操作选择后台提取，或选择项目和收件会话发送提取请求。收件会话查信后，按信中指定的目标类型、ID 和模式自行读取材料并提交摘要。选择后台提取时，配置的运行工具通过专用连接读取材料和提交。项目只完成部分会话时，已保存的会话摘要会保留，项目汇总仍待完成。会话失败原因可在提取日志中查看。

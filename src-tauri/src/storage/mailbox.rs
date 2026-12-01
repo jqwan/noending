@@ -71,7 +71,7 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     .optional()?
     .ok_or_else(|| other("信箱消息不存在"))
 }
-pub(super) fn insert_message(
+pub(crate) fn insert_message(
     c: &Connection,
     id: &str,
     session: &str,

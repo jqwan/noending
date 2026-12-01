@@ -1001,6 +1001,39 @@ pub fn mailbox_list(
 }
 
 #[tauri::command]
+pub(crate) async fn send_summary_delegation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    target: String,
+    mode: crate::context::interactive::Mode,
+    recipient: String,
+) -> Result<()> {
+    let db = state.db.clone();
+    run_on_blocking_worker(move || {
+        crate::context::delegation::send(&db, &kind, &target, mode, &recipient)
+    })
+    .await??;
+    let _ = app.emit("mailbox-changed", ());
+    app.state::<crate::terminal::TerminalRegistry>()
+        .kick_notifications("");
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn latest_summary_delegation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    target: String,
+) -> Result<Option<crate::context::delegation::Status>> {
+    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
+    let db = state.db.clone();
+    run_on_blocking_worker(move || crate::context::delegation::latest(&db, &home, &kind, &target))
+        .await?
+}
+
+#[tauri::command]
 pub fn mailbox_send(
     app: AppHandle,
     state: State<AppState>,
