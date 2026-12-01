@@ -2158,39 +2158,35 @@ fn create_dir_link(source: &Path, dest: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn create_dir_junction(source: &Path, dest: &Path) -> Result<()> {
-    use base64::Engine;
-    use std::os::windows::process::CommandExt;
-    // PowerShell receives paths as quoted data, including apostrophes and shell
-    // metacharacters. Normalize away canonicalize's Windows API-only prefix.
-    let quote_path = |path: &Path| -> Result<String> {
-        let path = crate::workspace::normalize_path(&path.to_string_lossy())
-            .ok_or_else(|| other("Skill 链接路径无效"))?;
-        Ok(crate::platform::launcher::ps_quote(
-            &path.replace('/', "\\"),
-        ))
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+    // Setting a reparse point can fail after creating the directory. Stage it
+    // beside the destination so a failed migration can restore the original entry.
+    let parent = dest.parent().ok_or_else(|| other("Skill 入口无效"))?;
+    // canonicalize gives Win32 a verbatim parent path, including beyond MAX_PATH.
+    let parent = fs::canonicalize(parent)?;
+    let name = dest.file_name().ok_or_else(|| other("Skill 入口无效"))?;
+    let staging = tempfile::tempdir_in(&parent)?;
+    let link = staging.path().join("link");
+    junction::create(source, &link).map_err(|error| other(format!("创建目录联接失败：{error}")))?;
+    if !fs::metadata(&link)?.is_dir() {
+        return Err(other("Skill 源路径必须是目录"));
+    }
+    // MoveFileW publishes without replacing an entry created concurrently.
+    let wide = |path: &Path| -> Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(other("Skill 入口路径包含空字符"));
+        }
+        units.push(0);
+        Ok(units)
     };
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path {} -Value ([System.Management.Automation.WildcardPattern]::Escape({})) | Out-Null",
-        quote_path(dest)?, quote_path(source)?,
-    );
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            &encoded,
-        ])
-        .creation_flags(0x08000000)
-        .output()?;
-    if !output.status.success() || !is_link(dest) {
-        return Err(other(format!(
-            "创建目录链接失败：{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+    let from = wide(&link)?;
+    let to = wide(&parent.join(name))?;
+    // SAFETY: both buffers are NUL-terminated and live for the call.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
@@ -2251,11 +2247,16 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("SKILL.md"), "original skill content").unwrap();
         create_dir_junction(&fs::canonicalize(&source).unwrap(), &link)
-            .expect("Windows PowerShell and an NTFS/ReFS temporary directory are required");
+            .expect("a temporary directory supporting Windows junctions is required");
         assert_eq!(
             fs::read_to_string(link.join("SKILL.md")).unwrap(),
             "original skill content"
         );
+        let occupied = root.join("existing");
+        fs::create_dir(&occupied).unwrap();
+        assert!(create_dir_junction(&source, &occupied).is_err());
+        assert!(!is_link(&occupied));
+        assert_eq!(fs::read_dir(&occupied).unwrap().count(), 0);
         assert!(entry_is_removable(&link.join("SKILL.md")));
         remove_entry_dir(&link).unwrap();
         assert!(!link.exists());

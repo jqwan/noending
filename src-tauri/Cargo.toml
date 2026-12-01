@@ -35,6 +35,11 @@ arboard = { version = "3.6.1", default-features = false }
 rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+junction = { version = "2.1", default-features = false }
+tempfile = "3"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
