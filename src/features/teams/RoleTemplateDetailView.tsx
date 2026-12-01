@@ -71,7 +71,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
           : <p className="detail-empty">尚未填写职位提示词。</p>}
       </DetailSection>
     </DetailLayout>}
-    {dialog && <TeamActionDialog title={{ edit: "编辑职位模板", delete: "删除职位模板？", apply: "批量应用模板" }[dialog.mode]}
+    {dialog && <TeamActionDialog wide={dialog.mode !== "delete"} title={{ edit: "编辑职位模板", delete: "删除职位模板？", apply: "批量应用模板" }[dialog.mode]}
       onClose={() => setDialog(null)}>
       {({ busy, onCancel, run }) => {
         const source = dialog.template;

@@ -129,6 +129,10 @@ it("previews a team position separately from editing and assignment, and opens i
   expect(screen.getByRole("heading", { name: "成员（0）" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "从模板添加职位" }));
+  const search = await screen.findByRole("textbox", { name: "搜索职位模板" });
+  fireEvent.change(search, { target: { value: "不存在的职位" } });
+  expect(screen.getByText("没有匹配的职位模板。")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "审阅者" } });
   fireEvent.click(await screen.findByRole("button", { name: "选择模板 通用审阅" }));
   expect(screen.getByRole("textbox", { name: "职位名称" })).toHaveProperty("value", "审阅者");
   fireEvent.change(screen.getByRole("textbox", { name: "职位名称" }), { target: { value: "发布验收" } });
@@ -147,6 +151,9 @@ it("previews a team position separately from editing and assignment, and opens i
   const fill = within(positions).getByRole("button", { name: "分配智能体到 发布验收" });
   fireEvent.click(fill);
   fireEvent.click(await screen.findByRole("checkbox", { name: "小诺" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "其他成员" } });
+  expect(screen.getByText("没有匹配的智能体。")).toBeTruthy();
+  expect(screen.getByText("已选 1 位智能体")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
   expect(await within(positions).findByText("小诺")).toBeTruthy();
   expect(within(await screen.findByRole("region", { name: "团队成员" })).getByText("发布验收")).toBeTruthy();

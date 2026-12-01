@@ -49,7 +49,7 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
     } actions={<button type="button" className="btn ghost icon-button" aria-label={action} title={action}
       onClick={() => setCreating(true)}><Icon name="plus" /></button>} />
     {teams ? <TeamsBoard navigate={navigate} /> : <TemplatesBoard navigate={navigate} />}
-    {creating && <TeamActionDialog key={tab} title={action} onClose={() => setCreating(false)}>
+    {creating && <TeamActionDialog key={tab} wide={!teams} title={action} onClose={() => setCreating(false)}>
       {({ busy, onCancel, run }) => teams
         ? <TeamForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
           const team = await api.createTeam(input);

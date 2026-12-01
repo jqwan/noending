@@ -78,8 +78,8 @@ function HeartbeatEditor({ initial, archived, sessions, onClose, onSave }: {
   const options = sessions.filter(session => !session.archived_at && terminalTools.has(session.agent))
     .map(session => ({ value: session.id, label: sessionDisplayTitle(session.title) }));
   const minutes = Number(interval);
-  const valid = !archived && options.some(option => option.value === session)
-    && Number.isInteger(minutes) && minutes >= 5 && minutes <= 1440;
+  const validInterval = Number.isInteger(minutes) && minutes >= 5 && minutes <= 1440;
+  const valid = !archived && options.some(option => option.value === session) && validInterval;
   async function save(settings: AgentHeartbeatSettings | null) {
     if (busy) return;
     setBusy(true);
@@ -91,19 +91,31 @@ function HeartbeatEditor({ initial, archived, sessions, onClose, onSave }: {
 
   return <Modal title="配置智能体心跳" onClose={() => { if (!busy) onClose(); }}>
     {error && <Notice tone="error">{error}</Notice>}
-    <p>桌面端在线时，按间隔唤醒所选会话检查待办。心跳可续接已关闭的会话，忙碌时跳过本轮。</p>
-    <form className="agent-role-form" onSubmit={event => {
+    <form onSubmit={event => {
       event.preventDefault();
       if (valid) void save({ session_id: session, interval_minutes: minutes });
     }}>
-      <span className="label bold">心跳会话</span>
-      <CustomSelect ariaLabel="心跳会话" value={session} disabled={busy || archived || !options.length}
-        placeholder={options.length ? "选择会话" : "请先在此智能体下开始对话"} options={options} onChange={setSession} />
-      <label htmlFor={id} className="label bold">心跳间隔（分钟）</label>
-      <input id={id} type="number" className="input" min={5} max={1440} step={1} value={interval}
-        disabled={busy || archived} onChange={event => setInterval(event.target.value)} />
+      <div className="ui-form">
+        <div className="dialog-field">
+          <span className="label bold">心跳会话</span>
+          <CustomSelect ariaLabel="心跳会话" value={session} disabled={busy || archived || !options.length}
+            placeholder={session ? "原会话已不可用" : "选择会话"} options={options} onChange={setSession} />
+        </div>
+        <div className="dialog-field">
+          <label htmlFor={id} className="label bold">心跳间隔（分钟）</label>
+          <div className="heartbeat-interval">
+            <input id={id} type="number" className="input" min={5} max={1440} step={1} value={interval}
+              required aria-invalid={!validInterval} aria-describedby={`${id}-range`}
+              disabled={busy || archived} onChange={event => setInterval(event.target.value)} />
+            <span className="muted small" id={`${id}-range`}>5 至 1440 分钟</span>
+          </div>
+        </div>
+        <Notice tone="info">{archived ? "智能体已归档，可以停用已有心跳。"
+          : !options.length ? "请先为此智能体启动一个支持内嵌终端的会话。"
+          : "桌面端在线时，定时唤醒此会话检查待办。已关闭的会话会续接，忙碌时跳过本轮。"}</Notice>
+      </div>
       <DialogActions>
-        {initial && <button type="button" className="btn ghost" disabled={busy} onClick={() => void save(null)}>停用心跳</button>}
+        {initial && <button type="button" className="btn ghost heartbeat-disable" disabled={busy} onClick={() => void save(null)}><Icon name="power" />停用心跳</button>}
         <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
         <button type="submit" className="btn primary" disabled={busy || !valid}>保存心跳</button>
       </DialogActions>

@@ -53,8 +53,8 @@ export function TemplateForm({ template, busy, onCancel, onSave }: FormProps & {
   </form>;
 }
 
-export function TeamActionDialog({ title, onClose, children }: {
-  title: string; onClose: () => void;
+export function TeamActionDialog({ title, wide, onClose, children }: {
+  title: string; wide?: boolean; onClose: () => void;
   children: (state: FormProps & { run: (action: () => Promise<void>) => void }) => ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
@@ -76,7 +76,7 @@ export function TeamActionDialog({ title, onClose, children }: {
       setBusy(false);
     }
   }
-  return <Modal title={title} wide onClose={onCancel}>
+  return <Modal title={title} wide={wide} onClose={onCancel}>
     {error && <Notice tone="error">{error}</Notice>}
     {children({ busy, onCancel, run })}
   </Modal>;

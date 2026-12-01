@@ -1,10 +1,11 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 import { api } from "../../api";
 import { invalidateTargets } from "../../app/removedTargets";
 import type { Route } from "../../app/routes";
 import { Field } from "../../components/common";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
+import { SearchField } from "../../components/BoardToolbar";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import PageHeader from "../../layout/PageHeader";
@@ -37,7 +38,6 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   const { value: team, error, retry } = useTeamRead(teamResource, teamId);
   const agents = useTeamRead(teamAgentsResource, "agents");
   const [dialog, setDialog] = useState<TeamDialog | null>(null);
-  const singleId = useId();
   const memberRoles = new Map<string, string[]>();
   for (const position of team?.positions ?? []) {
     for (const id of position.members) {
@@ -123,6 +123,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
     {team && dialog?.mode === "pick-template" && <TemplatePicker onClose={close}
       onPick={template => open({ mode: "edit-position", template })} />}
     {team && dialog && dialog.mode !== "pick-template" && <TeamActionDialog key={dialog.mode}
+      wide={dialog.mode === "edit-position" || dialog.mode === "restore-position"}
       title={dialog.mode === "edit-position" && !dialog.position ? "新建职位" : dialogTitles[dialog.mode]} onClose={close}>
       {({ busy, onCancel, run }) => {
         const save = (edit: TeamEdit) => void run(async () => {
@@ -149,7 +150,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
                 : { action: "create_position", input, template: dialog.template ? versionOf(dialog.template) : null })} />;
           case "members":
             return <MembersForm position={dialog.position} agents={agents.value} error={agents.error} retry={agents.retry}
-              id={singleId} busy={busy} onCancel={onCancel}
+              busy={busy} onCancel={onCancel}
               onSave={members => save({ action: "set_members", position_id: dialog.position.id, members })} />;
           case "delete-position":
             return <>
@@ -194,9 +195,9 @@ function PositionForm({ position, template, busy, onCancel, onSave, onRestore, o
   </form>;
 }
 
-function MembersForm({ position, agents, error, retry, id, busy, onCancel, onSave }: {
+function MembersForm({ position, agents, error, retry, busy, onCancel, onSave }: {
   position: TeamPosition; agents?: TeamAgent[]; error: string; retry: () => void;
-  id: string; busy: boolean; onCancel: () => void; onSave: (members: string[]) => void;
+  busy: boolean; onCancel: () => void; onSave: (members: string[]) => void;
 }) {
   const [members, setMembers] = useState(new Set(position.members));
   const [query, setQuery] = useState("");
@@ -209,26 +210,28 @@ function MembersForm({ position, agents, error, retry, id, busy, onCancel, onSav
   for (const agent of options) counts.set(agent.name, (counts.get(agent.name) ?? 0) + 1);
   const visible = options.filter(agent => agent.name.toLocaleLowerCase().includes(term) || agent.id.includes(term));
   return <>
-    <p>选择承担「{position.name}」的智能体。清空选择可以保留职位空缺。</p>
-    {error && <ReadFailure message={`读取智能体失败。${error}`} retry={retry} />}
-    {!agents && !error && <DetailLoading>正在读取智能体…</DetailLoading>}
-    {agents && <>
-      <div className="agent-role-form">
-        <label htmlFor={id} className="label bold">搜索智能体</label>
-        <input id={id} type="text" className="input" value={query} onChange={event => setQuery(event.target.value)} />
+    <div className="ui-form">
+      <div className="member-selection-heading">
+        <strong>{position.name}</strong>
+        {agents && <span className="small muted" role="status">{members.size ? `已选 ${members.size} 位智能体` : "职位空缺"}</span>}
       </div>
-      {visible.length > 0 ? <DetailList label="可选智能体">
-        {visible.map(agent => <label key={agent.id} className="agent-role-option agent-role-application">
-          <input type="checkbox" disabled={busy} checked={members.has(agent.id)} onChange={event => {
-            const next = new Set(members);
-            if (event.target.checked) next.add(agent.id);
-            else next.delete(agent.id);
-            setMembers(next);
-          }} />
-          <span>{agent.name}{(counts.get(agent.name) ?? 0) > 1 && ` · ${agent.id.slice(0, 8)}`}{agent.archived && "（已归档）"}</span>
-        </label>)}
-      </DetailList> : <p className="detail-empty">{term ? "没有匹配的智能体。" : "当前没有可分配的智能体。"}</p>}
-    </>}
+      {error && <ReadFailure message={`读取智能体失败。${error}`} retry={retry} />}
+      {!agents && !error && <DetailLoading>正在读取智能体…</DetailLoading>}
+      {agents && <>
+        <SearchField label="搜索智能体" placeholder="按名称或 ID 搜索智能体" value={query} onChange={setQuery} disabled={busy} />
+        {visible.length > 0 ? <DetailList label="可选智能体">
+          {visible.map(agent => <label key={agent.id} className="agent-role-option member-selection-option">
+            <input type="checkbox" disabled={busy} checked={members.has(agent.id)} onChange={event => {
+              const next = new Set(members);
+              if (event.target.checked) next.add(agent.id);
+              else next.delete(agent.id);
+              setMembers(next);
+            }} />
+            <Icon name="spark" /><span>{agent.name}{(counts.get(agent.name) ?? 0) > 1 && ` · ${agent.id.slice(0, 8)}`}{agent.archived && "（已归档）"}</span>
+          </label>)}
+        </DetailList> : <p className="detail-empty">{term ? "没有匹配的智能体。" : "当前没有可分配的智能体。"}</p>}
+      </>}
+    </div>
     <DialogActions>
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
       <button type="button" className="btn primary" disabled={busy || !agents} onClick={() => onSave([...members])}>保存任命</button>

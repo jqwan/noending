@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { notifyDataChanged } from "../../app/routes";
 import { api } from "../../api";
@@ -67,8 +67,10 @@ function ExtractionDialog({ kind, id, mode, disabled, onClose, onBackground }: {
   const [sendError, setSendError] = useState("");
   const [sending, setSending] = useState(false);
   const pending = useRef(false);
-  const mail = method === "mail";
+  const methodId = useId();
   const settings = useDialogRead("settings", api.getExtractionSettings);
+  const tool = settings.data?.tool;
+  const mail = method === "mail" || tool === "none";
   const projects = useDialogRead(mail ? "projects" : "", api.listProjectCards);
   const projectOptions = (projects.data ?? []).filter(p => p.visibility === "normal").map(p => ({
     value: p.id, label: p.name, icon: p.is_agent ? "spark" : "project",
@@ -84,7 +86,10 @@ function ExtractionDialog({ kind, id, mode, disabled, onClose, onBackground }: {
   const recipient = options.find(s => s.value === sessionId);
   const source = mail ? projects.error ? projects : sessions : settings;
   const action = mode === "regenerate" ? "重新生成" : "增量更新";
-  const tool = settings.data?.tool;
+  const runtime = settings.data?.runtime;
+  const backgroundSummary = tool === "none" ? "后台提取已停用，可在设置中启用。"
+    : tool ? [`使用 ${AGENT_TOOL_LABELS[tool]}`, runtime?.provider, runtime?.model || "默认模型", runtime?.effort].filter(Boolean).join(" · ")
+    : settings.error ? "后台配置读取失败" : "正在读取后台配置…";
   const close = () => { if (!pending.current) onClose(); };
   const send = async () => {
     if (pending.current || disabled || !recipient) return;
@@ -104,34 +109,38 @@ function ExtractionDialog({ kind, id, mode, disabled, onClose, onBackground }: {
     }
   };
   return <Modal title={`${action}${summaryNames[kind]}`} onClose={close}>
-    <div className="summary-extraction-fields">
+    <div className="ui-form">
       <div className="summary-extraction-methods" role="radiogroup" aria-label="提取方式">
-        <label><input type="radio" name="summary-method" checked={!mail} disabled={sending}
-          onChange={() => { setMethod("background"); setSendError(""); }} />后台提取</label>
-        <label><input type="radio" name="summary-method" checked={mail} disabled={sending}
-          onChange={() => setMethod("mail")} />发信给会话</label>
+        <label className="summary-method">
+          <input type="radio" name="summary-method" aria-label="后台提取" aria-describedby={`${methodId}-background`} checked={!mail} disabled={sending || tool === "none"}
+            onChange={() => { setMethod("background"); setSendError(""); }} />
+          <span><strong>后台提取</strong><small id={`${methodId}-background`}>{backgroundSummary}</small></span>
+        </label>
+        <label className="summary-method">
+          <input type="radio" name="summary-method" aria-label="发信给会话" aria-describedby={`${methodId}-mail`} checked={mail} disabled={sending}
+            onChange={() => setMethod("mail")} />
+          <span><strong>发信给会话</strong><small id={`${methodId}-mail`}>由指定会话查信、提取并提交摘要</small></span>
+        </label>
       </div>
-      {mail ? <>
-        <div className="summary-extraction-field"><span className="label">收件项目</span>
+      {mail && <div className="summary-recipients">
+        <div className="dialog-field"><span className="label">收件项目</span>
           <CustomSelect value={projectId} ariaLabel="收件项目" options={projectOptions}
             disabled={sending || !projectOptions.length} placeholder={projects.data ? projectOptions.length ? "选择项目" : "暂无可选项目" : projects.error ? "项目读取失败" : "正在读取项目…"}
             onChange={next => { setProjectId(next); setSessionId(""); setSendError(""); }} />
         </div>
-        <div className="summary-extraction-field"><span className="label">收件会话</span>
+        <div className="dialog-field"><span className="label">收件会话</span>
           <CustomSelect value={sessionId} ariaLabel="收件会话" disabled={sending || !options.length}
             options={options.map(s => duplicates.has(s.label) ? { ...s, label: `${s.label} · ${s.value.slice(0, 8)}` } : s)}
             placeholder={!projectId ? "请先选择项目" : sessions.error ? "会话读取失败" : !sessions.data ? "正在读取会话…" : options.length ? "选择会话" : "该项目暂无会话"}
             onChange={next => { setSessionId(next); setSendError(""); }} />
         </div>
-        <p className="muted small">请求将投递到会话信箱，等待对方查收并提交摘要。</p>
-      </> : <p className="muted small">{tool === "none" ? "后台提取已停用。可在「设置 → 摘要」中选择运行工具。"
-        : tool ? `使用 ${AGENT_TOOL_LABELS[tool]} 和已设置的模型与推理参数提取。` : settings.error ? null : "正在读取后台提取设置…"}</p>}
+      </div>}
       {source.error && <Notice>{source.error} <button type="button" className="btn small ghost" onClick={source.retry}>重试读取</button></Notice>}
       {sendError && <Notice>{sendError}</Notice>}
     </div>
     <DialogActions>
       <button type="button" className="btn ghost" disabled={sending} onClick={close}>取消</button>
-      <button type="button" className="btn primary" disabled={disabled || sending || (mail ? !recipient : !tool || tool === "none")}
+      <button type="button" className="btn primary" disabled={disabled || sending || (mail ? !recipient : !tool)}
         onClick={mail ? send : onBackground}>{mail ? sending ? "发送中…" : "发送提取请求" : "开始后台提取"}</button>
     </DialogActions>
   </Modal>;

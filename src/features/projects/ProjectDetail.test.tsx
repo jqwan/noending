@@ -638,7 +638,8 @@ describe("ProjectDetail", () => {
     await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
     fireEvent.click(trigger);
     await screen.findByText(/后台提取已停用/);
-    expect(screen.getByRole("button", { name: "开始后台提取" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("radio", { name: "后台提取" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("radio", { name: "发信给会话", checked: true })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(api.sendSummaryDelegation).not.toHaveBeenCalled();
 

@@ -1,6 +1,16 @@
 import type { ReactNode } from "react";
 import Icon from "./Icon";
 
+export function SearchField({ label, placeholder, value, onChange, disabled }: {
+  label: string; placeholder: string; value: string; onChange: (value: string) => void; disabled?: boolean;
+}) {
+  return <label className="board-search">
+    <Icon name="search" />
+    <input type="text" className="ws-search" aria-label={label} placeholder={placeholder}
+      value={value} disabled={disabled} onChange={event => onChange(event.target.value)} />
+  </label>;
+}
+
 /** 看板共用的搜索与筛选卡片；筛选内容和读取状态由页面维护。 */
 export default function BoardToolbar({ searchLabel, placeholder, query, onQueryChange, children, className = "" }: {
   searchLabel: string;
@@ -11,11 +21,7 @@ export default function BoardToolbar({ searchLabel, placeholder, query, onQueryC
   className?: string;
 }) {
   return <section className={`ui-section board-toolbar ${className}`} aria-label={`${searchLabel}与筛选`}>
-    <label className="board-search">
-      <Icon name="search" />
-      <input type="text" className="ws-search" aria-label={searchLabel} placeholder={placeholder}
-        value={query} onChange={event => onQueryChange(event.target.value)} />
-    </label>
+    <SearchField label={searchLabel} placeholder={placeholder} value={query} onChange={onQueryChange} />
     {children}
   </section>;
 }

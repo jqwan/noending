@@ -102,7 +102,7 @@ button.link {
 button.link:hover { text-decoration: underline; }
 
 /* 应用表单样式不作用于终端的隐藏输入层，macOS 与 Windows 都保持 TUI 原生输入。 */
-input[type="text"], input[type="search"], textarea:where(:not(.terminal-host .xterm-helper-textarea)), select {
+input[type="text"], input[type="search"], input:where(.input)[type="number"], textarea:where(:not(.terminal-host .xterm-helper-textarea)), select {
   font-family: inherit;
   font-size: var(--font-size-base);
   line-height: var(--line-height-ui);
@@ -116,7 +116,7 @@ input[type="text"], input[type="search"], textarea:where(:not(.terminal-host .xt
   min-height: var(--control-height);
   transition: border-color var(--duration-normal) ease, box-shadow var(--duration-normal) ease;
 }
-input[type="text"], input[type="search"], select { height: var(--control-height); }
+input[type="text"], input[type="search"], input:where(.input)[type="number"], select { height: var(--control-height); }
 input:focus, textarea:where(:not(.terminal-host .xterm-helper-textarea)):focus, select:focus {
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
@@ -128,6 +128,8 @@ label.field { display: block; margin-bottom: 14px; }
 label.field span { display: block; font-size: var(--font-size-sm); color: var(--text-muted); margin-bottom: 4px; }
 .ui-form { display: flex; flex-direction: column; gap: var(--space-lg); }
 .ui-form > .field { margin-bottom: 0; }
+.dialog-field { display: grid; gap: var(--space-xs); min-width: 0; align-content: start; }
+.dialog-field > .custom-select-control { width: 100%; max-width: none; height: var(--control-height); }
 
 /* ---------- Badges: state / category only ---------- */
 .badge {

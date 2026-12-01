@@ -5,6 +5,7 @@ import { api } from "../../api";
 import { Modal } from "../../components/common";
 import { DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
+import { SearchField } from "../../components/BoardToolbar";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import type { AgentRole, AgentRoleEdit, AgentRoleInput, AgentRoleVersion, RoleTemplate } from "../../types";
@@ -158,13 +159,21 @@ export function RoleListRow({ role, meta, actions, onEdit, onOpenTemplate }: {
 
 export function TemplatePicker({ onClose, onPick }: { onClose: () => void; onPick: (template: RoleTemplate) => void }) {
   const { templates, error, warnings, refresh } = useTemplates();
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase();
+  const matches = templates?.filter(template => [template.template_name, template.name, template.description]
+    .some(text => text.toLocaleLowerCase().includes(term)));
   return <Modal title="从模板添加职位" onClose={onClose}>
     <TemplateFeedback error={error} loading={templates === null} refresh={refresh} />
     <FileWarnings failures={warnings} message="以下职位模板无法读取。" />
-    {templates?.length ? <DetailList label="可用职位模板">
-      {templates.map(template => <DetailListRow key={template.id} title={template.template_name} description={template.name}
-        onOpen={() => onPick(template)} openLabel={`选择模板 ${template.template_name}`} />)}
-    </DetailList> : templates && <p className="detail-empty">可在「团队与角色」看板新建模板。</p>}
+    {templates?.length ? <div className="ui-form">
+      <SearchField label="搜索职位模板" placeholder="按模板名称、职位或简介搜索" value={query} onChange={setQuery} />
+      {matches?.length ? <DetailList label="可用职位模板">
+        {matches.map(template => <DetailListRow key={template.id} icon={<Icon name="file" />} title={template.template_name}
+          description={[template.name === template.template_name ? "" : template.name, template.description].filter(Boolean).join(" · ")}
+          onOpen={() => onPick(template)} openLabel={`选择模板 ${template.template_name}`} />)}
+      </DetailList> : <p className="detail-empty">没有匹配的职位模板。</p>}
+    </div> : templates && <p className="detail-empty">可在「团队与角色」看板新建模板。</p>}
     <DialogActions><button className="btn" onClick={onClose}>取消</button></DialogActions>
   </Modal>;
 }
@@ -201,7 +210,7 @@ function AgentRoleEditor({ role, template, onClose, onSave }: {
     if (action === "delete") void save({ action, version });
     if ((action === "restore" || action === "publish") && source) void save({ action, version, template: versionOf(source) });
   }
-  return <Modal title={title} wide onClose={() => { if (!busy) { if (action === "edit") onClose(); else choose("edit"); } }}>
+  return <Modal title={title} wide={action === "edit" || action === "restore" || action === "publish"} onClose={() => { if (!busy) { if (action === "edit") onClose(); else choose("edit"); } }}>
     {error && <Notice tone="error">{error}</Notice>}
     {action === "edit" ? <form className="agent-role-form" onSubmit={event => {
       event.preventDefault();
