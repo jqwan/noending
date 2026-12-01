@@ -570,7 +570,7 @@ it("does not prepare another launch if the user leaves while startup fails", asy
 });
 
 it("starts from the registered archive when the project also has another directory", async () => {
-  const directory = "/tmp/noending/assistant/example";
+  const directory = "/tmp/noending/agents/example";
   const archive = { id: "archive-project", name: "协调员", visibility: "normal" as const };
   vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, {
     ...chatProject, ...archive, kind: "single_directory", is_agent: true,

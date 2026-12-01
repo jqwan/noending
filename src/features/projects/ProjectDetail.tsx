@@ -20,6 +20,7 @@ import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
 import ProjectSummary from "./ProjectSummary";
 import SessionMiniList from "../sessions/SessionMiniList";
+import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
 import { clearWorkstreamCardsCache } from "../workstreams/useWorkstreamCards";
@@ -134,13 +135,23 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       return a.canonical_path.localeCompare(b.canonical_path);
     });
   }, [detail]);
-  const displayedPaths = agentView
-    ? sortedWorkspacePaths.filter(path => path.id === agent?.workspace_path_id)
-    : sortedWorkspacePaths;
-  const directoryLabel = agentView ? "档案目录" : "工作目录";
+  const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
   const displayedSessions = agentView
     ? detail?.sessions.filter(session => session.workspace_path_id === agent?.workspace_path_id) ?? []
     : detail?.sessions ?? [];
+  let latestActivity: string | null = null;
+  if (agentView) {
+    let latestTimestamp = -Infinity;
+    for (const session of displayedSessions) {
+      const activity = session.last_activity_at ?? session.started_at;
+      if (!activity) continue;
+      const timestamp = Date.parse(activity);
+      if (timestamp > latestTimestamp) {
+        latestTimestamp = timestamp;
+        latestActivity = activity;
+      }
+    }
+  }
   const unusedMissingPaths = detail?.workspace_paths.filter(path => {
     if (path.exists) return false;
     if (detail.cleanable_missing_path_ids) {
@@ -332,32 +343,51 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailFields>
           </DetailSection>
         )}
-          <DetailSection sectionId="workspace-paths" label={directoryLabel} className="project-workspace-paths" title={<>
+        {agentView && agent ? (
+          <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}>
+            <DetailFields>
+              <Field label="名字">{project.name}</Field>
+              <Field label="创建时间">
+                <time dateTime={project.created_at}>{formatDateTime(project.created_at)}</time>
+              </Field>
+              <Field label="最近活跃时间">
+                {latestActivity
+                  ? <time dateTime={latestActivity}>{formatDateTime(latestActivity)}</time>
+                  : "暂无活跃记录"}
+              </Field>
+              <Field label="公开 ID" copyValue={agent.id}><code>{agent.id}</code></Field>
+              <Field label="档案目录" copyValue={archivePath?.canonical_path}
+                action={archivePath && !archivePath.exists && <MissingBadge />}>
+                {archivePath?.exists ? (
+                  <button type="button" className="link mono" title={archivePath.canonical_path} aria-label="打开档案目录"
+                    onClick={() => void openPath(archivePath.canonical_path)}>{archivePath.canonical_path}</button>
+                ) : archivePath ? <span className="mono">{archivePath.canonical_path}</span> : "尚未登记"}
+              </Field>
+            </DetailFields>
+          </DetailSection>
+        ) : (
+          <DetailSection sectionId="workspace-paths" label="工作目录" className="project-workspace-paths" title={<>
               <Icon name="folder" />
-              <span>{agentView ? directoryLabel : `${directoryLabel}（${displayedPaths.length}）`}</span>
-            </>} actions={!agentView && unusedMissingPaths.length > 0 && <button type="button" className="btn ghost icon-button small"
+              <span>工作目录（{sortedWorkspacePaths.length}）</span>
+            </>} actions={unusedMissingPaths.length > 0 && <button type="button" className="btn ghost icon-button small"
               title="清理失效目录" aria-label="清理失效目录" disabled={cleanupBusy} onClick={() => setConfirmCleanup(true)}>
               <Icon name="trash" />
             </button>}>
-
-            {displayedPaths.length === 0 && (
-              <div className="detail-empty">
-                {agentView ? "尚未登记档案目录。" : "这个项目目前没有登记目录。"}
-              </div>
-            )}
-            <DetailList label={`${directoryLabel}列表`}>
-            {displayedPaths.map((p) => (
-              <DetailListRow key={p.id} icon={<Icon name="folder" />}
-                title={<CompactPath path={p.canonical_path} />}
-                titleHint={p.canonical_path} openLabel={agentView ? "打开档案目录" : undefined} onOpen={() => void openPath(p.canonical_path)}
-                meta={<>
-                  {!p.exists && <MissingBadge />}
-                  {!agentView && <GitStateBadge state={p.git_state} kind={p.git_kind} />}
-                </>}
-              />
-            ))}
+            {sortedWorkspacePaths.length === 0 && <div className="detail-empty">这个项目目前没有登记目录。</div>}
+            <DetailList label="工作目录列表">
+              {sortedWorkspacePaths.map((p) => (
+                <DetailListRow key={p.id} icon={<Icon name="folder" />}
+                  title={<CompactPath path={p.canonical_path} />}
+                  titleHint={p.canonical_path} onOpen={() => void openPath(p.canonical_path)}
+                  meta={<>
+                    {!p.exists && <MissingBadge />}
+                    <GitStateBadge state={p.git_state} kind={p.git_kind} />
+                  </>}
+                />
+              ))}
             </DetailList>
           </DetailSection>
+        )}
           {agentView && agent && <AgentHeartbeat key={agent.id} agentId={agent.id}
             archived={project.visibility === "archived"} sessions={displayedSessions} />}
           <SkillScopeConfig projectId={projectId} navigate={navigate}

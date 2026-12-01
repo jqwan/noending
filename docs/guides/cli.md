@@ -194,11 +194,13 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 ## 智能体名录与信箱
 
-在桌面端的「智能体」看板打开「NoEnding 助手」，即可打开预置档案。桌面端为每个 Home 初始化一次预置助手，永久删除后不会在启动时重新创建。点击档案页的「开始对话」选择运行工具。它可以解答产品用法、查询工作区和按用户要求整理摘要。
+在桌面端的「智能体」看板打开 Ned 或 Mom，点击「开始对话」选择运行工具。Ned 可以解答产品用法、查询工作区和整理摘要。Mom 可以帮你设计、创建和调校智能体。桌面端为每个 Home 分别初始化这两个档案，永久删除后不会在启动时重新创建。
 
 智能体详情页可以直接写信。即使当前没有打开对话，信件也会保存到这个智能体的信箱。同一档案的对话可以查阅来信，以当前版本接手。用户可以指定接手对话、转交或放回待处理。不同智能体的信箱按 `agent.id` 区分，改名后地址保持有效。
 
 ```sh
+ne agent create --name "交付协调员"
+ne agent create --file profile.json --request-id create-reviewer
 ne agent list
 ne agent list --name "协调"
 ne agent show AGENT_ID
@@ -207,6 +209,14 @@ ne agent-mailbox send --agent AGENT_ID --message "请核对交付"
 ne agent-mailbox list --state pending
 ne agent-mailbox claim --message-id LETTER_ID --revision N
 ```
+
+创建时选用 `--name` 或 `--file`。文件是 UTF-8 JSON，例如：
+
+```json
+{"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。","role":{"name":"验收审阅","description":"核对交付证据","prompt":"从验收条件逐项检查。"}}
+```
+
+仅名称必填。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。创建可以离线完成，档案使用默认运行指南和 NoEnding Skill。
 
 `ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。用返回的 ID 投递，或通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
 

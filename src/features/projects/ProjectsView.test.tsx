@@ -68,14 +68,14 @@ function card(over: Partial<ProjectCardData> = {}): ProjectCardData {
 
 describe("Projects Board", () => {
   it("opens project and agent details for the same project from cards and lists", async () => {
-    const role = card({ id: "role-project", name: "NoEnding 助手", is_agent: true });
+    const role = card({ id: "role-project", name: "Ned", is_agent: true });
     vi.mocked(api.listProjectCards).mockResolvedValue([role, card()]);
     const unfiltered = render(<ProjectsView navigate={navigate} />);
     expect(await screen.findByText("NoEnding")).toBeTruthy();
     expect(api.getProjectDetail).not.toHaveBeenCalled();
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
-      const project = screen.getByRole("button", { name: /^NoEnding 助手/ });
+      const project = screen.getByRole("button", { name: /^Ned/ });
       expect(within(project).getByText("智能体").tagName).toBe("SPAN");
       fireEvent.click(project);
       expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name });
@@ -84,9 +84,9 @@ describe("Projects Board", () => {
 
     render(<ProjectsView navigate={navigate} agentOnly />);
     expect(await screen.findByRole("heading", { name: "智能体" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "打开 NoEnding 助手" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开 Ned" })).toBeNull();
     expect(screen.queryByRole("button", { name: "职位模板管理" })).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: /^NoEnding 助手/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Ned/ }));
     expect(screen.queryByText("NoEnding")).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, entry: "agent", fromAgents: true });
     fireEvent.click(screen.getByRole("button", { name: "新建会话" }));

@@ -5,6 +5,7 @@ use crate::{
     storage::{workspace::get_workspace_path_conn, Db},
     workspace::home::NoEndingHome,
 };
+use rmcp::schemars;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -19,7 +20,7 @@ pub(super) const ROLE_FILE: &str = "ROLE.toml";
 const FORMAT_VERSION: u32 = 1;
 const TEMPLATE_DIRECTORY: &str = "role-templates";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRoleInput {
     pub name: String,

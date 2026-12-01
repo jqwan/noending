@@ -12,6 +12,10 @@
 
 需要确认团队职责时，在当前 NoEnding Home 的 `teams/<团队 ID>.toml` 中，按自己的智能体 ID 查找 `positions[].members`。匹配后读取该项的 `role` 和对应团队的 `team.guidelines`。处理该团队的工作时参考职位和协作约定，操作权限仍由 NoEnding 的授权决定。
 
+## 帮用户创建智能体
+
+用户要求实际创建时，使用 `ne agent create --name NAME`。有初始档案时把 `name`、可选的 `soul_md`、公开介绍 `intro` 及初始职位 `role` 写入 UTF-8 JSON，用 `ne agent create --file FILE --request-id ID` 提交。职位需要名称 `name`，可带 `description` 和 `prompt`。MCP 的 `agent_create` 直接接收同一组字段。用回执中的公开 ID 查询名片并交付，遇到超时用原请求编号及相同内容核对或重试。新智能体从默认指南开始，首次对话由用户选择。
+
 ## 找到合作者
 
 用 `ne agent list` 或 `agent_list {}` 找同一 Home 内的智能体。已知名字的一部分时，用 `ne agent list --name TEXT` 或 `agent_list {name:TEXT}` 筛选。重名时，按需要用 `ne agent show ID` 或 `agent_get {id}` 阅读各自的自我介绍，确认收件人后用其公开 ID 投递。

@@ -241,6 +241,7 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
         assert_eq!(
             agent_tools,
             [
+                "agent_create",
                 "agent_get",
                 "agent_list",
                 "agent_mailbox_change",
@@ -1396,6 +1397,66 @@ fn object_count_uses_the_list_filters_without_a_page_limit() {
         "invalid_arguments"
     );
     client.finish();
+}
+
+#[test]
+fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() {
+    let f = Fixture::new();
+    let mut client = f.start();
+    let profile = json!({
+        "name":"档案设计师", "soul_md":"私有性格", "intro":"可公开的介绍",
+        "role":{"name":"档案编辑","description":"设计职位","prompt":"私有工作说明"},
+    });
+    let mut args = profile.clone();
+    args["request_id"] = json!("create-designer");
+    let created = client.ok("agent_create", args);
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created, json!({"id":id,"name":"档案设计师"}));
+    let root = f.home.root.join("agents").join(id);
+    assert_eq!(
+        std::fs::read_to_string(root.join("SOUL.md")).unwrap(),
+        "私有性格"
+    );
+    let roles: Value =
+        toml_edit::de::from_str(&std::fs::read_to_string(root.join("ROLE.toml")).unwrap()).unwrap();
+    assert_eq!(roles["roles"][0]["name"].as_str(), Some("档案编辑"));
+    assert_eq!(roles["roles"][0]["prompt"].as_str(), Some("私有工作说明"));
+    assert_eq!(
+        client.ok("agent_get", json!({"id": id})),
+        json!({"id":id,"name":"档案设计师","intro":"可公开的介绍"})
+    );
+
+    let file = f.root.join("初始档案.json");
+    std::fs::write(&file, profile.to_string()).unwrap();
+    let cli = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+            .args(["--home", f.home.root.to_str().unwrap(), "agent", "create"])
+            .args(args)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["ok"], output.status.success(), "{value}");
+        value
+    };
+    assert_eq!(
+        cli(&[
+            "--file",
+            file.to_str().unwrap(),
+            "--request-id",
+            "create-designer"
+        ])["data"],
+        json!({"id":id,"name":"档案设计师","request_id":"create-designer"})
+    );
+    assert_eq!(
+        cli(&["--name", "另一个", "--request-id", "create-designer"])["error"]["code"],
+        "request_conflict"
+    );
+    assert_eq!(client.ok("agent_list", json!({})), json!([created]));
+    let simple = cli(&["--name", "新同事"]);
+    assert_eq!(simple["data"]["name"], "新同事");
+    let invalid = client.call("agent_create", json!({"name":"无效","role":{"name":" "}}));
+    assert_eq!(invalid["ok"], false);
+    assert_eq!(client.ok("agent_list", json!({"name":"无效"})), json!([]));
 }
 
 #[test]

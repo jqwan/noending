@@ -284,6 +284,19 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     ),
                 }
             }
+            "agent" if action == "create" && words.len() == 2 => {
+                let input = if let Some(file) = options.take("file") {
+                    serde_json::from_slice(&std::fs::read(file)?)?
+                } else {
+                    crate::agent::AgentProfileInput {
+                        name: options.required("name")?,
+                        soul_md: None,
+                        intro: None,
+                        role: None,
+                    }
+                };
+                Command::AgentCreate(input)
+            }
             "agent" if action == "list" && words.len() == 2 => Command::AgentList {
                 name: options.take("name"),
             },
@@ -695,7 +708,7 @@ fn help_for(resource: Option<&str>) -> CliResult<Value> {
         None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne agent-mailbox --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN --from-session ID", "ne room wait ROOM --run RUN --from-session ID [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --from-session ID --through-seq N", "ne room send ROOM --run RUN --from-session ID --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN --from-session ID", "ne room stop ROOM --run RUN --from-session ID"],
-        Some("agent") => vec!["ne agent list [--name TEXT]", "ne agent show ID", "ne agent self"],
+        Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self"],
         Some("agent-mailbox") => vec![
             "ne agent-mailbox list [--state all|unread|pending|in_progress|completed] [--cursor N] [--limit 50]",
             "ne agent-mailbox read --message-id ID",

@@ -1,3 +1,4 @@
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,6 +64,19 @@ pub struct AgentCreate {
     pub name: String,
     pub soul_md: Option<String>,
     pub role_md: Option<String>,
+}
+
+/// Initial content for a new identity. Archive paths and IDs are allocated by NoEnding.
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AgentProfileInput {
+    pub name: String,
+    /// Optional personality and communication style (SOUL.md).
+    pub soul_md: Option<String>,
+    /// Optional public introduction (INTRO.md).
+    pub intro: Option<String>,
+    /// Optional initial position and responsibilities.
+    pub role: Option<super::AgentRoleInput>,
 }
 
 #[derive(Deserialize)]

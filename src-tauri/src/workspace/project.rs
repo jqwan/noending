@@ -420,6 +420,16 @@ pub fn rename_project(
     name: &str,
 ) -> Result<Project> {
     let _profile_lock = crate::agent::lock(home)?;
+    rename_project_locked(db, home, id, name)
+}
+
+/// The caller holds the profile lock across identity lookup and rename.
+pub(crate) fn rename_project_locked(
+    db: &Db,
+    home: &super::home::NoEndingHome,
+    id: &str,
+    name: &str,
+) -> Result<Project> {
     let mut identity_written = false;
     let renamed = db.tx(|tx| {
         let project = crate::storage::workspace::rename_project_conn(tx, id, name)?;

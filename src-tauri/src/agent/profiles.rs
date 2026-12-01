@@ -11,6 +11,8 @@ use std::{
 };
 
 const NOENDING_PRESET_ID: &str = "agent.preset.noending.id";
+const MOM_PRESET_ID: &str = "agent.preset.mom.id";
+const NED_NAME_APPLIED: &str = "agent.preset.noending.ned_name_applied";
 
 pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
     fs::create_dir_all(&home.runtime_dir)?;
@@ -320,8 +322,6 @@ pub fn create_profile_with_roots(
     input: AgentCreate,
     roots: &crate::skills::Roots,
 ) -> Result<Project> {
-    let _access = home.acquire_access()?;
-    let _lock = lock(home)?;
     let role = input
         .role_md
         .filter(|prompt| !prompt.trim().is_empty())
@@ -330,22 +330,35 @@ pub fn create_profile_with_roots(
             description: String::new(),
             prompt,
         });
-    create_profile_locked(
+    create_user_profile(
         db,
         home,
         layer,
         roots,
-        ProfileSeed {
-            name: &input.name,
-            soul: input.soul_md.as_deref(),
+        AgentProfileInput {
+            name: input.name,
+            soul_md: input.soul_md,
             role,
-            preset_intro: None,
+            intro: None,
         },
     )
+    .map(|(_, project)| project)
 }
 
-/// Seed each Home once. Keep the recorded identity even after permanent deletion.
-pub fn prepare_noending_profile(
+pub(crate) fn create_user_profile(
+    db: &Db,
+    home: &NoEndingHome,
+    layer: &WorkspaceLayer,
+    roots: &crate::skills::Roots,
+    input: AgentProfileInput,
+) -> Result<(uuid::Uuid, Project)> {
+    let _access = home.acquire_access()?;
+    let _lock = lock(home)?;
+    create_profile_locked(db, home, layer, roots, input, None)
+}
+
+/// Each preset keeps its own identity marker, including after permanent deletion.
+pub fn prepare_preset_profiles(
     db: &Db,
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
@@ -353,33 +366,56 @@ pub fn prepare_noending_profile(
 ) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    if db.get_setting(NOENDING_PRESET_ID)?.is_some() {
-        return Ok(());
+    if db.get_setting(NED_NAME_APPLIED)?.is_none() {
+        if let Some(id) = db.get_setting(NOENDING_PRESET_ID)? {
+            let id = uuid::Uuid::parse_str(&id).map_err(|_| other("预置助手 ID 无效"))?;
+            if let Some((project, _)) = project_archive_by_id(db, home, id)? {
+                if project.name == "NoEnding 助手" {
+                    project::rename_project_locked(db, home, &project.id, "Ned")?;
+                }
+            }
+        }
+        db.set_setting(NED_NAME_APPLIED, "1")?;
     }
-    create_profile_locked(
-        db,
-        home,
-        layer,
-        roots,
-        ProfileSeed {
-            name: "NoEnding 助手",
-            soul: Some(include_str!("templates/noending/SOUL.md")),
-            role: Some(AgentRoleInput {
-                name: "NoEnding 工作区助手".into(),
-                description: "解答产品用法、核对工作区进展、按请求整理摘要。".into(),
-                prompt: include_str!("templates/noending/role-prompt.md").into(),
-            }),
-            preset_intro: Some(include_str!("templates/noending/INTRO.md")),
-        },
-    )?;
+    if db.get_setting(NOENDING_PRESET_ID)?.is_none() {
+        create_profile_locked(
+            db,
+            home,
+            layer,
+            roots,
+            AgentProfileInput {
+                name: "Ned".into(),
+                soul_md: Some(include_str!("templates/noending/SOUL.md").into()),
+                role: Some(AgentRoleInput {
+                    name: "NoEnding 工作区助手".into(),
+                    description: "解答产品用法、核对工作区进展、按请求整理摘要。".into(),
+                    prompt: include_str!("templates/noending/role-prompt.md").into(),
+                }),
+                intro: Some(include_str!("templates/noending/INTRO.md").into()),
+            },
+            Some(NOENDING_PRESET_ID),
+        )?;
+    }
+    if db.get_setting(MOM_PRESET_ID)?.is_none() {
+        create_profile_locked(
+            db,
+            home,
+            layer,
+            roots,
+            AgentProfileInput {
+                name: "Mom".into(),
+                soul_md: Some(include_str!("templates/mom/SOUL.md").into()),
+                role: Some(AgentRoleInput {
+                    name: "智能体设计师".into(),
+                    description: "设计、试用和调校面向具体场景的 NoEnding 智能体。".into(),
+                    prompt: include_str!("templates/mom/role-prompt.md").into(),
+                }),
+                intro: Some(include_str!("templates/mom/INTRO.md").into()),
+            },
+            Some(MOM_PRESET_ID),
+        )?;
+    }
     Ok(())
-}
-
-struct ProfileSeed<'a> {
-    name: &'a str,
-    soul: Option<&'a str>,
-    role: Option<AgentRoleInput>,
-    preset_intro: Option<&'a str>,
 }
 
 fn create_profile_locked(
@@ -387,23 +423,22 @@ fn create_profile_locked(
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
-    seed: ProfileSeed<'_>,
-) -> Result<Project> {
-    crate::storage::ensure_not_empty("智能体名称", seed.name)?;
-    let id = new_id();
+    seed: AgentProfileInput,
+    preset_key: Option<&str>,
+) -> Result<(uuid::Uuid, Project)> {
+    crate::storage::ensure_not_empty("智能体名称", &seed.name)?;
+    let role = seed.role.map(AgentRoleInput::normalize).transpose()?;
+    let agent_id = uuid::Uuid::new_v4();
+    let id = agent_id.to_string();
     ensure_profile_parent(home)?;
     let root = directory(home).join(&id);
     let staging = home.runtime_dir.join(format!("agent-create-{id}"));
     fs::create_dir(&staging)?;
     let preparation = (|| {
-        files::initialize(&staging, seed.soul)?;
-        super::roles::create_roles(
-            &staging,
-            uuid::Uuid::parse_str(&id).expect("new_id is a UUID"),
-            seed.role,
-        )?;
+        files::initialize(&staging, seed.soul_md.as_deref())?;
+        super::roles::create_roles(&staging, agent_id, role)?;
         files::sync_identity(&staging, &id, seed.name.trim())?;
-        if let Some(intro) = seed.preset_intro {
+        if let Some(intro) = seed.intro.as_deref() {
             files::seed_intro(&staging, intro)?;
         }
         prepare_default_skill(db, home, roots, &staging)
@@ -427,20 +462,17 @@ fn create_profile_locked(
     let registered = db.tx(|tx| {
         let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?.path;
         let project =
-            crate::storage::workspace::rename_project_conn(tx, &path.project_id, seed.name)?;
+            crate::storage::workspace::rename_project_conn(tx, &path.project_id, &seed.name)?;
         repo::register(tx, &path)?;
-        if seed.preset_intro.is_some() {
-            tx.execute(
-                "INSERT INTO settings(key,value) VALUES(?1,?2)",
-                [NOENDING_PRESET_ID, &id],
-            )?;
+        if let Some(key) = preset_key {
+            tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, &id])?;
         }
         Ok(project)
     });
     if registered.is_err() {
         let _ = fs::remove_dir_all(&root);
     }
-    registered
+    registered.map(|project| (agent_id, project))
 }
 
 pub(crate) fn project_agent(

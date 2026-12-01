@@ -148,9 +148,9 @@ pub fn run() {
                     eprintln!("[noending] could not prepare role templates: {error}");
                 }
                 if let Err(error) = skills::Roots::current().and_then(|roots| {
-                    agent::prepare_noending_profile(&state.db, &home, &layer, &roots)
+                    agent::prepare_preset_profiles(&state.db, &home, &layer, &roots)
                 }) {
-                    eprintln!("[noending] could not prepare preset agent: {error}");
+                    eprintln!("[noending] could not prepare preset agents: {error}");
                 }
             }
             app.manage(agent::heartbeat::HeartbeatWorker::start(app.handle().clone(), home.clone()));

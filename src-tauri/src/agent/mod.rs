@@ -15,8 +15,7 @@ pub use teams::*;
 use crate::workspace::home::NoEndingHome;
 use std::path::PathBuf;
 
-// Existing Homes store absolute archive paths with this directory name.
-const ARCHIVE_DIRECTORY_NAME: &str = "assistant";
+const ARCHIVE_DIRECTORY_NAME: &str = "agents";
 
 pub fn directory(home: &NoEndingHome) -> PathBuf {
     home.root.join(ARCHIVE_DIRECTORY_NAME)

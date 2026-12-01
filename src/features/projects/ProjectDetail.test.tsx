@@ -16,6 +16,7 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getProjectDetail: vi.fn(),
+    openPath: vi.fn(),
     listSkills: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
     listSkillCatalog: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
     enableSkillProjects: vi.fn(),
@@ -223,6 +224,10 @@ describe("ProjectDetail", () => {
   it("switches project subpages in the title bar with shared sessions and skills", async () => {
     const detail = agentProject();
     detail.workspace_paths[0].exists = false;
+    detail.sessions[0].last_activity_at = "2026-11-01T12:00:00Z";
+    detail.sessions[1].last_activity_at = null;
+    detail.sessions[1].started_at = "2026-10-02T10:00:00+08:00";
+    detail.sessions.push({ ...detail.sessions[1], id: "older-session", title: "较早会话", started_at: null, last_activity_at: "2026-10-02T01:00:00Z" });
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
 
@@ -245,9 +250,20 @@ describe("ProjectDetail", () => {
     expect(tabs.getByRole("button", { name: "智能体详情", pressed: true })).toBe(agentTab);
     expect(screen.queryByRole("region", { name: "项目摘要" })).toBeNull();
     expect(screen.queryByRole("region", { name: "关联任务" })).toBeNull();
-    const archiveDirectory = screen.getByRole("region", { name: "档案目录" });
-    expect(within(archiveDirectory).getByRole("heading", { name: "档案目录" })).toBeTruthy();
-    expect(within(archiveDirectory).getByTitle("/a/linked/worktree")).toBeTruthy();
+    const archive = within(screen.getByRole("region", { name: "档案" }));
+    expect(archive.getByRole("heading", { name: "档案" })).toBeTruthy();
+    expect(archive.getByText(detail.agent.id)).toBeTruthy();
+    expect(archive.getByRole("button", { name: "复制公开 ID" })).toBeTruthy();
+    expect(archive.getByText("Test Project")).toBeTruthy();
+    expect(archive.getByText("创建时间").closest("dt")?.nextElementSibling?.querySelector("time")?.dateTime)
+      .toBe("2026-10-01T00:00:00Z");
+    expect(archive.getByText("最近活跃时间").closest("dt")?.nextElementSibling?.querySelector("time")?.dateTime)
+      .toBe("2026-10-02T10:00:00+08:00");
+    expect(archive.queryByText("运行指南")).toBeNull();
+    expect(archive.getByText("/a/linked/worktree")).toBeTruthy();
+    expect(archive.getByText("目录不存在")).toBeTruthy();
+    expect(archive.getByRole("button", { name: "复制档案目录" })).toBeTruthy();
+    expect(archive.queryByRole("button", { name: "打开档案目录" })).toBeNull();
     expect(screen.queryByTitle("/z/main/worktree")).toBeNull();
     expect(screen.getByRole("region", { name: "技能" })).toBe(skills);
     const sessions = screen.getByRole("region", { name: "会话" });
@@ -260,7 +276,13 @@ describe("ProjectDetail", () => {
     expect(screen.getByRole("region", { name: "职位" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "AGENTS.md" })).toBeNull();
     expect(screen.queryByRole("region", { name: "所属项目" })).toBeNull();
-    expect(within(archiveDirectory).getByRole("button", { name: "打开档案目录" })).toBeTruthy();
+    const restored = agentProject();
+    restored.sessions = restored.sessions.filter(session => session.workspace_path_id !== restored.agent.workspace_path_id);
+    vi.mocked(api.getProjectDetail).mockResolvedValue(restored);
+    await act(async () => { window.dispatchEvent(new Event("noending:sync")); });
+    expect(archive.getByText("暂无活跃记录")).toBeTruthy();
+    fireEvent.click(archive.getByRole("button", { name: "打开档案目录" }));
+    expect(api.openPath).toHaveBeenCalledWith("/a/linked/worktree");
     fireEvent.click(within(sessions).getByRole("button", { name: "开始对话" }));
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1", archivePathId: "wp-linked" });
     fireEvent.click(projectTab);

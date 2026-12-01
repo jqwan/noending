@@ -57,6 +57,7 @@ pub(crate) enum Command {
     AgentMailboxRead(crate::mailbox::AgentRead),
     AgentMailboxSend(crate::mailbox::AgentSend),
     AgentMailboxChange(crate::mailbox::AgentChange),
+    AgentCreate(crate::agent::AgentProfileInput),
     AgentList {
         name: Option<String>,
     },
@@ -251,6 +252,7 @@ impl Command {
             self,
             Self::MailboxSend(_)
                 | Self::MailboxMark(_)
+                | Self::AgentCreate(_)
                 | Self::AgentMailboxSend(_)
                 | Self::AgentMailboxChange(_)
                 | Self::RoomSend(_)
@@ -436,6 +438,19 @@ impl Service {
             Command::MailboxWait(p) => {
                 self.authorize_session_mailbox(&p.session)?;
                 crate::mailbox::wait(&self.db, p)
+            }
+            Command::AgentCreate(input) => {
+                let (id, project) = crate::agent::create_user_profile(
+                    &self.db,
+                    &self.home,
+                    &self.layer,
+                    &crate::skills::Roots::current()?,
+                    input,
+                )?;
+                Ok(serde_json::to_value(crate::agent::Agent {
+                    id,
+                    name: project.name,
+                })?)
             }
             Command::AgentList { name } => Ok(serde_json::to_value(
                 crate::agent::list_public_agents(&self.db, name.as_deref())?,

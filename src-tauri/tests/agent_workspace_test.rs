@@ -382,22 +382,24 @@ fn role_document_preserves_direct_toml_edits_and_rejects_invalid_saves() {
 }
 
 #[test]
-fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
+fn presets_keep_independent_identities_and_respect_the_project_lifecycle() {
     let f = Fixture::new();
     let roots = profile_roots(&f);
     let same_name = create_profile(&f, "NoEnding 助手");
-    let prepare = || agent::prepare_noending_profile(f.db(), &f.home, &f.layer, &roots).unwrap();
+    let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer, &roots).unwrap();
     std::thread::scope(|scope| {
         scope.spawn(&prepare);
         prepare();
     });
     let projects = f.db().list_projects().unwrap();
-    assert_eq!(projects.len(), 2);
-    let preset = projects
-        .iter()
-        .find(|p| p.id != same_name.project.id)
-        .unwrap();
-    assert_eq!(preset.name, "NoEnding 助手");
+    assert_eq!(projects.len(), 3);
+    let mom = projects.iter().find(|p| p.name == "Mom").unwrap();
+    let designer = f.project_detail(&mom.id).unwrap().agent.unwrap();
+    assert_eq!(designer.roles[0].content.name, "智能体设计师");
+    assert!(designer.roles[0].content.prompt.contains("ne agent create"));
+    assert!(designer.files.intro.content.starts_with("我是 Mom。"));
+    assert!(designer.files.soul.content.contains("Mom 有耐心"));
+    let preset = projects.iter().find(|p| p.name == "Ned").unwrap();
     let detail = f.project_detail(&preset.id).unwrap();
     let profile = detail.agent.unwrap();
     assert!(profile.files.guide_is_default);
@@ -427,8 +429,8 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
     project::rename_project(f.db(), &f.home, &merged.survivor, "工作区助手").unwrap();
     project::set_project_archived(f.db(), &merged.survivor, true).unwrap();
     let reopened = Db::open(&f.home.db_path).unwrap();
-    agent::prepare_noending_profile(&reopened, &f.home, &f.layer, &roots).unwrap();
-    assert_eq!(reopened.list_projects().unwrap().len(), 2);
+    agent::prepare_preset_profiles(&reopened, &f.home, &f.layer, &roots).unwrap();
+    assert_eq!(reopened.list_projects().unwrap().len(), 3);
     let archived = reopened.get_project(&merged.survivor).unwrap().unwrap();
     assert_eq!(
         (
@@ -459,9 +461,59 @@ fn noending_preset_reuses_its_identity_and_respects_the_project_lifecycle() {
     )
     .unwrap();
     prepare();
+    assert_eq!(
+        f.project_detail(&mom.id).unwrap().agent.unwrap().id,
+        designer.id
+    );
+    project::set_project_archived(f.db(), &mom.id, true).unwrap();
+    project::delete_project_permanently(
+        f.db(),
+        &mom.id,
+        f.layer.projection().policy(),
+        Some(&f.home),
+    )
+    .unwrap();
+    prepare();
     let remaining = f.db().list_projects().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, same_name.project.id);
+}
+
+#[test]
+fn existing_preset_gets_its_new_name_once_by_public_id() {
+    let f = Fixture::new();
+    let roots = profile_roots(&f);
+    let old = create_profile(&f, "NoEnding 助手");
+    let id = f.project_detail(&old.project.id).unwrap().agent.unwrap().id;
+    f.db()
+        .set_setting("agent.preset.noending.id", &id.to_string())
+        .unwrap();
+    let namesake = create_profile(&f, "NoEnding 助手");
+    let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer, &roots).unwrap();
+    prepare();
+    assert_eq!(
+        f.db().get_project(&old.project.id).unwrap().unwrap().name,
+        "Ned"
+    );
+    let identity = std::fs::read_to_string(
+        PathBuf::from(old.workspace_path.canonical_path).join("IDENTITY.md"),
+    )
+    .unwrap();
+    assert!(identity.contains("名称：Ned") && identity.contains(&id.to_string()));
+    assert_eq!(
+        f.db()
+            .get_project(&namesake.project.id)
+            .unwrap()
+            .unwrap()
+            .name,
+        "NoEnding 助手"
+    );
+    project::rename_project(f.db(), &f.home, &old.project.id, "NoEnding 助手").unwrap();
+    prepare();
+    assert_eq!(
+        f.db().get_project(&old.project.id).unwrap().unwrap().name,
+        "NoEnding 助手"
+    );
 }
 
 #[test]
