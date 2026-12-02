@@ -621,6 +621,39 @@ pub fn role_template_applications(
     Ok(result)
 }
 
+fn append_role(
+    root: &Path,
+    loaded: &mut LoadedRoles,
+    input: AgentRoleInput,
+    template: Option<&StoredTemplate>,
+) -> Result<Uuid> {
+    let id = Uuid::new_v4();
+    loaded
+        .document
+        .roles
+        .push(StoredRole::new(id, input.normalize()?, template));
+    save_roles(root, loaded)?;
+    Ok(id)
+}
+
+pub(crate) fn add_personal_role(
+    db: &Db,
+    home: &NoEndingHome,
+    agent_id: Uuid,
+    input: AgentRoleInput,
+) -> Result<Option<Uuid>> {
+    let _lock = lock(home)?;
+    let Some((project, path)) = super::profiles::project_archive_by_id(db, home, agent_id)? else {
+        return Ok(None);
+    };
+    if project.visibility != "normal" {
+        return Err(other("已归档的智能体不能添加职位。"));
+    }
+    let root = validate_directory(home, &path)?;
+    let mut loaded = load_roles(&root)?;
+    append_role(&root, &mut loaded, input, None).map(Some)
+}
+
 pub fn change_agent_role(
     db: &Db,
     home: &NoEndingHome,
@@ -638,11 +671,8 @@ pub fn change_agent_role(
                 .as_ref()
                 .map(|version| load_current_template(&templates, version))
                 .transpose()?;
-            loaded.document.roles.push(StoredRole::new(
-                Uuid::new_v4(),
-                input.normalize()?,
-                source.as_ref().map(|(t, _)| t),
-            ));
+            append_role(&root, &mut loaded, input, source.as_ref().map(|(t, _)| t))?;
+            return Ok(AgentRoleChange::default());
         }
         AgentRoleEdit::Update { version, input } => {
             let i = loaded.document.find(&version)?;

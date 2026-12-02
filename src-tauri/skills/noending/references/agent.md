@@ -14,7 +14,9 @@
 
 ## 帮用户创建智能体
 
-用户要求实际创建时，使用 `ne agent create --name NAME`。有初始档案时把 `name`、可选的 `soul_md`、公开介绍 `intro` 及初始职位 `role` 写入 UTF-8 JSON，用 `ne agent create --file FILE --request-id ID` 提交。职位需要名称 `name`，可带 `description` 和 `prompt`。MCP 的 `agent_create` 直接接收同一组字段。用回执中的公开 ID 查询名片并交付，遇到超时用原请求编号及相同内容核对或重试。新智能体从默认指南开始，首次对话由用户选择。
+用户要求创建时，使用 `ne agent create --name NAME`，或在 UTF-8 JSON 文件中填写 `name`、可选的 `soul_md` 和公开介绍 `intro`，用 `ne agent create --file PROFILE.json --request-id ID` 提交。MCP 的 `agent_create` 接收相同的档案字段。用回执中的公开 ID 查名片。首次会话由用户选择。
+
+要给新建或已有的智能体添加用户指定的个人职位，用 `ne agent role add AGENT_ID --file ROLE.json --request-id ID`。职位文件填写 `name`，可选 `description` 和 `prompt`。MCP 的 `agent_role_add` 接收 `agent_id`、`name` 和可选的 `description`、`prompt`。目标为未归档智能体，每次添加一个职位，成功返回 `role_id`。创建和每个职位各用一个独立的请求编号。超时重试沿用该步的编号和内容。部分成功时，说明已保存的职位和待完成的职位。
 
 ## 找到合作者
 

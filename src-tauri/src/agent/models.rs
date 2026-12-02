@@ -75,8 +75,15 @@ pub(crate) struct AgentProfileInput {
     pub soul_md: Option<String>,
     /// Optional public introduction (INTRO.md).
     pub intro: Option<String>,
-    /// Optional initial position and responsibilities.
-    pub role: Option<super::AgentRoleInput>,
+}
+
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddAgentRole {
+    /// Public ID of the agent receiving this personal position.
+    pub agent_id: String,
+    #[serde(flatten)]
+    pub role: super::AgentRoleInput,
 }
 
 #[derive(Deserialize)]

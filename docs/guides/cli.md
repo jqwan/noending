@@ -201,6 +201,7 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 ```sh
 ne agent create --name "交付协调员"
 ne agent create --file profile.json --request-id create-reviewer
+ne agent role add AGENT_ID --file role.json --request-id add-reviewer-role
 ne agent list
 ne agent list --name "协调"
 ne agent show AGENT_ID
@@ -213,10 +214,16 @@ ne agent-mailbox claim --message-id LETTER_ID --revision N
 创建时选用 `--name` 或 `--file`。文件是 UTF-8 JSON，例如：
 
 ```json
-{"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。","role":{"name":"验收审阅","description":"核对交付证据","prompt":"从验收条件逐项检查。"}}
+{"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。"}
 ```
 
 仅名称必填。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。创建可以离线完成，档案使用默认运行指南和 NoEnding Skill。
+
+使用创建回执或名录中的公开 ID 给未归档的智能体添加个人职位。每次添加一项，给每项分配独立的请求编号，重试时沿用该项的编号和内容。成功返回 `role_id`。`role.json` 只需填写职位名称，也可提供简介和提示词。
+
+```json
+{"name":"验收审阅","description":"核对交付证据","prompt":"从验收条件逐项检查。"}
+```
 
 `ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。用返回的 ID 投递，或通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
 

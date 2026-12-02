@@ -338,9 +338,9 @@ pub fn create_profile_with_roots(
         AgentProfileInput {
             name: input.name,
             soul_md: input.soul_md,
-            role,
             intro: None,
         },
+        role,
     )
     .map(|(_, project)| project)
 }
@@ -351,10 +351,11 @@ pub(crate) fn create_user_profile(
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
     input: AgentProfileInput,
+    initial_role: Option<AgentRoleInput>,
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    create_profile_locked(db, home, layer, roots, input, None)
+    create_profile_locked(db, home, layer, roots, input, initial_role, None)
 }
 
 /// Each preset keeps its own identity marker, including after permanent deletion.
@@ -386,13 +387,13 @@ pub fn prepare_preset_profiles(
             AgentProfileInput {
                 name: "Ned".into(),
                 soul_md: Some(include_str!("templates/noending/SOUL.md").into()),
-                role: Some(AgentRoleInput {
-                    name: "NoEnding 工作区助手".into(),
-                    description: "解答产品用法、核对工作区进展、按请求整理摘要。".into(),
-                    prompt: include_str!("templates/noending/role-prompt.md").into(),
-                }),
                 intro: Some(include_str!("templates/noending/INTRO.md").into()),
             },
+            Some(AgentRoleInput {
+                name: "NoEnding 工作区助手".into(),
+                description: "解答产品用法、核对工作区进展、按请求整理摘要。".into(),
+                prompt: include_str!("templates/noending/role-prompt.md").into(),
+            }),
             Some(NOENDING_PRESET_ID),
         )?;
     }
@@ -405,13 +406,13 @@ pub fn prepare_preset_profiles(
             AgentProfileInput {
                 name: "Mom".into(),
                 soul_md: Some(include_str!("templates/mom/SOUL.md").into()),
-                role: Some(AgentRoleInput {
-                    name: "智能体设计师".into(),
-                    description: "设计、试用和调校面向具体场景的 NoEnding 智能体。".into(),
-                    prompt: include_str!("templates/mom/role-prompt.md").into(),
-                }),
                 intro: Some(include_str!("templates/mom/INTRO.md").into()),
             },
+            Some(AgentRoleInput {
+                name: "智能体设计师".into(),
+                description: "设计、试用和调校面向具体场景的 NoEnding 智能体。".into(),
+                prompt: include_str!("templates/mom/role-prompt.md").into(),
+            }),
             Some(MOM_PRESET_ID),
         )?;
     }
@@ -424,10 +425,11 @@ fn create_profile_locked(
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
     seed: AgentProfileInput,
+    initial_role: Option<AgentRoleInput>,
     preset_key: Option<&str>,
 ) -> Result<(uuid::Uuid, Project)> {
     crate::storage::ensure_not_empty("智能体名称", &seed.name)?;
-    let role = seed.role.map(AgentRoleInput::normalize).transpose()?;
+    let role = initial_role.map(AgentRoleInput::normalize).transpose()?;
     let agent_id = uuid::Uuid::new_v4();
     let id = agent_id.to_string();
     ensure_profile_parent(home)?;

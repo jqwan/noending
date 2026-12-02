@@ -58,6 +58,7 @@ pub(crate) enum Command {
     AgentMailboxSend(crate::mailbox::AgentSend),
     AgentMailboxChange(crate::mailbox::AgentChange),
     AgentCreate(crate::agent::AgentProfileInput),
+    AgentRoleAdd(crate::agent::AddAgentRole),
     AgentList {
         name: Option<String>,
     },
@@ -253,6 +254,7 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
+                | Self::AgentRoleAdd(_)
                 | Self::AgentMailboxSend(_)
                 | Self::AgentMailboxChange(_)
                 | Self::RoomSend(_)
@@ -446,11 +448,20 @@ impl Service {
                     &self.layer,
                     &crate::skills::Roots::current()?,
                     input,
+                    None,
                 )?;
                 Ok(serde_json::to_value(crate::agent::Agent {
                     id,
                     name: project.name,
                 })?)
+            }
+            Command::AgentRoleAdd(input) => {
+                let id = uuid::Uuid::parse_str(&input.agent_id)
+                    .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 无效"))?;
+                let role_id =
+                    crate::agent::add_personal_role(&self.db, &self.home, id, input.role)?
+                        .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
+                Ok(json!({ "role_id": role_id }))
             }
             Command::AgentList { name } => Ok(serde_json::to_value(
                 crate::agent::list_public_agents(&self.db, name.as_deref())?,
