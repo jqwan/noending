@@ -325,6 +325,7 @@ export const api = {
 
   lookupNavigation: (query: string) => invoke<import("./types").NavigationResults>("lookup_navigation", { query }),
   matchObjects: (kind: import("./types").NavigationItem["kind"], query: string, candidateIds: readonly string[]) => invoke<string[]>("match_objects", { kind, query, candidateIds }),
+  waitForStartupToolDetection: () => invoke<void>("wait_for_startup_tool_detection"),
   getToolStatus: () =>
     invoke<Record<string, import("./types").AgentToolStatusEntry>>("get_tool_status"),
 

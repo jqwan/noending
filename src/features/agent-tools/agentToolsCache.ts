@@ -4,6 +4,18 @@ import { createReadResource } from "../../hooks/readResource";
 
 export const toolStatusResource = createReadResource(() => api.getToolStatus());
 
+// This read also completes when detection finished before the webview mounted.
+export const startupToolDetection = createReadResource(async () => {
+  try {
+    await api.waitForStartupToolDetection();
+    await toolStatusResource.refresh("agent-tools");
+    return true;
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+});
+
 export interface AgentToolsCache {
   toolStatus: Record<string, AgentToolStatusEntry> | null;
   sources: IngestSource[] | null;
@@ -22,6 +34,7 @@ export const agentToolsCache: AgentToolsCache = {
 };
 
 export function clearAgentToolsCache() {
+  startupToolDetection.clear();
   agentToolsCache.toolStatus = null;
   agentToolsCache.sources = null;
   agentToolsCache.status = null;

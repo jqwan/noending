@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import "./newSession.css";
 import { api } from "../../api";
 
+import { startupToolDetection, toolStatusResource } from "../agent-tools/agentToolsCache";
 import { useAgentRuntime } from "../agent-tools/useAgentRuntime";
 import RuntimePopover from "./RuntimePopover";
 import { readNewSessionPreferences, updateNewSessionPreferences, lastNewSessionRuntime, rememberNewSessionRuntime } from "./newSessionPreferences";
@@ -19,7 +20,6 @@ import { ellipsisPathMiddle } from "./ellipsisPathMiddle";
 import {
   AGENT_TOOL_LABELS,
   type AgentTool,
-  type AgentToolStatusEntry,
   type AgentRuntimeOverrides,
   type ProjectCardData,
 } from "../../types";
@@ -58,7 +58,8 @@ export default function NewSessionView({
   /** 这个项目是从默认工作目录推出来的，不是用户挑的。标签要认这层"默认"，
    *  否则用户会以为自己选过它。 */
   const [projectDefaulted, setProjectDefaulted] = useState(false);
-  const [toolStatus, setToolStatus] = useState<Record<string, AgentToolStatusEntry> | null>(null);
+  const toolStatus = toolStatusResource.useValue("agent-tools");
+  const detectionFinished = startupToolDetection.useValue("startup");
   const [selectedTool, setSelectedTool] = useState<AgentTool>(() => {
     if (initialTool && allowedAgents.includes(initialTool)) {
       return initialTool;
@@ -195,11 +196,16 @@ export default function NewSessionView({
         if (!cancelled) setProjectError(`读取项目失败：${String(reason)}`);
       });
 
-    api
-      .getToolStatus()
-      .then((status) => { if (!cancelled) setToolStatus(status); })
-      .catch(console.error);
+    return () => { cancelled = true; };
+  }, [initialTool, initialProjectId, archivePathId, projectLoadAttempt]);
 
+  useEffect(() => {
+    void toolStatusResource.revalidate("agent-tools").catch(console.error);
+    void startupToolDetection.ensure("startup");
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     if (!initialTool) {
       api
         .getDefaultTool()
@@ -214,7 +220,7 @@ export default function NewSessionView({
         .catch(console.error);
     }
     return () => { cancelled = true; };
-  }, [initialTool, initialProjectId, archivePathId, projectLoadAttempt]);
+  }, [initialTool, detectionFinished]);
 
   const cliAgents = toolStatus
     ? (Object.keys(AGENT_TOOL_LABELS) as AgentTool[]).filter(
@@ -222,7 +228,7 @@ export default function NewSessionView({
       )
     : allowedAgents;
 
-  const agentAvailable = allowedAgents.includes(selectedTool) && (!toolStatus || Boolean(toolStatus[selectedTool]?.terminal_cli && toolStatus[selectedTool]?.detected && toolStatus[selectedTool]?.launch_enabled));
+  const agentAvailable = Boolean(toolStatus && cliAgents.includes(selectedTool));
   // 「一个都没探到」和「这个被关了」是两种处境，下一步也不同：前者要去装，后者要去开。
   const anyAgentDetected = Boolean(toolStatus
     && allowedAgents.some(a => toolStatus[a]?.terminal_cli && toolStatus[a]?.detected));
@@ -675,7 +681,9 @@ export default function NewSessionView({
             {!agentAvailable && (
               <p className="new-session-composer-notice">
                 <span id="new-session-agent-notice">
-                  {anyAgentDetected
+                  {detectionFinished === undefined && !anyAgentDetected ? "正在检测可用的运行工具…"
+                    : detectionFinished === false && !anyAgentDetected ? "读取运行工具检测结果失败，可前往设置重新检测。"
+                    : anyAgentDetected
                     ? "当前运行工具无法开始新对话。可以换一个工具，或前往运行工具设置启用。"
                     : "还没有检测到可用于终端对话的运行工具。安装后即可开始。"}
                 </span>

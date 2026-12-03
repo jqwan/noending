@@ -12,7 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
 import "./agent-tools.css";
 import { onEvent, EVT_SYNCED, type Route } from "../../app/routes";
-import { agentToolsCache, clearAgentToolsCache } from "./agentToolsCache";
+import { agentToolsCache, clearAgentToolsCache, toolStatusResource } from "./agentToolsCache";
 
 import AgentToolConfiguration from "./AgentToolConfiguration";
 import AgentToolPackagesSection from "../packages/AgentToolPackagesSection";
@@ -138,7 +138,7 @@ export default function AgentToolsView({
   navigate: (r: Route) => void;
   initialTool?: AgentTool;
 }) {
-  const [toolStatus, setToolStatus] = useState<Record<string, AgentToolStatusEntry> | null>(() => agentToolsCache.toolStatus);
+  const toolStatus = toolStatusResource.useValue("agent-tools") ?? null;
   const [sources, setSources] = useState<IngestSource[]>(() => agentToolsCache.sources ?? []);
   const [status, setStatus] = useState<IngestTaskStatus | null>(() => agentToolsCache.status);
   const sync = useOperationState("sync");
@@ -181,9 +181,7 @@ export default function AgentToolsView({
 
   const reloadAgents = useCallback(async () => {
     try {
-      const res = await api.getToolStatus();
-      agentToolsCache.toolStatus = res;
-      setToolStatus(res);
+      await toolStatusResource.refresh("agent-tools");
     } catch (e) {
       setError(String(e));
     }

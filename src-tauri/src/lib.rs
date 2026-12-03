@@ -68,29 +68,26 @@ pub fn run() {
             let _ = workspace::session::register_workspace_attacher(layer.clone());
             app.manage(workspace::workstream::PathService::new(layer.clone()));
 
-            // refresh + cache agent CLI detections (ExecutableResolver).
-            // Snapshot semantics: a failed resolve REMOVES the cached row so
-            // an uninstalled CLI is no longer reported as detected and can
-            // no longer be auto-selected as default agent.
-            {
-                for agent in domain::AgentTool::all() {
-                    let resolved = platform::exec_resolver::resolve(*agent).ok();
-                    if resolved.is_none() {
-                        eprintln!(
-                            "[noending] {} CLI not found — adapter will be unavailable",
-                            agent.display_name()
-                        );
-                    }
-                    let _ = commands::record_installation_probe(&db, *agent, resolved);
-                }
-            }
-
             // AppState MUST be managed before any background worker starts:
             // the ingestion worker resolves handle.state::<AppState>(), which
             // panics when the state has not been managed yet.
             app.manage(commands::AppState {
                 db: std::sync::Arc::new(db),
                 ingestion: Default::default(),
+            });
+
+            // Probes may each wait seconds for a CLI subprocess. Keep serving the
+            // previous snapshot until the worker refreshes it.
+            let (finished, detection) = tokio::sync::watch::channel(false);
+            app.manage(commands::StartupToolDetection(detection));
+            let probe_db = app.state::<commands::AppState>().db.clone();
+            std::thread::spawn(move || {
+                for agent in domain::AgentTool::all() {
+                    if let Err(error) = commands::refresh_installation(&probe_db, *agent) {
+                        eprintln!("[noending] {} detection failed: {error}", agent.display_name());
+                    }
+                }
+                let _ = finished.send(true);
             });
 
             // Embedded terminal registry. The AppHandle rides inside so the
@@ -330,6 +327,7 @@ pub fn run() {
             commands::lookup_navigation,
             commands::match_objects,
             commands::get_tool_status,
+            commands::wait_for_startup_tool_detection,
             commands::redetect_tool,
             commands::get_tool_runtime_settings,
             commands::refresh_tool_runtime_options,

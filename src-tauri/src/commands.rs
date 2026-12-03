@@ -103,6 +103,34 @@ pub fn record_installation_probe(
     }
 }
 
+pub struct StartupToolDetection(pub tokio::sync::watch::Receiver<bool>);
+
+#[tauri::command]
+pub async fn wait_for_startup_tool_detection(state: State<'_, StartupToolDetection>) -> Result<()> {
+    // A window mounted after completion observes the same result.
+    let mut receiver = state.0.clone();
+    receiver
+        .wait_for(|finished| *finished)
+        .await
+        .map_err(|_| other("启动工具检测已中断"))?;
+    Ok(())
+}
+
+pub(crate) fn refresh_installation(db: &Db, agent: AgentTool) -> Result<()> {
+    // A manual re-detection must not be overwritten by an older in-flight probe.
+    static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    let start = std::time::Instant::now();
+    let resolved = crate::platform::exec_resolver::resolve(agent).ok();
+    eprintln!(
+        "[noending] CLI probe {}: {} ms, detected={}",
+        agent.as_str(),
+        start.elapsed().as_millis(),
+        resolved.is_some()
+    );
+    record_installation_probe(db, agent, resolved)
+}
+
 // ---------------- Explicit Context update ----------------
 
 /// Read the Session's summary + pending state. A pure read: no ingestion, no AI.
@@ -803,11 +831,7 @@ pub async fn redetect_tool(
     let agent = agent_of(&agent)?;
     let db = state.db.clone();
     run_on_blocking_worker(move || {
-        record_installation_probe(
-            &db,
-            agent,
-            crate::platform::exec_resolver::resolve(agent).ok(),
-        )?;
+        refresh_installation(&db, agent)?;
         runtime_settings(&db, agent)
     })
     .await?

@@ -1,5 +1,6 @@
 import { viewState } from "../../hooks/useViewState";
 import { NATIVE_RUNTIME } from "../agent-tools/RuntimeFields";
+import { clearAgentToolsCache } from "../agent-tools/agentToolsCache";
 import { clearRuntimeCatalog } from "../agent-tools/useAgentRuntime";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -107,6 +108,7 @@ vi.mock("../../api", () => ({
     listProjectCards: vi.fn(),
     getProjectDetail: vi.fn(),
     getToolStatus: vi.fn(),
+    waitForStartupToolDetection: vi.fn(),
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
     getDefaultTool: vi.fn(),
@@ -143,6 +145,8 @@ beforeEach(() => {
   viewState.clear();
   localStorage.clear();
   clearRuntimeCatalog();
+  clearAgentToolsCache();
+  vi.mocked(api.waitForStartupToolDetection).mockReset().mockResolvedValue(undefined);
   vi.mocked(api.getToolRuntimeSettings).mockReset().mockImplementation(async (agent) => runtimeFixture(agent));
   vi.mocked(api.refreshToolRuntimeOptions).mockReset().mockRejectedValue(new Error("catalog unavailable"));
   vi.mocked(open).mockReset().mockResolvedValue(null);
@@ -179,6 +183,24 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+it("keeps the first message editable while detecting tools on a new installation", async () => {
+  let finishDetection!: () => void;
+  vi.mocked(api.waitForStartupToolDetection).mockReturnValue(new Promise<void>(resolve => { finishDetection = resolve; }));
+  vi.mocked(api.getToolStatus).mockResolvedValue({});
+  render(<NewSessionView navigate={vi.fn()} />);
+
+  await screen.findByText("正在检测可用的运行工具…");
+  const input = screen.getByLabelText("首条消息");
+  fireEvent.change(input, { target: { value: "检测期间输入的草稿" } });
+  expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
+
+  vi.mocked(api.getToolStatus).mockResolvedValue({ pi: mockToolStatus.pi });
+  await act(async () => { finishDetection(); });
+  await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", false));
+  expect(screen.getByLabelText("运行工具")).toHaveProperty("value", "pi");
+  expect(input).toHaveProperty("value", "检测期间输入的草稿");
+});
 
 describe("New session optional first message", () => {
   it("opens the terminal without a prompt for whitespace-only input", async () => {
@@ -552,16 +574,21 @@ it("does not prepare another launch if the user leaves while startup fails", asy
    *  永不启用的发送按钮。 */
   it("explains an unusable agent inside the composer and points at the agent page", async () => {
     const navigate = vi.fn();
+    let finishDetection!: () => void;
+    vi.mocked(api.waitForStartupToolDetection).mockReturnValue(new Promise<void>(resolve => { finishDetection = resolve; }));
+    render(<NewSessionView navigate={navigate} />);
+    fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "开始" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", false));
     vi.mocked(api.getToolStatus).mockResolvedValue(Object.fromEntries(
       Object.entries(mockToolStatus).map(([agent, entry]) => [agent, { ...entry, detected: false }]),
     ));
-    render(<NewSessionView navigate={navigate} />);
+    await act(async () => { finishDetection(); });
 
     const notice = await screen.findByText("还没有检测到可用于终端对话的运行工具。安装后即可开始。");
     expect(notice.closest(".new-session-composer")).toBeTruthy();
     expect(screen.getByLabelText("首条消息").getAttribute("aria-describedby"))
       .toBe("new-session-agent-notice new-session-message-hint");
-    fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "开始" } });
+    expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "开始");
     expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
 
     fireEvent.click(screen.getByRole("button", { name: "前往运行工具设置" }));
