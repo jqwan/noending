@@ -248,20 +248,9 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
                 "agent_mailbox_list",
                 "agent_mailbox_read",
                 "agent_mailbox_send",
-                "agent_role_add",
                 "agent_self",
             ]
         );
-        let add_role = tools
-            .iter()
-            .find(|tool| tool["name"] == "agent_role_add")
-            .unwrap();
-        for key in ["agent_id", "name", "description", "prompt", "request_id"] {
-            assert!(
-                add_role["inputSchema"]["properties"].get(key).is_some(),
-                "{key}"
-            );
-        }
         let start = tools
             .iter()
             .find(|tool| tool["name"] == "session_start")
@@ -1436,13 +1425,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
         std::fs::read_to_string(root.join("SOUL.md")).unwrap(),
         "私有性格"
     );
-    let read_roles = || {
-        let document: Value =
-            toml_edit::de::from_str(&std::fs::read_to_string(root.join("ROLE.toml")).unwrap())
-                .unwrap();
-        document["roles"].as_array().unwrap().clone()
-    };
-    assert!(read_roles().is_empty());
+    assert!(!root.join("ROLE.toml").exists());
 
     let cli = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_ne"))
@@ -1475,65 +1458,36 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     std::fs::write(&file, old.to_string()).unwrap();
     assert_eq!(cli(&["create", "--file", path])["ok"], false);
     assert_eq!(client.call("agent_create", old)["ok"], false);
+    let too_long = json!({"name":"超长介绍", "intro":"字".repeat(101)});
+    std::fs::write(&file, too_long.to_string()).unwrap();
+    for error in [
+        cli(&["create", "--file", path]),
+        client.call("agent_create", too_long),
+    ] {
+        assert_eq!(error["ok"], false);
+        assert_eq!(error["error"]["message"], "自我展示不能超过 100 字");
+    }
     assert_eq!(client.ok("agent_list", json!({})), json!([created]));
     assert_eq!(
         cli(&["create", "--name", "新同事"])["data"]["name"],
         "新同事"
     );
 
-    let role = json!({"name":"档案编辑","description":"设计职位","prompt":"私有工作说明"});
-    let mut add = role.clone();
-    add["agent_id"] = json!(id);
-    add["request_id"] = json!("add-editor");
-    let result = client.ok("agent_role_add", add);
-    let role_id = result["role_id"].as_str().unwrap();
-    assert!(uuid::Uuid::parse_str(role_id).is_ok());
-    assert_eq!(result, json!({"role_id":role_id}));
-    std::fs::write(&file, role.to_string()).unwrap();
-    let cli_add =
-        |receipt: &str| cli(&["role", "add", id, "--file", path, "--request-id", receipt]);
-    assert_eq!(cli_add("add-editor")["data"]["role_id"], role_id);
-
-    std::fs::write(&file, r#"{"name":"验收员"}"#).unwrap();
-    assert_eq!(cli_add("add-editor")["error"]["code"], "request_conflict");
-    let second = cli_add("add-reviewer");
-    let second_id = second["data"]["role_id"].as_str().unwrap();
-    assert_ne!(role_id, second_id);
-    assert_eq!(
-        client.call("agent_role_add", json!({"agent_id":id,"name":" "}))["ok"],
-        false
-    );
-    assert_eq!(
-        client.call(
-            "agent_role_add",
-            json!({"agent_id":uuid::Uuid::new_v4().to_string(),"name":"验收员"})
-        )["error"]["code"],
-        "not_found"
-    );
-    let roles = read_roles();
-    assert_eq!(roles.len(), 2);
-    assert_eq!(roles[0]["id"], role_id);
-    assert_eq!(roles[0]["name"], "档案编辑");
-    assert_eq!(roles[0]["prompt"], "私有工作说明");
-    assert_eq!(roles[1]["id"], second_id);
-    assert_eq!(roles[1]["name"], "验收员");
+    assert_eq!(cli(&["role", "add", id, "--file", path])["ok"], false);
     assert_eq!(
         client.ok("agent_get", json!({"id":id})),
         json!({"id":id,"name":"档案设计师","intro":"可公开的介绍"})
     );
-    let db = Db::open(&f.home.db_path).unwrap();
-    let project = db
-        .list_projects()
-        .unwrap()
-        .into_iter()
-        .find(|p| p.name == "档案设计师")
-        .unwrap();
-    noending_lib::workspace::project::set_project_archived(&db, &project.id, true).unwrap();
+    let external_edit = "字".repeat(101);
+    std::fs::write(root.join("INTRO.md"), &external_edit).unwrap();
     assert_eq!(
-        client.call("agent_role_add", json!({"agent_id":id,"name":"新职位"}))["error"]["code"],
-        "operation_rejected"
+        client.ok("agent_get", json!({"id":id}))["intro"],
+        format!("{}…", "字".repeat(99))
     );
-    assert_eq!(roles, read_roles());
+    assert_eq!(
+        std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
+        external_edit
+    );
 }
 
 #[test]
@@ -1663,7 +1617,6 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
             &WorkspaceLayer::new(&f.home),
             agent::AgentCreate {
                 name: name.into(),
-                role_md: Some(format!("档案职责 {name}")),
                 soul_md: None,
             },
             &roots,
@@ -1693,7 +1646,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     )
     .unwrap();
     let team = serde_json::to_value(team).unwrap();
-    let version = |team: &Value| noending_lib::agent::AgentRoleVersion {
+    let version = |team: &Value| noending_lib::agent::RoleVersion {
         id: team["id"].as_str().unwrap().into(),
         revision: team["revision"].as_str().unwrap().into(),
     };
@@ -1702,7 +1655,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         &f.home,
         version(&team),
         noending_lib::agent::TeamEdit::CreatePosition {
-            input: noending_lib::agent::AgentRoleInput {
+            input: noending_lib::agent::RoleContent {
                 name: "核对交付".into(),
                 description: String::new(),
                 prompt: "检查测试记录。".into(),

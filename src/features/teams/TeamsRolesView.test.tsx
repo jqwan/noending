@@ -7,14 +7,14 @@ import Router from "../../app/Router";
 import type { Route } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
-import type { RoleTemplate, RoleTemplateApplications, ScheduleTemplate, Team } from "../../types";
+import type { ProjectCardData, RoleTemplate, RoleTemplateApplications, ScheduleTemplate, Team } from "../../types";
 import TeamDetailView from "./TeamDetailView";
 
 vi.mock("../../api", () => ({ api: {
   listRoleTemplates: vi.fn(), getRoleTemplate: vi.fn(), saveRoleTemplate: vi.fn(), deleteRoleTemplate: vi.fn(),
   roleTemplateApplications: vi.fn(), applyRoleTemplate: vi.fn(),
   listTeams: vi.fn(), getTeam: vi.fn(), createTeam: vi.fn(), changeTeam: vi.fn(), deleteTeam: vi.fn(),
-  listTeamAgents: vi.fn(),
+  listTeamAgents: vi.fn(), listProjectCards: vi.fn(),
   listScheduleTemplates: vi.fn(), saveScheduleTemplate: vi.fn(), deleteScheduleTemplate: vi.fn(),
 } }));
 
@@ -43,6 +43,7 @@ beforeEach(() => {
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -84,7 +85,7 @@ it("creates and deletes an instruction template from the team board's third tab"
   expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
 });
 
-it("opens a named template from its subboard, edits details and previews both kinds of application", async () => {
+it("opens a named template from its subboard, edits details and previews team applications", async () => {
   let current: RoleTemplate | null = null;
   vi.mocked(api.listRoleTemplates).mockImplementation(async () => ({ templates: current ? [current] : [], unreadable_templates: [] }));
   vi.mocked(api.getRoleTemplate).mockImplementation(async () => current);
@@ -95,15 +96,14 @@ it("opens a named template from its subboard, edits details and previews both ki
   vi.mocked(api.deleteRoleTemplate).mockImplementation(async () => { current = null; });
   vi.mocked(api.applyRoleTemplate).mockResolvedValue({ write_failures: [] });
   vi.mocked(api.roleTemplateApplications).mockImplementation(async (): Promise<RoleTemplateApplications> => ({
-    applications: [{
-      project_id: "p-b", agent_name: "乙",
-      role: { ...template, name: "专用职位", id: "role-b", revision: "role-rev4", prompt: "自定义", template: current, customized: true },
-    }],
     team_applications: [{
       team_id: "release", team_name: "发布组",
       role: { ...template, name: "本地职位名", id: "role-a", revision: "role-rev1", prompt: "旧版", template: current, customized: false },
+    }, {
+      team_id: "review", team_name: "审阅组",
+      role: { ...template, name: "专用职位", id: "role-b", revision: "role-rev4", prompt: "自定义", template: current, customized: true },
     }],
-    unreadable_archives: [], unreadable_teams: [],
+    unreadable_teams: [],
   }));
 
   render(<Workspace initialRoute={{ view: "team-roles" }} />);
@@ -125,9 +125,9 @@ it("opens a named template from its subboard, edits details and previews both ki
   await waitFor(() => expect(apply).toHaveProperty("disabled", false));
   fireEvent.click(apply);
   expect(await screen.findByRole("checkbox", { name: "发布组 · 本地职位名", checked: true })).toBeTruthy();
-  expect(screen.getByRole("checkbox", { name: "乙 · 专用职位", checked: false })).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: "审阅组 · 专用职位", checked: false })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "应用到 1 个职位" }));
-  expect(api.applyRoleTemplate).toHaveBeenCalledWith({ id: "template", revision: "t-rev2" }, [], [
+  expect(api.applyRoleTemplate).toHaveBeenCalledWith({ id: "template", revision: "t-rev2" }, [
     { team_id: "release", id: "role-a", revision: "role-rev1" },
   ]);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -142,9 +142,9 @@ it("previews a team position separately from editing and assignment, and opens i
   let revision = 0;
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [template], unreadable_templates: [] });
   vi.mocked(api.getRoleTemplate).mockResolvedValue(template);
-  vi.mocked(api.roleTemplateApplications).mockResolvedValue({ applications: [], team_applications: [], unreadable_archives: [], unreadable_teams: [] });
+  vi.mocked(api.roleTemplateApplications).mockResolvedValue({ team_applications: [], unreadable_teams: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "reviewer", name: "小诺", project_id: "review-project", archived: false }]);
-  vi.mocked(api.createTeam).mockImplementation(async input => team = { ...input, id: "team", revision: "r0", positions: [] });
+  vi.mocked(api.createTeam).mockImplementation(async input => team = { ...input, id: "team", revision: "r0", positions: [], project_ids: [] });
   vi.mocked(api.getTeam).mockImplementation(async () => team);
   vi.mocked(api.changeTeam).mockImplementation(async (version, edit) => {
     if (!team || team.revision !== version.revision) throw new Error("团队已变化");
@@ -216,11 +216,51 @@ it("previews a team position separately from editing and assignment, and opens i
   expect(await screen.findByRole("heading", { name: "通用审阅" })).toBeTruthy();
 });
 
+it("links several projects from team detail and lets users clear every link", async () => {
+  const navigate = vi.fn();
+  const team: Team = {
+    id: "team", revision: "r1", name: "发布组", description: "", guidelines: "", positions: [], project_ids: [],
+  };
+  const card = (id: string, name: string, is_agent = false): ProjectCardData => ({
+    id, name, is_agent, name_customized: true, visibility: "normal", kind: "directory_group",
+    path_count: 1, missing_path_count: 0, workstream_count: 0, session_count: 0,
+    representative_paths: [], search_paths: [], last_activity_at: null, updated_at: "2026-01-01T00:00:00Z",
+  });
+  vi.mocked(api.getTeam).mockResolvedValue(team);
+  vi.mocked(api.listProjectCards).mockResolvedValue([card("p1", "NoEnding"), card("p2", "文档"), card("agent", "Ned", true)]);
+  vi.mocked(api.changeTeam).mockImplementation(async (_version, edit) => {
+    if (edit.action !== "set_projects") throw new Error("预期编辑关联项目");
+    return { ...team, revision: "r2", project_ids: edit.project_ids };
+  });
+  render(<TeamDetailView teamId={team.id} navigate={navigate} />);
+  expect(await screen.findByText("尚未关联项目。")).toBeTruthy();
+  const edit = screen.getByRole("button", { name: "编辑关联项目" });
+  fireEvent.click(edit);
+  const picker = within(screen.getByRole("dialog", { name: "编辑关联项目" }));
+  fireEvent.click(await picker.findByRole("checkbox", { name: "NoEnding" }));
+  fireEvent.click(picker.getByRole("checkbox", { name: "文档" }));
+  expect(picker.queryByRole("checkbox", { name: "Ned" })).toBeNull();
+  fireEvent.click(picker.getByRole("button", { name: "确定" }));
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: "team", revision: "r1" }, {
+    action: "set_projects", project_ids: ["p1", "p2"],
+  });
+  fireEvent.click(await within(await screen.findByRole("region", { name: "关联项目列表" })).findByRole("button", { name: "NoEnding" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: "p1", initialTitle: "NoEnding" });
+  fireEvent.click(edit);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "NoEnding", checked: true }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "文档", checked: true }));
+  fireEvent.click(screen.getByRole("button", { name: "确定" }));
+  expect(await screen.findByText("尚未关联项目。")).toBeTruthy();
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: "team", revision: "r2" }, {
+    action: "set_projects", project_ids: [],
+  });
+});
+
 it("counts distinct members in the card title and opens their agent project", async () => {
   const navigate = vi.fn();
   const position = { ...template, template: null, customized: false };
   vi.mocked(api.getTeam).mockResolvedValue({
-    id: "team", revision: "r1", name: "发布组", description: "", guidelines: "",
+    id: "team", revision: "r1", name: "发布组", description: "", guidelines: "", project_ids: [],
     positions: [
       { ...position, id: "review", name: "验收", members: ["reviewer", "former", "removed"] },
       { ...position, id: "record", name: "记录", members: ["reviewer"] },
@@ -253,7 +293,7 @@ it("counts distinct members in the card title and opens their agent project", as
 
 it("filters staffing independently of template prompts and combines both boards' filters with search", async () => {
   const role = { ...template, template, customized: false };
-  const team = { id: "t", revision: "1", name: "发布组", description: "", guidelines: "" };
+  const team = { id: "t", revision: "1", name: "发布组", description: "", guidelines: "", project_ids: [] };
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [
     { ...team, positions: [{ ...role, members: [] }] },
     { ...team, id: "filled", name: "验收组", positions: [{ ...role, members: ["agent"] }] },

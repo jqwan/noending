@@ -11,9 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const NOENDING_PRESET_ID: &str = "agent.preset.noending.id";
-const MOM_PRESET_ID: &str = "agent.preset.mom.id";
-const NED_NAME_APPLIED: &str = "agent.preset.noending.ned_name_applied";
+const MORA_PRESET_ID: &str = "agent.preset.mora.id";
+const PREVIOUS_MORA_PRESET_ID: &str = "agent.preset.mom.id";
+const MORA_SOUL: &str = include_str!("templates/mora/SOUL.md");
+const MORA_INTRO: &str = include_str!("templates/mora/INTRO.md");
 
 pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
     fs::create_dir_all(&home.runtime_dir)?;
@@ -95,7 +96,6 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
                 id: row.id,
                 project_id: row.project_id,
                 intro: String::new(),
-                roles: Vec::new(),
                 warning: None,
             };
             match validated_archive_root(home, Path::new(&row.path)) {
@@ -108,14 +108,7 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
                         .unwrap_or("")
                         .trim_start_matches('#')
                         .trim();
-                    profile.intro = excerpt.chars().take(200).collect();
-                    if excerpt.chars().nth(200).is_some() {
-                        profile.intro.push('…');
-                    }
-                    match super::roles::role_names(&root) {
-                        Ok(names) => profile.roles = names,
-                        Err(_) => profile.warning = Some("职位档案无法读取".into()),
-                    }
+                    profile.intro = excerpt.into();
                 }
                 Err(_) => profile.warning = Some("档案目录不可用".into()),
             }
@@ -308,14 +301,6 @@ pub fn create_profile_with_roots(
     input: AgentCreate,
     roots: &crate::skills::Roots,
 ) -> Result<Project> {
-    let role = input
-        .role_md
-        .filter(|prompt| !prompt.trim().is_empty())
-        .map(|prompt| AgentRoleInput {
-            name: "自定义职责".into(),
-            description: String::new(),
-            prompt,
-        });
     create_user_profile(
         db,
         home,
@@ -326,7 +311,6 @@ pub fn create_profile_with_roots(
             soul_md: input.soul_md,
             intro: None,
         },
-        role,
     )
     .map(|(_, project)| project)
 }
@@ -337,14 +321,13 @@ pub(crate) fn create_user_profile(
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
     input: AgentProfileInput,
-    initial_role: Option<AgentRoleInput>,
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    create_profile_locked(db, home, layer, roots, input, initial_role, None)
+    create_profile_locked(db, home, layer, roots, input, None)
 }
 
-/// Each preset keeps its own identity marker, including after permanent deletion.
+/// Initialize the workspace steward once while retaining the earlier preset's identity.
 pub fn prepare_preset_profiles(
     db: &Db,
     home: &NoEndingHome,
@@ -353,56 +336,50 @@ pub fn prepare_preset_profiles(
 ) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    if db.get_setting(NED_NAME_APPLIED)?.is_none() {
-        if let Some(id) = db.get_setting(NOENDING_PRESET_ID)? {
-            let id = uuid::Uuid::parse_str(&id).map_err(|_| other("预置助手 ID 无效"))?;
-            if let Some((project, _)) = project_archive_by_id(db, home, id)? {
-                if project.name == "NoEnding 助手" {
-                    project::rename_project_locked(db, home, &project.id, "Ned")?;
+    let parse_id =
+        |value: &str| uuid::Uuid::parse_str(value).map_err(|_| other("预置智能体 ID 无效"));
+    let id = if let Some(id) = db.get_setting(MORA_PRESET_ID)? {
+        parse_id(&id)?
+    } else if let Some(previous_id) = db.get_setting(PREVIOUS_MORA_PRESET_ID)? {
+        let id = parse_id(&previous_id)?;
+        if let Some((project, _)) = project_archive_by_id(db, home, id)? {
+            if project.name.eq_ignore_ascii_case("Mom") {
+                let archive = registered_archive(&db.read(), home, &project.id)?;
+                if let Some((_, root)) = archive {
+                    files::refresh_mora_defaults(&root, MORA_SOUL, MORA_INTRO)?;
                 }
+                project::rename_project_locked(db, home, &project.id, "Mora")?;
             }
         }
-        db.set_setting(NED_NAME_APPLIED, "1")?;
-    }
-    if db.get_setting(NOENDING_PRESET_ID)?.is_none() {
-        create_profile_locked(
+        db.tx(|tx| {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                [MORA_PRESET_ID, &previous_id],
+            )?;
+            tx.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [PREVIOUS_MORA_PRESET_ID],
+            )?;
+            Ok(())
+        })?;
+        id
+    } else {
+        let (id, _) = create_profile_locked(
             db,
             home,
             layer,
             roots,
             AgentProfileInput {
-                name: "Ned".into(),
-                soul_md: Some(include_str!("templates/noending/SOUL.md").into()),
-                intro: Some(include_str!("templates/noending/INTRO.md").into()),
+                name: "Mora".into(),
+                soul_md: Some(MORA_SOUL.into()),
+                intro: Some(MORA_INTRO.into()),
             },
-            Some(AgentRoleInput {
-                name: "NoEnding 工作区助手".into(),
-                description: "解答产品用法、核对工作区进展、按请求整理摘要。".into(),
-                prompt: include_str!("templates/noending/role-prompt.md").into(),
-            }),
-            Some(NOENDING_PRESET_ID),
+            Some(MORA_PRESET_ID),
         )?;
-    }
-    if db.get_setting(MOM_PRESET_ID)?.is_none() {
-        create_profile_locked(
-            db,
-            home,
-            layer,
-            roots,
-            AgentProfileInput {
-                name: "Mom".into(),
-                soul_md: Some(include_str!("templates/mom/SOUL.md").into()),
-                intro: Some(include_str!("templates/mom/INTRO.md").into()),
-            },
-            Some(AgentRoleInput {
-                name: "智能体设计师".into(),
-                description: "设计、试用和调校面向具体场景的 NoEnding 智能体。".into(),
-                prompt: include_str!("templates/mom/role-prompt.md").into(),
-            }),
-            Some(MOM_PRESET_ID),
-        )?;
-    }
-    Ok(())
+        id
+    };
+    let member = project_archive_by_id(db, home, id)?.map(|_| id);
+    super::teams::prepare_workspace_steward_locked(home, member)
 }
 
 fn create_profile_locked(
@@ -411,11 +388,9 @@ fn create_profile_locked(
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
     seed: AgentProfileInput,
-    initial_role: Option<AgentRoleInput>,
     preset_key: Option<&str>,
 ) -> Result<(uuid::Uuid, Project)> {
     crate::storage::ensure_not_empty("智能体名称", &seed.name)?;
-    let role = initial_role.map(AgentRoleInput::normalize).transpose()?;
     let agent_id = uuid::Uuid::new_v4();
     let id = agent_id.to_string();
     ensure_profile_parent(home)?;
@@ -424,7 +399,6 @@ fn create_profile_locked(
     fs::create_dir(&staging)?;
     let preparation = (|| {
         files::initialize(&staging, seed.soul_md.as_deref())?;
-        super::roles::create_roles(&staging, agent_id, role)?;
         files::sync_identity(&staging, &id, seed.name.trim())?;
         if let Some(intro) = seed.intro.as_deref() {
             files::seed_intro(&staging, intro)?;
@@ -476,19 +450,9 @@ pub(crate) fn project_agent(
                 .find(|path| path.id == id)
                 .ok_or_else(|| other("智能体档案目录未登记"))?;
             let root = Path::new(&path.canonical_path);
-            let home = root
-                .parent()
-                .and_then(Path::parent)
-                .ok_or_else(|| other("智能体档案目录位置无效。"))?;
-            let (roles, role_error) = match super::roles::archive_roles(root, home) {
-                Ok(roles) => (roles, None),
-                Err(error) => (Vec::new(), Some(error.to_string())),
-            };
             Ok(ProjectAgentDetail {
                 files: files::inspect(root),
                 id: agent_id,
-                roles,
-                role_error,
                 workspace_path_id: id,
             })
         })
@@ -530,7 +494,6 @@ pub fn prepare_profile_files(
         .ok_or_else(|| other("智能体项目不存在"))?;
     files::sync_identity(&root, &id.to_string(), &project.name)?;
     files::initialize(&root, None)?;
-    super::roles::ensure_role_file(&root)?;
     Ok(files::inspect(&root))
 }
 
@@ -562,7 +525,7 @@ fn registered_archive(
     }
 }
 
-/// Refresh generated identities and add missing heartbeat instructions to registered archives.
+/// Refresh generated identities and default instructions in registered archives.
 pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let conn = db.read();
@@ -577,6 +540,7 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                 if let Some((id, root)) = registered_archive(&conn, home, &project_id)? {
                     files::sync_identity(&root, &id.to_string(), &project.name)?;
                     files::seed_heartbeat(&root)?;
+                    files::refresh_default_guide(&root)?;
                 }
                 Ok::<(), AppError>(())
             })();
@@ -628,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_adds_a_missing_heartbeat_without_resetting_archive_instructions() {
+    fn startup_updates_default_instructions_and_preserves_custom_instructions() {
         let temp = TestDirectory(
             std::env::temp_dir().join(format!("noending-heartbeat-{}", uuid::Uuid::new_v4())),
         );
@@ -648,11 +612,14 @@ mod tests {
         .unwrap();
         let guide = archive.join("AGENTS.md");
         let heartbeat = archive.join("HEARTBEAT.md");
-        let custom_guide = "按用户确认的验收范围检查结果。";
-        fs::write(&guide, custom_guide).unwrap();
+        let default_guide = include_str!("templates/AGENTS.md");
+        fs::write(&guide, default_guide.replace("，最多 100 字", "")).unwrap();
 
         refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_to_string(&guide).unwrap(), default_guide);
         assert!(!fs::read_to_string(&heartbeat).unwrap().trim().is_empty());
+        let custom_guide = "按用户确认的验收范围检查结果。";
+        fs::write(&guide, custom_guide).unwrap();
         let custom_heartbeat = "只检查等待验收的发布事项。";
         fs::write(&heartbeat, custom_heartbeat).unwrap();
 

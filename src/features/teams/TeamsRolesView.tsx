@@ -8,7 +8,7 @@ import EmptyState from "../../components/EmptyState";
 import Icon, { type IconName } from "../../components/Icon";
 import { useViewPreference, useViewScroll, useViewState } from "../../hooks/useViewState";
 import PageHeader from "../../layout/PageHeader";
-import { FileWarnings } from "../agents/AgentRoles";
+import { FileWarnings } from "./RoleControls";
 import ScheduleTemplatesBoard from "../schedules/ScheduleTemplatesBoard";
 import { TeamForm, TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";

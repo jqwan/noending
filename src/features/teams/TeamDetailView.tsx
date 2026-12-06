@@ -2,26 +2,28 @@ import { useState } from "react";
 import { api } from "../../api";
 import { invalidateTargets } from "../../app/removedTargets";
 import type { Route } from "../../app/routes";
-import { Field } from "../../components/common";
+import { Field, useRefreshSignal } from "../../components/common";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import { SearchField } from "../../components/BoardToolbar";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import PageHeader from "../../layout/PageHeader";
-import type { AgentRoleInput, AgentRoleVersion, RoleTemplate, TeamAgent, TeamEdit, TeamPosition } from "../../types";
-import { ContentPreview, emptyRole, inputOf, RoleFields, RoleListRow, TemplatePicker, versionOf } from "../agents/AgentRoles";
+import ProjectPickerModal from "../projects/ProjectPickerModal";
+import type { RoleContent, RoleVersion, RoleTemplate, TeamAgent, TeamEdit, TeamPosition } from "../../types";
+import { ContentPreview, emptyRole, inputOf, RoleFields, RoleListRow, TemplatePicker, versionOf } from "./RoleControls";
 import { PromptContent } from "./TeamPrompt";
 import { TeamForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
-import { forgetTeam, rememberTeam, teamAgentsResource, teamResource } from "./teamResources";
+import { forgetTeam, rememberTeam, teamAgentsResource, teamProjectCardsResource, teamResource } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 
 type TeamDialogView =
   | { mode: "edit-team" | "delete-team" | "pick-template" }
+  | { mode: "projects"; projectIds: string[] }
   | { mode: "edit-position"; position?: TeamPosition; template?: RoleTemplate }
   | { mode: "members" | "delete-position" | "restore-position"; position: TeamPosition };
-type TeamDialog = TeamDialogView & { version: AgentRoleVersion };
+type TeamDialog = TeamDialogView & { version: RoleVersion };
 
 const dialogTitles = {
   "edit-team": "编辑团队",
@@ -37,6 +39,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   teamId: string; initialTitle?: string; navigate: (route: Route) => void;
 }) {
   const { value: team, error, retry } = useResourceRead(teamResource, teamId);
+  useRefreshSignal(retry);
   const agents = useResourceRead(teamAgentsResource, "agents");
   const [dialog, setDialog] = useState<TeamDialog | null>(null);
   const memberRoles = new Map<string, string[]>();
@@ -77,6 +80,12 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
           <Field label="空缺"><span>{team.positions.filter(position => !position.members.length).length} 个</span></Field>
           <Field label="团队 ID" copyValue={team.id} copyTitle="复制团队 ID"><span className="mono">{team.id}</span></Field>
         </DetailFields>
+      </DetailSection>
+      <DetailSection sectionId="projects" label="关联项目" title={<><Icon name="project" /><span>关联项目（{team.project_ids.length}）</span></>}
+        actions={<button type="button" className="btn ghost icon-button small" aria-label="编辑关联项目" title="编辑关联项目"
+          onClick={() => open({ mode: "projects", projectIds: team.project_ids })}><Icon name="edit" /></button>}>
+        {team.project_ids.length ? <TeamProjects projectIds={team.project_ids} navigate={navigate} />
+          : <p className="detail-empty">尚未关联项目。</p>}
       </DetailSection>
       <DetailSection sectionId="members" label="成员" title={<><Icon name="team" /><span>成员（{memberRoles.size}）</span></>}>
         {agents.error && <ReadFailure message={`读取智能体失败。${agents.error}`} retry={agents.retry} />}
@@ -121,9 +130,13 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
           : <p className="detail-empty">尚未填写协作约定。</p>}
       </DetailSection>
     </DetailLayout>}
+    {dialog?.mode === "projects" && <ProjectPickerModal title="编辑关联项目" initialSelectedIds={dialog.projectIds}
+      allowCreate={false} onClose={close} onConfirm={async projectIds => {
+        rememberTeam(await api.changeTeam(dialog.version, { action: "set_projects", project_ids: projectIds }));
+      }} />}
     {team && dialog?.mode === "pick-template" && <TemplatePicker onClose={close}
       onPick={template => open({ mode: "edit-position", template })} />}
-    {team && dialog && dialog.mode !== "pick-template" && <ActionDialog key={dialog.mode}
+    {team && dialog && dialog.mode !== "pick-template" && dialog.mode !== "projects" && <ActionDialog key={dialog.mode}
       wide={dialog.mode === "edit-position" || dialog.mode === "restore-position"}
       title={dialog.mode === "edit-position" && !dialog.position ? "新建职位" : dialogTitles[dialog.mode]} onClose={close}>
       {({ busy, onCancel, run }) => {
@@ -174,13 +187,32 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   </div></DetailPanelProvider>;
 }
 
+function TeamProjects({ projectIds, navigate }: { projectIds: string[]; navigate: (route: Route) => void }) {
+  const { value, error, retry } = useResourceRead(teamProjectCardsResource, "projects");
+  useRefreshSignal(retry);
+  if (error && !value) return <ReadFailure message={`读取项目失败。${error}`} retry={retry} />;
+  if (!value) return <DetailLoading>正在读取项目…</DetailLoading>;
+  const projects = new Map(value.map(project => [project.id, project]));
+  return <DetailList label="关联项目列表">
+    {projectIds.map(id => {
+      const project = projects.get(id);
+      const available = project && !project.is_agent;
+      return <DetailListRow key={id} icon={<Icon name="project" />}
+        title={project?.name ?? `已移除的项目 · ${id.slice(0, 8)}`}
+        meta={available ? project.visibility === "archived" && <span className="badge">已归档</span>
+          : <span className="badge warn">不可用</span>}
+        onOpen={available ? () => navigate({ view: "project", projectId: id, initialTitle: project.name }) : undefined} />;
+    })}
+  </DetailList>;
+}
+
 function PositionForm({ position, template, busy, onCancel, onSave, onRestore, onDelete }: {
-  position?: TeamPosition; template?: RoleTemplate; busy: boolean; onCancel: () => void; onSave: (input: AgentRoleInput) => void;
+  position?: TeamPosition; template?: RoleTemplate; busy: boolean; onCancel: () => void; onSave: (input: RoleContent) => void;
   onRestore: (position: TeamPosition) => void; onDelete: (position: TeamPosition) => void;
 }) {
   const source = position ?? template;
   const [input, setInput] = useState(source ? inputOf(source) : emptyRole);
-  return <form className="agent-role-form" onSubmit={event => { event.preventDefault(); if (input.name.trim()) onSave(input); }}>
+  return <form className="team-role-form" onSubmit={event => { event.preventDefault(); if (input.name.trim()) onSave(input); }}>
     {template && <p className="muted small">来源模板 · {template.template_name}</p>}
     <RoleFields value={input} disabled={busy} onChange={setInput} />
     {position && <div className="agent-editor-actions">
@@ -221,7 +253,7 @@ function MembersForm({ position, agents, error, retry, busy, onCancel, onSave }:
       {agents && <>
         <SearchField label="搜索智能体" placeholder="按名称或 ID 搜索智能体" value={query} onChange={setQuery} disabled={busy} />
         {visible.length > 0 ? <DetailList label="可选智能体">
-          {visible.map(agent => <label key={agent.id} className="agent-role-option member-selection-option">
+          {visible.map(agent => <label key={agent.id} className="team-role-option member-selection-option">
             <input type="checkbox" disabled={busy} checked={members.has(agent.id)} onChange={event => {
               const next = new Set(members);
               if (event.target.checked) next.add(agent.id);

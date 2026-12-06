@@ -1,6 +1,7 @@
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { recentFirst } from "../../components/detailOrder";
-import { DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
+import { ReadFailure } from "../../components/ActionDialog";
 import CompactPath from "../../components/CompactPath";
 import DialogActions from "../../components/DialogActions";
 import { removedTargets } from "../../app/removedTargets";
@@ -13,7 +14,6 @@ import { GitStateBadge, MissingBadge, PathError } from "../workstreams/Workspace
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentMailbox from "../agents/AgentMailbox";
 import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
-import { AgentRolesSection } from "../agents/AgentRoles";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -22,6 +22,8 @@ import SessionMiniList from "../sessions/SessionMiniList";
 import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
+import { teamCatalogResource } from "../teams/teamResources";
+import { useResourceRead } from "../../hooks/useResourceRead";
 import { clearWorkstreamCardsCache } from "../workstreams/useWorkstreamCards";
 import { notifyDataChanged } from "../../app/routes";
 import { httpsRemoteUrl } from "./remoteUrl";
@@ -382,6 +384,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailFields>
           </DetailSection>
         )}
+        {!agent && <ProjectTeams projectId={projectId} navigate={navigate} />}
         {agentView && agent ? (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}>
             <DetailFields>
@@ -471,8 +474,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         {agent && <div className="agent-detail-sections" hidden={!agentView}>
           <AgentMailbox key={agent.id} agentId={agent.id} name={project.name}
             active={agentView} archived={project.visibility === "archived"} sessions={displayedSessions} />
-          {agentView && <AgentRolesSection key={`roles-${agent.id}`} projectId={projectId} roles={agent.roles ?? []}
-            roleError={agent.role_error ?? null} archived={project.visibility === "archived"} onRefresh={refresh} />}
           <ProjectAgentSection projectId={projectId} agent={agent} active={agentView}
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
         </div>}
@@ -520,4 +521,20 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       </Modal>}
     </div></DetailPanelProvider>
   );
+}
+
+function ProjectTeams({ projectId, navigate }: { projectId: string; navigate: (route: Route) => void }) {
+  const { value, error, retry } = useResourceRead(teamCatalogResource, "catalog");
+  useRefreshSignal(retry);
+  const teams = value?.teams.filter(team => team.project_ids.includes(projectId)) ?? [];
+  return <DetailSection sectionId="teams" label="关联团队"
+    title={<><Icon name="team" /><span>{teams.length ? `关联团队（${teams.length}）` : "关联团队"}</span></>}>
+    {error && <ReadFailure message={`读取团队失败。${error}`} retry={retry} />}
+    {!value && !error && <DetailLoading>正在读取团队…</DetailLoading>}
+    {value && (teams.length ? <DetailList label="关联团队列表">
+      {teams.map(team => <DetailListRow key={team.id} icon={<Icon name="team" />}
+        title={team.name} description={team.description}
+        onOpen={() => navigate({ view: "team", teamId: team.id, initialTitle: team.name })} />)}
+    </DetailList> : <p className="detail-empty">尚未关联团队。</p>)}
+  </DetailSection>;
 }

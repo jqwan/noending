@@ -8,8 +8,8 @@ import { DetailContent, DetailFields, DetailList, DetailListRow, DetailLoading, 
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import PageHeader from "../../layout/PageHeader";
-import type { RoleApplicationVersion, RoleTemplate, RoleTemplateApplications, TeamRoleApplicationVersion } from "../../types";
-import { ContentPreview, FileWarnings, versionOf } from "../agents/AgentRoles";
+import type { RoleTemplate, RoleTemplateApplications, TeamRoleApplicationVersion } from "../../types";
+import { ContentPreview, FileWarnings, versionOf } from "./RoleControls";
 import { TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { PromptContent } from "./TeamPrompt";
@@ -82,7 +82,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
             teamResource.clear();
           })} />;
         if (dialog.mode === "delete") return <>
-          <p>删除「{source.template_name}」后，已创建的团队职位和智能体职位会保留原有内容。</p>
+          <p>删除「{source.template_name}」后，已创建的团队职位会保留原有内容。</p>
           <DialogActions>
             <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
             <button type="button" className="btn danger" disabled={busy} onClick={() => void run(async () => {
@@ -94,8 +94,8 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
           </DialogActions>
         </>;
         return <ApplyTemplate template={source} value={dialog.applications} busy={busy} onCancel={onCancel}
-          onSave={(agents, teams) => void run(async () => {
-            const result = await api.applyRoleTemplate(versionOf(source), agents, teams);
+          onSave={teams => void run(async () => {
+            const result = await api.applyRoleTemplate(versionOf(source), teams);
             setFailures(result.write_failures);
             for (const id of new Set(teams.map(row => row.team_id))) teamResource.clear(id);
             setRefresh(count => count + 1);
@@ -123,55 +123,37 @@ function useApplications(template: RoleTemplate | null | undefined, refresh: num
 }
 
 function ApplicationWarnings({ value }: { value?: RoleTemplateApplications }) {
-  return <>
-    <FileWarnings failures={value?.unreadable_teams ?? []} message="部分团队无法读取。" />
-    <FileWarnings failures={value?.unreadable_archives ?? []} message="部分智能体档案无法读取。" />
-  </>;
+  return <FileWarnings failures={value?.unreadable_teams ?? []} message="部分团队无法读取。" />;
 }
 
 function ApplicationList({ value, navigate }: { value: RoleTemplateApplications; navigate: (route: Route) => void }) {
-  if (!value.team_applications.length && !value.applications.length) return <p className="detail-empty">尚未应用到任何职位。</p>;
+  if (!value.team_applications.length) return <p className="detail-empty">尚未应用到任何团队职位。</p>;
   return <DetailList label="模板关联职位">
     {value.team_applications.map(({ team_id, team_name, role }) => <DetailListRow key={`team:${team_id}:${role.id}`}
       icon={<Icon name="team" />} title={role.name} description={team_name} meta={role.customized ? "已自定义" : undefined}
       onOpen={() => navigate({ view: "team", teamId: team_id, initialTitle: team_name })} />)}
-    {value.applications.map(({ project_id, agent_name, role }) => <DetailListRow key={`agent:${project_id}:${role.id}`}
-      icon={<Icon name="spark" />} title={role.name} description={agent_name} meta={role.customized ? "已自定义" : undefined}
-      onOpen={() => navigate({ view: "project", projectId: project_id, initialTitle: agent_name, entry: "agent", fromAgents: true })} />)}
   </DetailList>;
 }
 
 function ApplyTemplate({ template, value, busy, onCancel, onSave }: {
   template: RoleTemplate; value: RoleTemplateApplications; busy: boolean; onCancel: () => void;
-  onSave: (roles: RoleApplicationVersion[], teamRoles: TeamRoleApplicationVersion[]) => void;
+  onSave: (teamRoles: TeamRoleApplicationVersion[]) => void;
 }) {
-  const items = [
-    ...value.team_applications.map(({ team_id, team_name, role }) => ({
-      key: `team:${team_id}:${role.id}`, label: team_name, role, target: { team_id, ...versionOf(role) },
-    })),
-    ...value.applications.map(({ project_id, agent_name, role }) => ({
-      key: `agent:${project_id}:${role.id}`, label: agent_name, role, target: { project_id, ...versionOf(role) },
-    })),
-  ].filter(({ role }) => role.description !== template.description || role.prompt !== template.prompt);
+  const items = value.team_applications
+    .filter(({ role }) => role.description !== template.description || role.prompt !== template.prompt)
+    .map(({ team_id, team_name, role }) => ({
+      key: `${team_id}:${role.id}`, label: team_name, role, target: { team_id, ...versionOf(role) },
+    }));
   const [selected, setSelected] = useState(() => new Set(items.filter(item => !item.role.customized).map(item => item.key)));
-  const save = () => {
-    const roles: RoleApplicationVersion[] = [];
-    const teamRoles: TeamRoleApplicationVersion[] = [];
-    for (const { key, target } of items) {
-      if (!selected.has(key)) continue;
-      if ("team_id" in target) teamRoles.push(target);
-      else roles.push(target);
-    }
-    onSave(roles, teamRoles);
-  };
+  const save = () => onSave(items.filter(({ key }) => selected.has(key)).map(({ target }) => target));
 
   return <>
     <ApplicationWarnings value={value} />
     {items.length ? <>
       <p>将「{template.template_name}」的简介和提示词应用到选中的职位。各职位名称和任命会保留。</p>
       <DetailList label="待更新职位">
-        {items.map(({ key, label, role }) => <div className="agent-role-application" key={key}>
-          <label className="agent-role-option">
+        {items.map(({ key, label, role }) => <div className="team-role-application" key={key}>
+          <label className="team-role-option">
             <input type="checkbox" checked={selected.has(key)} disabled={busy} onChange={event => {
               const next = new Set(selected);
               if (event.target.checked) next.add(key);

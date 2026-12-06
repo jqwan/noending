@@ -24,6 +24,8 @@ vi.mock("../../components/common", async importOriginal => ({
 }));
 vi.mock("../../api", () => ({ api: {
   getOperationStatus: vi.fn(),
+  listTeams: vi.fn(),
+  listTeamAgents: vi.fn(),
   collaborationRoomGet: vi.fn(),
   collaborationRoomMessages: vi.fn(),
   collaborationCandidates: vi.fn(),
@@ -109,6 +111,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   handlers.clear();
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([]);
   vi.mocked(listen).mockImplementation(async (name, callback) => {
     const fn = callback as unknown as (event: { payload: unknown }) => void;
     const set = handlers.get(name) ?? new Set();
@@ -169,6 +173,37 @@ it("loads candidates only from the dialog and retries when the read fails", asyn
   expect(await dialog.findByRole("checkbox", { name: "后端会话" })).toBeTruthy();
 });
 
+it("offers only related teams as filters and retains members chosen from other sources", async () => {
+  const team = {
+    id: "release", revision: "1", name: "发布组", description: "", guidelines: "", project_ids: ["p1"],
+    positions: [{ id: "review", revision: "1", name: "验收", description: "", prompt: "", customized: false, template: null, members: ["reviewer"] }],
+  };
+  vi.mocked(api.listTeams).mockResolvedValue({
+    teams: [team, { ...team, id: "other", name: "其他组", project_ids: ["p3"] }],
+    unreadable_teams: [],
+  });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "reviewer", name: "验收员", project_id: "archive", archived: false }]);
+  const teamSession = { ...candidates[0], session_id: "s4", title: "团队会话", project_id: "archive", agent_id: "reviewer" };
+  vi.mocked(api.collaborationCandidates).mockImplementation(async (_task, _cursor, _limit, _project, _query, _agent, teamId) =>
+    ({ items: teamId === "release" ? [teamSession] : candidates, next_cursor: null }));
+  vi.mocked(api.collaborationRoomStart).mockResolvedValue(activeRun);
+  mount();
+  const dialog = within(await openSetup());
+  fireEvent.click(await dialog.findByRole("checkbox", { name: "后端会话" }));
+  fireEvent.click(dialog.getByRole("button", { name: /^筛选候选来源：/ }));
+  expect(screen.queryByRole("option", { name: "团队 · 其他组" })).toBeNull();
+  fireEvent.click(await screen.findByRole("option", { name: "团队 · 发布组" }));
+  fireEvent.click(await dialog.findByRole("checkbox", { name: "团队会话" }));
+  expect(await dialog.findByText("智能体 · 验收员")).toBeTruthy();
+  expect(api.collaborationCandidates).toHaveBeenLastCalledWith("task-1", null, 20, null, null, null, "release");
+  expect(dialog.queryByRole("checkbox", { name: "后端会话" })).toBeNull();
+  expect(within(dialog.getByRole("list", { name: "已选成员列表" })).getByText("后端会话")).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "开启协作" }));
+  await waitFor(() => expect(api.collaborationRoomStart).toHaveBeenCalledWith("task-1", [
+    { session_id: "s1", wake_method: "terminal" }, { session_id: "s4", wake_method: "terminal" },
+  ], 0, expect.any(String), null, null));
+});
+
 it("starts with members chosen from different projects on different pages", async () => {
   vi.mocked(api.collaborationCandidates).mockImplementation(async (_taskId, cursor) =>
     cursor ? { items: [candidates[1]], next_cursor: null }
@@ -185,7 +220,7 @@ it("starts with members chosen from different projects on different pages", asyn
   fireEvent.click(screen.getByRole("option", { name: "前端项目" }));
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [candidates[1]], next_cursor: null });
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索候选会话" }), { target: { value: "claude" } });
-  await waitFor(() => expect(api.collaborationCandidates).toHaveBeenCalledWith("task-1", null, 20, "p2", "claude", null));
+  await waitFor(() => expect(api.collaborationCandidates).toHaveBeenCalledWith("task-1", null, 20, "p2", "claude", null, null));
   expect(screen.queryByRole("checkbox", { name: "后端会话" })).toBeNull();
   expect(within(screen.getByRole("list", { name: "已选成员列表" })).getByText("后端会话")).toBeTruthy();
   chooseCoordinator("前端会话");

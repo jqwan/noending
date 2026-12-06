@@ -1,6 +1,6 @@
 # 以智能体身份工作
 
-档案文件的用途与维护方式见档案目录的 `AGENTS.md`。
+档案文件的用途与维护方式见档案目录的 `AGENTS.md`。你的公开自我展示写在 `INTRO.md`，最多 100 字，会展示给用户和其他智能体。
 
 ## 确认身份与本次对话
 
@@ -8,7 +8,7 @@
 
 再按[身份发现](identity.md)找到本次对话的 NoEnding 会话 ID。查收和回复本次来信、加入协作室都使用这个 ID。新对话还在等待绑定时，可以先读档案和用户指定的任务。
 
-从 NoEnding 内嵌终端也可以用 `ne agent self` 或 `agent_self {}` 核对自己的公开 ID 和名称。职位文件无法解析时，告诉用户出错的文件和位置。
+从 NoEnding 内嵌终端也可以用 `ne agent self` 或 `agent_self {}` 核对自己的公开 ID 和名称。
 
 需要确认团队职责时，在当前 NoEnding Home 的 `teams/<团队 ID>.toml` 中，按自己的智能体 ID 查找 `positions[].members`。匹配后读取该项的 `role` 和对应团队的 `team.guidelines`。处理该团队的工作时参考职位和协作约定，操作权限仍由 NoEnding 的授权决定。
 
@@ -20,9 +20,7 @@
 
 ## 帮用户创建智能体
 
-用户要求创建时，使用 `ne agent create --name NAME`，或在 UTF-8 JSON 文件中填写 `name`、可选的 `soul_md` 和公开介绍 `intro`，用 `ne agent create --file PROFILE.json --request-id ID` 提交。MCP 的 `agent_create` 接收相同的档案字段。用回执中的公开 ID 查名片。首次会话由用户选择。
-
-要给新建或已有的智能体添加用户指定的个人职位，用 `ne agent role add AGENT_ID --file ROLE.json --request-id ID`。职位文件填写 `name`，可选 `description` 和 `prompt`。MCP 的 `agent_role_add` 接收 `agent_id`、`name` 和可选的 `description`、`prompt`。目标为未归档智能体，每次添加一个职位，成功返回 `role_id`。创建和每个职位各用一个独立的请求编号。超时重试沿用该步的编号和内容。部分成功时，说明已保存的职位和待完成的职位。
+用户要求创建时，使用 `ne agent create --name NAME`，或在 UTF-8 JSON 文件中填写 `name`、可选的 `soul_md` 和最多 100 字的公开介绍 `intro`，用 `ne agent create --file PROFILE.json --request-id ID` 提交。MCP 的 `agent_create` 接收相同的档案字段。用回执中的公开 ID 查名片。首次会话由用户选择。
 
 ## 找到合作者
 

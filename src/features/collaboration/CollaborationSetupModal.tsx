@@ -7,7 +7,9 @@ import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
 import type { Route } from "../../app/routes";
-import type { CollaborationCandidate, CollaborationCandidatePage, CollaborationStartedMember, TeamAgent, WorkstreamProject } from "../../types";
+import { useResourceRead } from "../../hooks/useResourceRead";
+import { teamAgentsResource } from "../teams/teamResources";
+import type { CollaborationCandidate, CollaborationCandidatePage, CollaborationStartedMember, Team, TeamAgent, WorkstreamProject } from "../../types";
 import CollaborationCoordinator from "./CollaborationCoordinator";
 import { WAKE_LABEL, defaultWakeMethod } from "./collaborationState";
 
@@ -24,11 +26,14 @@ function sessionName(session: Pick<CollaborationCandidate, "title" | "session_id
 }
 
 export default function CollaborationSetupModal({
-  taskId, projects, agents, selection, firstMessage, navigate, onChange, onClose, onStart,
+  taskId, projects, agents, teams, teamsError, retryTeams, selection, firstMessage, navigate, onChange, onClose, onStart,
 }: {
   taskId: string;
   projects: WorkstreamProject[];
   agents: TeamAgent[];
+  teams: Team[];
+  teamsError: string;
+  retryTeams: () => void;
   selection: CollaborationSelection;
   firstMessage: string | null;
   navigate: (route: Route) => void;
@@ -38,10 +43,13 @@ export default function CollaborationSetupModal({
 }) {
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
+  const { value: teamAgents } = useResourceRead(teamAgentsResource, "agents", teams.length > 0);
   const projectId = projects.find(project => `project:${project.id}` === sourceFilter)?.id ?? null;
   const agentId = agents.find(agent => `agent:${agent.id}` === sourceFilter)?.id ?? null;
+  const team = teams.find(team => `team:${team.id}` === sourceFilter);
+  const teamId = team?.id ?? null;
   const filter = query.trim();
-  const scope = JSON.stringify([taskId, projectId, agentId, filter,
+  const scope = JSON.stringify([taskId, projectId, agentId, teamId, filter, team?.revision,
     projects.map(project => project.id).sort(), agents.map(agent => agent.id).sort()]);
   const [result, setResult] = useState<{ scope: string; page: CollaborationCandidatePage } | null>(null);
   const [error, setError] = useState("");
@@ -51,7 +59,7 @@ export default function CollaborationSetupModal({
   const page = result?.scope === scope ? result.page : null;
   const hasSources = projects.length + agents.length > 0;
   const projectNames = new Map(projects.map(project => [project.id, project.name]));
-  const agentNames = new Map(agents.map(agent => [agent.id, agent.name]));
+  const agentNames = new Map([...(teamAgents ?? []), ...agents].map(agent => [agent.id, agent.name]));
 
   useEffect(() => {
     const current = ++request.current;
@@ -59,7 +67,7 @@ export default function CollaborationSetupModal({
     setBusy(hasSources);
     if (!hasSources) return;
     const timer = window.setTimeout(() => {
-      api.collaborationCandidates(taskId, null, PAGE, projectId, filter || null, agentId).then(next => {
+      api.collaborationCandidates(taskId, null, PAGE, projectId, filter || null, agentId, teamId).then(next => {
         if (request.current === current) setResult({ scope, page: next });
       }).catch(error => {
         if (request.current === current) setError(String(error));
@@ -68,7 +76,7 @@ export default function CollaborationSetupModal({
       });
     }, filter ? 180 : 0);
     return () => { window.clearTimeout(timer); request.current += 1; };
-  }, [taskId, projectId, agentId, filter, scope, retry, hasSources]);
+  }, [taskId, projectId, agentId, teamId, filter, scope, retry, hasSources]);
 
   const loadMore = async () => {
     if (!page?.next_cursor || busy) return;
@@ -76,7 +84,7 @@ export default function CollaborationSetupModal({
     setBusy(true);
     setError("");
     try {
-      const next = await api.collaborationCandidates(taskId, page.next_cursor, PAGE, projectId, filter || null, agentId);
+      const next = await api.collaborationCandidates(taskId, page.next_cursor, PAGE, projectId, filter || null, agentId, teamId);
       if (request.current !== current) return;
       const existing = new Set(page.items.map(item => item.session_id));
       setResult({ scope, page: { ...next, items: [...page.items, ...next.items.filter(item => !existing.has(item.session_id))] } });
@@ -107,14 +115,19 @@ export default function CollaborationSetupModal({
           {hasSources && <div className="collab-setup-filters">
             <input type="search" aria-label="搜索候选会话" placeholder="搜索标题或运行工具…" value={query}
               onChange={event => setQuery(event.target.value)} />
-            {projects.length + agents.length > 1 && <CustomSelect ariaLabel="筛选候选来源"
-              value={projectId ? `project:${projectId}` : agentId ? `agent:${agentId}` : ""}
+            {projects.length + agents.length + teams.length > 1 && <CustomSelect ariaLabel="筛选候选来源"
+              value={projectId || agentId || teamId ? sourceFilter : ""}
               options={[
                 { value: "", label: "全部来源" },
                 ...projects.map(project => ({ value: `project:${project.id}`, label: project.name, icon: "project" as const })),
                 ...agents.map(agent => ({ value: `agent:${agent.id}`, label: agent.name, icon: "spark" as const })),
+                ...teams.map(team => ({ value: `team:${team.id}`, label: `团队 · ${team.name}`, icon: "team" as const })),
               ]}
               onChange={setSourceFilter} />}
+          </div>}
+          {teamsError && <div className="row">
+            <p className="warning small" role="alert">读取关联团队失败。{teamsError}</p>
+            <button type="button" className="btn small" onClick={retryTeams}>重试读取团队</button>
           </div>}
           {!hasSources ? <p className="muted small">请先为任务关联项目或智能体。</p>
             : !page && !error ? <DetailLoading>正在读取候选会话…</DetailLoading> : null}
@@ -126,7 +139,7 @@ export default function CollaborationSetupModal({
               const name = sessionName(candidate);
               const agentName = candidate.agent_id ? agentNames.get(candidate.agent_id) : undefined;
               const projectName = candidate.project_id ? projectNames.get(candidate.project_id) : undefined;
-              const source = agentName ? `智能体 · ${agentName}` : projectName;
+              const source = agentName ? `智能体 · ${agentName}` : projectName ?? team?.name;
               const chosen = selected.find(member => member.session_id === candidate.session_id);
               const blocked = candidate.unavailable_reason ?? (candidate.wake_modes.length === 0 ? "这段对话暂时无法继续" : null);
               return (

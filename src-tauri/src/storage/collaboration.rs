@@ -2,9 +2,9 @@
 //! read positions and run-scoped participation leases. Config rows survive
 //! member deletion only through explicit cleanup; messages never reference
 //! sessions by foreign key so the real sender stays after a purge.
-use super::{mailbox, new_id, now, Db};
+use super::{mailbox, new_id, now, workspace::PROJECT_MERGE_PREFIX, Db};
 use crate::error::{other, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 pub const WAKE_TERMINAL: &str = "terminal";
@@ -226,26 +226,50 @@ fn require_task_open(c: &Connection, task_id: &str) -> Result<()> {
     .ok_or_else(|| other("任务不存在或已归档，不能开启协作"))?;
     Ok(())
 }
-// Candidate discovery and admission share both task associations. An agent
-// contributes the sessions in its registered archive, including after a project merge.
-const CANDIDATE_SCOPE: &str = "SELECT m.session_id,m.project_id,NULL AS agent_id
+// Discovery and admission use the same project, followed-agent and team scope.
+// Team membership contributes sessions from the member's registered archive.
+// Resolve file-backed links in the same SQLite snapshot as the task's projects.
+const CANDIDATE_SCOPE: &str = "SELECT m.session_id,m.project_id,NULL AS agent_id,0 AS via_team
     FROM project_session_membership m
-    JOIN workstream_projects wp ON wp.project_id=m.project_id WHERE wp.workstream_id=?1
+    JOIN workstream_projects wp ON wp.project_id=m.project_id WHERE wp.workstream_id=:task
     UNION ALL
-    SELECT s.id,NULL,a.agent_id
+    SELECT s.id,NULL,a.agent_id,0
     FROM workstream_agents wa JOIN project_agents a ON a.agent_id=wa.agent_id
-    JOIN sessions s ON s.workspace_path_id=a.workspace_path_id WHERE wa.workstream_id=?1";
+    JOIN sessions s ON s.workspace_path_id=a.workspace_path_id WHERE wa.workstream_id=:task
+    UNION ALL
+    SELECT s.id,NULL,a.agent_id,1
+    FROM json_each(:team_members) link
+    LEFT JOIN settings merged ON merged.key=:merge_prefix||json_extract(link.value,'$[0]')
+    JOIN workstream_projects wp ON wp.project_id=COALESCE(merged.value,json_extract(link.value,'$[0]'))
+    JOIN project_agents a ON a.agent_id=json_extract(link.value,'$[1]')
+    JOIN projects p ON p.id=a.project_id AND p.visibility='normal'
+    JOIN sessions s ON s.workspace_path_id=a.workspace_path_id
+    WHERE wp.workstream_id=:task
+    AND NOT EXISTS(SELECT 1 FROM project_agents linked WHERE linked.project_id=wp.project_id)";
 
-fn require_members(c: &Connection, task_id: &str, session_ids: &[String]) -> Result<()> {
+fn require_members(
+    c: &Connection,
+    task_id: &str,
+    session_ids: &[String],
+    team_members: &str,
+) -> Result<()> {
     let mut stmt = c.prepare(&format!(
         "WITH task_sessions AS ({CANDIDATE_SCOPE})
          SELECT EXISTS(SELECT 1 FROM sessions s
-         WHERE s.id=?2 AND s.archived_at IS NULL AND s.id IN (SELECT session_id FROM task_sessions))"
+         WHERE s.id=:session AND s.archived_at IS NULL AND s.id IN (SELECT session_id FROM task_sessions))"
     ))?;
     for id in session_ids {
-        if !stmt.query_row(params![task_id, id], |r| r.get::<_, bool>(0))? {
+        if !stmt.query_row(
+            named_params! {
+                ":task": task_id,
+                ":team_members": team_members,
+                ":merge_prefix": PROJECT_MERGE_PREFIX,
+                ":session": id,
+            },
+            |r| r.get::<_, bool>(0),
+        )? {
             return Err(other(format!(
-                "成员 {id} 不属于任务关联的项目或智能体，或会话已删除或归档"
+                "成员 {id} 不属于任务关联的项目或智能体，也不属于相关团队，或会话已删除或归档"
             )));
         }
     }
@@ -392,6 +416,29 @@ impl Db {
         agent_id: Option<&str>,
         query: Option<&str>,
     ) -> Result<CollaborationCandidatePage> {
+        self.collaboration_candidate_sessions_with_teams(
+            task_id,
+            cursor,
+            limit,
+            project_id,
+            agent_id,
+            query,
+            &[],
+            false,
+        )
+    }
+
+    pub(crate) fn collaboration_candidate_sessions_with_teams(
+        &self,
+        task_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+        project_id: Option<&str>,
+        agent_id: Option<&str>,
+        query: Option<&str>,
+        team_members: &[(String, uuid::Uuid)],
+        team_only: bool,
+    ) -> Result<CollaborationCandidatePage> {
         if !(1..=50).contains(&limit) {
             return Err(other("无效的分页大小（1～50）"));
         }
@@ -409,26 +456,30 @@ impl Db {
                 FROM sessions s
                 WHERE s.id IN (
                     SELECT session_id FROM task_sessions
-                    WHERE (?2 IS NULL OR project_id=?2) AND (?3 IS NULL OR agent_id=?3)
+                    WHERE (:project IS NULL OR project_id=:project) AND (:agent IS NULL OR agent_id=:agent)
+                      AND (NOT :team_only OR via_team=1)
                 )
-                  AND (?4 IS NULL OR instr(lower(COALESCE(s.title,'')),lower(?4))>0
-                                  OR instr(lower(s.agent_tool),lower(?4))>0)
+                  AND (:query IS NULL OR instr(lower(COALESCE(s.title,'')),lower(:query))>0
+                                      OR instr(lower(s.agent_tool),lower(:query))>0)
              )
              SELECT id, activity FROM candidates
-             WHERE ?5 IS NULL OR activity<?5 OR (activity=?5 AND id>?6)
-             ORDER BY activity DESC,id LIMIT ?7"
+             WHERE :activity IS NULL OR activity<:activity OR (activity=:activity AND id>:session)
+             ORDER BY activity DESC,id LIMIT :limit"
         ))?;
         let rows = stmt
             .query_map(
-                params![
-                    task_id,
-                    project_id,
-                    agent_id,
-                    query,
-                    activity,
-                    session_id,
-                    limit as i64 + 1
-                ],
+                named_params! {
+                    ":task": task_id,
+                    ":team_members": serde_json::to_string(team_members)?,
+                    ":merge_prefix": PROJECT_MERGE_PREFIX,
+                    ":project": project_id,
+                    ":agent": agent_id,
+                    ":query": query,
+                    ":activity": activity,
+                    ":session": session_id,
+                    ":limit": limit as i64 + 1,
+                    ":team_only": team_only,
+                },
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -472,6 +523,27 @@ impl Db {
         expected_revision: Option<i64>,
         initial_message: Option<&str>,
         request_id: &str,
+    ) -> Result<CollaborationStartOutcome> {
+        self.collaboration_start_with_teams(
+            task_id,
+            members,
+            coordinator,
+            expected_revision,
+            initial_message,
+            request_id,
+            &[],
+        )
+    }
+
+    pub(crate) fn collaboration_start_with_teams(
+        &self,
+        task_id: &str,
+        members: &[SelectedMember],
+        coordinator: Option<&str>,
+        expected_revision: Option<i64>,
+        initial_message: Option<&str>,
+        request_id: &str,
+        team_members: &[(String, uuid::Uuid)],
     ) -> Result<CollaborationStartOutcome> {
         let mut session_ids: Vec<String> = members.iter().map(|m| m.session_id.clone()).collect();
         session_ids.sort();
@@ -518,7 +590,7 @@ impl Db {
                 });
             }
             require_task_open(tx, task_id)?;
-            require_members(tx, task_id, &session_ids)?;
+            require_members(tx, task_id, &session_ids, &serde_json::to_string(team_members)?)?;
             let existing_room = room_by_task_conn(tx, task_id)?;
             if let Some(room) = &existing_room {
                 if expected_revision.is_some_and(|expected| expected != room.revision) {

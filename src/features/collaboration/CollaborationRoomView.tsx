@@ -2,7 +2,9 @@ import { DetailLayout } from "../../components/DetailLayout";
 import { DetailFields, DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
-import { timeAgo, Field } from "../../components/common";
+import { timeAgo, Field, useRefreshSignal } from "../../components/common";
+import { useResourceRead } from "../../hooks/useResourceRead";
+import { teamCatalogResource } from "../teams/teamResources";
 import type {
   CollaborationMemberState,
   CollaborationStartedMember,
@@ -84,6 +86,9 @@ export default function CollaborationRoomView({
     useCollaborationRoom(taskId, showChat);
   const [edited, setEdited] = useState<{ revision: number; value: CollaborationSelection } | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  const { value: teamCatalog, error: teamsError, retry: retryTeams } =
+    useResourceRead(teamCatalogResource, "catalog", setupOpen && projects.length > 0);
+  useRefreshSignal(() => { if (setupOpen) retryTeams(); });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [waking, setWaking] = useState<string | null>(null);
@@ -114,8 +119,12 @@ export default function CollaborationRoomView({
     };
   }, [config, room]);
   const draftSelection = edited && edited.revision === revision ? edited.value : saved;
+  const projectIds = new Set(projects.map(project => project.id));
+  const teams = (teamCatalog?.teams ?? []).filter(team => team.project_ids.some(id => projectIds.has(id)));
+  const teamMemberIds = new Set(teams.flatMap(team => team.positions.flatMap(position => position.members)));
   const selected = draftSelection.selected.filter(member =>
-    projects.some(project => project.id === member.project_id) || agents.some(agent => agent.id === member.agent_id),
+    (member.project_id !== null && projectIds.has(member.project_id))
+    || (member.agent_id !== null && (teamMemberIds.has(member.agent_id) || agents.some(agent => agent.id === member.agent_id))),
   );
   const selection: CollaborationSelection = {
     selected,
@@ -324,7 +333,8 @@ export default function CollaborationRoomView({
         />
       </section> : <>{feedback}{children}</>}</DetailLayout>
     {setupOpen && !running && !archived && <CollaborationSetupModal
-      taskId={taskId} projects={projects} agents={agents} selection={selection} firstMessage={draft.trim() || null}
+      taskId={taskId} projects={projects} agents={agents} teams={teams} teamsError={teamsError} retryTeams={retryTeams}
+      selection={selection} firstMessage={draft.trim() || null}
       navigate={navigate} onChange={setSelection} onClose={() => setSetupOpen(false)}
       onStart={() => void start(draft.trim() || null)} />}
   </>);

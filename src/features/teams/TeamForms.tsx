@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import DialogActions from "../../components/DialogActions";
-import type { AgentRoleInput, RoleTemplate, TeamInput } from "../../types";
-import { emptyRole, inputOf, RoleFields } from "../agents/AgentRoles";
+import type { RoleContent, RoleTemplate, TeamInput } from "../../types";
+import { emptyRole, inputOf, RoleFields } from "./RoleControls";
 
 type FormProps = { busy: boolean; onCancel: () => void };
 
@@ -10,7 +10,7 @@ export function TeamForm({ team, busy, onCancel, onSave }: FormProps & {
 }) {
   const id = useId();
   const [input, setInput] = useState(team ?? { name: "", description: "", guidelines: "" });
-  return <form className="agent-role-form" onSubmit={event => {
+  return <form className="team-role-form" onSubmit={event => {
     event.preventDefault();
     if (input.name.trim()) onSave({ name: input.name, description: input.description, guidelines: input.guidelines });
   }}>
@@ -31,12 +31,12 @@ export function TeamForm({ team, busy, onCancel, onSave }: FormProps & {
 }
 
 export function TemplateForm({ template, busy, onCancel, onSave }: FormProps & {
-  template?: RoleTemplate; onSave: (input: { template_name: string; content: AgentRoleInput }) => void;
+  template?: RoleTemplate; onSave: (input: { template_name: string; content: RoleContent }) => void;
 }) {
   const id = useId();
   const [name, setName] = useState(template?.template_name ?? "");
   const [content, setContent] = useState(template ? inputOf(template) : emptyRole);
-  return <form className="agent-role-form" onSubmit={event => {
+  return <form className="team-role-form" onSubmit={event => {
     event.preventDefault();
     if (name.trim() && content.name.trim()) onSave({ template_name: name, content });
   }}>

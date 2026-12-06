@@ -1,13 +1,13 @@
-//! A team's roster and positions are kept in one revisioned document.
+//! Team positions, rosters and project links are kept in one revisioned document.
 use super::{files, lock, profiles::project_archive_by_id, roles::*};
 use crate::{
     error::{other, Result},
-    storage::Db,
+    storage::{workspace::project_merge_targets_conn, Db},
     workspace::home::NoEndingHome,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{btree_map::Entry, BTreeMap, HashSet},
+    collections::{btree_map::Entry, BTreeMap, HashMap, HashSet},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -15,6 +15,8 @@ use std::{
 use uuid::Uuid;
 
 const SCHEMA_VERSION: u32 = 1;
+const WORKSPACE_STEWARD_TEAM: Uuid = uuid::uuid!("bd83ff7c-43f1-4da7-bb26-788e47d9229d");
+const WORKSPACE_STEWARD_POSITION: Uuid = uuid::uuid!("8a3dba7a-32d5-4687-ad23-987c5cac81e3");
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -37,16 +39,17 @@ impl TeamInput {
 #[derive(Serialize)]
 pub struct Team {
     #[serde(flatten)]
-    pub(crate) version: AgentRoleVersion,
+    pub(crate) version: RoleVersion,
     #[serde(flatten)]
     pub(crate) content: TeamInput,
+    pub(crate) project_ids: Vec<String>,
     pub(crate) positions: Vec<TeamPosition>,
 }
 
 #[derive(Serialize)]
 pub(crate) struct TeamPosition {
     #[serde(flatten)]
-    pub(crate) role: AgentRole,
+    pub(crate) role: TeamRole,
     members: Vec<Uuid>,
 }
 
@@ -62,17 +65,20 @@ pub enum TeamEdit {
     Update {
         input: TeamInput,
     },
+    SetProjects {
+        project_ids: Vec<String>,
+    },
     CreatePosition {
-        input: AgentRoleInput,
-        template: Option<AgentRoleVersion>,
+        input: RoleContent,
+        template: Option<RoleVersion>,
     },
     UpdatePosition {
         position_id: Uuid,
-        input: AgentRoleInput,
+        input: RoleContent,
     },
     RestorePosition {
         position_id: Uuid,
-        template: AgentRoleVersion,
+        template: RoleVersion,
     },
     DeletePosition {
         position_id: Uuid,
@@ -87,14 +93,14 @@ pub enum TeamEdit {
 pub struct TeamRoleApplication {
     team_id: Uuid,
     team_name: String,
-    role: AgentRole,
+    role: TeamRole,
 }
 
 #[derive(Deserialize)]
 pub struct TeamRoleApplicationVersion {
     team_id: Uuid,
     #[serde(flatten)]
-    role: AgentRoleVersion,
+    role: RoleVersion,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,6 +108,8 @@ pub struct TeamRoleApplicationVersion {
 struct StoredTeam {
     schema_version: u32,
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    project_ids: Vec<String>,
     #[serde(default)]
     positions: Vec<StoredPosition>,
     team: TeamInput,
@@ -115,6 +123,13 @@ struct StoredPosition {
     role: StoredRole,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceStewardPreset {
+    team: TeamInput,
+    position: RoleContent,
+}
+
 struct TeamDocument {
     stored: StoredTeam,
     revision: String,
@@ -123,11 +138,12 @@ struct TeamDocument {
 impl TeamDocument {
     fn project(self, home: &NoEndingHome) -> Team {
         Team {
-            version: AgentRoleVersion {
+            version: RoleVersion {
                 id: self.stored.id.to_string(),
                 revision: self.revision,
             },
             content: self.stored.team,
+            project_ids: self.stored.project_ids,
             positions: self
                 .stored
                 .positions
@@ -190,10 +206,15 @@ fn load(root: &Path, id: Uuid) -> Result<Option<TeamDocument>> {
     {
         return Err(other(format!("{file} 的版本、名称、职位 ID 或成员无效。")));
     }
+    if stored.project_ids.iter().any(|id| id.trim().is_empty())
+        || stored.project_ids.iter().collect::<HashSet<_>>().len() != stored.project_ids.len()
+    {
+        return Err(other(format!("{file} 的关联项目 ID 无效或重复。")));
+    }
     Ok(Some(TeamDocument { stored, revision }))
 }
 
-fn load_current(root: &Path, version: &AgentRoleVersion) -> Result<TeamDocument> {
+fn load_current(root: &Path, version: &RoleVersion) -> Result<TeamDocument> {
     load(root, team_id(&version.id)?)?
         .filter(|document| document.revision == version.revision)
         .ok_or_else(|| other("团队已修改或删除，请重新读取。"))
@@ -236,16 +257,64 @@ fn documents(home: &NoEndingHome) -> Result<(Vec<TeamDocument>, Vec<String>)> {
     Ok((teams, unreadable))
 }
 
-pub fn list_teams(home: &NoEndingHome) -> Result<TeamCatalog> {
+fn resolve_project_links(project_ids: &mut Vec<String>, merged_projects: &HashMap<String, String>) {
+    for id in project_ids.iter_mut() {
+        if let Some(survivor) = merged_projects.get(id) {
+            id.clone_from(survivor);
+        }
+    }
+    let mut seen = HashSet::new();
+    project_ids.retain(|id| seen.insert(id.clone()));
+}
+
+pub fn list_teams(db: &Db, home: &NoEndingHome) -> Result<TeamCatalog> {
     let (teams, unreadable_teams) = documents(home)?;
+    let merged_projects = project_merge_targets_conn(&db.read())?;
     Ok(TeamCatalog {
-        teams: teams.into_iter().map(|team| team.project(home)).collect(),
+        teams: teams
+            .into_iter()
+            .map(|mut team| {
+                resolve_project_links(&mut team.stored.project_ids, &merged_projects);
+                team.project(home)
+            })
+            .collect(),
         unreadable_teams,
     })
 }
 
-pub fn get_team(home: &NoEndingHome, id: &str) -> Result<Option<Team>> {
-    Ok(load(&directory(home), team_id(id)?)?.map(|team| team.project(home)))
+pub fn get_team(db: &Db, home: &NoEndingHome, id: &str) -> Result<Option<Team>> {
+    let Some(mut team) = load(&directory(home), team_id(id)?)? else {
+        return Ok(None);
+    };
+    resolve_project_links(
+        &mut team.stored.project_ids,
+        &project_merge_targets_conn(&db.read())?,
+    );
+    Ok(Some(team.project(home)))
+}
+
+/// This snapshot is joined against current task projects and agent registrations in storage.
+pub(crate) fn team_project_members(
+    home: &NoEndingHome,
+    team: Option<&str>,
+) -> Result<Vec<(String, Uuid)>> {
+    let teams = match team {
+        Some(id) => load(&directory(home), team_id(id)?)?.into_iter().collect(),
+        None => documents(home)?.0,
+    };
+    let mut links = HashSet::new();
+    for document in teams {
+        let members: HashSet<_> = document
+            .stored
+            .positions
+            .into_iter()
+            .flat_map(|position| position.members)
+            .collect();
+        for project_id in document.stored.project_ids {
+            links.extend(members.iter().map(|id| (project_id.clone(), *id)));
+        }
+    }
+    Ok(links.into_iter().collect())
 }
 
 pub fn create_team(home: &NoEndingHome, input: TeamInput) -> Result<Team> {
@@ -254,6 +323,7 @@ pub fn create_team(home: &NoEndingHome, input: TeamInput) -> Result<Team> {
     let stored = StoredTeam {
         schema_version: SCHEMA_VERSION,
         id: Uuid::new_v4(),
+        project_ids: Vec::new(),
         positions: Vec::new(),
         team: input.normalize()?,
     };
@@ -262,10 +332,48 @@ pub fn create_team(home: &NoEndingHome, input: TeamInput) -> Result<Team> {
     Ok(TeamDocument { stored, revision }.project(home))
 }
 
+/// Seed the built-in team and its appointment while the caller holds the archive lock.
+pub(super) fn prepare_workspace_steward_locked(
+    home: &NoEndingHome,
+    mora: Option<Uuid>,
+) -> Result<()> {
+    let root = directory(home);
+    create_role_directory(&root)?;
+    let marker = ".workspace-steward-initialized";
+    if files::read_document(&root, marker)?.is_some() {
+        return Ok(());
+    }
+    if load(&root, WORKSPACE_STEWARD_TEAM)?.is_none() {
+        let preset = parse::<WorkspaceStewardPreset>(
+            "预置工作区管家团队",
+            include_str!("templates/teams/workspace-steward.toml"),
+        )?;
+        save(
+            &root,
+            &StoredTeam {
+                schema_version: SCHEMA_VERSION,
+                id: WORKSPACE_STEWARD_TEAM,
+                project_ids: Vec::new(),
+                positions: vec![StoredPosition {
+                    role: StoredRole::new(
+                        WORKSPACE_STEWARD_POSITION,
+                        preset.position.normalize()?,
+                        None,
+                    ),
+                    members: mora.into_iter().collect(),
+                }],
+                team: preset.team.normalize()?,
+            },
+            None,
+        )?;
+    }
+    files::write_document(&root, marker, None, "1\n")
+}
+
 pub fn change_team(
     db: &Db,
     home: &NoEndingHome,
-    version: AgentRoleVersion,
+    version: RoleVersion,
     edit: TeamEdit,
 ) -> Result<Team> {
     let _lock = lock(home)?;
@@ -273,6 +381,24 @@ pub fn change_team(
     let mut document = load_current(&root, &version)?;
     match edit {
         TeamEdit::Update { input } => document.stored.team = input.normalize()?,
+        TeamEdit::SetProjects { mut project_ids } => {
+            if project_ids.iter().collect::<HashSet<_>>().len() != project_ids.len() {
+                return Err(other("同一团队内不能重复关联项目。"));
+            }
+            let conn = db.read();
+            let read = conn.unchecked_transaction()?;
+            resolve_project_links(&mut project_ids, &project_merge_targets_conn(&read)?);
+            for id in &project_ids {
+                if crate::storage::workspace::get_project_conn(&read, id)?.is_none()
+                    || crate::storage::agent_profiles::registration_for_project(&read, id)?
+                        .is_some()
+                {
+                    return Err(other("所选项目已移除或是智能体档案，请重新选择。"));
+                }
+            }
+            read.commit()?;
+            document.stored.project_ids = project_ids;
+        }
         TeamEdit::CreatePosition { input, template } => {
             let source = template
                 .as_ref()
@@ -327,11 +453,15 @@ pub fn change_team(
             position.members = members;
         }
     }
+    resolve_project_links(
+        &mut document.stored.project_ids,
+        &project_merge_targets_conn(&db.read())?,
+    );
     document.revision = document.save(&root)?;
     Ok(document.project(home))
 }
 
-pub fn delete_team(home: &NoEndingHome, version: AgentRoleVersion) -> Result<()> {
+pub fn delete_team(home: &NoEndingHome, version: RoleVersion) -> Result<()> {
     let _lock = lock(home)?;
     let root = directory(home);
     let team = load_current(&root, &version)?;

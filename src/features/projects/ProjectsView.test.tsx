@@ -104,11 +104,11 @@ describe("Projects Board", () => {
       card({ id: "one", name: "验收员", is_agent: true }), card({ id: "two", name: "记录员", is_agent: true }),
     ]);
     vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([
-      { id: "archive-a", project_id: "one", intro: "核对交付记录。", roles: ["核查员"], warning: null },
-      { id: "archive-b", project_id: "two", intro: "", roles: [], warning: null },
+      { id: "archive-a", project_id: "one", intro: "核对交付记录。", warning: null },
+      { id: "archive-b", project_id: "two", intro: "", warning: null },
     ]);
     vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
-      id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
+      id: "team", name: "发布组", revision: "1", description: "", guidelines: "", project_ids: [],
       positions: [{ id: "p", name: "验收", revision: "1", description: "", prompt: "", template: null,
         customized: false, members: ["archive-a"] }],
     }], unreadable_teams: [] });
@@ -118,7 +118,6 @@ describe("Projects Board", () => {
       fireEvent.click(screen.getByRole("button", { name: view }));
       const agent = within((await screen.findByText("核对交付记录。")).closest("article")!);
       expect(agent.getByText("发布组 · 验收")).toBeTruthy();
-      expect(agent.getByText("核查员")).toBeTruthy();
       expect(agent.queryByText(/目录|3 任务/)).toBeNull();
     }
     expect(screen.queryByRole("button", { name: /^项目类型：/ })).toBeNull();

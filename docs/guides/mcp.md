@@ -36,7 +36,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
-| 智能体身份与信箱 | `agent_create`、`agent_role_add`、`agent_list`、`agent_get`、`agent_self`、`agent_mailbox_list`、`agent_mailbox_read`、`agent_mailbox_send`、`agent_mailbox_change` |
+| 智能体身份与信箱 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_mailbox_list`、`agent_mailbox_read`、`agent_mailbox_send`、`agent_mailbox_change` |
 | 会话信箱 | `mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需桌面运行） | `session_terminals`、`session_start` |
 | 历史与证据 | `session_search`、`session_messages` |
@@ -131,16 +131,13 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 智能体身份与信箱
 
-`agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md` 和公开介绍 `intro`。返回公开 ID 和名称。
+`agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md` 和最多 100 字的公开介绍 `intro`。返回公开 ID 和名称。
 
-`agent_role_add` 按公开 ID 给未归档的智能体添加一个个人职位，返回 `role_id`。创建和每次添加分别使用独立的 `request_id`。重试时复用该步的编号和内容。
-
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段是 `id`、`name` 和来自 `INTRO.md` 的 `intro`。未绑定的 MCP 可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案和职位从本地文件读取，具体位置见[智能体档案、团队与职位](agent-roles.md)。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段是 `id`、`name` 和来自 `INTRO.md` 的 `intro`。未绑定的 MCP 可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案和团队任命从本地文件读取，具体位置见[智能体档案、团队与职位](agent-roles.md)。
 
 | 工具 | 参数 |
 | --- | --- |
 | `agent_create` | `{name,soul_md?,intro?,request_id?}` |
-| `agent_role_add` | `{agent_id,name,description?,prompt?,request_id?}` |
 | `agent_list` | `{name?}` |
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |

@@ -5,7 +5,7 @@ import { api } from "../../api";
 import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
 import WorkstreamAgentPicker from "./WorkstreamAgentPicker";
-import WorkstreamProjectPickerModal from "./WorkstreamProjectPickerModal";
+import ProjectPickerModal from "../projects/ProjectPickerModal";
 import type { TeamAgent, ProjectCardData, Workstream, WorkstreamProject } from "../../types";
 
 /** Projects are explicit memberships; editing a task never expands directories. */
@@ -162,7 +162,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
       {agentPicker && <WorkstreamAgentPicker initial={agents} onClose={() => setAgentPicker(false)}
         onConfirm={selectedAgents => setAgents(selectedAgents)} />}
       {pickerModalOpen && (
-        <WorkstreamProjectPickerModal
+        <ProjectPickerModal
           initialSelectedIds={selected}
           projects={projects}
           onProjectsChange={(next) => setProjects(next)}

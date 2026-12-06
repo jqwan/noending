@@ -17,7 +17,6 @@ export default function CreateAgentModal({
   const formId = useId();
   const [name, setName] = useState("");
   const [soul, setSoul] = useState("");
-  const [role, setRole] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -36,7 +35,6 @@ export default function CreateAgentModal({
       const input: CreateAgentInput = {
         name: trimmedName,
         soul_md: soul.trim() ? soul : undefined,
-        role_md: role.trim() ? role : undefined,
       };
       const project = await api.createAgentProfile(input);
       onCreated(project.id, project.name);
@@ -73,23 +71,18 @@ export default function CreateAgentModal({
           />
         </div>
 
-        {[
-          { id: "soul", label: "性格与交流方式", value: soul, setValue: setSoul, placeholder: "例如，我先说结论，再说明依据。（可选）" },
-          { id: "role", label: "初始职位提示词", value: role, setValue: setRole, placeholder: "例如，我是发布协调员，负责协调分工和核对交付。（可选）" },
-        ].map(({ id, label, value, setValue, placeholder }) => (
-          <div key={id} className="form-group" style={{ marginBottom: "var(--space-md)" }}>
-            <label className="label bold" htmlFor={`${formId}-${id}`}>{label}</label>
-            <textarea
-              id={`${formId}-${id}`}
-              className="input textarea"
-              rows={3}
-              value={value}
-              onChange={e => setValue(e.target.value)}
-              placeholder={placeholder}
-              disabled={busy}
-            />
-          </div>
-        ))}
+        <div className="form-group" style={{ marginBottom: "var(--space-md)" }}>
+          <label className="label bold" htmlFor={`${formId}-soul`}>性格与交流方式</label>
+          <textarea
+            id={`${formId}-soul`}
+            className="input textarea"
+            rows={3}
+            value={soul}
+            onChange={event => setSoul(event.target.value)}
+            placeholder="例如，我先说结论，再说明依据。（可选）"
+            disabled={busy}
+          />
+        </div>
 
         <DialogActions>
           <button

@@ -17,13 +17,60 @@ const IDENTITY: &str = "IDENTITY.md";
 const HEARTBEAT: &str = "HEARTBEAT.md";
 const CLAUDE: &str = "CLAUDE.md";
 const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
+const PREVIOUS_ENTRY_REVISION: &str =
+    "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54";
+const INTRO_LIMIT: usize = 100;
 
 pub(super) fn read_intro(root: &Path) -> String {
-    inspect_document(root, INTRO).content
+    inspect_intro(root).content
 }
 
 pub(super) fn seed_intro(root: &Path, content: &str) -> Result<()> {
+    if content.trim().chars().count() > INTRO_LIMIT {
+        return Err(other(format!("自我展示不能超过 {INTRO_LIMIT} 字")));
+    }
     Ok(create_document(root, INTRO, content)?)
+}
+
+fn inspect_intro(root: &Path) -> AgentFile {
+    let mut document = inspect_document(root, INTRO);
+    let text = document.content.trim();
+    if text.chars().nth(INTRO_LIMIT).is_some() {
+        document.content = text.chars().take(INTRO_LIMIT - 1).chain(['…']).collect();
+    }
+    document
+}
+
+pub(super) fn refresh_default_guide(root: &Path) -> Result<()> {
+    refresh_default(root, AGENTS, &[PREVIOUS_ENTRY_REVISION], STANDARD_ENTRY)
+}
+
+pub(super) fn refresh_mora_defaults(root: &Path, soul: &str, intro: &str) -> Result<()> {
+    // Revisions of the shipped Mom documents. User edits have a different revision.
+    refresh_default(
+        root,
+        SOUL,
+        &["55aec8583f72a0caa961cefa43260b433a41faef7c95bcc7665d819e0b78b25f"],
+        soul,
+    )?;
+    refresh_default(
+        root,
+        INTRO,
+        &[
+            "f37372084b0c2f80a6db9f147a1aab0db3edddd29f7bf099ca1cb23cdb88b6c8",
+            "97c21b9a5219a6a76802e9719a794d85b1d36c29cdd336ff012a6dff86462ecd",
+        ],
+        intro,
+    )
+}
+
+fn refresh_default(root: &Path, name: &str, defaults: &[&str], content: &str) -> Result<()> {
+    if let Some((_, revision)) = read_document_bytes(root, name)? {
+        if defaults.contains(&revision.as_str()) {
+            save_document(root, name, &revision, content)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn seed_heartbeat(root: &Path) -> Result<()> {
@@ -77,7 +124,7 @@ pub fn inspect(root: &Path) -> ProjectAgent {
         soul: inspect_document(root, SOUL),
         heartbeat: inspect_document(root, HEARTBEAT),
         user: inspect_document(root, USER),
-        intro: inspect_document(root, INTRO),
+        intro: inspect_intro(root),
     }
 }
 

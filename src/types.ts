@@ -187,7 +187,7 @@ export interface ProjectDetailData {
   project: Project;
   kind: ProjectKind;
   purpose?: ProjectPurpose | null;
-  agent?: (ProjectAgent & { id: string; workspace_path_id: string; roles?: AgentRole[]; role_error?: string | null }) | null;
+  agent?: (ProjectAgent & { id: string; workspace_path_id: string }) | null;
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
@@ -863,61 +863,50 @@ export interface ProjectAgent {
   intro: AgentFile;
 }
 
-export interface AgentRoleInput {
+export interface RoleContent {
   name: string;
   description: string;
   prompt: string;
 }
 
-export interface AgentRoleVersion { id: string; revision: string }
+export interface RoleVersion { id: string; revision: string }
 
-export interface RoleTemplate extends AgentRoleInput, AgentRoleVersion { template_name: string }
+export interface RoleTemplate extends RoleContent, RoleVersion { template_name: string }
 
-export interface AgentRole extends AgentRoleInput, AgentRoleVersion {
+export interface TeamRole extends RoleContent, RoleVersion {
   template: RoleTemplate | null;
   customized: boolean;
 }
 
-export interface RoleTemplateApplication { project_id: string; agent_name: string; role: AgentRole }
-export interface TeamRoleApplication { team_id: string; team_name: string; role: AgentRole }
+export interface TeamRoleApplication { team_id: string; team_name: string; role: TeamRole }
 export interface RoleTemplateApplications {
-  applications: RoleTemplateApplication[];
-  unreadable_archives: string[];
   team_applications: TeamRoleApplication[];
   unreadable_teams: string[];
 }
 export interface RoleTemplateCatalog { templates: RoleTemplate[]; unreadable_templates: string[] }
-export interface RoleApplicationVersion extends AgentRoleVersion { project_id: string }
-export interface TeamRoleApplicationVersion extends AgentRoleVersion { team_id: string }
+export interface TeamRoleApplicationVersion extends RoleVersion { team_id: string }
 
 export interface TeamInput { name: string; description: string; guidelines: string }
 export interface AgentBoardProfile {
   id: string;
   project_id: string;
   intro: string;
-  roles: string[];
   warning: string | null;
 }
 export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean }
-export interface TeamPosition extends AgentRole { members: string[] }
-export interface Team extends TeamInput, AgentRoleVersion { positions: TeamPosition[] }
+export interface TeamPosition extends TeamRole { members: string[] }
+export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[]; project_ids: string[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
 export type TeamEdit =
   | { action: "update"; input: TeamInput }
-  | { action: "create_position"; input: AgentRoleInput; template: AgentRoleVersion | null }
-  | { action: "update_position"; position_id: string; input: AgentRoleInput }
-  | { action: "restore_position"; position_id: string; template: AgentRoleVersion }
+  | { action: "set_projects"; project_ids: string[] }
+  | { action: "create_position"; input: RoleContent; template: RoleVersion | null }
+  | { action: "update_position"; position_id: string; input: RoleContent }
+  | { action: "restore_position"; position_id: string; template: RoleVersion }
   | { action: "delete_position"; position_id: string }
   | { action: "set_members"; position_id: string; members: string[] };
 
-export type AgentRoleEdit =
-  | { action: "create"; input: AgentRoleInput; template: AgentRoleVersion | null }
-  | { action: "update"; version: AgentRoleVersion; input: AgentRoleInput }
-  | { action: "delete"; version: AgentRoleVersion }
-  | { action: "save_as_template"; version: AgentRoleVersion; template_name: string }
-  | { action: "publish" | "restore"; version: AgentRoleVersion; template: AgentRoleVersion };
-
-export interface AgentRoleChange {
+export interface RoleTemplateApplyResult {
   write_failures: string[];
 }
 
@@ -968,5 +957,4 @@ export interface AgentMailboxChange {
 export interface CreateAgentInput {
   name: string;
   soul_md?: string;
-  role_md?: string;
 }

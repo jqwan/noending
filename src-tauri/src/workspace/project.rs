@@ -60,8 +60,8 @@ use crate::storage::workspace::{
     adopt_git_identity_conn, clear_git_identity_conn, delete_merged_project_conn,
     ensure_git_identity_conn, get_project_conn, get_workspace_path_conn,
     insert_workspace_path_conn, list_workspace_paths_for_project_conn, project_by_git_id_conn,
-    reassign_workspace_path_project_conn, scan_workspace_paths_conn, set_project_name_conn,
-    update_workspace_path_observation_conn,
+    reassign_workspace_path_project_conn, record_project_merge_conn, scan_workspace_paths_conn,
+    set_project_name_conn, update_workspace_path_observation_conn,
 };
 use crate::storage::{new_id, now, upsert_project_conn, Db};
 use crate::workspace::identity::{
@@ -1044,6 +1044,7 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
     }
     // Preserve the canonical Git owner's lifecycle during identity merges.
     delete_merged_project_conn(conn, &loser.id)?;
+    record_project_merge_conn(conn, &loser.id, &survivor.id)?;
     Ok(MergeOutcome {
         survivor: survivor.id,
         loser: loser.id,

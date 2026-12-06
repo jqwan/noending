@@ -27,7 +27,6 @@ pub struct AgentBoardProfile {
     pub id: uuid::Uuid,
     pub project_id: String,
     pub intro: String,
-    pub roles: Vec<String>,
     pub warning: Option<String>,
 }
 
@@ -55,8 +54,6 @@ pub struct ProjectAgentDetail {
     pub files: ProjectAgent,
     pub id: uuid::Uuid,
     pub workspace_path_id: String,
-    pub roles: Vec<super::AgentRole>,
-    pub role_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +61,6 @@ pub struct ProjectAgentDetail {
 pub struct AgentCreate {
     pub name: String,
     pub soul_md: Option<String>,
-    pub role_md: Option<String>,
 }
 
 /// Initial content for a new identity. Archive paths and IDs are allocated by NoEnding.
@@ -74,17 +70,8 @@ pub(crate) struct AgentProfileInput {
     pub name: String,
     /// Optional personality and communication style (SOUL.md).
     pub soul_md: Option<String>,
-    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents.
+    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents. At most 100 characters.
     pub intro: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AddAgentRole {
-    /// Public ID of the agent receiving this personal position.
-    pub agent_id: String,
-    #[serde(flatten)]
-    pub role: super::AgentRoleInput,
 }
 
 #[derive(Deserialize)]

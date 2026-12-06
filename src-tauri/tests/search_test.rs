@@ -882,7 +882,7 @@ fn navigation_lookup_with_context_discovers_disk_skills() {
 
 #[test]
 fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
-    use noending::agent::{self, AgentRoleInput, RoleTemplateInput, TeamInput};
+    use noending::agent::{self, RoleContent, RoleTemplateInput, TeamInput};
     use noending::search::{
         navigation::lookup_with_context,
         objects::{matching_ids, ObjectKind},
@@ -909,7 +909,7 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
         &home,
         RoleTemplateInput {
             template_name: "Release Role".into(),
-            content: AgentRoleInput {
+            content: RoleContent {
                 name: "Reviewer".into(),
                 description: String::new(),
                 prompt: String::new(),

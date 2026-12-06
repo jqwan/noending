@@ -1,9 +1,9 @@
 //! Desktop entry points for collaboration rooms. Authority rules live in the
 //! shared collaboration module: the user always may stop or swap the
 //! coordinator here, while model-side stop is coordinator-only via CLI/MCP.
-use super::{with_db, AppState};
+use super::{noending_home, run_on_blocking_worker, with_db, AppState};
 use crate::cli::CliError;
-use crate::error::Result;
+use crate::error::{other, Result};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -30,29 +30,36 @@ pub fn collaboration_room_get(state: State<AppState>, task_id: String) -> Result
 }
 
 #[tauri::command]
-pub fn collaboration_candidates(
-    state: State<AppState>,
+pub async fn collaboration_candidates(
+    app: AppHandle,
+    state: State<'_, AppState>,
     task_id: String,
     cursor: Option<String>,
     limit: Option<usize>,
     project_id: Option<String>,
     agent_id: Option<String>,
+    team_id: Option<String>,
     query: Option<String>,
 ) -> Result<Value> {
-    with_db(&state, |db| {
+    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
+    let db = state.db.clone();
+    run_on_blocking_worker(move || {
         map_cli(crate::collaboration::candidates(
-            db,
+            &db,
+            &home,
             &task_id,
             cursor,
             limit.unwrap_or(50),
             project_id.as_deref(),
             agent_id.as_deref(),
+            team_id.as_deref(),
             query
                 .as_deref()
                 .map(str::trim)
                 .filter(|query| !query.is_empty()),
         ))
     })
+    .await?
 }
 
 #[tauri::command]
@@ -92,9 +99,9 @@ pub fn collaboration_room_send(
 }
 
 #[tauri::command]
-pub fn collaboration_room_start(
+pub async fn collaboration_room_start(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     task_id: String,
     members: Vec<crate::storage::collaboration::SelectedMember>,
     coordinator_session_id: Option<String>,
@@ -102,19 +109,19 @@ pub fn collaboration_room_start(
     initial_message: Option<String>,
     request_id: String,
 ) -> Result<Value> {
-    let started = with_db(&state, |db| {
-        map_cli(crate::collaboration::start(
-            db,
-            crate::collaboration::StartParams {
-                task_id: task_id.clone(),
-                members,
-                coordinator_session_id,
-                expected_revision,
-                initial_message,
-                request_id: request_id.clone(),
-            },
-        ))
-    })?;
+    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
+    let db = state.db.clone();
+    let params = crate::collaboration::StartParams {
+        task_id: task_id.clone(),
+        members,
+        coordinator_session_id,
+        expected_revision,
+        initial_message,
+        request_id: request_id.clone(),
+    };
+    let started =
+        run_on_blocking_worker(move || map_cli(crate::collaboration::start(&db, &home, params)))
+            .await??;
     let room_id = started.room.id;
     let run_id = started.run.id;
     if !started.appended.is_empty() {

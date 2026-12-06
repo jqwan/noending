@@ -165,7 +165,7 @@ it("renders session message stats in the sidebar", async () => {
 
   expect(screen.getByText("会话统计")).toBeTruthy();
   expect(screen.getByText("用户消息 5")).toBeTruthy();
-  expect(screen.getByText("运行工具 回复 8")).toBeTruthy();
+  expect(screen.getByText("助手回复 8")).toBeTruthy();
 });
 
 // 执行信息

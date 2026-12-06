@@ -179,7 +179,7 @@ pub fn lookup_with_context(
             );
         }
         if let Some(home) = home {
-            if let Ok(catalog) = crate::agent::list_teams(home) {
+            if let Ok(catalog) = crate::agent::list_teams(db, home) {
                 for team in catalog.teams {
                     let mut extra = vec![team.content.description.as_str()];
                     extra.extend(

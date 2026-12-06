@@ -12,7 +12,7 @@ import { timeAgo } from "../../components/common";
 import { useRefreshSignal, Modal, Field } from "../../components/common";
 import WorkstreamFormModal from "./WorkstreamFormModal";
 import WorkstreamAgentPicker from "./WorkstreamAgentPicker";
-import WorkstreamProjectPickerModal from "./WorkstreamProjectPickerModal";
+import ProjectPickerModal from "../projects/ProjectPickerModal";
 import {
   type Workstream,
   type WorkstreamContext as WorkstreamContextData,
@@ -356,7 +356,7 @@ export default function WorkstreamDetailView({
           if (add.length || remove.length) { await api.changeWorkstreamAgents(workstream.id,add,remove); await refresh(); }
         }} />}
       {projectPickerOpen && (
-        <WorkstreamProjectPickerModal
+        <ProjectPickerModal
           initialSelectedIds={projectRows.map((p) => p.id)}
           onClose={() => setProjectPickerOpen(false)}
           onConfirm={async (nextSelected) => {

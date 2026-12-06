@@ -7,6 +7,7 @@
 //! applies it.
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::collections::HashMap;
 
 use crate::domain::*;
 use crate::error::{other, Result};
@@ -444,4 +445,38 @@ pub fn delete_merged_project_conn(conn: &Connection, project_id: &str) -> Result
     }
     conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
     Ok(())
+}
+
+pub(super) const PROJECT_MERGE_PREFIX: &str = "workspace.project_merge.";
+
+/// Preserve identities referenced by files outside SQLite. Flatten existing
+/// redirects in the merge transaction so every old ID has one hop to its owner.
+pub(crate) fn record_project_merge_conn(
+    conn: &Connection,
+    loser: &str,
+    survivor: &str,
+) -> Result<()> {
+    let prefix = format!("{PROJECT_MERGE_PREFIX}*");
+    conn.execute(
+        "UPDATE settings SET value=?1 WHERE key GLOB ?2 AND value=?3",
+        params![survivor, prefix, loser],
+    )?;
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES (?1,?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![format!("{PROJECT_MERGE_PREFIX}{loser}"), survivor],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn project_merge_targets_conn(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT substr(key,?1),value FROM settings WHERE key GLOB ?2")?;
+    let rows = stmt.query_map(
+        params![
+            PROJECT_MERGE_PREFIX.len() + 1,
+            format!("{PROJECT_MERGE_PREFIX}*")
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

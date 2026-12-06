@@ -1,4 +1,3 @@
-import "./workstreams.css";
 import { SearchField } from "../../components/BoardToolbar";
 import DialogChoice from "../../components/DialogChoice";
 import Notice from "../../components/Notice";
@@ -10,13 +9,14 @@ import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
 import type { ProjectCardData } from "../../types";
 
-export default function WorkstreamProjectPickerModal({
+export default function ProjectPickerModal({
   initialSelectedIds,
   onClose,
   onConfirm,
   title = "选择关联项目",
   projects: passedProjects,
   onProjectsChange,
+  allowCreate = true,
 }: {
   initialSelectedIds: string[];
   onClose: () => void;
@@ -24,6 +24,7 @@ export default function WorkstreamProjectPickerModal({
   title?: string;
   projects?: ProjectCardData[];
   onProjectsChange?: (projects: ProjectCardData[]) => void;
+  allowCreate?: boolean;
 }) {
   const [selected, setSelected] = useState<string[]>(initialSelectedIds);
   const [projects, setProjects] = useState<ProjectCardData[]>(passedProjects ?? []);
@@ -31,9 +32,11 @@ export default function WorkstreamProjectPickerModal({
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const pending = useRef(false);
 
   useEffect(() => {
+    setLoadError("");
     if (passedProjects && passedProjects.length > 0) {
       setProjects(passedProjects);
       setLoading(false);
@@ -51,7 +54,7 @@ export default function WorkstreamProjectPickerModal({
       })
       .catch((e) => {
         if (active) {
-          setError(String(e));
+          setLoadError(String(e));
           setLoading(false);
         }
       });
@@ -74,6 +77,7 @@ export default function WorkstreamProjectPickerModal({
     if (!q) return sortedProjects;
     return sortedProjects.filter((p) => p.name.toLowerCase().includes(q));
   }, [sortedProjects, search]);
+  const missingIds = loading || loadError ? [] : selected.filter(id => !projects.some(project => project.id === id));
 
   const browse = async () => {
     if (pending.current) return;
@@ -90,6 +94,7 @@ export default function WorkstreamProjectPickerModal({
         return;
       }
       setProjects(nextProjects);
+      setLoadError("");
       onProjectsChange?.(nextProjects);
       setSelected((ids) => (ids.includes(result.project_id) ? ids : [...ids, result.project_id]));
     } catch (e) {
@@ -122,21 +127,24 @@ export default function WorkstreamProjectPickerModal({
         <SearchField label="搜索项目" placeholder="按名称搜索项目" value={search} onChange={setSearch}
           disabled={busy} dialogAutoFocus />
         {loading ? <p className="detail-empty" role="status">正在加载项目…</p>
-          : filteredProjects.length === 0 ? <p className="detail-empty">{search.trim() ? "没有匹配的项目。" : "暂无项目。"}</p>
+          : filteredProjects.length === 0 && (missingIds.length === 0 || search.trim()) ? <p className="detail-empty">{search.trim() ? "没有匹配的项目。" : "暂无项目。"}</p>
             : <div className="dialog-picker-list" role="group" aria-label="可关联项目" tabIndex={0}>
               {filteredProjects.map(project => <DialogChoice key={project.id} icon="project" name={project.name}
                 checked={selected.includes(project.id)} disabled={busy} status={project.visibility === "archived" && <span className="badge">已归档</span>}
                 onChange={() => setSelected(ids => ids.includes(project.id) ? ids.filter(id => id !== project.id) : [...ids, project.id])} />)}
+              {!search.trim() && missingIds.map(id => <DialogChoice key={id} icon="project"
+                name={`已移除的项目 · ${id.slice(0, 8)}`} checked disabled={busy}
+                onChange={() => setSelected(ids => ids.filter(value => value !== id))} />)}
             </div>}
-        {error && <Notice>{error}</Notice>}
+        {(loadError || error) && <Notice>{loadError || error}</Notice>}
       </div>
       <DialogActions>
-        <button type="button" className="btn ghost dialog-actions-leading" disabled={busy} onClick={() => void browse()}>
+        {allowCreate && <button type="button" className="btn ghost dialog-actions-leading" disabled={busy} onClick={() => void browse()}>
           <Icon name="plus" />新增项目
-        </button>
+        </button>}
         <span className="muted small" role="status">已选 {selected.length} 个项目</span>
         <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-        <button type="button" className="btn primary" disabled={busy} onClick={() => void handleConfirm()}>
+        <button type="button" className="btn primary" disabled={busy || loading || !!loadError} onClick={() => void handleConfirm()}>
           {busy ? "保存中…" : "确定"}
         </button>
       </DialogActions>

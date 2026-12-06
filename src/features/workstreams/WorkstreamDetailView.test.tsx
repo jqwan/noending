@@ -20,6 +20,8 @@ vi.mock("../../api", () => ({
     getWorkstreamContext: vi.fn(),
     collaborationRoomGet: vi.fn(),
     collaborationCandidates: vi.fn(),
+    listTeams: vi.fn().mockResolvedValue({ teams: [], unreadable_teams: [] }),
+    listTeamAgents: vi.fn().mockResolvedValue([]),
     getWorkstreamContextState: vi.fn().mockResolvedValue(null),
     regenerateWorkstreamContext: vi.fn(),
     updateWorkstreamContext: vi.fn().mockResolvedValue({

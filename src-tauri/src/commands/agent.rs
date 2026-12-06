@@ -74,57 +74,46 @@ pub async fn get_role_template(app: AppHandle, id: String) -> Result<Option<Role
 #[tauri::command]
 pub async fn role_template_applications(
     app: AppHandle,
-    state: State<'_, AppState>,
-    version: AgentRoleVersion,
+    version: RoleVersion,
 ) -> Result<RoleTemplateApplications> {
     let home = home(&app)?;
-    let db = state.db.clone();
-    run_on_blocking_worker(move || agent::role_template_applications(&db, &home, &version)).await?
+    run_on_blocking_worker(move || agent::role_template_applications(&home, &version)).await?
 }
 
 #[tauri::command]
 pub async fn save_role_template(
     app: AppHandle,
-    state: State<'_, AppState>,
     input: RoleTemplateInput,
-    version: Option<AgentRoleVersion>,
+    version: Option<RoleVersion>,
 ) -> Result<RoleTemplate> {
-    change_roles(app, state, move |_, home| {
+    change_roles(app, move |home| {
         agent::save_role_template(home, input, version)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn delete_role_template(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    version: AgentRoleVersion,
-) -> Result<()> {
-    change_roles(app, state, move |_, home| {
-        agent::delete_role_template(home, version)
-    })
-    .await
+pub async fn delete_role_template(app: AppHandle, version: RoleVersion) -> Result<()> {
+    change_roles(app, move |home| agent::delete_role_template(home, version)).await
 }
 
 #[tauri::command]
 pub async fn apply_role_template(
     app: AppHandle,
-    state: State<'_, AppState>,
-    version: AgentRoleVersion,
-    roles: Vec<RoleApplicationVersion>,
+    version: RoleVersion,
     team_roles: Vec<TeamRoleApplicationVersion>,
-) -> Result<AgentRoleChange> {
-    change_roles(app, state, move |db, home| {
-        agent::apply_role_template(db, home, version, roles, team_roles)
+) -> Result<RoleTemplateApplyResult> {
+    change_roles(app, move |home| {
+        agent::apply_role_template(home, version, team_roles)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn list_teams(app: AppHandle) -> Result<TeamCatalog> {
+pub async fn list_teams(app: AppHandle, state: State<'_, AppState>) -> Result<TeamCatalog> {
     let home = home(&app)?;
-    run_on_blocking_worker(move || agent::list_teams(&home)).await?
+    let db = state.db.clone();
+    run_on_blocking_worker(move || agent::list_teams(&db, &home)).await?
 }
 
 #[tauri::command]
@@ -143,9 +132,14 @@ pub(crate) fn list_team_agents(state: State<AppState>) -> Result<Vec<TeamAgent>>
 }
 
 #[tauri::command]
-pub async fn get_team(app: AppHandle, id: String) -> Result<Option<Team>> {
+pub async fn get_team(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<Team>> {
     let home = home(&app)?;
-    run_on_blocking_worker(move || agent::get_team(&home, &id)).await?
+    let db = state.db.clone();
+    run_on_blocking_worker(move || agent::get_team(&db, &home, &id)).await?
 }
 
 #[tauri::command]
@@ -158,7 +152,7 @@ pub async fn create_team(app: AppHandle, input: TeamInput) -> Result<Team> {
 pub async fn change_team(
     app: AppHandle,
     state: State<'_, AppState>,
-    version: AgentRoleVersion,
+    version: RoleVersion,
     edit: TeamEdit,
 ) -> Result<Team> {
     let db = state.db.clone();
@@ -167,34 +161,17 @@ pub async fn change_team(
 }
 
 #[tauri::command]
-pub async fn delete_team(app: AppHandle, version: AgentRoleVersion) -> Result<()> {
+pub async fn delete_team(app: AppHandle, version: RoleVersion) -> Result<()> {
     let home = home(&app)?;
     run_on_blocking_worker(move || agent::delete_team(&home, version)).await?
 }
 
-#[tauri::command]
-pub async fn change_agent_role(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    project_id: String,
-    edit: AgentRoleEdit,
-) -> Result<AgentRoleChange> {
-    change_roles(app, state, move |db, home| {
-        agent::change_agent_role(db, home, &project_id, edit)
-    })
-    .await
-}
-
 async fn change_roles<T: Send + 'static>(
     app: AppHandle,
-    state: State<'_, AppState>,
-    change: impl FnOnce(&crate::storage::Db, &crate::workspace::home::NoEndingHome) -> Result<T>
-        + Send
-        + 'static,
+    change: impl FnOnce(&crate::workspace::home::NoEndingHome) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let home = home(&app)?;
-    let db = state.db.clone();
-    let result = run_on_blocking_worker(move || change(&db, &home)).await??;
+    let result = run_on_blocking_worker(move || change(&home)).await??;
     changed(&app);
     Ok(result)
 }

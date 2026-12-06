@@ -197,14 +197,13 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 ## 智能体名录与信箱
 
-在桌面端的「智能体」看板打开 Ned 或 Mom，点击「新建会话」并选择运行工具。初始工作目录为该智能体的档案目录。Ned 可以解答产品用法、查询工作区和整理摘要。Mom 可以帮你设计、创建和调校智能体。桌面端为每个 Home 分别初始化这两个档案，永久删除后不会在启动时重新创建。
+在桌面端的「智能体」看板打开 Mora，点击「新建会话」并选择运行工具。初始工作目录为 Mora 的档案目录。Mora 可以解答产品用法、查询工作区、接续工作、整理摘要，以及设计和调校智能体与团队。桌面端为每个 Home 初始化一次 Mora 的档案。
 
 智能体详情页可以直接写信。即使当前没有打开对话，信件也会保存到这个智能体的信箱。同一档案的对话可以查阅来信，以当前版本接手。用户可以指定接手对话、转交或放回待处理。不同智能体的信箱按 `agent.id` 区分，改名后地址保持有效。
 
 ```sh
 ne agent create --name "交付协调员"
 ne agent create --file profile.json --request-id create-reviewer
-ne agent role add AGENT_ID --file role.json --request-id add-reviewer-role
 ne agent list
 ne agent list --name "协调"
 ne agent show AGENT_ID
@@ -220,17 +219,11 @@ ne agent-mailbox claim --message-id LETTER_ID --revision N
 {"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。"}
 ```
 
-仅名称必填。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。创建可以离线完成，档案使用默认运行指南和 NoEnding Skill。
-
-使用创建回执或名录中的公开 ID 给未归档的智能体添加个人职位。每次添加一项，给每项分配独立的请求编号，重试时沿用该项的编号和内容。成功返回 `role_id`。`role.json` 只需填写职位名称，也可提供简介和提示词。
-
-```json
-{"name":"验收审阅","description":"核对交付证据","prompt":"从验收条件逐项检查。"}
-```
+仅名称必填。公开介绍 `intro` 最多 100 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。创建可以离线完成，档案使用默认运行指南和 NoEnding Skill。
 
 `ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。用返回的 ID 投递，或通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
 
-`ne agent self` 和信箱操作需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。内嵌和外置会话从本地文件读取私有档案和职位，具体位置见[智能体档案、团队与职位](agent-roles.md)。
+`ne agent self` 和信箱操作需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。内嵌和外置会话从本地文件读取私有档案和团队任命，具体位置见[智能体档案、团队与职位](agent-roles.md)。
 
 收发信需要终端绑定实际会话，旧的 `--from-session` 参数只用于核对。读或处理智能体来信时默认使用自己的智能体 ID。兼容的 `--agent` 参数也必须指向同一智能体。智能体档案对话使用普通会话信箱时，同样验证会话身份。
 
