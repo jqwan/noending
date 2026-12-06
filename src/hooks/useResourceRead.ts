@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export function useTeamRead<T>(resource: {
+export function useResourceRead<T>(resource: {
   useValue: (key: string) => T | undefined;
   revalidate: (key: string) => Promise<T>;
 }, key: string) {

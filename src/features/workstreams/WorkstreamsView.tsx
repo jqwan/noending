@@ -29,12 +29,14 @@ const SORTERS: Record<SortKey, (a: WorkstreamCardData, b: WorkstreamCardData) =>
 };
 
 /** Workstreams = Organize：浏览、搜索、排序、整理（整体设计）。 */
-export default function WorkstreamsView({ navigate, action, scope, actionSeq }: {
+type BoardProps = {
   navigate: (r: Route) => void;
   action?: ViewAction;
   scope?: WorkstreamScope;
   actionSeq: number;
-}) {
+};
+
+export default function WorkstreamsView({ navigate, action, scope, actionSeq }: BoardProps) {
   const { cards, refresh, loadError } = useWorkstreamCards();
   const [query, setQuery] = useViewState("workstreams.query", "");
   const [sort, setSort] = useViewPreference<SortKey>("workstreams.sort", "recent", preferenceValues("recent", "created", "name"));
@@ -155,25 +157,11 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
       <PageHeader
         title="任务" icon={<Icon name="tasks" />}
         navigation={<div className="settings-seg icon-seg archive-scope" role="group" aria-label="任务列表范围">
-              <button
-                className={archivedMode ? "" : "on"}
-                aria-pressed={!archivedMode}
-                aria-label="未归档"
-                title="未归档"
-                onClick={() => navigate({ view: "workstreams", scope: "unarchived" })}
-              >
-                <Icon name="tasks" />
-              </button>
-              <button
-                className={archivedMode ? "on" : ""}
-                aria-pressed={archivedMode}
-                aria-label="已归档"
-                title="已归档"
-                onClick={() => navigate({ view: "workstreams", scope: "archived" })}
-              >
-                <Icon name="archive" />
-              </button>
-            </div>}
+          <button type="button" className={archivedMode ? "" : "on"} aria-pressed={!archivedMode} aria-label="未归档" title="未归档"
+            onClick={() => navigate({ view: "workstreams", scope: "unarchived" })}><Icon name="tasks" /></button>
+          <button type="button" className={archivedMode ? "on" : ""} aria-pressed={archivedMode} aria-label="已归档" title="已归档"
+            onClick={() => navigate({ view: "workstreams", scope: "archived" })}><Icon name="archive" /></button>
+        </div>}
         actions={<>
             {archivedMode ? (
               <button
@@ -200,7 +188,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
       />
 
       <div className="board-scroll" ref={scrollRef}>
-          <BoardToolbar searchLabel="搜索任务" placeholder="搜索任务…（标题）" query={query} onQueryChange={setQuery}>
+          <BoardToolbar searchLabel="搜索任务" placeholder="搜索标题、描述或任务 ID…" query={query} onQueryChange={setQuery}>
           <div className="toolbar ws-controls">
             <div className="ws-controls-group">
               <div className="ws-control">
@@ -321,6 +309,11 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                           <span key={p.id} title={p.name} className="task-list-project">
                             <Icon name="project" />
                             <span>{p.name}</span>
+                          </span>
+                        ))}
+                        {c.agents?.map(agent => (
+                          <span key={`agent-${agent.id}`} title={agent.name} className="task-list-project">
+                            <Icon name="spark" /><span>{agent.name}</span>
                           </span>
                         ))}
                         <span title={c.last_activity_at ?? c.updated_at}>

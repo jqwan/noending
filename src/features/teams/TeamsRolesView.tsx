@@ -9,12 +9,19 @@ import Icon, { type IconName } from "../../components/Icon";
 import { useViewPreference, useViewScroll, useViewState } from "../../hooks/useViewState";
 import PageHeader from "../../layout/PageHeader";
 import { FileWarnings } from "../agents/AgentRoles";
-import { ReadFailure, TeamActionDialog, TeamForm, TemplateForm } from "./TeamForms";
+import ScheduleTemplatesBoard from "../schedules/ScheduleTemplatesBoard";
+import { TeamForm, TemplateForm } from "./TeamForms";
+import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { rememberRoleTemplate, rememberTeam, roleTemplateCatalogResource, teamCatalogResource } from "./teamResources";
-import { useTeamRead } from "./useTeamRead";
+import { useResourceRead } from "../../hooks/useResourceRead";
 
 type BoardEntry = { id: string; name: string; description: string; meta?: string; category: string; search: string[]; route: Route };
 type BoardMode = "cards" | "list";
+const boardTabs: { tab: TeamRolesTab; label: string; icon: IconName }[] = [
+  { tab: "teams", label: "团队", icon: "team" },
+  { tab: "templates", label: "职位模板", icon: "file" },
+  { tab: "schedule-templates", label: "指令模板", icon: "clock" },
+];
 
 const boardFilters = {
   teams: {
@@ -35,21 +42,27 @@ const boardFilters = {
 export default function TeamsRolesView({ tab = "teams", navigate }: {
   tab?: TeamRolesTab; navigate: (route: Route) => void;
 }) {
-  const [creating, setCreating] = useState(false);
+  const [creatingTab, setCreatingTab] = useState<TeamRolesTab | null>(null);
+  const creating = creatingTab === tab;
+  const closeCreate = () => setCreatingTab(null);
   const teams = tab === "teams";
-  const action = teams ? "新建团队" : "新建职位模板";
+  const schedules = tab === "schedule-templates";
+  const action = teams ? "新建团队" : schedules ? "新建指令模板" : "新建职位模板";
   return <div className="main board-page">
-    <PageHeader title="团队与角色" icon={<Icon name="team" />} navigation={
-      <div className="settings-seg icon-seg" role="group" aria-label="团队与角色子页">
-        <button type="button" className={teams ? "on" : ""} aria-pressed={teams} aria-label="团队" title="团队"
-          onClick={() => navigate({ view: "team-roles" })}><Icon name="team" /></button>
-        <button type="button" className={!teams ? "on" : ""} aria-pressed={!teams} aria-label="职位模板" title="职位模板"
-          onClick={() => navigate({ view: "team-roles", tab: "templates" })}><Icon name="file" /></button>
+    <PageHeader title="团队与模板" icon={<Icon name="team" />} navigation={
+      <div className="settings-seg icon-seg" role="group" aria-label="团队与模板子页">
+        {boardTabs.map(item => <button key={item.tab} type="button" className={item.tab === tab ? "on" : ""}
+          aria-pressed={item.tab === tab} aria-label={item.label} title={item.label}
+          onClick={() => navigate({ view: "team-roles", tab: item.tab === "teams" ? undefined : item.tab })}>
+          <Icon name={item.icon} />
+        </button>)}
       </div>
     } actions={<button type="button" className="btn ghost icon-button" aria-label={action} title={action}
-      onClick={() => setCreating(true)}><Icon name="plus" /></button>} />
-    {teams ? <TeamsBoard navigate={navigate} /> : <TemplatesBoard navigate={navigate} />}
-    {creating && <TeamActionDialog key={tab} wide={!teams} title={action} onClose={() => setCreating(false)}>
+      onClick={() => setCreatingTab(tab)}><Icon name="plus" /></button>} />
+    {teams && <TeamsBoard navigate={navigate} />}
+    {tab === "templates" && <TemplatesBoard navigate={navigate} />}
+    {schedules && <ScheduleTemplatesBoard navigate={navigate} creating={creating} onCloseCreate={closeCreate} />}
+    {creating && !schedules && <ActionDialog key={tab} wide={!teams} title={action} onClose={closeCreate}>
       {({ busy, onCancel, run }) => teams
         ? <TeamForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
           const team = await api.createTeam(input);
@@ -61,12 +74,12 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
           rememberRoleTemplate(template);
           navigate({ view: "role-template", templateId: template.id, initialTitle: template.template_name });
         })} />}
-    </TeamActionDialog>}
+    </ActionDialog>}
   </div>;
 }
 
 function TeamsBoard({ navigate }: { navigate: (route: Route) => void }) {
-  const { value, error, retry } = useTeamRead(teamCatalogResource, "catalog");
+  const { value, error, retry } = useResourceRead(teamCatalogResource, "catalog");
   const entries = value?.teams.map((team): BoardEntry => {
     const members = new Set(team.positions.flatMap(position => position.members));
     const vacant = team.positions.filter(position => !position.members.length).length;
@@ -79,11 +92,11 @@ function TeamsBoard({ navigate }: { navigate: (route: Route) => void }) {
     };
   });
   return <DirectoryBoard tab="teams" label="团队" icon="team" entries={entries} navigate={navigate}
-    warnings={value?.unreadable_teams} error={error} retry={retry} searchHint="名称、目标或职位" />;
+    warnings={value?.unreadable_teams} error={error} retry={retry} searchHint="名称、目标、职位或 ID" />;
 }
 
 function TemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
-  const { value, error, retry } = useTeamRead(roleTemplateCatalogResource, "catalog");
+  const { value, error, retry } = useResourceRead(roleTemplateCatalogResource, "catalog");
   const entries = value?.templates.map((template): BoardEntry => ({
     id: template.id, name: template.template_name, description: template.description, meta: template.name,
     category: template.prompt.trim() ? "written" : "blank",
@@ -91,11 +104,11 @@ function TemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
     route: { view: "role-template", templateId: template.id, initialTitle: template.template_name },
   }));
   return <DirectoryBoard tab="templates" label="职位模板" icon="file" entries={entries} navigate={navigate}
-    warnings={value?.unreadable_templates} error={error} retry={retry} searchHint="模板名称、职位、简介或提示词" />;
+    warnings={value?.unreadable_templates} error={error} retry={retry} searchHint="名称、简介、提示词或 ID" />;
 }
 
 function DirectoryBoard({ tab, label, icon, entries, searchHint, navigate, warnings, error, retry }: {
-  tab: TeamRolesTab; label: string; icon: IconName; entries?: BoardEntry[]; searchHint: string;
+  tab: keyof typeof boardFilters; label: string; icon: IconName; entries?: BoardEntry[]; searchHint: string;
   navigate: (route: Route) => void; warnings?: string[]; error: string; retry: () => void;
 }) {
   const key = `team-roles.${tab}`;
@@ -108,7 +121,7 @@ function DirectoryBoard({ tab, label, icon, entries, searchHint, navigate, warni
   const term = query.trim().toLocaleLowerCase();
   const filtered = Boolean(term) || category !== "all";
   const rows = entries?.filter(entry => (category === "all" || entry.category === category)
-    && entry.search.some(value => value.toLocaleLowerCase().includes(term)));
+    && (entry.id.toLocaleLowerCase() === term || entry.search.some(value => value.toLocaleLowerCase().includes(term))));
   return <div className="board-scroll" ref={scrollRef}>
     <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索${label}…（${searchHint}）`} query={query} onQueryChange={setQuery}>
       <div className="toolbar ws-controls">

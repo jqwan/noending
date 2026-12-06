@@ -86,20 +86,22 @@ export function contextUpdateErrorCopyText(error: ContextUpdateErrorDetails): st
  * 弹窗可以叠：两个 Modal 的 keydown 监听都在 document 上，一次按键会同时命中，
  * 所以只让最上面那一个响应（自己不是最后一个 `.modal-backdrop` 时忽略）。
  */
-export function Modal({ title, onClose, children, wide, actions }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; actions?: ReactNode }) {
+export function Modal({ title, onClose, children, wide, actions, closeDisabled, variant }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; actions?: ReactNode; closeDisabled?: boolean; variant?: "search" }) {
   const backdropRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const dialog = backdropRef.current?.querySelector<HTMLElement>(".modal");
-    if (!dialog?.contains(document.activeElement)) dialog?.focus();
+    if (!dialog?.contains(document.activeElement)) {
+      (dialog?.querySelector<HTMLElement>("[data-dialog-autofocus]:not(:disabled)") ?? dialog)?.focus();
+    }
     return () => { if (previous?.isConnected) previous.focus(); };
   }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" && e.key !== "Tab") return;
-      const backdrops = document.querySelectorAll(".modal-backdrop");
+      const backdrops = document.querySelectorAll(".modal-backdrop:not([hidden] *)");
       const top = backdrops[backdrops.length - 1];
       if (top !== backdropRef.current) return;
       if (e.key === "Tab") {
@@ -116,21 +118,21 @@ export function Modal({ title, onClose, children, wide, actions }: { title: stri
         return;
       }
       e.stopPropagation();
-      onClose();
+      if (!closeDisabled && !e.isComposing && e.keyCode !== 229) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, closeDisabled]);
 
   return (
-    <div className="modal-backdrop" ref={backdropRef}
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal${wide ? " wide" : ""}`} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
+    <div className={`modal-backdrop${variant === "search" ? " search-backdrop" : ""}`} ref={backdropRef}
+      onMouseDown={(e) => e.target === e.currentTarget && !closeDisabled && onClose()}>
+      <div className={`modal${wide ? " wide" : ""}${variant === "search" ? " search-modal" : ""}`} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-header">
           <h2>{title}</h2>
           <div className="modal-header-actions">
             {actions}
-            <button type="button" className="btn ghost icon-button" aria-label="关闭弹窗" title="关闭" onClick={onClose}><Icon name="close" /></button>
+            <button type="button" className="btn ghost icon-button" aria-label="关闭弹窗" title="关闭" disabled={closeDisabled} onClick={onClose}><Icon name="close" /></button>
           </div>
         </div>
         {children}

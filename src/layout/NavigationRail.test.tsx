@@ -8,7 +8,7 @@ afterEach(cleanup);
 it("opens the existing primary pages", () => {
   const sections = [
     ["会话", "sessions"], ["任务", "workstreams"], ["项目", "projects"],
-    ["智能体", "projects"], ["团队与角色", "team-roles"], ["运行工具", "agent-tools"], ["技能", "skills"], ["设置", "settings"],
+    ["智能体", "projects"], ["团队与模板", "team-roles"], ["运行工具", "agent-tools"], ["技能", "skills"], ["设置", "settings"],
   ] as const;
 
   for (const [label, view] of sections) {
@@ -27,9 +27,11 @@ it("highlights the section that owns the route and returns to its board when cli
     [{ view: "workstream", workstreamId: "w1" }, "任务", { view: "workstreams" }],
     [{ view: "project", projectId: "p1" }, "项目", { view: "projects" }],
     [{ view: "project", projectId: "p1", fromAgents: true }, "智能体", { view: "projects", agentOnly: true }],
-    [{ view: "team-roles" }, "团队与角色", { view: "team-roles" }],
-    [{ view: "team", teamId: "release" }, "团队与角色", { view: "team-roles" }],
-    [{ view: "role-template", templateId: "review" }, "团队与角色", { view: "team-roles", tab: "templates" }],
+    [{ view: "team-roles" }, "团队与模板", { view: "team-roles" }],
+    [{ view: "team", teamId: "release" }, "团队与模板", { view: "team-roles" }],
+    [{ view: "role-template", templateId: "review" }, "团队与模板", { view: "team-roles", tab: "templates" }],
+    [{ view: "team-roles", tab: "schedule-templates" }, "团队与模板", { view: "team-roles", tab: "schedule-templates" }],
+    [{ view: "schedule-template", templateId: "heartbeat" }, "团队与模板", { view: "team-roles", tab: "schedule-templates" }],
     [{ view: "skill", resourceId: "skill1" }, "技能", { view: "skills" }],
     [{ view: "settings" }, "设置", { view: "settings" }],
   ];

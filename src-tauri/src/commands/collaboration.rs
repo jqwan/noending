@@ -36,6 +36,7 @@ pub fn collaboration_candidates(
     cursor: Option<String>,
     limit: Option<usize>,
     project_id: Option<String>,
+    agent_id: Option<String>,
     query: Option<String>,
 ) -> Result<Value> {
     with_db(&state, |db| {
@@ -45,6 +46,7 @@ pub fn collaboration_candidates(
             cursor,
             limit.unwrap_or(50),
             project_id.as_deref(),
+            agent_id.as_deref(),
             query
                 .as_deref()
                 .map(str::trim)

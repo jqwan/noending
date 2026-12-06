@@ -29,7 +29,7 @@ export const liveTerminals = new Map<string, LiveTerminal>();
 export function applyNotificationInputOwnership(terminalId: string, notification: TerminalNotifications) {
   const live = liveTerminals.get(terminalId);
   if (!live || notification.input_revision < (live.inputRevision ?? -1)) return;
-  const managed = notification.enabled || Boolean(notification.heartbeat_input) || notification.writing;
+  const managed = notification.managed || notification.writing;
   const readOnly = managed || live.exited;
   if (live.inputReadOnly !== readOnly) {
     if (readOnly) live.manualCursorInactiveStyle = live.term.options.cursorInactiveStyle;

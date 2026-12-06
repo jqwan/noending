@@ -36,9 +36,6 @@ pub struct Send {
     pub message: String,
     /// Explicit sender Session ID; an inherited terminal binding takes precedence.
     pub from_session: String,
-    /// Request a merged unread reminder, also allowed in Working when automatic notifications are enabled.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub notify_immediately: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -89,12 +86,7 @@ pub(crate) fn actor(db: &Db, home: &NoEndingHome, claimed: Option<&str>) -> CliR
     Ok(session)
 }
 pub(crate) fn send(db: &Db, sender: &str, p: Send) -> CliResult<serde_json::Value> {
-    let m = db.mailbox_send_with_notification(
-        &p.session,
-        Some(sender),
-        &p.message,
-        p.notify_immediately,
-    )?;
+    let m = db.mailbox_send(&p.session, Some(sender), &p.message)?;
     // Receipts never retain a second copy of editable/deletable message content.
     Ok(
         serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),

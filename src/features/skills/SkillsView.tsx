@@ -90,7 +90,8 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
     const projectEntries = projectEntriesOf(locations);
     if (filter === "user" && !userEntries.length) return false;
     if (projectFilter && !userEntries.length && !projectEntries.length) return false;
-    return `${row.name} ${row.description} ${row.path}`.toLowerCase().includes(query.toLowerCase());
+    const term = query.trim().toLowerCase();
+    return [row.id, row.name, row.description, row.path].some(field => field.toLowerCase().includes(term));
   });
   const scopeRank = (row: SkillResource) => {
     const locations = resourceLocations(inventory, row);
@@ -111,7 +112,7 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
       <button className="btn ghost icon-button" aria-label="托管 Skill 源" title="托管 Skill 源" disabled={loading} onClick={() => setAdding(true)}><Icon name="plus" /></button>
     </>} />
     <div className="board-scroll" ref={scrollRef}>
-      <BoardToolbar searchLabel="搜索技能" placeholder="搜索技能…（名称、说明或路径）" query={query} onQueryChange={setQuery}>
+      <BoardToolbar searchLabel="搜索技能" placeholder="搜索技能…（名称、说明、路径或 ID）" query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
             <div className="ws-control"><span className="muted small">范围</span>

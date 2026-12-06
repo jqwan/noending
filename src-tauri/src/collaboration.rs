@@ -95,6 +95,7 @@ pub(crate) fn room_view(db: &Db, task_id: &str) -> CliResult<Value> {
                 "title": session.as_ref().and_then(|s| s.title.as_deref()),
                 "agent": session.as_ref().map(|s| s.agent),
                 "project_id": session.as_ref().and_then(|s| s.project_id.as_deref()),
+                "agent_id": crate::agent::session_agent_id(db, &selected.session_id)?,
                 "wake_method": selected.wake_method,
                 "wake_status": wake_status,
                 "connection_state": connection_state(participation, now),
@@ -118,7 +119,7 @@ pub(crate) fn room_view(db: &Db, task_id: &str) -> CliResult<Value> {
     }))
 }
 
-/// Sessions in the task’s projects with their available wake
+/// Sessions in the task's linked projects or agent archives with their available wake
 /// modes. Terminal capability reuses the launcher's resume validation
 /// (adapter support, source presence, install); desktop capability follows the
 /// adapter's resume route.
@@ -128,12 +129,19 @@ pub(crate) fn candidates(
     cursor: Option<String>,
     limit: usize,
     project_id: Option<&str>,
+    agent_id: Option<&str>,
     query: Option<&str>,
 ) -> CliResult<Value> {
     db.get_workstream(task_id)?
         .ok_or_else(|| CliError::new("not_found", format!("task {task_id} 不存在")))?;
-    let page =
-        db.collaboration_candidate_sessions(task_id, cursor.as_deref(), limit, project_id, query)?;
+    let page = db.collaboration_candidate_sessions(
+        task_id,
+        cursor.as_deref(),
+        limit,
+        project_id,
+        agent_id,
+        query,
+    )?;
     let states = crate::launcher::availability::terminal_resume_states(db, &page.items)?;
     let items = page
         .items
@@ -171,16 +179,17 @@ pub(crate) fn candidates(
             } else {
                 None
             };
-            json!({
+            Ok(json!({
                 "session_id": id,
                 "title": session.title,
                 "agent": session.agent.as_str(),
                 "project_id": session.project_id,
+                "agent_id": crate::agent::session_agent_id(db, &id)?,
                 "wake_modes": modes,
                 "unavailable_reason": reason,
-            })
+            }))
         })
-        .collect::<Vec<_>>();
+        .collect::<CliResult<Vec<_>>>()?;
     Ok(json!({"items":items,"next_cursor":page.next_cursor}))
 }
 

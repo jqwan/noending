@@ -40,6 +40,125 @@ fn open_db(tag: &str) -> TestDb {
     TestDb { db: Some(db), dir }
 }
 
+#[test]
+fn desktop_message_search_finds_current_prose_and_locates_intermediate_replies() {
+    use noending::search::messages::history;
+    let db = open_db("desktop-history");
+    let body = format!("{}这里确定了迁移边界。", "前面的内容".repeat(70));
+    let mut intermediate = support::parsed_message("m2", SessionMessageRole::Assistant, body);
+    intermediate.ts = Some("2026-11-20T12:00:00Z".into());
+    let original = [
+        support::parsed_message("m1", SessionMessageRole::User, "先确认 SQLite 约束"),
+        intermediate,
+        support::parsed_message("m3", SessionMessageRole::Assistant, "最后再做回归"),
+    ];
+    let (session, stored) = support::seed_conversation(&db, AgentTool::Codex, "context", &original);
+    let (other, _) = support::seed_conversation(
+        &db,
+        AgentTool::Codex,
+        "other",
+        &[support::parsed_message(
+            "m1",
+            SessionMessageRole::User,
+            "迁移边界",
+        )],
+    );
+    db.upsert_logical_session_unchecked(
+        AgentTool::Codex,
+        "title",
+        Some("SQLite"),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    lifecycle::archive_session(&db, &session.id).unwrap();
+
+    let hits = history(&db, "SQLite", None).unwrap().items;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, stored[0].id);
+    assert!(hits[0].snippet.contains("「SQLite」"));
+    let hits = history(&db, "迁移边界", None).unwrap().items;
+    assert_eq!(
+        hits.len(),
+        2,
+        "standalone tokens and embedded CJK matches are both found"
+    );
+    let hits = history(&db, "迁移边界", Some(&session.id)).unwrap().items;
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.id, stored[1].id);
+    assert_eq!(hit.session_id, session.id);
+    assert_eq!(hit.title, session.title);
+    assert_eq!(hit.timestamp.as_deref(), Some("2026-11-20T12:00:00Z"));
+    assert!(hit.snippet.starts_with('…') && hit.snippet.contains("「迁移边界」"));
+    let window = db.message_context(&session.id, &hit.id).unwrap().unwrap();
+    assert_eq!(
+        window
+            .messages
+            .iter()
+            .map(|m| m.message.id.as_str())
+            .collect::<Vec<_>>(),
+        stored.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()
+    );
+    assert!(!window.messages[1].message.turn_final);
+    assert!(window.messages.iter().all(|m| m.turn.is_none()));
+    assert!(db.message_context(&other.id, &hit.id).unwrap().is_none());
+
+    db.commit_ingest(
+        &session.id,
+        &[original[0].clone(), original[2].clone()],
+        &support::seed_source(1),
+    )
+    .unwrap();
+    assert!(db.message_context(&session.id, &hit.id).unwrap().is_none());
+    assert!(history(&db, "迁移边界", Some(&session.id))
+        .unwrap()
+        .items
+        .is_empty());
+}
+
+#[test]
+fn inbox_search_matches_old_and_unread_mail_within_the_recipient() {
+    use noending::search::messages::mailbox;
+    let db = open_db("desktop-mailbox");
+    let (recipient, _) = support::seed_conversation(&db, AgentTool::Codex, "recipient", &[]);
+    let (sender, _) = support::seed_conversation(&db, AgentTool::Codex, "sender", &[]);
+    let older = db
+        .mailbox_send(&recipient.id, Some(&sender.id), "关于部署的交接")
+        .unwrap();
+    db.mailbox_mark(&recipient.id, &older.id, older.revision, true)
+        .unwrap();
+    let newer = db
+        .mailbox_send(&recipient.id, None, "部署可以开始了")
+        .unwrap();
+    let other = db.mailbox_send(&sender.id, None, "部署已完成").unwrap();
+
+    let hits = mailbox(&db, &recipient.id, "部署").unwrap().items;
+    assert_eq!(
+        hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+        [newer.id.as_str(), older.id.as_str()]
+    );
+    assert_eq!(hits[0].title.as_deref(), Some("用户"));
+    assert!(hits[0].snippet.contains("「部署」"));
+    assert!(mailbox(&db, &recipient.id, &other.id)
+        .unwrap()
+        .items
+        .is_empty());
+    let hit = mailbox(&db, &recipient.id, &newer.id)
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(hit.timestamp.as_deref(), Some(newer.created_at.as_str()));
+    assert!(db
+        .mailbox_read(&recipient.id, &hit.id)
+        .unwrap()
+        .read_at
+        .is_none());
+}
+
 /// Object lookup matches literal substrings, including punctuation.
 #[test]
 fn object_lookup_matches_substrings_and_literal_wildcards() {
@@ -588,14 +707,12 @@ fn board_matches_are_complete_and_exclude_non_identity_fields() {
     let mut content = support::workstream("other".into(), "Unrelated");
     content.description = "descriptiononly".into();
     db.upsert_workstream(&content).unwrap();
-    assert!(matching_ids(
-        &db,
-        ObjectKind::Workstream,
-        "descriptiononly",
-        &[content.id.clone()]
-    )
-    .unwrap()
-    .is_empty());
+    for query in ["descriptiononly", "other"] {
+        assert_eq!(
+            matching_ids(&db, ObjectKind::Workstream, query, &[content.id.clone()]).unwrap(),
+            vec![content.id.as_str()]
+        );
+    }
     assert_eq!(
         matching_ids(
             &db,
@@ -607,7 +724,17 @@ fn board_matches_are_complete_and_exclude_non_identity_fields() {
         vec!["claude_code"]
     );
     let (session, _) = support::seed_conversation(&db, AgentTool::Codex, "native-exact-id", &[]);
-    for query in [session.id.as_str(), "native-exact-id"] {
+    db.write().execute(
+        r#"UPDATE sessions SET source_path='/logs/rollout-fixture.jsonl', metadata='{"rollout_id":"source-exact-id"}' WHERE id=?1"#,
+        [&session.id],
+    ).unwrap();
+    for query in [
+        session.id.as_str(),
+        "native-exact-id",
+        "source-exact-id",
+        "rollout-fixture.jsonl",
+        &format!("NoEnding ID：{}", session.id),
+    ] {
         assert_eq!(
             matching_ids(&db, ObjectKind::Session, query, &[session.id.clone()]).unwrap(),
             vec![session.id.as_str()]
@@ -751,4 +878,129 @@ fn navigation_lookup_with_context_discovers_disk_skills() {
     assert_eq!(skill.hint, "Formats codebase according to rules");
 
     let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
+    use noending::agent::{self, AgentRoleInput, RoleTemplateInput, TeamInput};
+    use noending::search::{
+        navigation::lookup_with_context,
+        objects::{matching_ids, ObjectKind},
+    };
+    use noending::skills::Roots;
+    use noending::workspace::home::NoEndingHome;
+
+    let db = open_db("board-catalogs");
+    let home = NoEndingHome::new(db.dir.to_str().unwrap(), None).unwrap();
+    let team = agent::create_team(
+        &home,
+        TeamInput {
+            name: "Shipping Team".into(),
+            description: "Stabilize the release".into(),
+            guidelines: String::new(),
+        },
+    )
+    .unwrap();
+    let team_id = serde_json::to_value(team).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let role = agent::save_role_template(
+        &home,
+        RoleTemplateInput {
+            template_name: "Release Role".into(),
+            content: AgentRoleInput {
+                name: "Reviewer".into(),
+                description: String::new(),
+                prompt: String::new(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let agent_id = uuid::Uuid::new_v4();
+    let project_id = "registered-agent-project";
+    db.upsert_project(&support::project(project_id.into(), "Release Agent"))
+        .unwrap();
+    db.upsert_project(&support::project("ordinary-project".into(), "Ordinary"))
+        .unwrap();
+    db.tx(|tx| {
+        let archive = home.root.join("agents").join(agent_id.to_string());
+        let path = noending::storage::workspace::insert_workspace_path_conn(
+            tx,
+            archive.to_str().unwrap(),
+            project_id,
+        )?;
+        tx.execute(
+            "INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES (?1,?2,?3)",
+            rusqlite::params![agent_id.to_string(), project_id, path],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let roots = Roots {
+        codex: home.root.join(".codex"),
+        claude: home.root.join(".claude"),
+        pi: home.root.join(".pi/agent"),
+        dsh: home.root.join(".dsh"),
+        home: home.root.clone(),
+    };
+    std::fs::create_dir_all(&roots.codex).unwrap();
+    std::fs::write(
+        roots.codex.join("config.toml"),
+        "[plugins.'Toolkit@Local']\nenabled = true\n",
+    )
+    .unwrap();
+    let lookup = |query| lookup_with_context(&db, query, Some(&roots), Some(&home)).unwrap();
+    let schedule_id = lookup("NoEnding 心跳")
+        .items
+        .into_iter()
+        .find(|hit| hit.kind == ObjectKind::ScheduleTemplate)
+        .unwrap()
+        .ref_id;
+    let package_id = lookup("Toolkit")
+        .items
+        .into_iter()
+        .find(|hit| hit.kind == ObjectKind::Package)
+        .unwrap()
+        .ref_id;
+    let agent = agent_id.to_string();
+    // A title identical to an ID is still a match, but the ID match comes first.
+    db.upsert_workstream(&support::workstream(
+        "task-titled-like-team".into(),
+        &team_id,
+    ))
+    .unwrap();
+    for (query, kind, id) in [
+        (agent.as_str(), ObjectKind::Agent, project_id),
+        (project_id, ObjectKind::Agent, project_id),
+        ("ordinary-project", ObjectKind::Project, "ordinary-project"),
+        (team_id.as_str(), ObjectKind::Team, team_id.as_str()),
+        (
+            role.version.id.as_str(),
+            ObjectKind::RoleTemplate,
+            role.version.id.as_str(),
+        ),
+        (
+            schedule_id.as_str(),
+            ObjectKind::ScheduleTemplate,
+            schedule_id.as_str(),
+        ),
+        (
+            package_id.as_str(),
+            ObjectKind::Package,
+            package_id.as_str(),
+        ),
+    ] {
+        let hits = lookup(query).items;
+        assert_eq!(
+            (hits[0].kind, hits[0].ref_id.as_str()),
+            (kind, id),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        matching_ids(&db, ObjectKind::Project, &agent, &[project_id.into()]).unwrap(),
+        [project_id]
+    );
 }

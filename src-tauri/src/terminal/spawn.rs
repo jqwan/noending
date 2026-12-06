@@ -156,6 +156,8 @@ pub(crate) fn wrapped_command(
             ));
         }
     }
+    #[cfg(target_os = "macos")]
+    crate::platform::launcher::use_nvm_node_in_shell(&mut script, &cmd.program);
     let mut parts: Vec<String> = vec![shell_quote(&cmd.program)];
     parts.extend(cmd.args.iter().map(|a| shell_quote(a)));
     // exec: the shell is replaced by the agent, so the PTY closes when the

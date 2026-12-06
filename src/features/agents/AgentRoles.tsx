@@ -173,7 +173,7 @@ export function TemplatePicker({ onClose, onPick }: { onClose: () => void; onPic
           description={[template.name === template.template_name ? "" : template.name, template.description].filter(Boolean).join(" · ")}
           onOpen={() => onPick(template)} openLabel={`选择模板 ${template.template_name}`} />)}
       </DetailList> : <p className="detail-empty">没有匹配的职位模板。</p>}
-    </div> : templates && <p className="detail-empty">可在「团队与角色」看板新建模板。</p>}
+    </div> : templates && <p className="detail-empty">可在「团队与模板」看板新建模板。</p>}
     <DialogActions><button className="btn" onClick={onClose}>取消</button></DialogActions>
   </Modal>;
 }

@@ -28,9 +28,28 @@ pub fn create_workstream(
     title: String,
     description: String,
     project_ids: Vec<String>,
+    agent_ids: Option<Vec<uuid::Uuid>>,
 ) -> Result<Workstream> {
     with_db(&state, |db| {
-        workstream::create_workstream(db, &title, &description, &project_ids)
+        workstream::create_with_agents(
+            db,
+            &title,
+            &description,
+            &project_ids,
+            agent_ids.as_deref().unwrap_or_default(),
+        )
+    })
+}
+
+#[tauri::command]
+pub fn change_workstream_agents(
+    state: State<AppState>,
+    workstream_id: String,
+    add: Vec<uuid::Uuid>,
+    remove: Vec<uuid::Uuid>,
+) -> Result<()> {
+    with_db(&state, |db| {
+        workstream::change_agents(db, &workstream_id, &add, &remove)
     })
 }
 #[tauri::command]
@@ -85,13 +104,16 @@ pub fn list_recent_workspace_paths(
     })
 }
 
-/// Whole-object write kept for the existing UI. Which fields may not travel
-/// through it is `workspace::workstream::apply_whole_object_edit`.
 #[tauri::command]
-pub fn update_workstream(state: State<AppState>, workstream: Workstream) -> Result<()> {
+pub fn update_workstream(
+    state: State<AppState>,
+    workstream: Workstream,
+    project_ids: Option<Vec<String>>,
+    add: Vec<uuid::Uuid>,
+    remove: Vec<uuid::Uuid>,
+) -> Result<()> {
     with_db(&state, |db| {
-        let w = workstream::apply_whole_object_edit(db, &workstream)?;
-        db.upsert_workstream(&w)
+        workstream::update_with_associations(db, &workstream, project_ids.as_deref(), &add, &remove)
     })
 }
 
@@ -131,6 +153,7 @@ pub struct WorkstreamCardView {
     #[serde(flatten)]
     pub workstream: Workstream,
     pub projects: Vec<workstream::WorkstreamProject>,
+    pub(crate) agents: Vec<crate::agent::TeamAgent>,
     /// Latest summary or task item activity.
     pub last_activity_at: Option<String>,
 }
@@ -194,6 +217,7 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
         // The sort falls back to updated_at for tasks without work activity.
         let last_activity_at = later_ts(&summary_activity, &item_activity);
         cards.push(WorkstreamCardView {
+            agents: workstream::agents_for_workstream(db, &w.id)?,
             projects,
             last_activity_at,
             workstream: w,

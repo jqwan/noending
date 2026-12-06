@@ -630,7 +630,9 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
     let root = PathBuf::from(&profile.workspace_path.canonical_path);
     let guide = root.join("AGENTS.md");
     let identity = root.join("IDENTITY.md");
+    let heartbeat = root.join("HEARTBEAT.md");
     let expected_identity = std::fs::read_to_string(&identity).unwrap();
+    let expected_heartbeat = std::fs::read_to_string(&heartbeat).unwrap();
     let claude_entry = root.join("CLAUDE.md");
     let guide_template = std::fs::read_to_string(&guide).unwrap();
     assert!(profile.files.guide_is_default);
@@ -653,7 +655,7 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
     );
 
     let custom_guide = "先查看发布验收任务。\n";
-    let guide_revision = profile.files.agents.revision.as_deref().unwrap();
+    let guide_revision = profile.files.agents.revision.as_deref();
     let edited_guide = agent::update_profile(
         f.db(),
         &f.home,
@@ -678,6 +680,7 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
     std::fs::remove_file(root.join("ROLE.toml")).unwrap();
     std::fs::remove_file(&claude_entry).unwrap();
     std::fs::remove_file(&identity).unwrap();
+    std::fs::remove_file(&heartbeat).unwrap();
     let external = f
         .project_detail(&profile.project.id)
         .unwrap()
@@ -693,6 +696,10 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
     assert_eq!(
         std::fs::read_to_string(&identity).unwrap(),
         expected_identity
+    );
+    assert_eq!(
+        std::fs::read_to_string(&heartbeat).unwrap(),
+        expected_heartbeat
     );
     assert!(!prepared.claude_md_missing);
     assert_eq!(
@@ -710,7 +717,7 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         f.db(),
         &f.home,
         &profile.project.id,
-        prepared.soul.revision.as_deref().unwrap(),
+        prepared.soul.revision.as_deref(),
         agent::AgentPatch::Soul {
             content: "过期草稿".into()
         },
@@ -774,13 +781,14 @@ fn an_identity_write_failure_rolls_back_the_rename() {
 }
 
 #[test]
-fn agent_written_documents_are_read_from_disk_and_survive_guide_reset() {
+fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
     let f = Fixture::new();
     let profile = create_profile(&f, "Curator");
     let project_id = &profile.project.id;
     let root = PathBuf::from(&profile.workspace_path.canonical_path);
     let user_path = root.join("USER.md");
     let intro_path = root.join("INTRO.md");
+    let heartbeat_path = root.join("HEARTBEAT.md");
     assert_eq!(profile.files.user.state, "missing");
     assert_eq!(profile.files.intro.state, "missing");
     let prepared = agent::prepare_profile_files(f.db(), &f.home, project_id).unwrap();
@@ -791,18 +799,78 @@ fn agent_written_documents_are_read_from_disk_and_survive_guide_reset() {
 
     let impressions = "用户多次先问交付结论，再追问风险。\n";
     let introduction = "## 什么时候找我\n\n我可以帮你核对发布验收。\n";
-    std::fs::write(&user_path, impressions).unwrap();
+    let heartbeat = "# 心跳\n\n- 复查待验收的发布任务。\n";
+    let created = agent::update_profile(
+        f.db(),
+        &f.home,
+        project_id,
+        None,
+        serde_json::from_value(serde_json::json!({ "file": "user", "content": impressions }))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(created.user.content, impressions);
+    assert_eq!(std::fs::read_to_string(&user_path).unwrap(), impressions);
+
+    let external_impressions = "用户希望先看到验收结论。\n";
+    std::fs::write(&user_path, external_impressions).unwrap();
+    for revision in [None, created.user.revision.as_deref()] {
+        let error = agent::update_profile(
+            f.db(),
+            &f.home,
+            project_id,
+            revision,
+            agent::AgentPatch::User {
+                content: "过期草稿".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("USER.md 已变化"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&user_path).unwrap(),
+        external_impressions
+    );
     std::fs::write(&intro_path, introduction).unwrap();
+    let saved = agent::update_profile(
+        f.db(),
+        &f.home,
+        project_id,
+        prepared.heartbeat.revision.as_deref(),
+        serde_json::from_value(serde_json::json!({ "file": "heartbeat", "content": heartbeat }))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved.heartbeat.content, heartbeat);
+    assert_eq!(std::fs::read_to_string(&heartbeat_path).unwrap(), heartbeat);
+    let external_heartbeat = "# 心跳\n\n- 检查用户已确认的上线窗口。\n";
+    std::fs::write(&heartbeat_path, external_heartbeat).unwrap();
+    assert!(agent::update_profile(
+        f.db(),
+        &f.home,
+        project_id,
+        saved.heartbeat.revision.as_deref(),
+        agent::AgentPatch::Heartbeat {
+            content: heartbeat.into(),
+        },
+    )
+    .is_err());
     let files = f.project_detail(project_id).unwrap().agent.unwrap().files;
     assert_eq!(files.user.state, "current");
-    assert_eq!(files.user.content, impressions);
+    assert_eq!(files.user.content, external_impressions);
     assert_eq!(files.intro.state, "current");
     assert_eq!(files.intro.content, introduction);
+    assert_eq!(files.heartbeat.content, external_heartbeat);
     let prepared = agent::prepare_profile_files(f.db(), &f.home, project_id).unwrap();
     assert_eq!(prepared.user.revision, files.user.revision);
     assert_eq!(prepared.intro.revision, files.intro.revision);
-    assert_eq!(std::fs::read_to_string(&user_path).unwrap(), impressions);
+    assert_eq!(prepared.heartbeat.revision, files.heartbeat.revision);
+    assert_eq!(prepared.user.content, external_impressions);
     assert_eq!(std::fs::read_to_string(&intro_path).unwrap(), introduction);
+    assert_eq!(
+        std::fs::read_to_string(&heartbeat_path).unwrap(),
+        external_heartbeat
+    );
 }
 
 #[test]
@@ -836,6 +904,14 @@ fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidat
             .observer()
             .observe(additional_dir.to_str().unwrap()),
         projection.policy(),
+    )
+    .unwrap();
+    // Existing project links follow the surviving project through a merge.
+    let task = workstream::create_workstream(
+        f.db(),
+        "项目任务",
+        "",
+        &[additional_path.project_id.clone()],
     )
     .unwrap();
     let merged =
@@ -882,8 +958,6 @@ fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidat
         )
         .unwrap()
         .0;
-    let task = workstream::create_workstream(f.db(), "项目任务", "", &[profile.project.id.clone()])
-        .unwrap();
     let no_cwd = f
         .db()
         .upsert_logical_session_unchecked(
@@ -918,21 +992,73 @@ fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidat
 
     let mut candidates = f
         .db()
-        .collaboration_candidate_sessions(&task.id, None, 50, None, None)
+        .collaboration_candidate_sessions(&task.id, None, 50, None, None, None)
         .unwrap()
         .items;
     candidates.sort();
-    let mut expected = [sid, alternate_session, other_session];
+    let mut expected = [
+        sid.clone(),
+        alternate_session.clone(),
+        other_session.clone(),
+    ];
     expected.sort();
     assert_eq!(candidates, expected);
 
+    workstream::update_with_associations(f.db(), &task, None, &[archive.id], &[]).unwrap();
+    let agent_id = archive.id.to_string();
+    let candidate_ids = |project_id, agent_id| {
+        let mut ids = f
+            .db()
+            .collaboration_candidate_sessions(&task.id, None, 50, project_id, agent_id, None)
+            .unwrap()
+            .items;
+        ids.sort();
+        ids
+    };
+    let mut archive_sessions = [sid.clone(), alternate_session.clone()];
+    archive_sessions.sort();
+    assert_eq!(
+        candidate_ids(None, None),
+        expected,
+        "overlapping sources list each session once"
+    );
+    assert_eq!(
+        candidate_ids(None, Some(agent_id.as_str())),
+        archive_sessions
+    );
+    assert_eq!(candidate_ids(Some(&profile.project.id), None), expected);
+
     workstream::set_workstream_projects(f.db(), &task.id, &[]).unwrap();
-    assert!(f
+    assert_eq!(candidate_ids(None, None), archive_sessions);
+    assert!(candidate_ids(Some(&profile.project.id), None).is_empty());
+    let member = |id: &str| noending::storage::collaboration::SelectedMember {
+        session_id: id.into(),
+        wake_method: "terminal".into(),
+    };
+    let error = f
         .db()
-        .collaboration_candidate_sessions(&task.id, None, 50, None, None)
-        .unwrap()
-        .items
-        .is_empty());
+        .collaboration_start(
+            &task.id,
+            &[member(&sid), member(&other_session)],
+            None,
+            None,
+            None,
+            "outside-archive",
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains(&other_session));
+    let outcome = f
+        .db()
+        .collaboration_start(
+            &task.id,
+            &[member(&sid), member(&alternate_session)],
+            None,
+            None,
+            None,
+            "linked-agent",
+        )
+        .unwrap();
+    assert_eq!(outcome.room.selected_members.len(), 2);
 }
 
 #[test]

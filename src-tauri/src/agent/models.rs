@@ -44,6 +44,7 @@ pub struct ProjectAgent {
     pub claude_md_missing: bool,
     pub agents: AgentFile,
     pub soul: AgentFile,
+    pub heartbeat: AgentFile,
     pub user: AgentFile,
     pub intro: AgentFile,
 }
@@ -73,7 +74,7 @@ pub(crate) struct AgentProfileInput {
     pub name: String,
     /// Optional personality and communication style (SOUL.md).
     pub soul_md: Option<String>,
-    /// Optional public introduction (INTRO.md).
+    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents.
     pub intro: Option<String>,
 }
 
@@ -91,4 +92,6 @@ pub(crate) struct AddAgentRole {
 pub enum AgentPatch {
     Agents { content: String },
     Soul { content: String },
+    Heartbeat { content: String },
+    User { content: String },
 }

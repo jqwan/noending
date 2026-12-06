@@ -329,6 +329,24 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
             add["inputSchema"]["properties"]["request_id"]["type"],
             "string"
         );
+        for name in ["task_create", "object_list", "object_count"] {
+            let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+            assert_eq!(schema["properties"]["follow_up"]["type"], "boolean");
+            assert!(!schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("follow_up")));
+            let mut args = if name == "task_create" {
+                json!({"title":"无效参数"})
+            } else {
+                json!({"kind":"task"})
+            };
+            args["follow_up"] = json!("self");
+            assert_eq!(
+                client.call(name, args)["error"]["code"],
+                "invalid_arguments"
+            );
+        }
         let status = client.ok("status", json!({}));
         assert_eq!(status["home"], f.home.root.to_str().unwrap());
         assert_eq!(status["connected"], true);
@@ -751,7 +769,10 @@ fn mailbox_tools_persist_and_mark_without_a_desktop_and_reject_anonymous_or_wron
     let db = Db::open(&f.home.db_path).unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
     let mut c = f.start();
-    let rejected = c.call("mailbox_send", json!({"session":"sender","from_session":"sender","message":"self mail","notify_immediately":true}));
+    let rejected = c.call(
+        "mailbox_send",
+        json!({"session":"sender","from_session":"sender","message":"self mail"}),
+    );
     assert_eq!(rejected["error"]["code"], "operation_rejected");
     assert_eq!(rejected["error"]["message"], "不能给自己发送信箱消息");
     assert_eq!(db.mailbox_list("sender", "all", None, 50).unwrap().total, 0);
@@ -771,33 +792,23 @@ fn mailbox_tools_persist_and_mark_without_a_desktop_and_reject_anonymous_or_wron
         )["error"]["code"],
         "sender_unavailable"
     );
-    let sent=c.ok("mailbox_send",json!({"session":"target","from_session":"sender","message":"persisted text","notify_immediately":true,"request_id":"mailbox-once"}));
-    let replay = c.ok("mailbox_send", json!({"session":"target","from_session":"sender","message":"persisted text","notify_immediately":true,"request_id":"mailbox-once"}));
+    let sent=c.ok("mailbox_send",json!({"session":"target","from_session":"sender","message":"persisted text","request_id":"mailbox-once"}));
+    let replay = c.ok("mailbox_send", json!({"session":"target","from_session":"sender","message":"persisted text","request_id":"mailbox-once"}));
     assert_eq!(replay["message_id"], sent["message_id"]);
-    assert_eq!(c.call("mailbox_send", json!({"session":"target","from_session":"sender","message":"persisted text","notify_immediately":false,"request_id":"mailbox-once"}))["error"]["code"], "request_conflict");
+    assert_eq!(c.call("mailbox_send", json!({"session":"target","from_session":"sender","message":"changed text","request_id":"mailbox-once"}))["error"]["code"], "request_conflict");
     let mid = sent["message_id"].as_str().unwrap();
     let mail = c.ok("mailbox_read", json!({"session":"target","message_id":mid}));
     assert_eq!(mail["body"], "persisted text");
-    assert_eq!(mail["notify_immediately"], true);
+    assert!(mail.get("notify_immediately").is_none());
     assert!(mail["read_at"].is_null());
     let mark = json!({"session":"target","message_id":mid,"revision":mail["revision"],"state":"read","from_session":"target"});
     c.ok("mailbox_mark", mark);
     let page = c.ok("mailbox_list", json!({"session":"target"}));
     assert_eq!(page["unread"], 0);
     assert_eq!(page["total"], 1);
-    let ordinary = c.ok(
-        "mailbox_send",
-        json!({"session":"target","from_session":"sender","message":"ordinary","request_id":"ordinary-once"}),
-    );
-    let explicit_default = c.ok("mailbox_send", json!({"session":"target","from_session":"sender","message":"ordinary","notify_immediately":false,"request_id":"ordinary-once"}));
-    assert_eq!(explicit_default["message_id"], ordinary["message_id"]);
-    assert_eq!(
-        c.ok(
-            "mailbox_read",
-            json!({"session":"target","message_id":ordinary["message_id"]})
-        )["notify_immediately"],
-        false
-    );
+    let old_field = c.call("mailbox_send", json!({"session":"target","from_session":"sender","message":"ordinary","notify_immediately":true}));
+    assert_eq!(old_field["error"]["code"], "invalid_arguments");
+    assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 1);
     c.finish();
     let mut c = f.start();
     assert!(
@@ -1563,8 +1574,8 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO project_agents(project_id,workspace_path_id) VALUES (?1,?2)",
-                [project, path_id.as_str()],
+                "INSERT INTO project_agents(project_id,workspace_path_id,agent_id) VALUES (?1,?2,?3)",
+                [project, path_id.as_str(), id],
             )
             .unwrap();
         }
@@ -1928,6 +1939,112 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     );
     assert_eq!(claimed["handler_session_id"], manager);
     let mut peer_client = bound("peer", "peer-test-access");
+    let followup = json!({"title":"复核试用反馈","follow_up":true,"request_id":"review-feedback"});
+    let mine = json!({"kind":"task","follow_up":true});
+    assert_eq!(
+        public.call("task_create", followup.clone())["error"]["code"],
+        "session_access_required"
+    );
+    assert!(manager_client
+        .call(
+            "task_create",
+            json!({"title":"无效项目关联","projects":[project_id]})
+        )
+        .get("error")
+        .is_some());
+    let ordinary = public.ok(
+        "task_create",
+        json!({"title":"发布但不跟进","follow_up":false,"request_id":"ordinary"}),
+    );
+    assert_eq!(
+        public.ok(
+            "task_create",
+            json!({"title":"发布但不跟进","request_id":"ordinary"})
+        ),
+        ordinary
+    );
+    for tool in ["object_list", "object_count"] {
+        assert_eq!(
+            public.ok(tool, json!({"kind":"task","follow_up":false})),
+            public.ok(tool, json!({"kind":"task"}))
+        );
+    }
+    let ordinary_id = &ordinary["task"]["id"];
+    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 0);
+    assert_eq!(
+        peer_client.ok("task_follow", json!({"id":ordinary_id}))["agent_id"],
+        recipient
+    );
+    manager_client.ok("task_unfollow", json!({"id":ordinary_id}));
+
+    let tracked = manager_client.ok("task_create", followup.clone());
+    let task_id = tracked["task"]["id"].as_str().unwrap();
+    assert_eq!(peer_client.ok("task_create", followup.clone()), tracked);
+    assert_eq!(
+        sender_client.call("task_create", followup)["error"]["code"],
+        "request_conflict"
+    );
+    assert_eq!(
+        peer_client.ok("object_list", mine.clone())["items"],
+        json!([tracked["task"]])
+    );
+    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 0);
+    let info = peer_client.ok("object_get", json!({"kind":"task","id":task_id}));
+    assert_eq!(info["agents"][0]["id"], recipient);
+    assert_eq!(info["projects"], json!([]));
+    assert_eq!(
+        public.call("task_follow", json!({"id":task_id}))["error"]["code"],
+        "session_access_required"
+    );
+    for _ in 0..2 {
+        sender_client.ok("task_follow", json!({"id":task_id}));
+    }
+    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 1);
+    let together = peer_client.ok("object_get", json!({"kind":"task","id":task_id}));
+    assert_eq!(together["agents"].as_array().unwrap().len(), 2);
+    assert!(together["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == sender_agent));
+    sender_client.ok("task_unfollow", json!({"id":task_id}));
+    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 0);
+
+    peer_client.ok("task_projects_set", json!({"id":task_id,"projects":[]}));
+    let cli_task = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+            .arg("--home")
+            .arg(&f.home.root)
+            .arg("task")
+            .args(args)
+            .env("NOENDING_TERMINAL_ID", "peer")
+            .env("NOENDING_SESSION_ACCESS", "peer-test-access")
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{args:?}: {result}");
+        result["data"].clone()
+    };
+    assert_eq!(cli_task(&["count", "--follow-up"])["count"], 1);
+    // Existing user schedules can still contain the previous CLI spelling.
+    assert_eq!(cli_task(&["count", "--follow-up", "self"])["count"], 1);
+    let created = cli_task(&["create", "--follow-up", "--title", "CLI 自建并跟进"]);
+    let list = cli_task(&["list", "--title", "CLI 自建并跟进", "--follow-up"]);
+    assert_eq!(list["items"], json!([created["task"]]));
+    peer_client.ok("task_unfollow", json!({"id":created["task"]["id"]}));
+    peer_client.ok(
+        "object_archive",
+        json!({"kind":"task","id":task_id,"archived":true}),
+    );
+    assert_eq!(peer_client.ok("object_list", mine)["items"], json!([]));
+    assert_eq!(
+        peer_client.ok(
+            "object_count",
+            json!({"kind":"task","follow_up":true,"scope":"archived"})
+        )["count"],
+        1
+    );
+
     assert_eq!(
         peer_client.ok("agent_mailbox_read", json!({"message_id":letter}))["id"],
         letter

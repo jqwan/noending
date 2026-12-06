@@ -226,19 +226,26 @@ fn require_task_open(c: &Connection, task_id: &str) -> Result<()> {
     .ok_or_else(|| other("任务不存在或已归档，不能开启协作"))?;
     Ok(())
 }
-// Candidate discovery and admission share the current project scope.
-const CANDIDATE_SCOPE: &str = "SELECT m.session_id FROM project_session_membership m
-    JOIN workstream_projects wp ON wp.project_id=m.project_id WHERE wp.workstream_id=?1";
+// Candidate discovery and admission share both task associations. An agent
+// contributes the sessions in its registered archive, including after a project merge.
+const CANDIDATE_SCOPE: &str = "SELECT m.session_id,m.project_id,NULL AS agent_id
+    FROM project_session_membership m
+    JOIN workstream_projects wp ON wp.project_id=m.project_id WHERE wp.workstream_id=?1
+    UNION ALL
+    SELECT s.id,NULL,a.agent_id
+    FROM workstream_agents wa JOIN project_agents a ON a.agent_id=wa.agent_id
+    JOIN sessions s ON s.workspace_path_id=a.workspace_path_id WHERE wa.workstream_id=?1";
 
 fn require_members(c: &Connection, task_id: &str, session_ids: &[String]) -> Result<()> {
     let mut stmt = c.prepare(&format!(
-        "SELECT EXISTS(SELECT 1 FROM sessions s
-         WHERE s.id=?2 AND s.archived_at IS NULL AND s.id IN ({CANDIDATE_SCOPE}))"
+        "WITH task_sessions AS ({CANDIDATE_SCOPE})
+         SELECT EXISTS(SELECT 1 FROM sessions s
+         WHERE s.id=?2 AND s.archived_at IS NULL AND s.id IN (SELECT session_id FROM task_sessions))"
     ))?;
     for id in session_ids {
         if !stmt.query_row(params![task_id, id], |r| r.get::<_, bool>(0))? {
             return Err(other(format!(
-                "成员 {id} 不在任务关联项目中，或会话已删除或归档"
+                "成员 {id} 不属于任务关联的项目或智能体，或会话已删除或归档"
             )));
         }
     }
@@ -375,13 +382,14 @@ impl Db {
             .map(parse_room)
             .transpose()
     }
-    /// Filter the task's project sessions before paginating by activity and ID.
+    /// Filter sessions linked through projects or agents, then paginate by activity and ID.
     pub fn collaboration_candidate_sessions(
         &self,
         task_id: &str,
         cursor: Option<&str>,
         limit: usize,
         project_id: Option<&str>,
+        agent_id: Option<&str>,
         query: Option<&str>,
     ) -> Result<CollaborationCandidatePage> {
         if !(1..=50).contains(&limit) {
@@ -396,22 +404,26 @@ impl Db {
         });
         let c = self.read();
         let mut stmt = c.prepare(&format!(
-            "WITH candidates AS (
+            "WITH task_sessions AS ({CANDIDATE_SCOPE}), candidates AS (
                 SELECT s.id, COALESCE(s.last_conversation_at,s.last_activity_at,s.started_at,'') AS activity
                 FROM sessions s
-                WHERE s.id IN ({CANDIDATE_SCOPE} AND (?2 IS NULL OR m.project_id=?2))
-                  AND (?3 IS NULL OR instr(lower(COALESCE(s.title,'')),lower(?3))>0
-                                  OR instr(lower(s.agent_tool),lower(?3))>0)
+                WHERE s.id IN (
+                    SELECT session_id FROM task_sessions
+                    WHERE (?2 IS NULL OR project_id=?2) AND (?3 IS NULL OR agent_id=?3)
+                )
+                  AND (?4 IS NULL OR instr(lower(COALESCE(s.title,'')),lower(?4))>0
+                                  OR instr(lower(s.agent_tool),lower(?4))>0)
              )
              SELECT id, activity FROM candidates
-             WHERE ?4 IS NULL OR activity<?4 OR (activity=?4 AND id>?5)
-             ORDER BY activity DESC,id LIMIT ?6"
+             WHERE ?5 IS NULL OR activity<?5 OR (activity=?5 AND id>?6)
+             ORDER BY activity DESC,id LIMIT ?7"
         ))?;
         let rows = stmt
             .query_map(
                 params![
                     task_id,
                     project_id,
+                    agent_id,
                     query,
                     activity,
                     session_id,
@@ -562,7 +574,7 @@ impl Db {
                 if member.wake_method == WAKE_DESKTOP {
                     mail_id.insert_str(0, mailbox::DESKTOP_COLLABORATION_INVITE_PREFIX);
                 }
-                mailbox::insert_message(tx, &mail_id, &member.session_id, None, &invite, false)?;
+                mailbox::insert_message(tx, &mail_id, &member.session_id, None, &invite)?;
             }
             let notice_body = serde_json::json!({
                 "task_id": task_id, "room_id": room_id, "run_id": run_id,

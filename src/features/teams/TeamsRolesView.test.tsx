@@ -7,7 +7,7 @@ import Router from "../../app/Router";
 import type { Route } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
-import type { RoleTemplate, RoleTemplateApplications, Team } from "../../types";
+import type { RoleTemplate, RoleTemplateApplications, ScheduleTemplate, Team } from "../../types";
 import TeamDetailView from "./TeamDetailView";
 
 vi.mock("../../api", () => ({ api: {
@@ -15,6 +15,7 @@ vi.mock("../../api", () => ({ api: {
   roleTemplateApplications: vi.fn(), applyRoleTemplate: vi.fn(),
   listTeams: vi.fn(), getTeam: vi.fn(), createTeam: vi.fn(), changeTeam: vi.fn(), deleteTeam: vi.fn(),
   listTeamAgents: vi.fn(),
+  listScheduleTemplates: vi.fn(), saveScheduleTemplate: vi.fn(), deleteScheduleTemplate: vi.fn(),
 } }));
 
 const template: RoleTemplate = {
@@ -38,11 +39,50 @@ beforeEach(() => {
   vi.resetAllMocks(); clearReadResources(); viewState.clear(); localStorage.clear();
   removedTargets.teams.clear();
   removedTargets.roleTemplates.clear();
+  removedTargets.scheduleTemplates.clear();
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([]);
 });
 afterEach(cleanup);
+
+it("creates and deletes an instruction template from the team board's third tab", async () => {
+  let scheduled: ScheduleTemplate[] = [];
+  vi.mocked(api.listScheduleTemplates).mockImplementation(async () => [...scheduled]);
+  vi.mocked(api.saveScheduleTemplate).mockImplementation(async (_id, definition) => {
+    scheduled.push({ id: "daily-review", definition });
+    return "daily-review";
+  });
+  vi.mocked(api.deleteScheduleTemplate).mockImplementation(async id => {
+    scheduled = scheduled.filter(row => row.id !== id);
+  });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  await screen.findByText("还没有团队。");
+  const heading = screen.getByRole("heading", { name: "团队与模板" });
+  const instructions = screen.getByRole("button", { name: "指令模板", pressed: false });
+  instructions.focus();
+  fireEvent.click(instructions);
+  expect(screen.getByRole("heading", { name: "团队与模板" })).toBe(heading);
+  expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBe(instructions);
+  expect(document.activeElement).toBe(instructions);
+  await screen.findByText("还没有指令模板");
+
+  fireEvent.click(screen.getByRole("button", { name: "新建指令模板" }));
+  const editor = within(screen.getByRole("dialog", { name: "新建指令模板" }));
+  fireEvent.change(editor.getByRole("textbox", { name: "名称" }), { target: { value: "核对进展" } });
+  fireEvent.change(editor.getByRole("textbox", { name: "提示词" }), { target: { value: "检查今天的交付。" } });
+  fireEvent.click(editor.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(await screen.findByRole("button", { name: "核对进展" }));
+  await screen.findByRole("heading", { name: "核对进展" });
+  expect(screen.getByText("检查今天的交付。")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "删除指令模板" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除模板" }));
+  await screen.findByText("还没有指令模板");
+  expect(api.deleteScheduleTemplate).toHaveBeenCalledWith("daily-review");
+  expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
+});
 
 it("opens a named template from its subboard, edits details and previews both kinds of application", async () => {
   let current: RoleTemplate | null = null;
@@ -68,9 +108,9 @@ it("opens a named template from its subboard, edits details and previews both ki
 
   render(<Workspace initialRoute={{ view: "team-roles" }} />);
   await screen.findByText("还没有团队。");
-  const heading = screen.getByRole("heading", { name: "团队与角色" });
+  const heading = screen.getByRole("heading", { name: "团队与模板" });
   fireEvent.click(screen.getByRole("button", { name: "职位模板" }));
-  expect(screen.getByRole("heading", { name: "团队与角色" })).toBe(heading);
+  expect(screen.getByRole("heading", { name: "团队与模板" })).toBe(heading);
   await screen.findByText("还没有职位模板。");
   fireEvent.click(screen.getByRole("button", { name: "新建职位模板" }));
   fireEvent.change(screen.getByRole("textbox", { name: "模板名称" }), { target: { value: "发布 · 通用" } });

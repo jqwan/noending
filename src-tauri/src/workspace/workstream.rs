@@ -39,6 +39,16 @@ pub fn create_workstream(
     description: &str,
     project_ids: &[String],
 ) -> Result<Workstream> {
+    create_with_agents(db, title, description, project_ids, &[])
+}
+
+pub(crate) fn create_with_agents(
+    db: &Db,
+    title: &str,
+    description: &str,
+    project_ids: &[String],
+    agent_ids: &[uuid::Uuid],
+) -> Result<Workstream> {
     crate::storage::ensure_not_empty("任务标题", title)?;
     let task = Workstream {
         id: new_id(),
@@ -51,6 +61,9 @@ pub fn create_workstream(
     db.tx(|tx| {
         crate::storage::upsert_workstream_conn(tx, &task)?;
         crate::storage::workstream_projects::set_projects_conn(tx, &task.id, project_ids)?;
+        for agent in agent_ids {
+            change_agent(tx, &task.id, agent, true)?;
+        }
         Ok(())
     })?;
     Ok(task)
@@ -140,23 +153,33 @@ fn edit_fields(
     })
 }
 
-/// The rules for the whole-object write (`update_workstream`), which the
-/// detail page still uses to save a title or a description.
-///
-/// `visibility` may not travel through it: it has commands of
-/// their own, and a stale object from another screen silently reverting an
-/// archive is exactly the double-authority failure this rule exists to remove.
-pub fn apply_whole_object_edit(db: &Db, payload: &Workstream) -> Result<Workstream> {
-    let current = require_workstream(db, &payload.id)?;
-    if payload.visibility != current.visibility {
-        return Err(other(
-            "归档与恢复请用 archive_workstream / restore_workstream",
-        ));
-    }
-    Ok(Workstream {
-        created_at: current.created_at,
-        updated_at: now(),
-        ..payload.clone()
+/// Save the desktop edit form atomically. Only explicit project and agent edits
+/// affect membership; a stale form cannot reverse an archive.
+pub fn update_with_associations(
+    db: &Db,
+    payload: &Workstream,
+    projects: Option<&[String]>,
+    add: &[uuid::Uuid],
+    remove: &[uuid::Uuid],
+) -> Result<()> {
+    crate::storage::ensure_not_empty("任务标题", &payload.title)?;
+    db.tx(|tx| {
+        let mut task = crate::storage::get_workstream_conn(tx, &payload.id)?
+            .ok_or_else(|| other("任务不存在"))?;
+        if payload.visibility != task.visibility {
+            return Err(other(
+                "归档与恢复请用 archive_workstream / restore_workstream",
+            ));
+        }
+        task.title = payload.title.trim().into();
+        task.description = payload.description.clone();
+        task.updated_at = now();
+        crate::storage::upsert_workstream_conn(tx, &task)?;
+        if let Some(projects) = projects {
+            crate::storage::workstream_projects::set_projects_conn(tx, &task.id, projects)?;
+        }
+        apply_agent_changes(tx, &task, add, remove)?;
+        Ok(())
     })
 }
 
@@ -183,6 +206,99 @@ pub fn delete_workstream_permanently(db: &Db, workstream_id: &str) -> Result<()>
 pub struct WorkstreamProject {
     pub id: Id,
     pub name: String,
+}
+
+/// Apply only the requested memberships. Concurrent follows by other agents are preserved.
+pub(crate) fn change_agents(
+    db: &Db,
+    task: &str,
+    add: &[uuid::Uuid],
+    remove: &[uuid::Uuid],
+) -> Result<()> {
+    db.tx(|tx| {
+        let workstream =
+            crate::storage::get_workstream_conn(tx, task)?.ok_or_else(|| other("任务不存在"))?;
+        let changed = apply_agent_changes(tx, &workstream, add, remove)?;
+        if changed > 0 {
+            tx.execute(
+                "UPDATE workstreams SET updated_at=? WHERE id=?",
+                rusqlite::params![now(), task],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+fn apply_agent_changes(
+    conn: &rusqlite::Connection,
+    workstream: &Workstream,
+    add: &[uuid::Uuid],
+    remove: &[uuid::Uuid],
+) -> Result<usize> {
+    if workstream.visibility != workstream_visibility::NORMAL && !add.is_empty() {
+        return Err(other("已归档的任务不能新增跟进"));
+    }
+    let mut changed = 0;
+    for agent in add {
+        changed += change_agent(conn, &workstream.id, agent, true)?;
+    }
+    for agent in remove {
+        changed += change_agent(conn, &workstream.id, agent, false)?;
+    }
+    Ok(changed)
+}
+
+fn change_agent(
+    conn: &rusqlite::Connection,
+    task: &str,
+    agent: &uuid::Uuid,
+    follow: bool,
+) -> Result<usize> {
+    let agent_id = agent.to_string();
+    if !follow {
+        return Ok(conn.execute(
+            "DELETE FROM workstream_agents WHERE workstream_id=? AND agent_id=?",
+            [task, &agent_id],
+        )?);
+    }
+    let active: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
+         WHERE a.agent_id=? AND p.visibility='normal')",
+        [&agent_id],
+        |r| r.get(0),
+    )?;
+    if !active {
+        return Err(other("智能体不存在或已归档"));
+    }
+    Ok(conn.execute(
+        "INSERT INTO workstream_agents(workstream_id,agent_id) VALUES (?,?)
+         ON CONFLICT(workstream_id,agent_id) DO NOTHING",
+        [task, &agent_id],
+    )?)
+}
+
+pub(crate) fn agents_for_workstream(db: &Db, task: &str) -> Result<Vec<crate::agent::TeamAgent>> {
+    let conn = db.read();
+    let mut stmt = conn.prepare(
+        "SELECT p.id,p.name,p.visibility='archived',a.agent_id FROM workstream_agents w
+         JOIN project_agents a ON a.agent_id=w.agent_id
+         JOIN projects p ON p.id=a.project_id
+         WHERE w.workstream_id=? ORDER BY p.name COLLATE NOCASE,p.id",
+    )?;
+    let mut rows = stmt.query([task])?;
+    let mut agents = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = crate::storage::agent_profiles::read_agent_id(row, 3)?;
+        agents.push(crate::agent::TeamAgent {
+            agent: crate::agent::Agent {
+                id,
+                name: row.get(1)?,
+            },
+            archived: row.get(2)?,
+            project_id: row.get(0)?,
+        });
+    }
+    Ok(agents)
 }
 
 pub fn projects_for_workstream(db: &Db, workstream_id: &str) -> Result<Vec<WorkstreamProject>> {

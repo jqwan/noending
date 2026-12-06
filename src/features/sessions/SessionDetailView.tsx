@@ -1,3 +1,5 @@
+import SessionSchedules from "../schedules/SessionSchedules";
+import { capsOf } from "./sessionFormats";
 import SummaryDelegationStatus from "./SummaryDelegationStatus";
 import SummaryExtractionActions from "./SummaryExtractionActions";
 import SessionDetailPanel from "./SessionDetailPanel";
@@ -19,6 +21,7 @@ import { showToast } from "../../components/Toast";
 import SessionMessage, { messageData } from "./SessionMessage";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import SessionHeaderActions from "./SessionHeaderActions";
+import SessionSearchButton from "./SessionSearchButton";
 import PermanentDeleteModal from "./PermanentDeleteModal";
 import { sessionDisplayTitle } from "./SessionTable";
 import {
@@ -221,6 +224,7 @@ export default function SessionDetailView({
             />}
         actions={(
           <>
+            <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             <SessionHeaderActions
               sessionId={sessionId}
               agent={session.agent}
@@ -238,6 +242,7 @@ export default function SessionDetailView({
 
       {/* 右栏承载只读事实（运行工具、条数、会话信息），左栏是内容本身（摘要）。 */}
       <DetailLayout panel={<SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />}><MailboxHistory sessionId={sessionId} navigate={navigate} />
+{!archived && capsOf(session.agent, session.source_kind).terminal && <SessionSchedules key={sessionId} sessionId={sessionId} />}
 <DetailSection sectionId="summary" label="会话摘要" title={<>
                 <Icon name="spark" />
                 <span>会话摘要{sessionCtx?.fields?.summary ? `（${sessionCtx?.fields?.summary.items.length}）` : ""}</span>

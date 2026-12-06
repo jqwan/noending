@@ -18,6 +18,7 @@ mod mcp;
 pub mod operations;
 pub mod packages;
 pub mod platform;
+mod schedules;
 pub mod search;
 pub mod session_control;
 pub mod skills;
@@ -65,7 +66,9 @@ pub fn run() {
             app.manage(home.clone());
             let layer = std::sync::Arc::new(workspace::wiring::WorkspaceLayer::new(&home));
             app.manage(layer.clone());
-            let _ = workspace::session::register_workspace_attacher(layer.clone());
+            let _ = workspace::session::register_workspace_attacher(std::sync::Arc::new(
+                workspace::wiring::BackgroundWorkspaceAttacher(layer.clone()),
+            ));
             app.manage(workspace::workstream::PathService::new(layer.clone()));
 
             // AppState MUST be managed before any background worker starts:
@@ -149,8 +152,11 @@ pub fn run() {
                 }) {
                     eprintln!("[noending] could not prepare preset agents: {error}");
                 }
+                if let Err(error) = agent::refresh_archive_files(&state.db, &home) {
+                    eprintln!("[noending] could not refresh agent archives: {error}");
+                }
             }
-            app.manage(agent::heartbeat::HeartbeatWorker::start(app.handle().clone(), home.clone()));
+            app.manage(schedules::Scheduler::start(app.handle().clone()));
 
             // Application Reconcile: at every startup, queue a background
             // ingestion pass (`ReconcileAll`). Ingestion never calls AI; the
@@ -172,14 +178,10 @@ pub fn run() {
                     let state: tauri::State<commands::AppState> = handle.state();
                     let layer: tauri::State<std::sync::Arc<workspace::wiring::WorkspaceLayer>> =
                         handle.state();
-                    let result = workspace::project::reconcile_workspace_paths(
+                    let result = workspace::project::reconcile_background_workspace_paths(
                         &state.db,
                         &layer.projection(),
-                        usize::MAX,
                     );
-                    if let Err(error) = agent::refresh_identities(&state.db, &home) {
-                        eprintln!("[noending] could not refresh agent identities: {error}");
-                    }
                     match result {
                         Ok(report) => {
                             let _ = handle.emit("workspace-reconcile-completed", ());
@@ -224,6 +226,7 @@ pub fn run() {
             commands::project::list_projects,
             commands::project::list_project_cards,
             commands::project::get_project_detail,
+            commands::project::refresh_project_paths,
             commands::project::rename_project,
             commands::project::add_project_path,
             commands::project::clean_missing_project_paths,
@@ -238,6 +241,7 @@ pub fn run() {
             commands::workstream::update_workstream,
             commands::workstream::list_workstream_cards,
             commands::workstream::set_workstream_projects,
+            commands::workstream::change_workstream_agents,
             commands::workstream::archive_workstream,
             commands::workstream::restore_workstream,
             commands::workstream::delete_workstream_permanently,
@@ -267,6 +271,7 @@ pub fn run() {
             commands::session_workspace::get_session_detail,
             commands::session_workspace::reveal_session_source,
             commands::session_workspace::get_session_messages,
+            commands::session_workspace::get_session_message_context,
             commands::session_workspace::get_turn_intermediates,
             commands::session_workspace::get_session_user_message_marks,
             // Session Lifecycle: Trash / Restore and the
@@ -308,23 +313,34 @@ pub fn run() {
         commands::agent::agent_mailbox_read,
         commands::agent::agent_mailbox_send,
         commands::agent::agent_mailbox_change,
-            commands::agent::get_agent_heartbeat,
-            commands::agent::set_agent_heartbeat,
+            schedules::preview_schedule,
+            schedules::list_schedule_templates,
+            schedules::save_schedule_template,
+            schedules::delete_schedule_template,
+            schedules::list_session_schedules,
+            schedules::save_session_schedule,
+            schedules::set_session_schedule_enabled,
+            schedules::delete_session_schedule,
+            schedules::apply_schedule_template,
+            schedules::publish_session_schedule,
         commands::mailbox_list,
-            commands::mailbox_notification_hint,
+        commands::get_session_mailbox_message,
+            commands::terminal_management_hint,
             commands::mailbox_send,
             commands::send_summary_delegation,
             commands::latest_summary_delegation,
             commands::mailbox_edit,
             commands::mailbox_remind,
             commands::terminal_notifications,
-            commands::terminal_auto_notifications,
+            commands::terminal_set_managed,
             commands::terminal_input,
             commands::terminal_cache_image,
             commands::terminal_acknowledge_output,
             commands::terminal_release_output,
             commands::terminal_resize,
             commands::lookup_navigation,
+            commands::search_history_messages,
+            commands::search_session_mailbox,
             commands::match_objects,
             commands::get_tool_status,
             commands::wait_for_startup_tool_detection,
@@ -357,8 +373,8 @@ pub fn run() {
             // Documented product behavior: closing NoEnding ends every
             // embedded agent tool. The external-terminal path is unaffected.
             if let tauri::RunEvent::Exit = event {
-                if let Some(heartbeat) = app.try_state::<agent::heartbeat::HeartbeatWorker>() {
-                    heartbeat.shutdown();
+                if let Some(worker) = app.try_state::<schedules::Scheduler>() {
+                    worker.shutdown();
                 }
                 if let Some(watcher) = app.try_state::<cli::ChangeWatcher>() {
                     watcher.shutdown();

@@ -41,6 +41,19 @@ pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// Set this inside the script, after any login-shell startup files ran.
+#[cfg(target_os = "macos")]
+pub(crate) fn use_nvm_node_in_shell(script: &mut String, program: &str) {
+    if let Some(bin) = super::exec_resolver::nvm_node_bin(std::path::Path::new(program)) {
+        if std::env::join_paths([bin]).is_ok() {
+            script.push_str(&format!(
+                "export PATH={}\"${{PATH:+:$PATH}}\"\n",
+                shell_quote(&bin.to_string_lossy()),
+            ));
+        }
+    }
+}
+
 /// Render argv into a bash script (macOS terminal launch). Pure string
 /// building, testable on every platform.
 pub fn render_bash(cmd: &AgentToolCommand) -> String {
@@ -55,6 +68,8 @@ pub fn render_bash(cmd: &AgentToolCommand) -> String {
             "cd {dir} 2>/dev/null || {{ printf 'NoEnding: 工作目录不可用: %s — 已回退到 $HOME\\n' {dir}; cd \"$HOME\"; }} || true\n",
         ));
     }
+    #[cfg(target_os = "macos")]
+    use_nvm_node_in_shell(&mut script, &cmd.program);
     let mut parts: Vec<String> = vec![shell_quote(&cmd.program)];
     parts.extend(cmd.args.iter().map(|a| shell_quote(a)));
     script.push_str(&parts.join(" "));

@@ -297,6 +297,7 @@ pub fn open_path(path: String) -> Result<()> {
 
 #[derive(Serialize)]
 pub struct WorkstreamContext {
+    pub(crate) agents: Vec<crate::agent::TeamAgent>,
     pub workstream: Workstream,
     pub projects: Vec<crate::workspace::workstream::WorkstreamProject>,
 }
@@ -308,6 +309,7 @@ pub fn get_workstream_context(
 ) -> Result<WorkstreamContext> {
     with_db(&state, |db| {
         Ok(WorkstreamContext {
+            agents: crate::workspace::workstream::agents_for_workstream(db, &workstream_id)?,
             workstream: db
                 .get_workstream(&workstream_id)?
                 .ok_or_else(|| other("任务不存在"))?,
@@ -525,7 +527,7 @@ pub(crate) fn wake_mailbox_terminal(
     resume_in_background(
         app,
         session,
-        (unread > 0).then_some(crate::terminal::notifications::UNREAD_REMINDER),
+        (unread > 0).then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
     )?;
     Ok(())
 }
@@ -768,17 +770,36 @@ pub async fn lookup_navigation(
     query: String,
 ) -> Result<crate::search::navigation::NavigationResults> {
     let db = state.db.clone();
-    let managed_root = noending_home(&app).map(|h| h.root.join("skills"));
+    let home = noending_home(&app);
     run_on_blocking_worker(move || {
         let roots = crate::skills::Roots::current().ok();
-        crate::search::navigation::lookup_with_context(
-            &db,
-            &query,
-            roots.as_ref(),
-            managed_root.as_deref(),
-        )
+        crate::search::navigation::lookup_with_context(&db, &query, roots.as_ref(), home.as_ref())
     })
     .await?
+}
+
+#[tauri::command]
+pub async fn search_history_messages(
+    state: State<'_, AppState>,
+    query: String,
+    session_id: Option<String>,
+) -> Result<crate::search::messages::MessageSearchResults> {
+    let db = state.db.clone();
+    run_on_blocking_worker(move || {
+        crate::search::messages::history(&db, &query, session_id.as_deref())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn search_session_mailbox(
+    state: State<'_, AppState>,
+    session_id: String,
+    query: String,
+) -> Result<crate::search::messages::MessageSearchResults> {
+    let db = state.db.clone();
+    run_on_blocking_worker(move || crate::search::messages::mailbox(&db, &session_id, &query))
+        .await?
 }
 
 /// Presence-aware surface label for Settings: what this agent tool's Continue can
@@ -1025,6 +1046,16 @@ pub fn mailbox_list(
 }
 
 #[tauri::command]
+pub async fn get_session_mailbox_message(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<crate::storage::mailbox::MailboxMessage> {
+    let db = state.db.clone();
+    run_on_blocking_worker(move || db.mailbox_read_with_sender(&session_id, &message_id)).await?
+}
+
+#[tauri::command]
 pub(crate) async fn send_summary_delegation(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1078,14 +1109,14 @@ pub fn terminal_notifications(
     terminal.notification_state(&terminal_id)
 }
 #[tauri::command]
-pub fn terminal_auto_notifications(
+pub fn terminal_set_managed(
     state: State<AppState>,
     terminal: State<crate::terminal::TerminalRegistry>,
     terminal_id: String,
     identity_revision: u64,
-    enabled: bool,
+    managed: bool,
 ) -> Result<crate::terminal::notifications::NotificationSnapshot> {
-    terminal.set_auto_notifications(&state.db, &terminal_id, identity_revision, enabled)
+    terminal.set_managed(&state.db, &terminal_id, identity_revision, managed)
 }
 #[tauri::command]
 pub fn mailbox_remind(app: AppHandle, terminal_id: String) -> Result<()> {
@@ -1114,7 +1145,7 @@ pub fn mailbox_edit(
 }
 
 #[tauri::command]
-pub fn mailbox_notification_hint(state: State<AppState>, skip: Option<bool>) -> Result<bool> {
+pub fn terminal_management_hint(state: State<AppState>, skip: Option<bool>) -> Result<bool> {
     if let Some(skip) = skip {
         state.db.set_setting(
             "mailbox.skip_notification_hint",

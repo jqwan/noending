@@ -78,15 +78,19 @@ export function MailboxMessagePreview({ message, navigate }: { message: MailboxM
         <span className="mailbox-preview-line"><span className="mailbox-preview-text">{preview}</span><Icon name="chevronRight" /></span>
       </button>
     </div>
-    {open && <Modal title="来信" onClose={() => setOpen(false)}>
-      <div className="mailbox-message-detail">
-        <MailboxMetadata message={message} navigate={openSender} />
-        {message.sender_session_id && <div className="small muted mailbox-message-id">发件会话 ID：<span className="mono">{message.sender_session_id}</span></div>}
-        <div className="small muted mailbox-message-id">来信 ID：<span className="mono">{message.id}</span></div>
-        <div className="mailbox-body">{message.body}</div>
-      </div>
-    </Modal>}
+    {open && <Modal title="来信" onClose={() => setOpen(false)}><MailboxMessageDetail message={message} navigate={openSender} /></Modal>}
   </>;
+}
+
+export function MailboxMessageDetail({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
+  return <div className="mailbox-message-detail">
+    <MailboxMetadata message={message} navigate={navigate} />
+    <div className="mailbox-body">{message.body}</div>
+    <div className="mailbox-message-ids small muted">
+      {message.sender_session_id && <div>发件会话 ID：<span className="mono">{message.sender_session_id}</span></div>}
+      <div>来信 ID：<span className="mono">{message.id}</span></div>
+    </div>
+  </div>;
 }
 
 export function MailboxHistory({ sessionId, navigate }: { sessionId: string; navigate: (route: Route) => void }) {

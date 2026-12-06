@@ -377,7 +377,7 @@ impl SessionLauncher {
         embedded: Option<&EmbeddedSpawn<'_>>,
     ) -> Result<LaunchResult> {
         let resolution = recompute_launch_cwd(db, prepared, workspace)?;
-        let (current_fingerprint, require_cwd) = compute_state_fingerprint_with_runtime(
+        let (current_fingerprint, launch_agent_id) = compute_state_fingerprint_with_runtime(
             db,
             &prepared.mode,
             prepared.session_id.as_deref(),
@@ -406,18 +406,6 @@ impl SessionLauncher {
             let install = resolve_install(db, prepared.agent)?;
             let adapter = crate::adapters::adapter_for(prepared.agent);
             let cwd_path = prepared.cwd.as_deref().map(PathBuf::from);
-            let launch_agent_id = if require_cwd {
-                Some(
-                    prepared
-                        .cwd
-                        .as_deref()
-                        .and_then(crate::agent::archive_id)
-                        .ok_or_else(|| other("智能体档案身份无效"))?,
-                )
-            } else {
-                None
-            };
-
             // A CLI that accepts a prespecified session id (claude / pi) gets
             // a UUID generated HERE, before spawn: the session file is born
             // with a known identity and the embedded terminal binds to the
@@ -455,7 +443,7 @@ impl SessionLauncher {
                         registry: embedded.registry,
                         session_id: None,
                         launch_agent_id,
-                        require_cwd,
+                        require_cwd: launch_agent_id.is_some(),
                         root_native_session_id: expected_root_session_id.as_deref(),
                         agent: prepared.agent,
                     },
@@ -643,7 +631,7 @@ fn compute_state_fingerprint_with_runtime(
     workspace: &LaunchWorkspace,
     resolution: &CwdResolution,
     runtime_override: Option<&AgentRuntimeOverrides>,
-) -> Result<(String, bool)> {
+) -> Result<(String, Option<uuid::Uuid>)> {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
@@ -658,11 +646,12 @@ fn compute_state_fingerprint_with_runtime(
         return Err(other("该 运行工具 已关闭用于新建会话"));
     }
     let archive_project = if mode == "new" {
-        archive_launch_project(db, resolution.cwd.as_deref())?
+        archive_launch_identity(db, resolution.cwd.as_deref())?
     } else {
         None
     };
-    if let Some(id) = &archive_project {
+    if let Some((agent_id, id)) = &archive_project {
+        hasher.update(agent_id.as_bytes());
         hasher.update(b"archive_project:");
         hasher.update(id.as_bytes());
         hasher.update(b"|");
@@ -733,18 +722,22 @@ fn compute_state_fingerprint_with_runtime(
     }
 
     let hash = hasher.finalize();
-    Ok((format!("{:x}", hash), archive_project.is_some()))
+    Ok((
+        format!("{:x}", hash),
+        archive_project.map(|(agent_id, _)| agent_id),
+    ))
 }
 
-fn archive_launch_project(db: &Db, cwd: Option<&str>) -> Result<Option<String>> {
+fn archive_launch_identity(db: &Db, cwd: Option<&str>) -> Result<Option<(uuid::Uuid, String)>> {
     let Some(cwd) = cwd else {
         return Ok(None);
     };
     let Some(path_id) = crate::workspace::path_identity_of(cwd) else {
         return Ok(None);
     };
-    let project_id = crate::storage::agent_profiles::project_for_path(&db.read(), &path_id)?;
-    let Some(id) = project_id else {
+    let Some((agent_id, id)) =
+        crate::storage::agent_profiles::registration_for_path(&db.read(), &path_id)?
+    else {
         return Ok(None);
     };
     if db
@@ -760,7 +753,7 @@ fn archive_launch_project(db: &Db, cwd: Option<&str>) -> Result<Option<String>> 
     {
         return Err(other("智能体档案目录不可用，请先在详情页修复"));
     }
-    Ok(Some(id))
+    Ok(Some((agent_id, id)))
 }
 
 fn resolve_install(

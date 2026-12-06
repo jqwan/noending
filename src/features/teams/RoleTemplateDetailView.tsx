@@ -10,10 +10,11 @@ import Icon from "../../components/Icon";
 import PageHeader from "../../layout/PageHeader";
 import type { RoleApplicationVersion, RoleTemplate, RoleTemplateApplications, TeamRoleApplicationVersion } from "../../types";
 import { ContentPreview, FileWarnings, versionOf } from "../agents/AgentRoles";
-import { ReadFailure, TeamActionDialog, TemplateForm } from "./TeamForms";
+import { TemplateForm } from "./TeamForms";
+import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { PromptContent } from "./TeamPrompt";
 import { forgetRoleTemplate, rememberRoleTemplate, roleTemplateResource, teamResource } from "./teamResources";
-import { useTeamRead } from "./useTeamRead";
+import { useResourceRead } from "../../hooks/useResourceRead";
 
 type Dialog =
   | { mode: "edit"; template: RoleTemplate }
@@ -23,7 +24,7 @@ type Dialog =
 export default function RoleTemplateDetailView({ templateId, initialTitle, navigate }: {
   templateId: string; initialTitle?: string; navigate: (route: Route) => void;
 }) {
-  const { value: template, error, retry } = useTeamRead(roleTemplateResource, templateId);
+  const { value: template, error, retry } = useResourceRead(roleTemplateResource, templateId);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
   const [refresh, setRefresh] = useState(0);
@@ -71,7 +72,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
           : <p className="detail-empty">尚未填写职位提示词。</p>}
       </DetailSection>
     </DetailLayout>}
-    {dialog && <TeamActionDialog wide={dialog.mode !== "delete"} title={{ edit: "编辑职位模板", delete: "删除职位模板？", apply: "批量应用模板" }[dialog.mode]}
+    {dialog && <ActionDialog wide={dialog.mode !== "delete"} title={{ edit: "编辑职位模板", delete: "删除职位模板？", apply: "批量应用模板" }[dialog.mode]}
       onClose={() => setDialog(null)}>
       {({ busy, onCancel, run }) => {
         const source = dialog.template;
@@ -100,7 +101,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
             setRefresh(count => count + 1);
           })} />;
       }}
-    </TeamActionDialog>}
+    </ActionDialog>}
   </div></DetailPanelProvider>;
 }
 

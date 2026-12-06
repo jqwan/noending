@@ -44,6 +44,9 @@ export default function WorkstreamCard({ card, mode, navigate, onArchive, onRest
 
       <div className="ws-card-body">
         <div className="board-stats">
+          {!!card.agents?.length && <span className="task-project" title={card.agents.map(a => a.name).join("、")}>
+            <Icon name="spark" />{card.agents.length} 个智能体
+          </span>}
           {card.projects.length > 0 && (
             <span
               className="task-project"

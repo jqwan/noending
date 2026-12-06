@@ -14,13 +14,13 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, cal
 }) }));
 vi.mock("../../api", () => ({ api: {
   mailboxList: vi.fn(), mailboxSend: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(),
-  mailboxNotificationHint: vi.fn(), terminalAutoNotifications: vi.fn(), terminalCacheImage: vi.fn(),
+  terminalCacheImage: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
-const message: MailboxMessage = { notify_immediately: false, id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
-const notification: TerminalNotifications = { terminal_id: "t", session_id: "self", enabled: false, writing: false, input_revision: 1, identity_revision: 2, revision: 1, error: null };
+const message: MailboxMessage = { id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
+const notification: TerminalNotifications = { terminal_id: "t", session_id: "self", managed: false, writing: false, input_revision: 1, identity_revision: 2, revision: 1, error: null };
 const navigate = vi.fn();
-function mount(n = notification) { return render(<TerminalMailbox navigate={navigate} terminalId="t" sessionId={n.session_id} notification={n} error="" apply={vi.fn()} refresh={vi.fn().mockResolvedValue(undefined)} />); }
+function mount(n = notification) { return render(<TerminalMailbox navigate={navigate} terminalId="t" sessionId={n.session_id} notification={n} error="" refresh={vi.fn().mockResolvedValue(undefined)} />); }
 beforeEach(() => {
   clearReadResources();
   vi.resetAllMocks(); handlers.clear(); viewState.clear();
@@ -29,10 +29,8 @@ beforeEach(() => {
     const fn=callback as unknown as () => void; const set=handlers.get(name) ?? new Set<() => void>();set.add(fn);handlers.set(name,set);return () => {set.delete(fn);};
   });
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message }], total: 1, unread: 1, next_cursor: null });
-  vi.mocked(api.mailboxNotificationHint).mockResolvedValue(false);
   vi.mocked(api.mailboxEdit).mockResolvedValue({ ...message, body: "edited", revision: 2 });
   vi.mocked(api.mailboxRemind).mockResolvedValue(undefined);
-  vi.mocked(api.terminalAutoNotifications).mockResolvedValue({ ...notification, enabled: true, revision: 2 });
 });
 afterEach(cleanup);
 it.each(["history", "terminal"])("opens and copies a sender independently from previewing mail in the %s", async kind => {
@@ -128,34 +126,24 @@ it("removes mail from the sidebar after an external read-state update", async ()
   act(() => handlers.get("cli-data-changed")?.forEach(fn => fn())); await screen.findByText("暂无未读来信");
   expect(screen.queryByText(message.body)).toBeNull(); expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "提醒查信" })).toHaveProperty("disabled", true);
-  expect(screen.getByRole("button", { name: "开启自动查信提醒" })).toHaveProperty("disabled", false);
 });
-it("offers manual unread reminders when auto notifications are off but hides edits when on", async () => {
-  vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, notify_immediately: true }], total: 1, unread: 1, next_cursor: null });
-  const view = mount(); await screen.findByText(message.body);
-  expect(screen.getByRole("button", { name: "开启自动查信提醒" }).getAttribute("aria-pressed")).toBe("false");
-  expect(screen.getByRole("button", { name: "提醒查信" }).title).toContain("立即插队");
-  fireEvent.click(screen.getByRole("button", { name: "提醒查信" }));
+it("offers manual reminders in either mode and hides editing during automatic management", async () => {
+  const view = mount();
+  await screen.findByText(message.body);
+  expect(screen.getByRole("button", { name: "编辑消息" })).toBeTruthy();
+  const remind = screen.getByRole("button", { name: "提醒查信" });
+  expect(remind.title).toContain("立即插队");
+  fireEvent.click(remind);
   await waitFor(() => expect(api.mailboxRemind).toHaveBeenCalledWith("t"));
-  view.rerender(<TerminalMailbox navigate={navigate} terminalId="t" sessionId="self" notification={{ ...notification, enabled: true }} error="" apply={vi.fn()} refresh={vi.fn().mockResolvedValue(undefined)} />);
-  expect(screen.getByRole("button", { name: "关闭自动查信提醒" }).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByText(/自动查信提醒已开启，终端只读/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "编辑消息" })).toBeNull(); expect(screen.queryByRole("button", { name: "删除消息" })).toBeNull();
+  view.rerender(<TerminalMailbox navigate={navigate} terminalId="t" sessionId="self"
+    notification={{ ...notification, managed: true }} error="" refresh={vi.fn().mockResolvedValue(undefined)} />);
+  expect(screen.queryByRole("button", { name: "编辑消息" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "删除消息" })).toBeNull();
   await waitFor(() => expect(screen.getByRole("button", { name: "提醒查信" })).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByRole("button", { name: "关闭自动查信提醒" }));
-  await waitFor(() => expect(api.terminalAutoNotifications).toHaveBeenCalledWith("t", 2, false));
-});
-it("persists skip-hint choice while requiring an explicit enable action on a later mount", async () => {
-  const first = mount(); await screen.findByText(message.body); fireEvent.click(screen.getByRole("button", { name: "开启自动查信提醒" }));
-  const dialog = await screen.findByRole("dialog", { name: "开启自动查信提醒" }); fireEvent.click(within(dialog).getByRole("checkbox", { name: "不再提示" })); fireEvent.click(within(dialog).getByRole("button", { name: "开启自动查信提醒" }));
-  await waitFor(() => expect(api.mailboxNotificationHint).toHaveBeenCalledWith(true)); await waitFor(() => expect(api.terminalAutoNotifications).toHaveBeenCalledWith("t", 2, true)); first.unmount();
-  vi.mocked(api.mailboxNotificationHint).mockResolvedValue(true); vi.mocked(api.terminalAutoNotifications).mockClear(); mount(); await screen.findByText(message.body);
-  expect(api.terminalAutoNotifications).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole("button", { name: "开启自动查信提醒" }));
-  await waitFor(() => expect(api.terminalAutoNotifications).toHaveBeenCalledWith("t", 2, true)); expect(screen.queryByRole("dialog")).toBeNull();
 });
 it("previews read mail and opens its complete content in a read-only dialog without changing state", async () => {
   const body = "请核对技能配置与任务记录。".repeat(30) + "\n最后一段保留原始换行和路径 /workspace/report.md";
-  vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, body, notify_immediately: true, read_at: "2026-10-24T02:00:00Z" }], total: 1, unread: 0, next_cursor: null });
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, body, read_at: "2026-10-24T02:00:00Z" }], total: 1, unread: 0, next_cursor: null });
   render(<MailboxHistory navigate={navigate} sessionId="self" />);
   const preview = await screen.findByRole("button", { name: /^查看来信：请核对/ });
   expect(screen.queryByText(/最后一段/)).toBeNull(); expect(screen.getByText("已读")).toBeTruthy();

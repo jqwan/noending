@@ -43,9 +43,10 @@ function sameRoute(a: Route, b: Route): boolean {
     return (left.tab ?? "teams") === (right.tab ?? "teams");
   }
   if (left.view === "team" && right.view === "team") return left.teamId === right.teamId;
+  if (left.view === "schedule-template" && right.view === "schedule-template") return left.templateId === right.templateId;
   if (left.view === "role-template" && right.view === "role-template") return left.templateId === right.templateId;
   if (left.view === "session" && right.view === "session") {
-    return left.sessionId === right.sessionId && left.entry === right.entry;
+    return left.sessionId === right.sessionId && left.entry === right.entry && left.messageAnchor?.id === right.messageAnchor?.id;
   }
   if (left.view === "terminal" && right.view === "terminal") return left.terminalId === right.terminalId;
   if (left.view === "project" && right.view === "project") {
@@ -96,7 +97,7 @@ export default function AppShell() {
   const sessionRoute = sessionSection ? route : lastSessionRoute.current;
   useLayoutEffect(() => {
     currentRoute.current = route;
-    if (route.view === "session") rememberSessionPage(route.sessionId, route);
+    if (route.view === "session") rememberSessionPage(route.sessionId, { ...route, messageAnchor: undefined });
     if (isSessionRoute(route)) lastSessionRoute.current = withoutAction(route);
   }, [route]);
   const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent);
@@ -245,17 +246,18 @@ export default function AppShell() {
     return () => window.removeEventListener("keydown", h);
   }, [goBack, goForward]);
 
-  // ⌘K / Ctrl+K opens object lookup.
+  // ⌘K / Ctrl+K opens global search.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.isComposing && e.keyCode !== 229) {
+        if (!paletteOpen && document.querySelector(".modal-backdrop:not([hidden] *)")) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, []);
+  }, [paletteOpen]);
 
   // Background ingestion / reconcile completion → 通知页面做定向刷新，
   // 不做整页刷新：页面通过 window 事件自行 invalidate。

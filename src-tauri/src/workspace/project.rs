@@ -87,6 +87,10 @@ pub trait WorkspacePolicy {
     fn default_workspace(&self) -> Option<String> {
         None
     }
+    /// Paths requiring user-initiated access are kept out of background probes.
+    fn defer_background_probe(&self, _canonical_path: &str) -> bool {
+        false
+    }
     /// Is this directory actually on this machine right now?
     ///
     /// Existence is an *observation*, and this layer never reads the
@@ -662,6 +666,37 @@ impl WorkspaceAttaching for ProjectProjection<'_> {
 }
 
 impl ProjectProjection<'_> {
+    pub(crate) fn ensure_ingested_path(
+        &self,
+        conn: &Connection,
+        raw_path: &str,
+    ) -> Result<Option<String>> {
+        if let Some(canonical) = normalize_path(raw_path) {
+            if self.policy.defer_background_probe(&canonical) {
+                if self.policy.is_reserved(&canonical) {
+                    return Ok(None);
+                }
+                let id = path_identity(&canonical);
+                if get_workspace_path_conn(conn, &id)?.is_none() {
+                    // A transcript can register its cwd without reading the directory.
+                    // Use the registry's initial availability until a user checks it.
+                    ensure_workspace_path_conn(
+                        conn,
+                        &WorkspaceObservation {
+                            path_id: id.clone(),
+                            canonical_path: canonical,
+                            exists: true,
+                            git: GitDetection::Unavailable,
+                        },
+                        self.policy,
+                    )?;
+                }
+                return Ok(Some(id));
+            }
+        }
+        self.ensure_path(conn, raw_path)
+    }
+
     /// Register a path inside the caller's transaction.
     pub fn ensure_path_outcome(
         &self,
@@ -1068,6 +1103,43 @@ pub fn reconcile_workspace_paths(
     reconcile_workspace_paths_with_progress(db, projection, limit, &|_, _| {})
 }
 
+pub(crate) fn reconcile_background_workspace_paths(
+    db: &Db,
+    projection: &ProjectProjection<'_>,
+) -> Result<ReconcileReport> {
+    let mut targets = scan_workspace_paths_conn(&db.read(), usize::MAX)?;
+    targets.retain(|(_, path)| !projection.policy().defer_background_probe(path));
+    reconcile_workspace_path_targets(db, projection, targets, &|_, _| {})
+}
+
+pub(crate) fn reconcile_project_workspace_paths(
+    db: &Db,
+    projection: &ProjectProjection<'_>,
+    project_id: &str,
+    manual: bool,
+) -> Result<(ReconcileReport, Option<String>)> {
+    let targets: Vec<_> = db
+        .list_workspace_paths_for_project(project_id)?
+        .into_iter()
+        .filter(|path| {
+            manual
+                || projection
+                    .policy()
+                    .defer_background_probe(&path.canonical_path)
+        })
+        .map(|path| (path.id, path.canonical_path))
+        .collect();
+    let first_path = targets.first().map(|(id, _)| id.clone());
+    let report = reconcile_workspace_path_targets(db, projection, targets, &|_, _| {})?;
+    let moved_to = match first_path {
+        Some(id) if db.get_project(project_id)?.is_none() => {
+            db.get_workspace_path(&id)?.map(|path| path.project_id)
+        }
+        _ => None,
+    };
+    Ok((report, moved_to))
+}
+
 /// `reconcile_workspace_paths` with a progress callback: called
 /// after every path with (scanned, total) so a refresh UI can show movement
 /// without any Git internals leaving the backend.
@@ -1178,6 +1250,8 @@ pub struct ProjectDetail {
     /// Missing, physically absent paths with neither Session nor Agent references.
     pub cleanable_missing_path_ids: Vec<String>,
     pub workstreams: Vec<ProjectWorkstream>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_workstreams: Vec<ProjectWorkstream>,
     pub sessions: Vec<SessionListItem>,
     /// The linked repository's remote URL (origin preferred), read from the
     /// git identity the Project anchors on. `None` for a directory project or
@@ -1205,11 +1279,25 @@ pub fn project_detail(
             .collect::<Vec<_>>(),
         policy,
     );
-    let workstreams =
-        crate::storage::workstream_projects::workstreams_for_project(&db.read(), project_id)?
+    let project_tasks = |tasks: Vec<Workstream>| {
+        tasks
             .into_iter()
             .map(|workstream| ProjectWorkstream { workstream })
-            .collect();
+            .collect()
+    };
+    let agent = crate::agent::project_agent(db, project_id, &workspace_paths)?;
+    let (workstreams, agent_workstreams) = {
+        let conn = db.read();
+        let ordinary =
+            crate::storage::workstream_projects::workstreams_for_project(&conn, project_id)?;
+        let followed = match &agent {
+            Some(agent) => {
+                crate::storage::workstream_projects::workstreams_for_agent(&conn, agent.id)?
+            }
+            None => Vec::new(),
+        };
+        (project_tasks(ordinary), project_tasks(followed))
+    };
     let sessions = db.project_session_items(project_id)?;
     let remote_url = match project.git_id.as_deref() {
         Some(git_id) => {
@@ -1217,7 +1305,6 @@ pub fn project_detail(
         }
         None => None,
     };
-    let agent = crate::agent::project_agent(db, project_id, &workspace_paths)?;
     let purpose = project_purpose(
         &workspace_paths
             .iter()
@@ -1231,6 +1318,7 @@ pub fn project_detail(
         .collect();
     Ok(Some(ProjectDetail {
         cleanable_missing_path_ids,
+        agent_workstreams,
         purpose,
         agent,
         project,
@@ -1305,6 +1393,104 @@ pub fn registry_is_consistent(db: &Db) -> std::result::Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    #[test]
+    fn document_paths_wait_for_a_project_open_or_manual_refresh() {
+        struct Directory(PathBuf);
+        impl Drop for Directory {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        struct DeferredPaths(PathBuf);
+        impl WorkspacePolicy for DeferredPaths {
+            fn defer_background_probe(&self, path: &str) -> bool {
+                std::path::Path::new(path).starts_with(&self.0)
+            }
+            fn exists_on_disk(&self, _: &str) -> bool {
+                panic!("unexpected filesystem access")
+            }
+        }
+
+        #[derive(Default)]
+        struct Observer(RefCell<Vec<String>>);
+        impl WorkspaceObserving for Observer {
+            fn observe(&self, path: &str) -> WorkspaceObservation {
+                self.0.borrow_mut().push(path.to_string());
+                WorkspaceObservation {
+                    path_id: path_identity(path),
+                    canonical_path: path.to_string(),
+                    exists: true,
+                    git: GitDetection::None,
+                }
+            }
+        }
+
+        let root =
+            Directory(std::env::temp_dir().join(format!("noending-background-{}", new_id())));
+        let db = Db::open(&root.0.join("db.sqlite")).unwrap();
+        let documents = root.0.join("Documents");
+        let protected = documents.join("chat");
+        let other_protected = documents.join("other-chat");
+        let ordinary = root.0.join("DocumentsBackup").join("project");
+        let policy = DeferredPaths(documents);
+        let observer = Observer::default();
+        let projection = ProjectProjection::with_policy(&observer, &policy);
+        let ingest = |path: &std::path::Path| {
+            db.tx(|conn| projection.ensure_ingested_path(conn, path.to_str().unwrap()))
+                .unwrap()
+                .unwrap()
+        };
+        let protected_id = ingest(&protected);
+        ingest(&other_protected);
+        assert!(observer.0.borrow().is_empty());
+        let ordinary_id = ingest(&ordinary);
+        let ordinary_path = db.get_workspace_path(&ordinary_id).unwrap().unwrap();
+        assert_eq!(observer.0.take(), [ordinary_path.canonical_path.clone()]);
+
+        update_workspace_path_observation_conn(
+            &db.write(),
+            &protected_id,
+            false,
+            git_state::MISSING,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ingest(&protected), protected_id);
+        assert_eq!(
+            reconcile_background_workspace_paths(&db, &projection)
+                .unwrap()
+                .scanned,
+            1
+        );
+        assert_eq!(observer.0.take(), [ordinary_path.canonical_path.clone()]);
+        let protected_path = db.get_workspace_path(&protected_id).unwrap().unwrap();
+        assert!(!protected_path.exists);
+        assert_eq!(protected_path.git_state, git_state::MISSING);
+
+        assert_eq!(
+            reconcile_project_workspace_paths(&db, &projection, &ordinary_path.project_id, false)
+                .unwrap()
+                .0
+                .scanned,
+            0
+        );
+        reconcile_project_workspace_paths(&db, &projection, &protected_path.project_id, false)
+            .unwrap();
+        assert_eq!(observer.0.take(), [protected_path.canonical_path]);
+        assert!(
+            db.get_workspace_path(&protected_id)
+                .unwrap()
+                .unwrap()
+                .exists
+        );
+        reconcile_project_workspace_paths(&db, &projection, &ordinary_path.project_id, true)
+            .unwrap();
+        assert_eq!(observer.0.take(), [ordinary_path.canonical_path]);
+    }
 
     #[test]
     fn an_absolute_git_common_dir_keys_one_family_per_repository() {

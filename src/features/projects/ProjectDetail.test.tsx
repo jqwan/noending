@@ -16,6 +16,7 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getProjectDetail: vi.fn(),
+    refreshProjectPaths: vi.fn(),
     openPath: vi.fn(),
     listSkills: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
     listSkillCatalog: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
@@ -40,8 +41,6 @@ vi.mock("../../api", () => ({
     agentMailboxRead: vi.fn(),
     agentMailboxSend: vi.fn(),
     agentMailboxChange: vi.fn(),
-    getAgentHeartbeat: vi.fn(),
-    setAgentHeartbeat: vi.fn(),
     archiveProject: vi.fn(),
     deleteProjectPermanently: vi.fn(),
   },
@@ -80,6 +79,7 @@ beforeEach(() => {
   vi.mocked(api.updateProjectContext).mockReset();
   vi.mocked(api.regenerateProjectContext).mockReset();
   vi.mocked(api.getProjectDetail).mockReset();
+  vi.mocked(api.refreshProjectPaths).mockReset().mockResolvedValue({ refreshed: false, moved_to: null, failed: 0 });
   vi.mocked(api.updateAgentProfile).mockReset();
   vi.mocked(api.prepareAgentFiles).mockReset();
   vi.mocked(api.listRoleTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
@@ -88,8 +88,6 @@ beforeEach(() => {
   vi.mocked(api.agentMailboxRead).mockReset();
   vi.mocked(api.agentMailboxSend).mockReset();
   vi.mocked(api.agentMailboxChange).mockReset();
-  vi.mocked(api.getAgentHeartbeat).mockReset().mockResolvedValue(null);
-  vi.mocked(api.setAgentHeartbeat).mockReset();
   vi.mocked(api.archiveProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([]);
@@ -177,6 +175,7 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
     claude_md_missing: false,
     agents: { content: "默认运行指南", revision: "guide-hash", state: "current" },
     soul: { content: "价值观", revision: "soul-hash", state: "current" },
+    heartbeat: { content: "- 复查跟进任务。", revision: "heartbeat-hash", state: "current" },
     user: { content: "", revision: null, state: "missing" },
     intro: { content: "", revision: null, state: "missing" },
     workspace_path_id: "wp-linked",
@@ -184,6 +183,28 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
 }
 
 describe("ProjectDetail", () => {
+  it("checks deferred paths on project entry and all project paths on explicit refresh", async () => {
+    const detail = mockDetail();
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.refreshProjectPaths).mockImplementation(async (_id, manual) => {
+      if (manual) {
+        vi.mocked(api.getProjectDetail).mockResolvedValue({
+          ...detail,
+          workspace_paths: detail.workspace_paths.map(path => ({ ...path, exists: false })),
+        });
+      }
+      return { refreshed: manual, moved_to: null, failed: 0 };
+    });
+    render(<ProjectDetail projectId="p1" navigate={navigate} />);
+    const refresh = await screen.findByRole("button", { name: "刷新工作目录" });
+    expect(api.refreshProjectPaths).toHaveBeenCalledWith("p1", false);
+    await act(async () => { window.dispatchEvent(new Event("noending:sync")); });
+    expect(api.refreshProjectPaths).toHaveBeenCalledTimes(1);
+    fireEvent.click(refresh);
+    expect(api.refreshProjectPaths).toHaveBeenLastCalledWith("p1", true);
+    expect(await within(screen.getByRole("region", { name: "工作目录" })).findAllByText("目录不存在")).toHaveLength(detail.workspace_paths.length);
+  });
+
   it("adds standalone and template-based positions through the same editor", async () => {
     const base = agentProject();
     const template = { id: "t", template_name: "发布 · 通用", name: "审阅者", description: "", prompt: "核对证据", revision: "t-rev" };
@@ -249,7 +270,7 @@ describe("ProjectDetail", () => {
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
     expect(tabs.getByRole("button", { name: "智能体详情", pressed: true })).toBe(agentTab);
     expect(screen.queryByRole("region", { name: "项目摘要" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "关联任务" })).toBeNull();
+    expect(screen.getByRole("region", { name: "任务" })).toBeTruthy();
     const archive = within(screen.getByRole("region", { name: "档案" }));
     expect(archive.getByRole("heading", { name: "档案" })).toBeTruthy();
     expect(archive.getByText(detail.agent.id)).toBeTruthy();
@@ -270,7 +291,6 @@ describe("ProjectDetail", () => {
     expect(within(sessions).getByRole("button", { name: "档案会话" })).toBeTruthy();
     expect(sessions.compareDocumentPosition(screen.getByRole("region", { name: "职位" }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(screen.getByRole("complementary", { name: "详情栏" })).getByRole("region", { name: "智能体心跳" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Session 1" })).toBeNull();
     expect(screen.getByRole("region", { name: "性格与交流方式" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "职位" })).toBeTruthy();
@@ -343,61 +363,47 @@ describe("ProjectDetail", () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
     await screen.findByRole("button", { name: "智能体详情" });
-    expect(screen.queryByRole("region", { name: "自我介绍" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "自我展示" })).toBeNull();
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
 
     const sidebar = screen.getByRole("complementary", { name: "详情栏" });
-    const section = within(sidebar).getByRole("region", { name: "自我介绍" });
-    expect(within(section).getByText("智能体还没有写自我介绍。")).toBeTruthy();
+    const section = within(sidebar).getByRole("region", { name: "自我展示" });
+    expect(within(section).getByText("这个智能体还没有发布展示内容。")).toBeTruthy();
 
     vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, intro } });
-    fireEvent.click(within(section).getByRole("button", { name: "刷新自我介绍" }));
+    fireEvent.click(within(section).getByRole("button", { name: "刷新自我展示" }));
     expect(await within(section).findByRole("heading", { name: "什么时候找我" })).toBeTruthy();
     expect(within(section).getByRole("listitem").textContent).toBe("我可以帮你核对发布验收。");
     expect(within(section).queryByRole("button", { name: /编辑|添加/ })).toBeNull();
   });
 
-  it("configures and disables heartbeat using a conversation from the agent archive", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
-    vi.mocked(api.setAgentHeartbeat).mockImplementation(async (_id, settings) =>
-      settings && { settings, next_at: 1796040000, last: null });
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
-
-    fireEvent.click(await screen.findByRole("button", { name: "配置心跳" }));
-    const editor = screen.getByRole("dialog", { name: "配置智能体心跳" });
-    fireEvent.click(within(editor).getByRole("button", { name: "心跳会话：选择会话" }));
-    const choices = within(screen.getByRole("listbox", { name: "心跳会话" }));
-    expect(choices.queryByRole("option", { name: "Session 1" })).toBeNull();
-    fireEvent.click(choices.getByRole("option", { name: "档案会话" }));
-    fireEvent.change(within(editor).getByRole("spinbutton", { name: "心跳间隔（分钟）" }), { target: { value: "45" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "保存心跳" }));
-    const section = await screen.findByRole("region", { name: "智能体心跳" });
-    await within(section).findByText("45 分钟");
-    expect(api.setAgentHeartbeat).toHaveBeenCalledWith("archive-id", {
-      session_id: "archive-session", interval_minutes: 45,
-    });
-
-    fireEvent.click(within(section).getByRole("button", { name: "配置心跳" }));
-    fireEvent.click(screen.getByRole("button", { name: "停用心跳" }));
-    await within(section).findByText("心跳已停用。");
-    expect(api.setAgentHeartbeat).toHaveBeenLastCalledWith("archive-id", null);
-  });
-
-  it("opens the folded read-only impressions and refreshes their rendered Markdown", async () => {
+  it("creates an absent USER.md from the archive editor and renders the saved Markdown", async () => {
     const detail = agentProject();
     const user = { content: "### 沟通偏好\n\n- 用户多次先问交付结论，再追问风险。", revision: "user-hash", state: "current" } as const;
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.updateAgentProfile).mockImplementation(async () => {
+      const saved = { ...detail.agent, user };
+      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
+      return saved;
+    });
     render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
 
-    const section = await screen.findByRole("region", { name: "用户印象" });
-    fireEvent.click(within(section).getByRole("button", { name: "用户印象", expanded: false }));
-    expect(within(section).getByText("智能体还没有记录对用户的印象。")).toBeTruthy();
+    const section = within(await screen.findByRole("region", { name: "用户印象" }));
+    const edit = section.getByRole("button", { name: "编辑用户印象" });
+    expect(section.getByRole("button", { name: "用户印象", expanded: false })).toBeTruthy();
+    expect(section.queryByRole("button", { name: "刷新用户印象" })).toBeNull();
     expect(screen.queryByRole("button", { name: "重置运行指南" })).toBeNull();
-    vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, user } });
-    fireEvent.click(within(section).getByRole("button", { name: "刷新用户印象" }));
-    expect(await within(section).findByRole("heading", { name: "沟通偏好" })).toBeTruthy();
-    expect(within(section).getByRole("listitem").textContent).toBe("用户多次先问交付结论，再追问风险。");
-    expect(within(section).queryByRole("button", { name: /编辑|添加/ })).toBeNull();
+    fireEvent.click(edit);
+    const editor = section.getByRole("textbox", { name: "USER.md" });
+    expect(editor).toHaveProperty("value", "");
+    fireEvent.change(editor, { target: { value: user.content } });
+    fireEvent.click(section.getByRole("button", { name: "保存修改" }));
+    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", null, { file: "user", content: user.content });
+    expect(await section.findByRole("heading", { name: "沟通偏好" })).toBeTruthy();
+    expect(section.getByRole("listitem").textContent).toBe("用户多次先问交付结论，再追问风险。");
+    expect(document.activeElement).toBe(edit);
+    fireEvent.click(edit);
+    expect(section.getByRole("textbox", { name: "USER.md" })).toHaveProperty("value", user.content);
   });
 
   it("edits the guide only on the agent subpage and restores the default after confirmation", async () => {
@@ -458,6 +464,36 @@ describe("ProjectDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新职位" }));
     await screen.findByText("尚未添加职位。");
     expect((create as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows and edits heartbeat instructions in the agent archive", async () => {
+    const detail = agentProject();
+    const content = "- 查收发布验收回执。";
+    const heartbeat = { ...detail.agent.heartbeat, content, revision: "edited-heartbeat" };
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.updateAgentProfile).mockImplementation(async () => {
+      const saved = { ...detail.agent, heartbeat };
+      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
+      return saved;
+    });
+    const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
+    await screen.findByRole("button", { name: "智能体详情" });
+    expect(screen.queryByRole("region", { name: "心跳指引" })).toBeNull();
+    await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
+
+    const archive = screen.getByRole("region", { name: "档案文档" });
+    const section = within(archive).getByRole("region", { name: "心跳指引" });
+    fireEvent.click(within(section).getByRole("button", { name: "心跳指引", expanded: false }));
+    expect(within(section).getByRole("listitem").textContent).toBe("复查跟进任务。");
+    const edit = within(section).getByRole("button", { name: "编辑心跳指引" });
+    fireEvent.click(edit);
+    const editor = within(section).getByRole("textbox", { name: "HEARTBEAT.md" });
+    expect(editor).toHaveProperty("value", detail.agent.heartbeat.content);
+    fireEvent.change(editor, { target: { value: content } });
+    fireEvent.click(within(section).getByRole("button", { name: "保存修改" }));
+    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "heartbeat-hash", { file: "heartbeat", content });
+    expect(await within(section).findByText("查收发布验收回执。")).toBeTruthy();
+    expect(document.activeElement).toBe(edit);
   });
 
   it("confirms a single guide reset and lists the missing files it will create", async () => {
@@ -555,7 +591,7 @@ describe("ProjectDetail", () => {
     await screen.findByRole("button", { name: "移除项目 Test Project" });
     fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "从项目新建的任务" } });
     fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
-    await waitFor(() => expect(api.createWorkstream).toHaveBeenCalledWith("从项目新建的任务", "", ["p1"]));
+    await waitFor(() => expect(api.createWorkstream).toHaveBeenCalledWith("从项目新建的任务", "", ["p1"], []));
     const taskLink = await screen.findByRole("button", { name: "从项目新建的任务" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("heading", { name: "关联任务（1）" })).toBeTruthy();

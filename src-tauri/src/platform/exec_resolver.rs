@@ -33,18 +33,11 @@ fn candidate_dirs() -> Vec<PathBuf> {
         if cfg!(target_os = "macos") {
             dirs.push(home.join(".local/bin"));
             dirs.push(home.join(".cargo/bin"));
-            // nvm
-            if let Ok(nvm_dir) = std::env::var("NVM_DIR") {
-                let nvm = PathBuf::from(nvm_dir);
-                if let Ok(rd) = std::fs::read_dir(&nvm.join("versions/node")) {
-                    let mut versions: Vec<_> =
-                        rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-                    versions.sort();
-                    if let Some(latest) = versions.pop() {
-                        dirs.push(latest.join("bin"));
-                    }
-                }
-            }
+            #[cfg(target_os = "macos")]
+            dirs.extend(nvm_bin_dirs(
+                &home,
+                std::env::var_os("NVM_DIR").as_deref().map(Path::new),
+            ));
             // fnm / volta style default node
             dirs.push(home.join(".volta/bin"));
         } else if cfg!(target_os = "windows") {
@@ -60,6 +53,77 @@ fn candidate_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/usr/local/bin"));
     }
     dirs
+}
+
+/// nvm installs global npm packages separately for each Node version.
+#[cfg(target_os = "macos")]
+fn nvm_bin_dirs(home: &Path, configured: Option<&Path>) -> Vec<PathBuf> {
+    let root = configured
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".nvm"));
+    let mut versions: Vec<_> = std::fs::read_dir(root.join("versions/node"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let version = node_version(path.file_name()?.to_str()?)?;
+            let bin = path.join("bin");
+            bin.is_dir().then_some((version, bin))
+        })
+        .collect();
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    versions.into_iter().map(|(_, bin)| bin).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn node_version(name: &str) -> Option<[u32; 3]> {
+    let mut parts = name.strip_prefix('v')?.split('.');
+    let version = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    parts.next().is_none().then_some(version)
+}
+
+/// An nvm-installed npm shim usually invokes `node` via its shebang.
+#[cfg(target_os = "macos")]
+pub(crate) fn nvm_node_bin(program: &Path) -> Option<&Path> {
+    if !program.is_absolute() {
+        return None;
+    }
+    let bin = program.parent()?;
+    let version = bin.parent()?;
+    if bin.file_name()?.to_str()? != "bin"
+        || !version.parent()?.ends_with("versions/node")
+        || node_version(version.file_name()?.to_str()?).is_none()
+        || !is_executable_file(&bin.join("node"))
+    {
+        return None;
+    }
+    Some(bin)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn use_nvm_node(command: &mut std::process::Command, program: &Path) {
+    let Some(bin) = nvm_node_bin(program) else {
+        return;
+    };
+    let inherited = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+        .unwrap_or_else(|| std::env::var_os("PATH"));
+    let paths = std::iter::once(bin.to_path_buf()).chain(
+        inherited
+            .as_deref()
+            .into_iter()
+            .flat_map(std::env::split_paths),
+    );
+    if let Ok(path) = std::env::join_paths(paths) {
+        command.env("PATH", path);
+    }
 }
 
 fn candidate_file_names(name: &str) -> Vec<String> {
@@ -95,6 +159,8 @@ fn candidate_file_names(name: &str) -> Vec<String> {
 fn probe_version(exec: &PathBuf) -> Option<String> {
     const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     let mut command = std::process::Command::new(exec);
+    #[cfg(target_os = "macos")]
+    use_nvm_node(&mut command, exec);
     // Version probes must not share the parent terminal's console/title.
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
@@ -167,7 +233,11 @@ pub fn resolve_executable(name: &str) -> Option<PathBuf> {
     if explicit.is_absolute() || name.contains('/') || name.contains('\\') {
         return is_executable_file(explicit).then(|| explicit.to_path_buf());
     }
-    for dir in candidate_dirs() {
+    find_executable(name, candidate_dirs())
+}
+
+fn find_executable(name: &str, dirs: Vec<PathBuf>) -> Option<PathBuf> {
+    for dir in dirs {
         for file in candidate_file_names(name) {
             let candidate = dir.join(&file);
             if is_executable_file(&candidate) {
@@ -303,6 +373,60 @@ mod tests {
             assert!(resolve_executable(&fake.to_string_lossy()).is_none());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn nvm_search_and_launch_work_without_a_shell_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = std::env::temp_dir().join(format!("noending nvm's {}", uuid::Uuid::new_v4()));
+        let versions = home.join(".nvm/versions/node");
+        let latest = versions.join("v24.15.0/bin");
+        let with_codex = versions.join("v22.16.2/bin");
+        let older = versions.join("v9.9.9/bin");
+        for bin in [&latest, &with_codex, &older] {
+            std::fs::create_dir_all(bin).unwrap();
+        }
+        let make_executable = |path: &Path, body: &str| {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        make_executable(&with_codex.join("codex"), "#!/usr/bin/env node\n");
+        make_executable(
+            &with_codex.join("node"),
+            "#!/bin/sh\nprintf 'codex via nvm'\n",
+        );
+        make_executable(&older.join("codex"), "#!/bin/sh\nexit 1\n");
+
+        let dirs = nvm_bin_dirs(&home, None);
+        assert_eq!(dirs, vec![latest, with_codex.clone(), older]);
+        let codex = find_executable("codex", dirs).unwrap();
+        assert_eq!(codex, with_codex.join("codex"));
+
+        let mut process = std::process::Command::new(&codex);
+        process.env_clear().env("PATH", "/usr/bin:/bin");
+        use_nvm_node(&mut process, &codex);
+        let direct = process.output().unwrap();
+        assert!(direct.status.success(), "{:?}", direct.stderr);
+        assert_eq!(direct.stdout, b"codex via nvm");
+
+        let launch = crate::adapters::AgentToolCommand {
+            program: codex.to_string_lossy().into_owned(),
+            args: vec![],
+            cwd: None,
+        };
+        let wrapped = crate::terminal::spawn::wrapped_command(&launch, false);
+        let embedded = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&wrapped.get_argv()[3])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(embedded.status.success(), "{:?}", embedded.stderr);
+        assert_eq!(embedded.stdout, b"codex via nvm");
     }
 
     #[test]

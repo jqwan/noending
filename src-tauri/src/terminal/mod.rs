@@ -988,14 +988,11 @@ impl TerminalRegistry {
         }
         let reply = messaging::terminal_reply(data);
         if !reply
-            && (record.notification.enabled
-                || record.notification.heartbeat_input
+            && (record.notification.managed
                 || record.notification.writing
                 || input_revision.is_some_and(|epoch| epoch != record.notification.input_revision))
         {
-            return Err(other(
-                "终端正由自动通知或心跳管理，或输入状态已变化，请使用信箱",
-            ));
+            return Err(other("终端处于自动托管或输入状态已变化，请使用信箱"));
         }
         drop(record);
         // Never hold a record lock across blocking PTY I/O.
@@ -2958,49 +2955,74 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_sends_only_to_an_idle_managed_terminal_without_requiring_mail() {
+    fn automatic_mail_and_schedules_share_managed_queue_rules() {
+        use activity::ActivityState::*;
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let terminal = registry.for_session(&session).unwrap();
-        assert!(!registry.submit_heartbeat(&db, &terminal).unwrap());
-        assert!(bytes.lock().unwrap().is_empty());
-
-        registry.allow_heartbeat_input(&id, &session);
+        let scheduled_prompt = "【NoEnding · 定时指令】\n\n核对任务";
+        assert!(!registry
+            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
+            .unwrap());
+        registry
+            .set_managed(&db, &id, terminal.identity_revision, true)
+            .unwrap();
         assert!(registry.write(&id, "人工输入").is_err());
-        assert!(registry.submit_heartbeat(&db, &terminal).unwrap());
-        let expected = format!("\x1b[200~{}\x1b[201~\t", crate::agent::heartbeat::PROMPT);
-        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
-        assert!(!registry.notification_state(&id).unwrap().enabled);
 
         let mut event = native_event("mailbox-native");
-        event.activity = Some(activity::ActivitySignal {
-            state: activity::ActivityState::Working,
-            turn_id: None,
-            starts_turn: true,
-        });
-        registry.report_native_identity(&db, &id, &event);
-        assert!(!registry.submit_heartbeat(&db, &terminal).unwrap());
-        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
-
-        registry.release_heartbeat_input(&session);
-        assert!(!registry.notification_state(&id).unwrap().heartbeat_input);
+        for state in [Working, Waiting, Unknown, Idle, Completed] {
+            event.activity = Some(activity::ActivitySignal {
+                state,
+                turn_id: None,
+                starts_turn: state == Working,
+            });
+            registry.report_native_identity(&db, &id, &event);
+            let mail = db.mailbox_send(&session, None, "来信").unwrap();
+            // A stored flag from the published schema must have no effect on delivery.
+            db.write()
+                .execute(
+                    "UPDATE mailbox_messages SET notify_immediately=1 WHERE id=?",
+                    [&mail.id],
+                )
+                .unwrap();
+            bytes.lock().unwrap().clear();
+            registry.check_mailboxes(&db).unwrap();
+            let eligible = matches!(state, Unknown | Idle | Completed);
+            assert_eq!(
+                registry
+                    .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
+                    .unwrap(),
+                eligible
+            );
+            let expected = if eligible {
+                format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t\x1b[200~{scheduled_prompt}\x1b[201~\t")
+            } else {
+                String::new()
+            };
+            assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes(), "{state:?}");
+        }
+        registry
+            .set_managed(&db, &id, terminal.identity_revision, false)
+            .unwrap();
         assert!(registry.write(&id, "人工输入").is_ok());
+        assert!(!registry
+            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
+            .unwrap());
     }
 
-    const EXPECTED_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
+    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【NoEnding · 来信提醒】";
+    const EXPECTED_MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
     #[test]
     fn collaboration_invitations_remind_live_terminals_only_for_terminal_members() {
         use crate::storage::collaboration::{SelectedMember, WAKE_DESKTOP, WAKE_TERMINAL};
 
-        let reminder = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t");
+        let reminder = format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t");
         for (wake_method, expected) in [(WAKE_TERMINAL, reminder.as_str()), (WAKE_DESKTOP, "")] {
             let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
             let peer = ingested_native(&db, AgentTool::Codex, "collaboration-peer");
             let task = selected_task(&db, "协作任务");
             let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
+            registry.set_managed(&db, &id, identity, true).unwrap();
             let members = [(session.clone(), wake_method), (peer.id, WAKE_DESKTOP)].map(
                 |(session_id, method)| SelectedMember {
                     session_id,
@@ -3024,15 +3046,13 @@ mod tests {
     {
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let identity = registry.attach(&id).unwrap().summary.identity_revision;
-        registry
-            .set_auto_notifications(&db, &id, identity, true)
-            .unwrap();
+        registry.set_managed(&db, &id, identity, true).unwrap();
         let first = db.mailbox_send(&session, None, "private body one").unwrap();
         db.mailbox_send(&session, None, "private body two").unwrap();
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             &*bytes.lock().unwrap(),
-            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t").as_bytes()
+            format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t").as_bytes()
         );
         assert!(db
             .mailbox_read(&session, &first.id)
@@ -3043,7 +3063,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes.lock().unwrap().clone())
                 .unwrap()
-                .matches(EXPECTED_REMINDER)
+                .matches(EXPECTED_INCOMING_MAIL_REMINDER)
                 .count(),
             1
         );
@@ -3052,7 +3072,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes.lock().unwrap().clone())
                 .unwrap()
-                .matches(EXPECTED_REMINDER)
+                .matches(EXPECTED_INCOMING_MAIL_REMINDER)
                 .count(),
             2
         );
@@ -3080,10 +3100,10 @@ mod tests {
             registry.check_mailboxes(&db).unwrap();
             assert_eq!(
                 &*bytes.lock().unwrap(),
-                format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r").as_bytes()
+                format!("\x1b[200~{EXPECTED_MANUAL_MAIL_REMINDER}\x1b[201~\r").as_bytes()
             );
             assert_eq!(registry.attach(&id).unwrap().summary.activity.state, state);
-            assert!(!registry.notification_state(&id).unwrap().enabled);
+            assert!(!registry.notification_state(&id).unwrap().managed);
             db.mailbox_mark(&session, &m.id, m.revision, true).unwrap();
             let before = bytes.lock().unwrap().clone();
             registry.request_reminder(&id).unwrap();
@@ -3104,72 +3124,71 @@ mod tests {
     #[test]
     fn unknown_allows_auto_reminders_and_keeps_pending_requests_without_claiming_idle() {
         use activity::ActivityState::*;
-        for immediate in [false, true] {
-            let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-            let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
-            let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            let mut event = native_event("mailbox-native");
-            event.activity = Some(activity::ActivitySignal {
-                state: Unknown,
-                turn_id: None,
-                starts_turn: false,
-            });
-            registry.report_native_identity(&db, &id, &event);
-            let first = db
-                .mailbox_send_with_notification(&session, Some(&sender.id), "first", immediate)
-                .unwrap();
-            assert!(
-                registry
-                    .set_auto_notifications(&db, &id, identity, true)
-                    .unwrap()
-                    .enabled
-            );
-            // Identity-only native notices must not cancel notifications while activity remains unknown.
-            event.activity = None;
-            registry.report_native_identity(&db, &id, &event);
-            registry.check_mailboxes(&db).unwrap();
-            let key = if immediate { "\r" } else { "\t" };
-            let first_frame = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~{key}");
-            assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
-            assert_eq!(
-                registry.attach(&id).unwrap().summary.activity.state,
-                Unknown
-            );
-            assert!(registry.notification_state(&id).unwrap().enabled);
-            let seen = registry.attach(&id).unwrap().summary.activity;
-            registry.mark_activity_seen(&id, seen.revision);
-            assert_eq!(
-                registry.attach(&id).unwrap().summary.activity.state,
-                Unknown
-            );
-            assert!(db
-                .mailbox_read(&session, &first.id)
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
+        let identity = registry.attach(&id).unwrap().summary.identity_revision;
+        let mut event = native_event("mailbox-native");
+        event.activity = Some(activity::ActivitySignal {
+            state: Unknown,
+            turn_id: None,
+            starts_turn: false,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        let first = db
+            .mailbox_send(&session, Some(&sender.id), "first")
+            .unwrap();
+        assert!(
+            registry
+                .set_managed(&db, &id, identity, true)
                 .unwrap()
-                .read_at
-                .is_none());
-            event.activity = Some(activity::ActivitySignal {
-                state: Waiting,
-                turn_id: None,
-                starts_turn: false,
-            });
-            registry.report_native_identity(&db, &id, &event);
-            db.mailbox_send_with_notification(&session, Some(&sender.id), "second", immediate)
-                .unwrap();
-            registry.check_mailboxes(&db).unwrap();
-            assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
-            event.activity.as_mut().unwrap().state = Unknown;
-            registry.report_native_identity(&db, &id, &event);
-            registry.check_mailboxes(&db).unwrap();
-            let frames = format!("{first_frame}\x1b[200~{EXPECTED_REMINDER}\x1b[201~{key}");
-            assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
-            assert!(registry.notification_state(&id).unwrap().enabled);
-            assert_eq!(
-                registry.attach(&id).unwrap().summary.activity.state,
-                Unknown
-            );
-            registry.check_mailboxes(&db).unwrap();
-            assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
-        }
+                .managed
+        );
+        // Identity-only native notices must not cancel notifications while activity remains unknown.
+        event.activity = None;
+        registry.report_native_identity(&db, &id, &event);
+        registry.check_mailboxes(&db).unwrap();
+        let key = "\t";
+        let first_frame = format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{key}");
+        assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
+        assert_eq!(
+            registry.attach(&id).unwrap().summary.activity.state,
+            Unknown
+        );
+        assert!(registry.notification_state(&id).unwrap().managed);
+        let seen = registry.attach(&id).unwrap().summary.activity;
+        registry.mark_activity_seen(&id, seen.revision);
+        assert_eq!(
+            registry.attach(&id).unwrap().summary.activity.state,
+            Unknown
+        );
+        assert!(db
+            .mailbox_read(&session, &first.id)
+            .unwrap()
+            .read_at
+            .is_none());
+        event.activity = Some(activity::ActivitySignal {
+            state: Waiting,
+            turn_id: None,
+            starts_turn: false,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        db.mailbox_send(&session, Some(&sender.id), "second")
+            .unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
+        event.activity.as_mut().unwrap().state = Unknown;
+        registry.report_native_identity(&db, &id, &event);
+        registry.check_mailboxes(&db).unwrap();
+        let frames =
+            format!("{first_frame}\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{key}");
+        assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
+        assert!(registry.notification_state(&id).unwrap().managed);
+        assert_eq!(
+            registry.attach(&id).unwrap().summary.activity.state,
+            Unknown
+        );
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
     }
     #[test]
     fn failed_and_interrupted_disable_automatic_notifications_and_return_to_idle_when_viewed() {
@@ -3177,9 +3196,7 @@ mod tests {
         for state in [Interrupted, Failed] {
             let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Codex);
             let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
+            registry.set_managed(&db, &id, identity, true).unwrap();
             let mut e = native_event("mailbox-native");
             e.activity = Some(activity::ActivitySignal {
                 state,
@@ -3187,14 +3204,12 @@ mod tests {
                 starts_turn: false,
             });
             registry.report_native_identity(&db, &id, &e);
-            assert!(!registry.notification_state(&id).unwrap().enabled);
-            assert!(registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .is_err());
+            assert!(!registry.notification_state(&id).unwrap().managed);
+            assert!(registry.set_managed(&db, &id, identity, true).is_err());
             let seen = registry.attach(&id).unwrap().summary.activity;
             registry.mark_activity_seen(&id, seen.revision);
             assert_eq!(registry.attach(&id).unwrap().summary.activity.state, Idle);
-            assert!(!registry.notification_state(&id).unwrap().enabled);
+            assert!(!registry.notification_state(&id).unwrap().managed);
             e.activity = Some(activity::ActivitySignal {
                 state: Working,
                 turn_id: Some("next".into()),
@@ -3219,15 +3234,11 @@ mod tests {
         let sender = ingested_native(&db, AgentTool::Pi, "sender");
         let m = db.mailbox_send(&session, Some(&sender.id), "old").unwrap();
         let identity = registry.attach(&id).unwrap().summary.identity_revision;
-        registry
-            .set_auto_notifications(&db, &id, identity, true)
-            .unwrap();
+        registry.set_managed(&db, &id, identity, true).unwrap();
         assert!(registry
             .edit_mailbox(&db, &id, identity, &m.id, m.revision, Some("new"))
             .is_err());
-        registry
-            .set_auto_notifications(&db, &id, identity, false)
-            .unwrap();
+        registry.set_managed(&db, &id, identity, false).unwrap();
         let edited = registry
             .edit_mailbox(&db, &id, identity, &m.id, m.revision, Some("new"))
             .unwrap()
@@ -3241,7 +3252,7 @@ mod tests {
             .remind(&db, &id, notifications::ReminderKind::Manual)
             .is_err());
         assert!(db.mailbox_read(&session, &m.id).unwrap().read_at.is_none());
-        assert!(!registry.notification_state(&id).unwrap().enabled);
+        assert!(!registry.notification_state(&id).unwrap().managed);
         registry
             .edit_mailbox(&db, &id, identity, &m.id, edited.revision, None)
             .unwrap();
@@ -3297,7 +3308,7 @@ mod tests {
             .is_err());
         assert_eq!(
             &*bytes.lock().unwrap(),
-            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~").as_bytes()
+            format!("\x1b[200~{EXPECTED_MANUAL_MAIL_REMINDER}\x1b[201~").as_bytes()
         );
         assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
         assert!(!registry.notification_state(&id).unwrap().writing);
@@ -3307,9 +3318,7 @@ mod tests {
     fn pending_manual_checks_merge_and_override_automatic_queue_submission() {
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let identity = registry.attach(&id).unwrap().summary.identity_revision;
-        registry
-            .set_auto_notifications(&db, &id, identity, true)
-            .unwrap();
+        registry.set_managed(&db, &id, identity, true).unwrap();
         db.mailbox_send(&session, None, "one").unwrap();
         db.mailbox_send(&session, None, "two").unwrap();
         registry.request_reminder(&id).unwrap();
@@ -3317,13 +3326,13 @@ mod tests {
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             &*bytes.lock().unwrap(),
-            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r").as_bytes()
+            format!("\x1b[200~{EXPECTED_MANUAL_MAIL_REMINDER}\x1b[201~\r").as_bytes()
         );
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(
             String::from_utf8(bytes.lock().unwrap().clone())
                 .unwrap()
-                .matches(EXPECTED_REMINDER)
+                .matches(EXPECTED_MANUAL_MAIL_REMINDER)
                 .count(),
             1
         );
@@ -3331,18 +3340,14 @@ mod tests {
     #[test]
     fn automatic_reminders_recheck_enabled_and_unread_before_first_write() {
         use notifications::ReminderKind::{Automatic, Manual};
-        for (immediate, mark_read) in [(false, false), (true, false), (true, true)] {
+        for mark_read in [false, true] {
             let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
             let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
             let registry = std::sync::Arc::new(registry);
             let db = std::sync::Arc::new(db);
             let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            let mail = db
-                .mailbox_send_with_notification(&session, Some(&sender.id), "one", immediate)
-                .unwrap();
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
+            let mail = db.mailbox_send(&session, Some(&sender.id), "one").unwrap();
+            registry.set_managed(&db, &id, identity, true).unwrap();
             let writer = registry.records.lock().unwrap()[&id]
                 .lock()
                 .unwrap()
@@ -3363,9 +3368,7 @@ mod tests {
                 db.mailbox_mark(&session, &mail.id, mail.revision, true)
                     .unwrap();
             } else {
-                registry
-                    .set_auto_notifications(&db, &id, identity, false)
-                    .unwrap();
+                registry.set_managed(&db, &id, identity, false).unwrap();
             }
             drop(gate);
             worker.join().unwrap().unwrap();
@@ -3374,180 +3377,6 @@ mod tests {
                 registry.remind(&db, &id, Manual).unwrap();
                 assert!(!bytes.lock().unwrap().is_empty());
             }
-        }
-    }
-    #[test]
-    fn immediate_requests_merge_with_ordinary_mail_in_working_and_keep_mailbox_arrival_order() {
-        use activity::ActivityState::*;
-        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-        let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
-        let identity = registry.attach(&id).unwrap().summary.identity_revision;
-        registry
-            .set_auto_notifications(&db, &id, identity, true)
-            .unwrap();
-        let mut e = native_event("mailbox-native");
-        e.activity = Some(activity::ActivitySignal {
-            state: Waiting,
-            turn_id: Some("t".into()),
-            starts_turn: false,
-        });
-        registry.report_native_identity(&db, &id, &e);
-        let ordinary = db.mailbox_send(&session, None, "first ordinary").unwrap();
-        let requested = db
-            .mailbox_send_with_notification(&session, Some(&sender.id), "second immediate", true)
-            .unwrap();
-        let requested_two = db
-            .mailbox_send_with_notification(&session, Some(&sender.id), "third immediate", true)
-            .unwrap();
-        registry.check_mailboxes(&db).unwrap();
-        assert!(bytes.lock().unwrap().is_empty());
-        e.activity.as_mut().unwrap().state = Working;
-        e.activity.as_mut().unwrap().starts_turn = true;
-        registry.report_native_identity(&db, &id, &e);
-        registry.check_mailboxes(&db).unwrap();
-        let expected = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r");
-        assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
-        let page = db.mailbox_list(&session, "unread", None, 50).unwrap();
-        assert_eq!(
-            page.items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            vec![
-                ordinary.id.as_str(),
-                requested.id.as_str(),
-                requested_two.id.as_str()
-            ]
-        );
-        registry.check_mailboxes(&db).unwrap();
-        assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
-        // An old, still-unread request must not grant the Working exception to a new ordinary message.
-        db.mailbox_send(&session, None, "fourth ordinary").unwrap();
-        registry.check_mailboxes(&db).unwrap();
-        assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
-        e.activity.as_mut().unwrap().state = Idle;
-        e.activity.as_mut().unwrap().starts_turn = false;
-        registry.report_native_identity(&db, &id, &e);
-        registry.check_mailboxes(&db).unwrap();
-        assert_eq!(
-            *bytes.lock().unwrap(),
-            format!("{expected}\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t").as_bytes()
-        );
-    }
-    #[test]
-    fn immediate_requests_require_auto_notifications_and_steer_in_each_allowed_state() {
-        use activity::ActivityState::*;
-        for state in [Idle, Completed, Working, Unknown] {
-            let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-            let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
-            let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            db.mailbox_send_with_notification(&session, Some(&sender.id), "request", true)
-                .unwrap();
-            registry.initialize_mailboxes(&db).unwrap();
-            let mut e = native_event("mailbox-native");
-            e.activity = Some(activity::ActivitySignal {
-                state,
-                turn_id: None,
-                starts_turn: state == Working,
-            });
-            registry.report_native_identity(&db, &id, &e);
-            registry.check_mailboxes(&db).unwrap();
-            assert!(bytes.lock().unwrap().is_empty());
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
-            registry
-                .set_auto_notifications(&db, &id, identity, false)
-                .unwrap();
-            registry.check_mailboxes(&db).unwrap();
-            assert!(bytes.lock().unwrap().is_empty());
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
-            registry.check_mailboxes(&db).unwrap();
-            let expected = format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r");
-            assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
-            registry.check_mailboxes(&db).unwrap();
-            assert_eq!(*bytes.lock().unwrap(), expected.as_bytes());
-        }
-    }
-    #[test]
-    fn read_or_deleted_immediate_requests_do_not_release_other_unread_mail_while_working() {
-        use activity::ActivityState::*;
-        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-        let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
-        let identity = registry.attach(&id).unwrap().summary.identity_revision;
-        registry
-            .set_auto_notifications(&db, &id, identity, true)
-            .unwrap();
-        let mut e = native_event("mailbox-native");
-        e.activity = Some(activity::ActivitySignal {
-            state: Waiting,
-            turn_id: Some("t".into()),
-            starts_turn: false,
-        });
-        registry.report_native_identity(&db, &id, &e);
-        db.mailbox_send(&session, None, "ordinary").unwrap();
-        let read = db
-            .mailbox_send_with_notification(&session, Some(&sender.id), "read", true)
-            .unwrap();
-        let deleted = db
-            .mailbox_send_with_notification(&session, Some(&sender.id), "deleted", true)
-            .unwrap();
-        registry.check_mailboxes(&db).unwrap();
-        db.mailbox_mark(&session, &read.id, read.revision, true)
-            .unwrap();
-        db.mailbox_delete(&session, &deleted.id, deleted.revision)
-            .unwrap();
-        e.activity.as_mut().unwrap().state = Working;
-        e.activity.as_mut().unwrap().starts_turn = true;
-        registry.report_native_identity(&db, &id, &e);
-        registry.check_mailboxes(&db).unwrap();
-        assert!(bytes.lock().unwrap().is_empty());
-        e.activity.as_mut().unwrap().state = Idle;
-        e.activity.as_mut().unwrap().starts_turn = false;
-        registry.report_native_identity(&db, &id, &e);
-        registry.check_mailboxes(&db).unwrap();
-        assert_eq!(
-            *bytes.lock().unwrap(),
-            format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\t").as_bytes()
-        );
-    }
-    #[test]
-    fn failed_and_interrupted_cancel_immediate_requests_until_user_enables_auto_again() {
-        use activity::ActivityState::*;
-        for state in [Interrupted, Failed] {
-            let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-            let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
-            let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
-            let mut e = native_event("mailbox-native");
-            e.activity = Some(activity::ActivitySignal {
-                state: Waiting,
-                turn_id: Some("t".into()),
-                starts_turn: false,
-            });
-            registry.report_native_identity(&db, &id, &e);
-            db.mailbox_send_with_notification(&session, Some(&sender.id), "request", true)
-                .unwrap();
-            registry.check_mailboxes(&db).unwrap();
-            e.activity.as_mut().unwrap().state = state;
-            e.activity.as_mut().unwrap().starts_turn = false;
-            registry.report_native_identity(&db, &id, &e);
-            registry.check_mailboxes(&db).unwrap();
-            assert!(!registry.notification_state(&id).unwrap().enabled);
-            assert!(bytes.lock().unwrap().is_empty());
-            e.activity.as_mut().unwrap().state = Idle;
-            registry.report_native_identity(&db, &id, &e);
-            registry.check_mailboxes(&db).unwrap();
-            assert!(bytes.lock().unwrap().is_empty());
-            registry
-                .set_auto_notifications(&db, &id, identity, true)
-                .unwrap();
-            registry.check_mailboxes(&db).unwrap();
-            assert_eq!(
-                *bytes.lock().unwrap(),
-                format!("\x1b[200~{EXPECTED_REMINDER}\x1b[201~\r").as_bytes()
-            );
         }
     }
     #[test]

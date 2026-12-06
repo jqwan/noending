@@ -1,5 +1,9 @@
 //! Shared object identity matching for boards and navigation.
-use crate::{domain::AgentTool, error::Result, storage::Db};
+use crate::{
+    domain::AgentTool,
+    error::{other, Result},
+    storage::Db,
+};
 use rusqlite::{params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +15,11 @@ pub enum ObjectKind {
     Session,
     Workstream,
     Skill,
+    Agent,
+    Team,
+    RoleTemplate,
+    ScheduleTemplate,
+    Package,
 }
 
 pub(super) struct ObjectQuery {
@@ -22,6 +31,12 @@ pub(super) struct ObjectQuery {
 impl ObjectQuery {
     pub fn new(query: &str) -> Self {
         let query = query.trim();
+        let query = query
+            .strip_prefix("NoEnding ID：")
+            .or_else(|| query.strip_prefix("NoEnding ID:"))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(query);
         let exact = query
             .replace('!', "!!")
             .replace('%', "!%")
@@ -49,19 +64,22 @@ impl ObjectQuery {
             None
         }
     }
-    pub fn skill_rank(&self, name: &str, id: &str, description: &str) -> Option<i64> {
+    pub fn catalog_rank(&self, name: &str, id: &str, extra: &[&str]) -> Option<i64> {
+        let name = name.to_lowercase();
+        let id = id.to_lowercase();
         if self.lower.is_empty() {
-            return None;
-        }
-        let name_lower = name.to_lowercase();
-        let id_lower = id.to_lowercase();
-        if name_lower == self.lower || id_lower == self.lower {
+            None
+        } else if id == self.lower {
+            Some(-1)
+        } else if name == self.lower {
             Some(0)
-        } else if name_lower.starts_with(&self.lower) || id_lower.starts_with(&self.lower) {
+        } else if name.starts_with(&self.lower) || id.starts_with(&self.lower) {
             Some(1)
-        } else if name_lower.contains(&self.lower)
-            || id_lower.contains(&self.lower)
-            || description.to_lowercase().contains(&self.lower)
+        } else if name.contains(&self.lower)
+            || id.contains(&self.lower)
+            || extra
+                .iter()
+                .any(|field| field.to_lowercase().contains(&self.lower))
         {
             Some(2)
         } else {
@@ -70,16 +88,26 @@ impl ObjectQuery {
     }
 }
 
-/// Aliases are fixed by the query builders: p=projects, w=workstreams,
-/// s=sessions. Exact ID lookup is intentional; IDs are never substring searched.
-pub(super) fn predicate(kind: ObjectKind) -> &'static str {
-    match kind {
-        ObjectKind::Project=>"(p.name LIKE ?1 ESCAPE '!' OR EXISTS(SELECT 1 FROM workspace_paths wp WHERE wp.project_id=p.id AND wp.canonical_path LIKE ?1 ESCAPE '!'))",
-        ObjectKind::Workstream=>"w.title LIKE ?1 ESCAPE '!'",
-        ObjectKind::Session=>"(s.title LIKE ?1 ESCAPE '!' OR s.cwd LIKE ?1 ESCAPE '!' OR s.id LIKE ?2 ESCAPE '!' OR s.root_native_session_id LIKE ?2 ESCAPE '!')",
-        ObjectKind::AgentTool=>unreachable!("AgentTool names come from the roster"),
-        ObjectKind::Skill=>unreachable!("Skill names come from the catalog"),
-    }
+// Match copied identifiers exactly. Codex also records the source rollout's
+// filename ID, which can differ from the native ID used to resume a session.
+pub(super) const PROJECT_ID: &str = "p.id LIKE ?2 ESCAPE '!' OR EXISTS(
+    SELECT 1 FROM project_agents a WHERE a.project_id=p.id AND a.agent_id LIKE ?2 ESCAPE '!')";
+pub(super) const TASK_ID: &str = "w.id LIKE ?2 ESCAPE '!'";
+pub(super) const SESSION_ID: &str =
+    "s.id LIKE ?2 ESCAPE '!' OR s.root_native_session_id LIKE ?2 ESCAPE '!'
+    OR (s.agent_tool='codex' AND CASE WHEN json_valid(s.metadata)
+        THEN json_extract(s.metadata,'$.rollout_id') LIKE ?2 ESCAPE '!' END)";
+
+/// Aliases are fixed by the query builders: p=projects, w=workstreams, s=sessions.
+pub(super) fn predicate(kind: ObjectKind) -> String {
+    let (fields, ids) = match kind {
+        ObjectKind::Project => ("p.name LIKE ?1 ESCAPE '!' OR EXISTS(
+            SELECT 1 FROM workspace_paths wp WHERE wp.project_id=p.id AND wp.canonical_path LIKE ?1 ESCAPE '!')", PROJECT_ID),
+        ObjectKind::Workstream => ("w.title LIKE ?1 ESCAPE '!'", TASK_ID),
+        ObjectKind::Session => ("s.title LIKE ?1 ESCAPE '!' OR s.cwd LIKE ?1 ESCAPE '!' OR s.source_path LIKE ?1 ESCAPE '!'", SESSION_ID),
+        _ => unreachable!("non-relational objects are searched through their catalogs"),
+    };
+    format!("({fields} OR {ids})")
 }
 
 /// Complete match identities, without a preview limit or entity payloads.
@@ -119,20 +147,22 @@ pub fn matching_ids(
         ObjectKind::Project => ("projects", "p"),
         ObjectKind::Workstream => ("workstreams", "w"),
         ObjectKind::Session => ("sessions", "s"),
-        ObjectKind::AgentTool | ObjectKind::Skill => unreachable!(),
+        _ => return Err(other("此看板的搜索由其目录处理")),
     };
     let empty = query.trim().is_empty();
     let mut values = Vec::<Value>::new();
     if !empty {
         values.push(parsed.pattern.into());
-        if kind == ObjectKind::Session {
-            values.push(parsed.exact.into());
-        }
+        values.push(parsed.exact.into());
     }
-    let mut sql = format!(
-        "SELECT {alias}.id FROM {table} {alias} WHERE {}",
-        if empty { "1" } else { predicate(kind) }
-    );
+    let condition = if empty {
+        "1".into()
+    } else if kind == ObjectKind::Workstream {
+        format!("({} OR w.description LIKE ?1 ESCAPE '!')", predicate(kind))
+    } else {
+        predicate(kind)
+    };
+    let mut sql = format!("SELECT {alias}.id FROM {table} {alias} WHERE {condition}");
     values.push(serde_json::to_string(candidate_ids)?.into());
     sql.push_str(&format!(
         " AND {alias}.id IN (SELECT value FROM json_each(?{}))",

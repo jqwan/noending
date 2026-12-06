@@ -191,6 +191,7 @@ export interface ProjectDetailData {
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
+  agent_workstreams?: ProjectWorkstreamRow[];
   sessions: SessionListItem[];
   /** 链接仓库的远程 URL（origin 优先），随 git 身份的最近一次观察刷新；
    *  目录项目或无 remote 的仓库为 `null`。URL 已剥除内嵌凭据。 */
@@ -218,6 +219,7 @@ export interface Workstream {
 
 /** Card view for Home / Workstreams pages (backend: list_workstream_cards). */
 export interface WorkstreamCardData {
+  agents?: TeamAgent[];
   id: string;
   projects: WorkstreamProject[];
   title: string;
@@ -230,7 +232,8 @@ export interface WorkstreamCardData {
 
 /** Global lookup opens existing objects; it never returns message/summary content. */
 export interface NavigationItem {
-  kind: "project" | "workstream" | "session" | "agent_tool" | "skill";
+  kind: "project" | "workstream" | "session" | "agent_tool" | "skill"
+    | "agent" | "team" | "role_template" | "schedule_template" | "package";
   ref_id: string;
   title: string;
   hint: string;
@@ -240,6 +243,19 @@ export interface NavigationItem {
 
 export interface NavigationResults {
   items: NavigationItem[];
+  has_more: boolean;
+}
+
+export interface MessageSearchHit {
+  id: string;
+  session_id: string;
+  title: string | null;
+  timestamp: string | null;
+  snippet: string;
+}
+
+export interface MessageSearchResults {
+  items: MessageSearchHit[];
   has_more: boolean;
 }
 
@@ -339,6 +355,7 @@ export interface IngestSource {
 }
 
 export interface WorkstreamContext {
+  agents?: TeamAgent[];
   workstream: Workstream;
   projects: WorkstreamProject[];
 }
@@ -695,7 +712,6 @@ export interface AgentToolStatusEntry {
 }
 
 export interface MailboxMessage {
-  notify_immediately: boolean;
   id: string;
   recipient_session_id: string;
   sender_session_id: string | null;
@@ -708,10 +724,9 @@ export interface MailboxMessage {
 }
 export interface MailboxPage { items: MailboxMessage[]; total: number; unread: number; next_cursor: number | null }
 export interface TerminalNotifications {
-  heartbeat_input?: boolean;
   terminal_id: string;
   session_id: string | null;
-  enabled: boolean;
+  managed: boolean;
   writing: boolean;
   revision: number;
   input_revision: number;
@@ -759,6 +774,8 @@ export interface CollaborationMemberState {
   title: string | null;
   agent: AgentTool | null;
   project_id: string | null;
+  /** Public UUID of the agent whose archive owns the session. */
+  agent_id: string | null;
   wake_method: CollaborationWakeMethod;
   wake_status: CollaborationWakeStatus;
   connection_state: CollaborationConnectionState;
@@ -800,6 +817,8 @@ export interface CollaborationRoomView {
 export interface CollaborationCandidate {
   session_id: string;
   project_id: string | null;
+  /** Public UUID of the agent whose archive owns the session. */
+  agent_id: string | null;
   title: string | null;
   agent: AgentTool | null;
   /** 该会话实际支持的唤醒方式，不由前端假定都有 CLI。 */
@@ -831,7 +850,7 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentFileName = "agents" | "soul";
+export type AgentFileName = "agents" | "soul" | "heartbeat" | "user";
 export type AgentPatch = { file: AgentFileName; content: string };
 
 export interface ProjectAgent {
@@ -839,6 +858,7 @@ export interface ProjectAgent {
   claude_md_missing: boolean;
   agents: AgentFile;
   soul: AgentFile;
+  heartbeat: AgentFile;
   user: AgentFile;
   intro: AgentFile;
 }
@@ -901,15 +921,24 @@ export interface AgentRoleChange {
   write_failures: string[];
 }
 
-export interface AgentHeartbeatSettings {
-  session_id: string;
-  interval_minutes: number;
+export type ScheduleFrequency =
+  | { kind: "custom"; rule: string; start: number }
+  | { kind: "once"; at: number }
+  | { kind: "interval"; minutes: number }
+  | { kind: "daily"; time: string }
+  | { kind: "weekly"; time: string; weekdays: number[] };
+export interface ScheduleDefinition {
+  name: string;
+  description: string;
+  frequency: ScheduleFrequency;
 }
-
-export interface AgentHeartbeatSchedule {
-  settings: AgentHeartbeatSettings;
-  next_at: number;
-  last: { at: number; status: "dispatching" | "sent" | "skipped" | "failed"; detail: string | null } | null;
+export interface ScheduleTemplate { id: string; definition: ScheduleDefinition }
+export interface SessionSchedule extends ScheduleTemplate {
+  template_id: string | null;
+  next_at: number | null;
+  last_at: number | null;
+  last_result: string | null;
+  finished: boolean;
 }
 
 export interface AgentMailboxMessage {

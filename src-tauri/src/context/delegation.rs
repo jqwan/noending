@@ -58,7 +58,7 @@ pub(crate) fn send(db: &Db, kind: &str, target: &str, mode: Mode, recipient: &st
         )? {
             return Err(other("摘要目标不存在"));
         }
-        insert_message(tx, &mail, recipient, None, &body, false)
+        insert_message(tx, &mail, recipient, None, &body)
     })
 }
 

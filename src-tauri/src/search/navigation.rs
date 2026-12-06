@@ -1,6 +1,7 @@
 //! Object lookup for navigation. Intentionally independent of content search:
-//! no message text, descriptions, summaries, source metadata or CLI detection.
-use super::objects::{predicate, ObjectKind, ObjectQuery};
+//! Results come from object metadata and local catalogs.
+//! Messages and summaries are searched by the content search service.
+use super::objects::{predicate, ObjectKind, ObjectQuery, PROJECT_ID, SESSION_ID, TASK_ID};
 use crate::{domain::AgentTool, error::Result, storage::Db};
 use rusqlite::params;
 use serde::Serialize;
@@ -37,7 +38,7 @@ pub fn lookup_with_context(
     db: &Db,
     query: &str,
     roots: Option<&crate::skills::Roots>,
-    managed_root: Option<&std::path::Path>,
+    home: Option<&crate::workspace::home::NoEndingHome>,
 ) -> Result<NavigationResults> {
     let query = query.trim();
     let parsed = ObjectQuery::new(query);
@@ -51,20 +52,20 @@ pub fn lookup_with_context(
          ORDER BY COALESCE(last_conversation_at,last_activity_at,started_at) DESC,id LIMIT 8"
             .to_string()
     } else {
-        format!("SELECT 'project' AS kind,p.id,p.name AS title,
+        format!("SELECT CASE WHEN a.agent_id IS NULL THEN 'project' ELSE 'agent' END AS kind,p.id,p.name AS title,
                 COALESCE((SELECT canonical_path FROM workspace_paths wp WHERE wp.project_id=p.id
                     ORDER BY (canonical_path LIKE ?1 ESCAPE '!') DESC,canonical_path LIMIT 1),'') AS hint,
                 NULL AS agent_tool,p.visibility='archived' AS archived,p.updated_at AS activity,
-                CASE WHEN p.name LIKE ?2 ESCAPE '!' THEN 0 WHEN p.name LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END AS relevance
-         FROM projects p WHERE {}
+                CASE WHEN ({PROJECT_ID}) THEN -1 WHEN p.name LIKE ?2 ESCAPE '!' THEN 0 WHEN p.name LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END AS relevance
+         FROM projects p LEFT JOIN project_agents a ON a.project_id=p.id WHERE {}
          UNION ALL
          SELECT 'workstream',w.id,w.title,'',NULL,w.visibility='archived',w.updated_at,
-                CASE WHEN w.title LIKE ?2 ESCAPE '!' THEN 0 WHEN w.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
+                CASE WHEN ({TASK_ID}) THEN -1 WHEN w.title LIKE ?2 ESCAPE '!' THEN 0 WHEN w.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
          FROM workstreams w WHERE {}
          UNION ALL
-         SELECT 'session',s.id,COALESCE(NULLIF(TRIM(s.title),''),'未命名会话'),COALESCE(s.cwd,''),s.agent_tool,
+         SELECT 'session',s.id,COALESCE(NULLIF(TRIM(s.title),''),'未命名会话'),CASE WHEN s.source_path LIKE ?1 ESCAPE '!' AND COALESCE(s.cwd,'') NOT LIKE ?1 ESCAPE '!' THEN s.source_path ELSE COALESCE(s.cwd,'') END,s.agent_tool,
                 s.archived_at IS NOT NULL,COALESCE(s.last_conversation_at,s.last_activity_at,s.started_at,''),
-                CASE WHEN s.title LIKE ?2 ESCAPE '!' THEN 0 WHEN s.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
+                CASE WHEN ({SESSION_ID}) THEN -1 WHEN s.title LIKE ?2 ESCAPE '!' THEN 0 WHEN s.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
          FROM sessions s WHERE {}
          ORDER BY relevance,activity DESC,kind,id LIMIT ?4",
          predicate(ObjectKind::Project),predicate(ObjectKind::Workstream),predicate(ObjectKind::Session))
@@ -75,6 +76,7 @@ pub fn lookup_with_context(
         let read = |r: &rusqlite::Row<'_>| {
             let kind = match r.get::<_, String>(0)?.as_str() {
                 "project" => ObjectKind::Project,
+                "agent" => ObjectKind::Agent,
                 "workstream" => ObjectKind::Workstream,
                 _ => ObjectKind::Session,
             };
@@ -125,7 +127,7 @@ pub fn lookup_with_context(
         }
     }
     if !query.is_empty() {
-        let skill_items: Vec<(String, String, String)> = if let Some(roots) = roots {
+        let skill_items: Vec<(String, String, String, String)> = if let Some(roots) = roots {
             let cwds = db
                 .list_workspace_paths()?
                 .into_iter()
@@ -133,44 +135,102 @@ pub fn lookup_with_context(
                 .filter(|p| p.is_dir())
                 .collect::<Vec<_>>();
             let registry = crate::skills::load_skill_registry(db)?;
-            let inventory = crate::skills::catalog(
-                roots,
-                &cwds,
-                &registry,
-                managed_root.unwrap_or_else(|| std::path::Path::new("")),
-            );
+            let managed_root = home
+                .map(|home| home.root.join("skills"))
+                .unwrap_or_default();
+            let inventory = crate::skills::catalog(roots, &cwds, &registry, &managed_root);
             inventory
                 .resources
                 .into_iter()
-                .map(|r| (r.id, r.name, r.description))
+                .map(|r| (r.id, r.name, r.description, r.path))
                 .collect()
         } else {
             let registry = crate::skills::load_skill_registry(db)?;
             registry
                 .sources
                 .into_iter()
-                .map(|s| (s.id, s.name, s.description))
+                .map(|s| (s.id, s.name, s.description, s.path))
                 .collect()
         };
 
-        for (id, name, description) in skill_items {
-            if let Some(rank) = parsed.skill_rank(&name, &id, &description) {
+        let mut add = |kind, id: String, name: String, hint: &str, extra: &[&str]| {
+            if let Some(rank) = parsed.catalog_rank(&name, &id, extra) {
                 candidates.push(RankedItem {
                     item: NavigationItem {
-                        kind: ObjectKind::Skill,
-                        ref_id: id.clone(),
-                        title: if name.is_empty() { id } else { name },
-                        hint: if !description.is_empty() {
-                            description.lines().next().unwrap_or("").trim().to_string()
-                        } else {
-                            "技能".into()
-                        },
+                        kind,
+                        title: if name.is_empty() { id.clone() } else { name },
+                        ref_id: id,
+                        hint: hint.lines().next().unwrap_or_default().trim().into(),
                         agent: None,
                         archived: false,
                     },
                     rank,
                     activity: String::new(),
                 });
+            }
+        };
+        for (id, name, description, path) in skill_items {
+            add(
+                ObjectKind::Skill,
+                id,
+                name,
+                &description,
+                &[&description, &path],
+            );
+        }
+        if let Some(home) = home {
+            if let Ok(catalog) = crate::agent::list_teams(home) {
+                for team in catalog.teams {
+                    let mut extra = vec![team.content.description.as_str()];
+                    extra.extend(
+                        team.positions
+                            .iter()
+                            .map(|position| position.role.content.name.as_str()),
+                    );
+                    add(
+                        ObjectKind::Team,
+                        team.version.id,
+                        team.content.name,
+                        &team.content.description,
+                        &extra,
+                    );
+                }
+            }
+            if let Ok(catalog) = crate::agent::list_role_templates(home) {
+                for template in catalog.templates {
+                    add(
+                        ObjectKind::RoleTemplate,
+                        template.version.id,
+                        template.template_name,
+                        &template.content.name,
+                        &[&template.content.name, &template.content.description],
+                    );
+                }
+            }
+        }
+        for template in crate::schedules::templates(db)? {
+            let definition = template.definition;
+            add(
+                ObjectKind::ScheduleTemplate,
+                template.id,
+                definition.name,
+                &definition.description,
+                &[&definition.description],
+            );
+        }
+        if let Some(roots) = roots {
+            for entry in crate::packages::discover(roots).packages {
+                add(
+                    ObjectKind::Package,
+                    entry.id,
+                    entry.name,
+                    entry.marketplace.as_deref().unwrap_or(&entry.description),
+                    &[
+                        &entry.description,
+                        entry.marketplace.as_deref().unwrap_or_default(),
+                        entry.install_path.as_deref().unwrap_or_default(),
+                    ],
+                );
             }
         }
     }

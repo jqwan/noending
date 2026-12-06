@@ -78,15 +78,12 @@
   height: var(--icon-size-xs);
 }
 
-.heartbeat-interval, .member-selection-heading {
+.member-selection-heading {
   display: flex;
   align-items: center;
   gap: var(--space-md);
   flex-wrap: wrap;
 }
-.heartbeat-interval input.input { width: 7em; }
-.heartbeat-interval input[aria-invalid="true"] { border-color: var(--danger); }
-.heartbeat-disable { margin-inline-end: auto; }
 .member-selection-heading { justify-content: space-between; overflow-wrap: anywhere; }
 .member-selection-option {
   padding: var(--space-sm) var(--space-md);

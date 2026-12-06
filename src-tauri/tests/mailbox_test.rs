@@ -22,14 +22,11 @@ fn messages_survive_reopen_and_reads_do_not_mark_them_read() {
     let f = Fixture::new();
     let id = {
         let db = f.db();
-        db.mailbox_send_with_notification("b", Some("a"), "message\n正文", true)
-            .unwrap()
-            .id
+        db.mailbox_send("b", Some("a"), "message\n正文").unwrap().id
     };
     let db = f.db();
     let m = db.mailbox_read("b", &id).unwrap();
     assert_eq!(m.body, "message\n正文");
-    assert!(m.notify_immediately);
     assert_eq!(m.sender_session_id.as_deref(), Some("a"));
     assert!(m.read_at.is_none());
     assert!(chrono::DateTime::parse_from_rfc3339(&m.created_at).is_ok());
@@ -50,13 +47,10 @@ fn messages_survive_reopen_and_reads_do_not_mark_them_read() {
 fn editing_preserves_sender_time_and_unread_but_stale_read_cannot_consume_new_content() {
     let f = Fixture::new();
     let db = f.db();
-    let m = db
-        .mailbox_send_with_notification("b", Some("a"), "old", true)
-        .unwrap();
+    let m = db.mailbox_send("b", Some("a"), "old").unwrap();
     let edited = db.mailbox_edit("b", &m.id, m.revision, "new").unwrap();
     assert_eq!(edited.sender_session_id, m.sender_session_id);
     assert_eq!(edited.created_at, m.created_at);
-    assert!(edited.notify_immediately);
     assert!(edited.read_at.is_none());
     assert!(db.mailbox_mark("b", &m.id, m.revision, true).is_err());
     assert_eq!(db.mailbox_read("b", &m.id).unwrap().body, "new");
@@ -74,12 +68,8 @@ fn self_mail_is_rejected_without_persisting_but_user_and_other_session_mail_surv
     let f = Fixture::new();
     {
         let db = f.db();
-        for notify in [false, true] {
-            let error = db
-                .mailbox_send_with_notification("a", Some("a"), "self mail", notify)
-                .unwrap_err();
-            assert!(error.to_string().contains("不能给自己发送信箱消息"));
-        }
+        let error = db.mailbox_send("a", Some("a"), "self mail").unwrap_err();
+        assert!(error.to_string().contains("不能给自己发送信箱消息"));
         let user = db.mailbox_send("a", None, "user mail").unwrap();
         assert!(user.sender_session_id.is_none());
         db.mailbox_send("a", Some("b"), "other session mail")
@@ -101,10 +91,6 @@ fn recipient_deletion_removes_mail_while_sender_deletion_preserves_other_inboxes
     assert!(db.mailbox_send("b", Some("missing"), "reject").is_err());
     assert!(db.mailbox_send("missing", Some("a"), "reject").is_err());
     assert!(db.mailbox_send("b", None, "  ").is_err());
-    assert!(!m.notify_immediately);
-    assert!(db
-        .mailbox_send_with_notification("b", None, "urgent", true)
-        .is_err());
     db.write()
         .execute("DELETE FROM sessions WHERE id='a'", [])
         .unwrap();

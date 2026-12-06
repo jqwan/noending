@@ -37,22 +37,22 @@ impl TeamInput {
 #[derive(Serialize)]
 pub struct Team {
     #[serde(flatten)]
-    version: AgentRoleVersion,
+    pub(crate) version: AgentRoleVersion,
     #[serde(flatten)]
-    content: TeamInput,
-    positions: Vec<TeamPosition>,
+    pub(crate) content: TeamInput,
+    pub(crate) positions: Vec<TeamPosition>,
 }
 
 #[derive(Serialize)]
-struct TeamPosition {
+pub(crate) struct TeamPosition {
     #[serde(flatten)]
-    role: AgentRole,
+    pub(crate) role: AgentRole,
     members: Vec<Uuid>,
 }
 
 #[derive(Serialize)]
 pub struct TeamCatalog {
-    teams: Vec<Team>,
+    pub(crate) teams: Vec<Team>,
     unreadable_teams: Vec<String>,
 }
 

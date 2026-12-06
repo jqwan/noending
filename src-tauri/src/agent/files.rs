@@ -1,6 +1,6 @@
 //! The archive files are the source of the content shown in the project.
 use super::{AgentFile, AgentPatch, ProjectAgent};
-use crate::error::{other, Result};
+use crate::error::{other, AppError, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -14,6 +14,7 @@ const SOUL: &str = "SOUL.md";
 const USER: &str = "USER.md";
 const INTRO: &str = "INTRO.md";
 const IDENTITY: &str = "IDENTITY.md";
+const HEARTBEAT: &str = "HEARTBEAT.md";
 const CLAUDE: &str = "CLAUDE.md";
 const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
 
@@ -23,6 +24,14 @@ pub(super) fn read_intro(root: &Path) -> String {
 
 pub(super) fn seed_intro(root: &Path, content: &str) -> Result<()> {
     Ok(create_document(root, INTRO, content)?)
+}
+
+pub(super) fn seed_heartbeat(root: &Path) -> Result<()> {
+    match create_document(root, HEARTBEAT, include_str!("templates/HEARTBEAT.md")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec<u8>, String)>> {
@@ -66,6 +75,7 @@ pub fn inspect(root: &Path) -> ProjectAgent {
         ),
         agents,
         soul: inspect_document(root, SOUL),
+        heartbeat: inspect_document(root, HEARTBEAT),
         user: inspect_document(root, USER),
         intro: inspect_document(root, INTRO),
     }
@@ -107,7 +117,7 @@ pub fn initialize(root: &Path, soul: Option<&str>) -> Result<()> {
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(())
+    seed_heartbeat(root)
 }
 
 pub(super) fn sync_identity(root: &Path, id: &str, name: &str) -> Result<()> {
@@ -166,12 +176,22 @@ pub(super) fn write_document(
     }
 }
 
-pub(super) fn save(root: &Path, revision: &str, patch: AgentPatch) -> Result<()> {
+pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Result<()> {
     let (name, content) = match patch {
         AgentPatch::Agents { content } => (AGENTS, content),
         AgentPatch::Soul { content } => (SOUL, content),
+        AgentPatch::Heartbeat { content } => (HEARTBEAT, content),
+        AgentPatch::User { content } => (USER, content),
     };
-    save_document(root, name, revision, &content)
+    if revision.is_none() && name != USER {
+        return Err(other(format!("{name} 缺少版本，请重新读取")));
+    }
+    match write_document(root, name, revision, &content) {
+        Err(AppError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
+            Err(other(format!("{name} 已变化，请重新读取")))
+        }
+        result => result,
+    }
 }
 
 fn save_document(root: &Path, name: &str, revision: &str, content: &str) -> Result<()> {

@@ -25,6 +25,7 @@ import {
   PROJECT_PENDING,
   PROJECT_NO_PATH,
   agentDisplayLabel,
+  formatDateTime,
   sessionDisplayTitle,
 } from "./sessionDisplay";
 
@@ -32,6 +33,7 @@ export {
   UNTITLED_SESSION,
   NO_CWD,
   agentDisplayLabel,
+  formatDateTime,
   sessionDisplayTitle,
 };
 
@@ -86,16 +88,6 @@ function cwdDisplayLabel(cwd: string | null | undefined, max: number): string {
   const trimmed = (cwd ?? "").trim();
   if (trimmed === "") return NO_CWD;
   return ellipsisPathMiddle(trimmed, max);
-}
-
-/** ISO → 本地可读时间；null / 非法值给出可读占位而不是 Invalid Date。 */
-export function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const t = new Date(iso);
-  if (Number.isNaN(t.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${t.getFullYear()}/${pad(t.getMonth() + 1)}/${pad(t.getDate())} `
-    + `${pad(t.getHours())}:${pad(t.getMinutes())}`;
 }
 
 /**

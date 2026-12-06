@@ -5,6 +5,7 @@ use crate::{
     storage::{agent_profiles as repo, new_id, Db},
     workspace::{project, wiring::WorkspaceLayer},
 };
+use rusqlite::OptionalExtension;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -22,19 +23,19 @@ pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
         std::time::Duration::from_secs(10),
     )?)
 }
-fn registered_path(db: &Db, project_id: &str) -> Result<WorkspacePath> {
+fn registered_path(db: &Db, project_id: &str) -> Result<(uuid::Uuid, WorkspacePath)> {
     registered_path_conn(&db.read(), project_id)?.ok_or_else(|| other("项目没有智能体设置"))
 }
 
 fn registered_path_conn(
     conn: &rusqlite::Connection,
     project_id: &str,
-) -> Result<Option<WorkspacePath>> {
-    let Some(path_id) = repo::path_for_project(conn, project_id)? else {
+) -> Result<Option<(uuid::Uuid, WorkspacePath)>> {
+    let Some((id, path_id)) = repo::registration_for_project(conn, project_id)? else {
         return Ok(None);
     };
     crate::storage::workspace::get_workspace_path_conn(conn, &path_id)?
-        .map(Some)
+        .map(|path| Some((id, path)))
         .ok_or_else(|| other("智能体档案目录未登记"))
 }
 fn ensure_profile_parent(home: &NoEndingHome) -> Result<()> {
@@ -48,64 +49,39 @@ fn ensure_profile_parent(home: &NoEndingHome) -> Result<()> {
     }
     Ok(())
 }
-fn archive_identity(path: &WorkspacePath) -> Result<(&str, uuid::Uuid)> {
-    let name = Path::new(&path.canonical_path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| other("智能体档案目录名称无效"))?;
-    let id = uuid::Uuid::parse_str(name).map_err(|_| other("智能体档案目录名称无效"))?;
-    Ok((name, id))
-}
-
-pub(crate) fn archive_id(path: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(Path::new(path).file_name()?.to_str()?).ok()
-}
-
 pub(crate) fn archive_path_id(home: &NoEndingHome, id: uuid::Uuid) -> Result<String> {
     crate::workspace::path_identity_of(&directory(home).join(id.to_string()).to_string_lossy())
         .ok_or_else(|| other("智能体档案目录无效"))
 }
 
-fn session_archive(conn: &rusqlite::Connection, session: &str) -> Result<Option<WorkspacePath>> {
-    use rusqlite::OptionalExtension;
-    let path = conn.query_row(
-        "SELECT a.workspace_path_id FROM sessions s JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id WHERE s.id=?1",
-        [session], |row| row.get::<_, String>(0),
-    ).optional()?;
-    match path {
-        Some(path) => crate::storage::workspace::get_workspace_path_conn(conn, &path),
-        None => Ok(None),
-    }
-}
-
 pub(crate) fn session_agent_id(db: &Db, session: &str) -> Result<Option<uuid::Uuid>> {
-    session_archive(&db.read(), session)?
-        .map(|path| archive_identity(&path).map(|(_, id)| id))
-        .transpose()
+    Ok(db.read().query_row(
+        "SELECT a.agent_id FROM sessions s JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id WHERE s.id=?1",
+        [session], |row| repo::read_agent_id(row,0)).optional()?)
 }
 
 pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
     let filter = name.unwrap_or_default().trim().to_lowercase();
-    repo::registered_agents(&db.read(), false)?
+    Ok(repo::registered_agents(&db.read(), false)?
         .into_iter()
         .filter(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter))
-        .map(|row| {
-            let id = archive_id(&row.path).ok_or_else(|| other("智能体档案目录名称无效"))?;
-            Ok(Agent { id, name: row.name })
+        .map(|row| Agent {
+            id: row.id,
+            name: row.name,
         })
-        .collect()
+        .collect())
 }
 
 pub(crate) fn list_team_agents(db: &Db) -> Result<Vec<TeamAgent>> {
     Ok(repo::registered_agents(&db.read(), true)?
         .into_iter()
-        .filter_map(|row| {
-            let id = archive_id(&row.path)?;
-            Some(TeamAgent {
-                agent: Agent { id, name: row.name },
-                project_id: row.project_id,
-                archived: row.archived,
-            })
+        .map(|row| TeamAgent {
+            agent: Agent {
+                id: row.id,
+                name: row.name,
+            },
+            project_id: row.project_id,
+            archived: row.archived,
         })
         .collect())
 }
@@ -114,10 +90,9 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
     let rows = repo::registered_agents(&db.read(), true)?;
     Ok(rows
         .into_iter()
-        .filter_map(|row| {
-            let id = archive_id(&row.path)?;
+        .map(|row| {
             let mut profile = AgentBoardProfile {
-                id,
+                id: row.id,
                 project_id: row.project_id,
                 intro: String::new(),
                 roles: Vec::new(),
@@ -144,7 +119,7 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
                 }
                 Err(_) => profile.warning = Some("档案目录不可用".into()),
             }
-            Some(profile)
+            profile
         })
         .collect())
 }
@@ -177,7 +152,14 @@ pub(super) fn project_archive_by_id(
 ) -> Result<Option<(Project, WorkspacePath)>> {
     let conn = db.read();
     let path_id = archive_path_id(home, id)?;
-    let Some(project_id) = repo::project_for_path(&conn, &path_id)? else {
+    let Some(project_id) = conn
+        .query_row(
+            "SELECT project_id FROM project_agents WHERE agent_id=?1 AND workspace_path_id=?2",
+            rusqlite::params![id.to_string(), path_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    else {
         return Ok(None);
     };
     let project = crate::storage::workspace::get_project_conn(&conn, &project_id)?
@@ -203,7 +185,11 @@ pub(crate) fn agent_identity(
 }
 
 fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
-    let (name, _) = archive_identity(path)?;
+    let name = Path::new(&path.canonical_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| uuid::Uuid::parse_str(name).is_ok())
+        .ok_or_else(|| other("智能体档案目录名称无效"))?;
     let expected = directory(home).join(name);
     if crate::workspace::path_identity_of(&expected.to_string_lossy()).as_deref() != Some(&path.id)
     {
@@ -465,7 +451,7 @@ fn create_profile_locked(
         let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?.path;
         let project =
             crate::storage::workspace::rename_project_conn(tx, &path.project_id, &seed.name)?;
-        repo::register(tx, &path)?;
+        repo::register(tx, agent_id, &path)?;
         if let Some(key) = preset_key {
             tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, &id])?;
         }
@@ -483,15 +469,13 @@ pub(crate) fn project_agent(
     paths: &[WorkspacePath],
 ) -> Result<Option<ProjectAgentDetail>> {
     let conn = db.read();
-    let path_id = repo::path_for_project(&conn, project_id)?;
-    path_id
-        .map(|id| {
+    repo::registration_for_project(&conn, project_id)?
+        .map(|(agent_id, id)| {
             let path = paths
                 .iter()
                 .find(|path| path.id == id)
                 .ok_or_else(|| other("智能体档案目录未登记"))?;
             let root = Path::new(&path.canonical_path);
-            let agent_id = archive_identity(path)?.1;
             let home = root
                 .parent()
                 .and_then(Path::parent)
@@ -515,11 +499,11 @@ pub fn update_profile(
     db: &Db,
     home: &NoEndingHome,
     project_id: &str,
-    revision: &str,
+    revision: Option<&str>,
     patch: AgentPatch,
 ) -> Result<ProjectAgent> {
     let _lock = lock(home)?;
-    let path = registered_path(db, project_id)?;
+    let (_, path) = registered_path(db, project_id)?;
     let root = validate_directory(home, &path)?;
     files::save(&root, revision, patch)?;
     Ok(files::inspect(&root))
@@ -531,7 +515,7 @@ pub fn prepare_profile_files(
     project_id: &str,
 ) -> Result<ProjectAgent> {
     let _lock = lock(home)?;
-    let path = registered_path(db, project_id)?;
+    let (id, path) = registered_path(db, project_id)?;
     let expected = expected_directory(home, &path)?;
     if let Err(error) = fs::symlink_metadata(&expected) {
         if error.kind() != std::io::ErrorKind::NotFound {
@@ -544,11 +528,7 @@ pub fn prepare_profile_files(
     let project = db
         .get_project(project_id)?
         .ok_or_else(|| other("智能体项目不存在"))?;
-    files::sync_identity(
-        &root,
-        &archive_identity(&path)?.1.to_string(),
-        &project.name,
-    )?;
+    files::sync_identity(&root, &id.to_string(), &project.name)?;
     files::initialize(&root, None)?;
     super::roles::ensure_role_file(&root)?;
     Ok(files::inspect(&root))
@@ -560,26 +540,30 @@ pub(crate) fn sync_project_identity(
     home: &NoEndingHome,
     project: &Project,
 ) -> Result<bool> {
-    let Some(path) = registered_path_conn(conn, &project.id)? else {
+    let Some((id, root)) = registered_archive(conn, home, &project.id)? else {
         return Ok(false);
     };
-    let root = match validate_directory(home, &path) {
-        Ok(root) => root,
-        Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(false)
-        }
-        Err(error) => return Err(error),
-    };
-    files::sync_identity(
-        &root,
-        &archive_identity(&path)?.1.to_string(),
-        &project.name,
-    )?;
+    files::sync_identity(&root, &id.to_string(), &project.name)?;
     Ok(true)
 }
 
-/// Repair generated identities in existing archives without resetting their guides.
-pub(crate) fn refresh_identities(db: &Db, home: &NoEndingHome) -> Result<()> {
+fn registered_archive(
+    conn: &rusqlite::Connection,
+    home: &NoEndingHome,
+    project_id: &str,
+) -> Result<Option<(uuid::Uuid, PathBuf)>> {
+    let Some((id, path)) = registered_path_conn(conn, project_id)? else {
+        return Ok(None);
+    };
+    match validate_directory(home, &path) {
+        Ok(root) => Ok(Some((id, root))),
+        Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Refresh generated identities and add missing heartbeat instructions to registered archives.
+pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let conn = db.read();
     let project_ids = {
@@ -589,8 +573,15 @@ pub(crate) fn refresh_identities(db: &Db, home: &NoEndingHome) -> Result<()> {
     };
     for project_id in project_ids {
         if let Some(project) = crate::storage::workspace::get_project_conn(&conn, &project_id)? {
-            if let Err(error) = sync_project_identity(&conn, home, &project) {
-                eprintln!("[noending] could not update agent identity for {project_id}: {error}");
+            let result = (|| {
+                if let Some((id, root)) = registered_archive(&conn, home, &project_id)? {
+                    files::sync_identity(&root, &id.to_string(), &project.name)?;
+                    files::seed_heartbeat(&root)?;
+                }
+                Ok::<(), AppError>(())
+            })();
+            if let Err(error) = result {
+                eprintln!("[noending] could not prepare agent archive for {project_id}: {error}");
             }
         }
     }
@@ -608,7 +599,10 @@ pub(crate) fn resolve_archive(
         return Ok(None);
     };
     let conn = db.read();
-    if repo::project_for_path(&conn, &path_id)?.as_deref() != Some(project_id) {
+    let Some((agent_id, registered_project)) = repo::registration_for_path(&conn, &path_id)? else {
+        return Ok(None);
+    };
+    if registered_project != project_id {
         return Ok(None);
     }
     let Some(path) = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)? else {
@@ -618,5 +612,52 @@ pub(crate) fn resolve_archive(
     if validate_directory(home, &path).is_err() {
         return Ok(None);
     }
-    archive_identity(&path).map(|(_, id)| Some(id))
+    Ok(Some(agent_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDirectory(PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn startup_adds_a_missing_heartbeat_without_resetting_archive_instructions() {
+        let temp = TestDirectory(
+            std::env::temp_dir().join(format!("noending-heartbeat-{}", uuid::Uuid::new_v4())),
+        );
+        let home = NoEndingHome::new(temp.0.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let layer = WorkspaceLayer::new(&home);
+        let projection = layer.projection();
+        let id = uuid::Uuid::new_v4();
+        let archive = directory(&home).join(id.to_string());
+        fs::create_dir_all(&archive).unwrap();
+        let observation = projection.observer().observe(&archive.to_string_lossy());
+        db.tx(|tx| {
+            let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?;
+            Ok(repo::register(tx, id, &path.path)?)
+        })
+        .unwrap();
+        let guide = archive.join("AGENTS.md");
+        let heartbeat = archive.join("HEARTBEAT.md");
+        let custom_guide = "按用户确认的验收范围检查结果。";
+        fs::write(&guide, custom_guide).unwrap();
+
+        refresh_archive_files(&db, &home).unwrap();
+        assert!(!fs::read_to_string(&heartbeat).unwrap().trim().is_empty());
+        let custom_heartbeat = "只检查等待验收的发布事项。";
+        fs::write(&heartbeat, custom_heartbeat).unwrap();
+
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_to_string(&guide).unwrap(), custom_guide);
+        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), custom_heartbeat);
+    }
 }

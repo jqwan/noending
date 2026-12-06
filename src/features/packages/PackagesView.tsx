@@ -72,7 +72,9 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
   const categoryRows = inventory.packages.filter(entry => tab === "managed" ? isManaged(entry) : !isManaged(entry));
   const rows = categoryRows.filter(entry => {
     if (agentFilter && entry.agent !== agentFilter) return false;
-    return `${entry.name} ${entry.description} ${entry.marketplace ?? ""}`.toLowerCase().includes(query.toLowerCase());
+    const term = query.trim().toLowerCase();
+    return [entry.id, entry.name, entry.description, entry.marketplace, entry.install_path]
+      .some(field => field?.toLowerCase().includes(term));
   });
   const visibleRows = [...rows].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans"));
   const scrollRef = useViewScroll("packages.scroll", !loading);
@@ -166,7 +168,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
       <button className="btn ghost icon-button" aria-label="导入插件包" title="导入本地插件包目录" disabled={loading} onClick={() => setImporting(true)}><Icon name="plus" /></button>
     </>} />
     <div className="board-scroll" ref={scrollRef}>
-      <BoardToolbar searchLabel="搜索插件包" placeholder="搜索插件包…（名称、说明或市场）" query={query} onQueryChange={setQuery}>
+      <BoardToolbar searchLabel="搜索插件包" placeholder="搜索插件包…（名称、说明、市场、路径或 ID）" query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
             <div className="ws-control"><span className="muted small">运行工具</span>

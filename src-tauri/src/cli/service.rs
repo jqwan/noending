@@ -27,10 +27,17 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum FollowUp {
+    #[serde(rename = "self")]
+    Myself,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObjectFilters {
     pub kind: Kind,
+    pub follow_up: Option<FollowUp>,
     pub project: Option<String>,
     pub scope: String,
     pub tool: Option<String>,
@@ -215,6 +222,8 @@ pub(crate) enum Command {
         revision: i64,
     },
     CreateTask {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow_up: Option<FollowUp>,
         title: String,
         description: String,
         projects: Vec<String>,
@@ -238,6 +247,10 @@ pub(crate) enum Command {
     },
     TaskProjects {
         id: String,
+    },
+    SetTaskFollow {
+        id: String,
+        following: bool,
     },
     SetTaskProjects {
         id: String,
@@ -274,6 +287,7 @@ impl Command {
                 | Self::Archive { .. }
                 | Self::RenameProject { .. }
                 | Self::RegisterPath { .. }
+                | Self::SetTaskFollow { .. }
                 | Self::SetTaskProjects { .. }
         )
     }
@@ -798,7 +812,7 @@ impl Service {
                 match kind {
                     Kind::Session => Ok(session_value(&self.db.get_session(&id)?.unwrap())),
                     Kind::Task => Ok(
-                        json!({"task":self.db.get_workstream(&id)?,"projects":crate::workspace::workstream::projects_for_workstream(&self.db,&id)?}),
+                        json!({"task":self.db.get_workstream(&id)?,"agents":crate::workspace::workstream::agents_for_workstream(&self.db,&id)?,"projects":crate::workspace::workstream::projects_for_workstream(&self.db,&id)?}),
                     ),
                     Kind::Project => {
                         let project = self.db.get_project(&id)?.unwrap();
@@ -904,15 +918,18 @@ impl Service {
                 Ok(json!({"task_id":task,"item_id":item_id,"deleted":true}))
             }
             Command::CreateTask {
+                follow_up,
                 title,
                 description,
                 projects,
             } => {
-                let task = crate::workspace::workstream::create_workstream(
+                let agent = self.followup_agent(follow_up)?;
+                let task = crate::workspace::workstream::create_with_agents(
                     &self.db,
                     &title,
                     &description,
                     &projects,
+                    agent.as_slice(),
                 )?;
                 Ok(json!({"task":task}))
             }
@@ -972,6 +989,17 @@ impl Service {
                 let project = self.db.get_project(&path.project_id)?;
                 Ok(json!({"path":path,"project":project}))
             }
+            Command::SetTaskFollow { id, following } => {
+                let agent = self.agent_caller.verify_profile(&self.home)?;
+                let agents = [agent];
+                let (add, remove): (&[uuid::Uuid], &[uuid::Uuid]) = if following {
+                    (&agents, &[])
+                } else {
+                    (&[], &agents)
+                };
+                crate::workspace::workstream::change_agents(&self.db, &id, add, remove)?;
+                Ok(json!({"task_id":id,"agent_id":agent,"following":following}))
+            }
             Command::TaskProjects { id } => {
                 self.require(Kind::Task, &id)?;
                 Ok(
@@ -1010,7 +1038,17 @@ impl Service {
         if let Command::SessionControl { command } = command {
             return crate::session_control::request(&self.home, command, Some(id.to_string()));
         }
-        let payload = serde_json::to_vec(&command)?;
+        // A request for "self" identifies a durable agent, even across its sessions.
+        let payload = match &command {
+            Command::CreateTask {
+                follow_up: Some(_), ..
+            }
+            | Command::SetTaskFollow { .. } => {
+                let agent = self.agent_caller.verify_profile(&self.home)?;
+                serde_json::to_vec(&(&command, agent))?
+            }
+            _ => serde_json::to_vec(&command)?,
+        };
         if let Command::MailboxSend(p) = command {
             let (sender, protected) = self.session_mail_sender(&p.from_session, &p.session)?;
             return super::receipts::execute_for(
@@ -1090,7 +1128,19 @@ impl Service {
             }
         })
     }
-    fn object_query(&self, mut filters: ObjectFilters) -> CliResult<(String, ObjectFilters)> {
+    fn followup_agent(&self, follow_up: Option<FollowUp>) -> CliResult<Option<uuid::Uuid>> {
+        follow_up
+            .map(|_| self.agent_caller.verify_profile(&self.home))
+            .transpose()
+    }
+
+    fn object_query(
+        &self,
+        mut filters: ObjectFilters,
+    ) -> CliResult<(String, ObjectFilters, Option<String>)> {
+        if filters.follow_up.is_some() && filters.kind != Kind::Task {
+            return Err(CliError::new("invalid_arguments", "跟进筛选仅适用于任务"));
+        }
         if !matches!(filters.scope.as_str(), "unarchived" | "archived" | "all") {
             return Err(CliError::new("invalid_arguments", "无效的归档范围"));
         }
@@ -1115,7 +1165,12 @@ impl Service {
                     .ok_or_else(|| CliError::new("invalid_arguments", "--path 需要绝对工作路径"))
             })
             .transpose()?;
-        filters.tool = parse_tool(filters.tool)?;
+        let tool_or_agent_id = match filters.kind {
+            Kind::Task => self
+                .followup_agent(filters.follow_up)?
+                .map(|id| id.to_string()),
+            _ => parse_tool(filters.tool.take())?,
+        };
         let sql = match filters.kind {
             Kind::Session => "SELECT s.id FROM sessions s
                 LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id
@@ -1129,7 +1184,7 @@ impl Service {
             Kind::Task => "SELECT s.id FROM workstreams s
                 WHERE (?1 IS NULL OR EXISTS(
                     SELECT 1 FROM workstream_projects p WHERE p.workstream_id=s.id AND p.project_id=?1))
-                AND ?2 IS NULL
+                AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_agents a WHERE a.workstream_id=s.id AND a.agent_id=?2))
                 AND (?3='all' OR (?3='archived' AND s.visibility='archived')
                     OR (?3='unarchived' AND s.visibility='normal'))
                 AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
@@ -1152,14 +1207,14 @@ impl Service {
                 "COLLATE BINARY"
             },
         );
-        Ok((sql, filters))
+        Ok((sql, filters, tool_or_agent_id))
     }
 
     fn count(&self, filters: ObjectFilters) -> CliResult<Value> {
-        let (sql, filters) = self.object_query(filters)?;
+        let (sql, filters, tool_or_agent_id) = self.object_query(filters)?;
         let params = params![
             filters.project,
-            filters.tool,
+            tool_or_agent_id,
             filters.scope,
             filters.title,
             filters.path
@@ -1198,14 +1253,14 @@ impl Service {
                 "分页大小必须在 1～50 之间",
             ));
         }
-        let (sql, filters) = self.object_query(filters)?;
+        let (sql, filters, tool_or_agent_id) = self.object_query(filters)?;
         let ids = {
             let conn = self.db.read();
             let mut st = conn.prepare(&format!("{sql} AND s.id>?6 ORDER BY s.id LIMIT ?7"))?;
             let rows = st.query_map(
                 params![
                     filters.project,
-                    filters.tool,
+                    tool_or_agent_id,
                     filters.scope,
                     filters.title,
                     filters.path,

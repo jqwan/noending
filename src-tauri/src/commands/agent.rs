@@ -7,7 +7,6 @@ use crate::{
 };
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
-use uuid::Uuid;
 fn home(app: &AppHandle) -> Result<crate::workspace::home::NoEndingHome> {
     noending_home(app).ok_or_else(|| other("NoEnding Home 未初始化"))
 }
@@ -15,37 +14,6 @@ fn changed(app: &AppHandle) {
     let _ = app.emit("cli-data-changed", ());
 }
 
-#[tauri::command]
-pub(crate) fn get_agent_heartbeat(
-    state: State<AppState>,
-    agent_id: Uuid,
-) -> Result<Option<heartbeat::HeartbeatSchedule>> {
-    heartbeat::get(&state.db, agent_id)
-}
-
-#[tauri::command]
-pub(crate) async fn set_agent_heartbeat(
-    app: AppHandle,
-    agent_id: Uuid,
-    settings: Option<heartbeat::HeartbeatSettings>,
-) -> Result<Option<heartbeat::HeartbeatSchedule>> {
-    use tauri::Manager;
-    let home = home(&app)?;
-    let handle = app.clone();
-    let result = run_on_blocking_worker(move || {
-        let db = &handle.state::<AppState>().db;
-        handle.state::<heartbeat::HeartbeatWorker>().configure(
-            db,
-            &home,
-            agent_id,
-            settings,
-            &handle.state::<crate::terminal::TerminalRegistry>(),
-        )
-    })
-    .await??;
-    let _ = app.emit("agent-heartbeat-changed", agent_id);
-    Ok(result)
-}
 #[tauri::command(rename_all = "snake_case")]
 pub async fn create_agent_profile(
     app: AppHandle,
@@ -66,14 +34,15 @@ pub async fn update_agent_profile(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-    revision: String,
+    revision: Option<String>,
     patch: AgentPatch,
 ) -> Result<ProjectAgent> {
     let home = home(&app)?;
     let db = state.db.clone();
-    let result =
-        run_on_blocking_worker(move || agent::update_profile(&db, &home, &id, &revision, patch))
-            .await??;
+    let result = run_on_blocking_worker(move || {
+        agent::update_profile(&db, &home, &id, revision.as_deref(), patch)
+    })
+    .await??;
     changed(&app);
     Ok(result)
 }

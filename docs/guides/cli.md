@@ -124,6 +124,11 @@ Antigravity 后台提取使用已登录的 `agy`，通过其终端沙箱调用 N
 
 ```sh
 ne task create --title "任务名称" --description "说明" --project <项目id>
+# 在有智能体身份凭证的会话中记录和查看自己的跟进承诺
+ne task create --follow-up --title "复查试用反馈" --description "收到试用记录后核对验收条件"
+ne task list --follow-up
+ne task follow <任务id>
+ne task unfollow <任务id>
 ne task update <任务id> --title "新标题"
 ne task update <任务id> --description "新说明"
 ne task archive <任务id>
@@ -144,7 +149,7 @@ task update 只更改提供的字段，保留归档状态及关联。至少提�
 
 archive/unarchive 复用界面的归档规则，保留摘要、历史消息和目录关联。归档任务会停止正在进行的协作。归档会话不能通过应用继续。会话重复执行相同状态的转换会被拒绝；脚本重试使用同一个 request_id 获取原结果。
 
-path register 要求目录已存在且为绝对路径，不创建磁盘目录，也不扫描摄入目录下的会话。项目按目录和 Git/worktree 规则派生。task project set 替换任务的完整项目列表，空列表解除所有项目关联。任务的 --path 查询匹配其关联项目当前的所有目录。
+path register 要求目录已存在且为绝对路径，不创建磁盘目录，也不扫描摄入目录下的会话。项目按目录和 Git/worktree 规则派生。任务可关联多个普通项目和多个智能体。普通创建只发布任务；添加 `--follow-up` 会在同一事务中登记自己的跟进关系。follow 和 unfollow 仅修改当前已验证智能体的关联。task project set 替换任务的完整项目列表，空列表解除所有项目关联。任务的 --path 查询匹配其关联项目当前的所有目录。
 
 桌面应用运行时会观察这些写操作的数据库提交并刷新。CLI 不提供原始消息编辑、原生会话标题改写、项目身份修改或永久删除。
 
@@ -170,8 +175,6 @@ ne session terminals --session SESSION_ID
 ```sh
 ne session resolve --tool codex --native-id NATIVE_ID
 ne mailbox send --session RECIPIENT --from-session SELF --file message.txt --request-id unique-id
-# 可选请求立即通知；省略或 false 时遵循普通自动查信提醒规则
-ne mailbox send --session RECIPIENT --from-session SELF --message "请查收新的信息" --notify-immediately true
 ne mailbox list --session SELF --state unread --limit 50
 ne mailbox read --session SELF --message-id MESSAGE_ID
 ne mailbox mark --session SELF --message-id MESSAGE_ID --revision N --state read --from-session SELF
@@ -184,11 +187,11 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 发件人只有用户和会话 ID。用户消息由界面发送；CLI/MCP 发信必须显式提供有效来源会话，内嵌终端也不能省略 `--from-session` / `from_session`，不能使用 user、external 或匿名来源。内嵌终端先用 `session identity` 查询自身会话，外部运行工具用宿主原生 ID 解析；内嵌终端发信时，后端以实际绑定覆盖传入的来源，外部调用则使用并校验传入 ID。标记消息时，内嵌终端仍可省略来源，由绑定确定，显式来源与绑定冲突则拒绝；共享 MCP 调用显式提供已确认的来源。不按目录猜测身份，会话 ID 用于本地关联，不是认证凭证。
 
-会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。消息含 `sender_session_id`（为空表示用户）、`body`、`created_at`、`read_at`、`revision` 和 `notify_immediately`。向来源会话回复使用它的 sender_session_id，不解析正文前缀。
+会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。消息含 `sender_session_id`（为空表示用户）、`body`、`created_at`、`read_at` 和 `revision`。向来源会话回复使用它的 sender_session_id，不解析正文前缀。
 
-桌面运行期间，新信可以继续支持恢复的 TUI 会话，并输入一句查信提醒“现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。” 已有未读可在信箱中查阅。运行中的终端由用户控制自动查信提醒，开关不持久化，不能由模型设置。普通自动查信提醒在 Idle／Completed／Unknown 时使用原生排队快捷键。发件会话可用 `--notify-immediately true` 请求立即通知：仍须用户开启自动查信提醒，在 Idle／Completed／Unknown／Working 可发送，Waiting 时不发送；提醒使用与手动通知相同的原生插队快捷键，使用同一条查信文案，多条请求与普通查收提醒合并，不指定单条消息，不改变消息顺序。开启自动查信提醒时会检查已有未读消息及立即通知请求，写入前复查未读状态；已读或删除的请求不再允许 Working 例外。手动查信提醒使用同一条文案，允许在 Working／Unknown／Interrupted／Failed 插队，Waiting 时不可手动提醒。Unknown 允许开启并尝试自动查信提醒，状态保持未知，不代表输入框已就绪；Failed／Interrupted 会关闭自动查信提醒。用户须保持聊天输入框干净可用。提醒不等待送达确认，也不自动重启终端重发。
+桌面运行期间，新信可以继续支持恢复的 TUI 会话，并送入 `【NoEnding · 来信提醒】`。会话按 NoEnding Skill 的约定查信。已有终端通过标题栏的「开启自动托管」和「接管终端」切换输入权。托管时，指令和来信提醒在空闲、上一轮完成或状态未知时使用运行工具的原生排队方式提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。开启托管时会检查已有未读来信。用户也可以单独点「提醒查信」插队，等待授权时无法使用该操作。
 
-右侧栏只显示未读，模型标记已读后自动移除；会话详情展示全部消息，可点击查看完整正文，或点「写信」向本次对话发信。自动查信提醒关闭时用户可以在右侧栏编辑双方未读消息或原地二次确认永久删除；编辑保留 ID、来源和发送时间，不保存编辑历史。信箱随收件会话永久删除，删除来源会话不会抹掉其他会话已收到的消息。
+右侧栏只显示未读，模型标记已读后自动移除；会话详情展示全部消息，可点击查看完整正文，或点「写信」向本次对话发信。自动托管关闭时用户可以在右侧栏编辑双方未读消息或原地二次确认永久删除；编辑保留 ID、来源和发送时间，不保存编辑历史。信箱随收件会话永久删除，删除来源会话不会抹掉其他会话已收到的消息。
 
 收发和标记的运行工具操作规则见`noending` 技能的[信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。统一技能需在目标运行工具作用域启用；短提醒本身不能保证未接入 CLI/MCP 的运行工具自动查收。
 

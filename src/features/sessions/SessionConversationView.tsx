@@ -21,6 +21,7 @@ import { showToast } from "../../components/Toast";
 import SessionMessage, { messageData } from "./SessionMessage";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import SessionHeaderActions from "./SessionHeaderActions";
+import SessionSearchButton from "./SessionSearchButton";
 import { sessionDisplayTitle, UNTITLED_SESSION } from "./sessionDisplay";
 import { sessionDetailCache } from "./sessionDetailCache";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
@@ -152,11 +153,13 @@ function captureAnchor(scroller: HTMLElement | null): PagingAnchor | null {
  */
 export default function SessionConversationView({
   sessionId,
+  messageAnchor,
   initialTitle,
   initialTool,
   navigate,
 }: {
   sessionId: string;
+  messageAnchor?: Extract<Route, { view: "session" }>["messageAnchor"];
   initialTitle?: string;
   initialTool?: AgentTool;
   initialTotal?: number;
@@ -176,6 +179,7 @@ export default function SessionConversationView({
   const [marks, setMarks] = useState<SessionMessageMark[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  const [missingAnchor, setMissingAnchor] = useState(false);
   const showLoading = useLoadingDelay(!loaded && !failed);
   /** 头部动作簇的就地刷新信号：重跑打开即取的那次读取。 */
   const [reloadSeq, setReloadSeq] = useState(0);
@@ -207,6 +211,9 @@ export default function SessionConversationView({
   const firstOrdinalRef = useRef<number | null>(null);
   /** 滚动停稳的定时器：向上翻页要等它响，见 scheduleOlder。 */
   const settleRef = useRef<number | null>(null);
+  const jumpFrameRef = useRef<number | null>(null);
+  const includeIntermediates = Boolean(messageAnchor);
+  const pagingOptions = useMemo(() => includeIntermediates ? { includeIntermediates: true } : {}, [includeIntermediates]);
 
   /** 已加载的范围一直读到了最后一条（拿尾部序号比，不拿 total 比——total 是
    *  全部消息数，remaining/分页才是骨架口径）。 */
@@ -242,8 +249,8 @@ export default function SessionConversationView({
   /** 回到最新一页：首次打开与「跳到最新」都走这条路。 */
   const loadTail = useCallback(async () => {
     anchorRef.current = null;
-    applyTail(await api.getSessionMessages(sessionId, { limit: PAGE_SIZE }));
-  }, [sessionId, applyTail]);
+    applyTail(await api.getSessionMessages(sessionId, { ...pagingOptions, limit: PAGE_SIZE }));
+  }, [sessionId, applyTail, pagingOptions]);
 
   /** 展开或收起一轮的中间回复块：展开现取这一轮的范围，收起即丢。
    *  插入发生在读者正点着的那行下方，视口不动。 */
@@ -286,13 +293,20 @@ export default function SessionConversationView({
     let live = true;
     const request = ++detailRequest.current;
     setFailed(false);
-    setLoaded(false);
+    setMissingAnchor(false);
+    const readTail = () => api.getSessionMessages(sessionId, { ...pagingOptions, limit: PAGE_SIZE });
+    const pageRequest = messageAnchor
+      ? api.getSessionMessageContext(sessionId, messageAnchor.id).then(async page => ({
+          target: page?.messages.find(message => message.id === messageAnchor.id),
+          page: page ?? await readTail(),
+        }))
+      : readTail().then(page => ({ page, target: undefined }));
     void Promise.all([
       api.getSessionDetail(sessionId),
-      api.getSessionMessages(sessionId, { limit: PAGE_SIZE }),
+      pageRequest,
       api.getSessionUserMessageMarks(sessionId),
     ])
-      .then(([detail, page, markList]) => {
+      .then(([detail, { page, target }, markList]) => {
         if (!live || removedTargets.sessions.has(sessionId)) return;
         if (request >= appliedDetailRequest.current) {
           appliedDetailRequest.current = request;
@@ -301,14 +315,21 @@ export default function SessionConversationView({
           setDetail(detail);
         }
         setMarks(markList);
-        applyTail(page);
+        if (target) {
+          anchorRef.current = null;
+          applyPage(page);
+          setPendingJump(target.ordinal);
+        } else {
+          setMissingAnchor(Boolean(messageAnchor));
+          applyTail(page);
+        }
       })
       .catch((error) => {
         console.error(error);
         if (live) setFailed(true);
       });
     return () => { live = false; ++detailRequest.current; };
-  }, [sessionId, applyTail, reloadSeq]);
+  }, [sessionId, messageAnchor, applyPage, applyTail, pagingOptions, reloadSeq]);
   // 元数据刷新不重载消息，保留分页窗口与阅读位置。
   const refreshDetails = useCallback(() => {
     const request = ++detailRequest.current;
@@ -357,9 +378,8 @@ export default function SessionConversationView({
    * 跳转落地：把目标那条滚到视口上方，然后按目标行做稳定锚定。
    *
    * 一帧的 scrollToSeq 不够：全窗替换落地时 Markdown 还没渲染，目标行上方的
-   * 几十行各自要继续撑高，每高一行就把目标行往下推一截——读者看到的落点比预期
-   * 偏下且偏多少不定。所以落地后盯住目标行的 flowTop，渲染把它挤走就立刻拉回
-   * 16px，连续两帧无漂移才算站稳（上限 20 次防 Markdown 无限布局的极端情况）。
+   * 几十行各自要继续撑高，每高一行就把目标行往下推一截。落地后等目标位置
+   * 连续两帧稳定。搜索命中上方多留些空间来显示前文。
    */
   useLayoutEffect(() => {
     if (pendingJump === null) return;
@@ -367,29 +387,33 @@ export default function SessionConversationView({
     setPendingJump(null);
     const node = scrollRef.current;
     if (!target || node === null) return;
-    const seq = target.sequence;
-    const HOLD_AT = 16;
-    let pin = node.scrollTop + flowTop(
-      node.querySelector<HTMLElement>(`[data-seq="${seq}"]`)!, node,
-    ) - HOLD_AT;
+    const row = node.querySelector<HTMLElement>(`[data-seq="${target.sequence}"]`);
+    if (!row) return;
+    const matched = target.id === messageAnchor?.id;
+    const margin = matched ? Math.min(node.clientHeight / 3, 160) : 16;
+    const top = () => node.scrollTop + flowTop(row, node) - margin;
+    let pin = top();
     node.scrollTop = pin;
+    if (matched) row.focus({ preventScroll: true });
     let settled = 0;
     let frames = 0;
     const step = () => {
-      const row = node.querySelector<HTMLElement>(`[data-seq="${seq}"]`);
-      if (row === null) return; // 目标被改写清走：放弃
-      const drift = node.scrollTop + flowTop(row, node) - HOLD_AT - pin;
-      if (Math.abs(drift) > 0.5) {
-        node.scrollTop -= drift;
+      jumpFrameRef.current = null;
+      if (!node.contains(row)) return;
+      const next = top();
+      if (Math.abs(next - pin) > 0.5) {
+        pin = next;
+        node.scrollTop = next;
         settled = 0;
       } else {
         settled += 1;
       }
       frames += 1;
-      if (settled < 2 && frames < 20) requestAnimationFrame(step);
+      if (settled < 2 && frames < 20) jumpFrameRef.current = requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
-  }, [messages, pendingJump]);
+    if (jumpFrameRef.current !== null) cancelAnimationFrame(jumpFrameRef.current);
+    jumpFrameRef.current = requestAnimationFrame(step);
+  }, [messages, pendingJump, messageAnchor]);
 
   /** 滚动停稳之后再去取更早的一页（读者点按钮是明确动作，那个直接调 loadOlder）。 */
   const scheduleOlder = () => {
@@ -404,6 +428,7 @@ export default function SessionConversationView({
 
   useEffect(() => () => {
     if (settleRef.current !== null) window.clearTimeout(settleRef.current);
+    if (jumpFrameRef.current !== null) cancelAnimationFrame(jumpFrameRef.current);
   }, []);
 
   const loadOlder = async () => {
@@ -412,7 +437,7 @@ export default function SessionConversationView({
     busyRef.current = true;
     setWorking(true);
     try {
-      const page = await api.getSessionMessages(sessionId, { beforeOrdinal: before, limit: PAGE_SIZE });
+      const page = await api.getSessionMessages(sessionId, { ...pagingOptions, beforeOrdinal: before, limit: PAGE_SIZE });
       if (page.generation !== generationRef.current) {
         showToast("会话已更新，已回到最新");
         await loadTail();
@@ -441,7 +466,7 @@ export default function SessionConversationView({
     busyRef.current = true;
     setWorking(true);
     try {
-      const page = await api.getSessionMessages(sessionId, { afterOrdinal: last.ordinal, limit: PAGE_SIZE });
+      const page = await api.getSessionMessages(sessionId, { ...pagingOptions, afterOrdinal: last.ordinal, limit: PAGE_SIZE });
       if (page.generation !== generationRef.current) {
         showToast("会话已更新，已回到最新");
         await loadTail();
@@ -471,6 +496,7 @@ export default function SessionConversationView({
     setBusyMark(ordinal);
     try {
       const page = await api.getSessionMessages(sessionId, {
+        ...pagingOptions,
         beforeOrdinal: ordinal + JUMP_LEAD + 1,
         limit: JUMP_PAGE,
       });
@@ -557,6 +583,7 @@ export default function SessionConversationView({
         <PageHeader
           title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
           navigation={<SessionSubpageTabs sessionId={sessionId} title={displayTitle} agent={currentAgent ?? undefined} entry="conversation" navigate={navigate} />}
+          actions={<SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />}
         />
         <div className="empty">
           读不到这个会话的消息。
@@ -581,6 +608,7 @@ export default function SessionConversationView({
             />}
         actions={(
           <>
+            <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
               <SessionHeaderActions
                 sessionId={sessionId}
@@ -598,6 +626,7 @@ export default function SessionConversationView({
       <DetailLayout mainClassName="detail-main-conversation" panel={detail?.session.id === sessionId
         ? <SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />
         : <p className="detail-empty" role="status">正在读取会话信息…</p>}>
+      {missingAnchor && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
       <div className="conversation-body">
         <div className="conversation-scroll" ref={scrollRef} onScroll={onScroll}>
           {cursor !== null && remaining > 0 && (
@@ -632,9 +661,16 @@ export default function SessionConversationView({
                     onToggle={() => toggleTurn(m)}
                   />
                 )}
-                <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} />
+                <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} highlighted={m.id === messageAnchor?.id} />
               </Fragment>
             ))
+          )}
+          {includeIntermediates && messages.length > 0 && !reachesTail && (
+            <div className="conversation-more">
+              <button type="button" className="btn small ghost" disabled={working} onClick={() => void loadNewer()}>
+                {working ? "正在加载…" : "加载更新的消息"}
+              </button>
+            </div>
           )}
         </div>
         {marks.length > 0 && (

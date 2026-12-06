@@ -185,7 +185,7 @@ describe("Projects Board", () => {
     await screen.findByText("My App");
 
     vi.mocked(api.matchObjects).mockResolvedValue(["p-1"]);
-    const searchInput = screen.getByPlaceholderText(/搜索项目/);
+    const searchInput = screen.getByRole("textbox", { name: "搜索项目" });
 
     // Matches by name
     fireEvent.change(searchInput, { target: { value: "noending" } });

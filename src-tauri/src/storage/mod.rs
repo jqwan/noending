@@ -870,10 +870,7 @@ impl Db {
         before_ordinal: Option<i64>,
         limit: i64,
     ) -> Result<MessageWindow> {
-        let conn = self.read();
-        let state = get_ingest_state_conn(&conn, session_id)?;
-        let rows = window_messages_filtered_conn(&conn, session_id, before_ordinal, limit, true)?;
-        Ok(message_window_from(state, &conn, session_id, rows)?)
+        self.read_message_window(session_id, before_ordinal, None, limit, true)
     }
 
     /// One page read FORWARD from `after_ordinal` (exclusive): the next newer
@@ -885,10 +882,56 @@ impl Db {
         after_ordinal: i64,
         limit: i64,
     ) -> Result<MessageWindow> {
+        self.read_message_window(session_id, None, Some(after_ordinal), limit, true)
+    }
+
+    pub(crate) fn read_message_window(
+        &self,
+        session_id: &str,
+        before_ordinal: Option<i64>,
+        after_ordinal: Option<i64>,
+        limit: i64,
+        turns_only: bool,
+    ) -> Result<MessageWindow> {
         let conn = self.read();
-        let state = get_ingest_state_conn(&conn, session_id)?;
-        let rows = forward_messages_filtered_conn(&conn, session_id, after_ordinal, limit, true)?;
-        Ok(message_window_from(state, &conn, session_id, rows)?)
+        let tx = conn.unchecked_transaction()?;
+        let state = get_ingest_state_conn(&tx, session_id)?;
+        let rows = match after_ordinal {
+            Some(after) => {
+                forward_messages_filtered_conn(&tx, session_id, after, limit, turns_only)?
+            }
+            None => {
+                window_messages_filtered_conn(&tx, session_id, before_ordinal, limit, turns_only)?
+            }
+        };
+        let page = message_window_from(state, &tx, session_id, rows, turns_only)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    /// Resolve the stable message ID and read its neighbors from one projection snapshot.
+    pub fn message_context(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Option<MessageWindow>> {
+        const NEIGHBORS: i64 = 12;
+        let conn = self.read();
+        let tx = conn.unchecked_transaction()?;
+        let ordinal = tx.query_row(
+            "SELECT ordinal FROM session_message_projection WHERE session_id=?1 AND session_message_id=?2",
+            params![session_id, message_id],
+            |r| r.get(0),
+        ).optional()?;
+        let Some(ordinal) = ordinal else {
+            return Ok(None);
+        };
+        let state = get_ingest_state_conn(&tx, session_id)?;
+        let mut rows = window_messages_conn(&tx, session_id, Some(ordinal), NEIGHBORS + 1)?;
+        rows.extend(forward_messages_conn(&tx, session_id, ordinal, NEIGHBORS)?);
+        let page = message_window_from(state, &tx, session_id, rows, false)?;
+        tx.commit()?;
+        Ok(Some(page))
     }
 
     /// One turn's intermediate messages — everything strictly between the
@@ -1584,17 +1627,19 @@ fn forward_messages_filtered_conn(
 /// the same backward cursor — one step before the page they came with — so a
 /// reader paging up never handles projection ordinals itself.
 ///
-/// The page is the conversation's SKELETON; the assistant's intermediate
-/// outputs ride along as each final reply's [`TurnSummary`].
+/// In the normal reader, intermediate outputs ride along as each final reply's
+/// [`TurnSummary`]. Search jumps read the full sequence from the same projection.
 fn message_window_from(
     state: (i64, i64),
     conn: &Connection,
     session_id: &str,
     rows: Vec<(i64, SessionMessage)>,
+    turns_only: bool,
 ) -> Result<MessageWindow> {
     let first_ordinal = rows.first().map(|(ordinal, _)| *ordinal);
     let remaining = match first_ordinal {
         None => 0,
+        Some(first) if !turns_only => first - 1,
         Some(first) => {
             let mut st = conn.prepare(
                 "SELECT COUNT(*) FROM session_message_projection p
@@ -1610,7 +1655,11 @@ fn message_window_from(
     } else {
         None
     };
-    let turns = turn_summaries_conn(conn, session_id, &rows)?;
+    let turns = if turns_only {
+        turn_summaries_conn(conn, session_id, &rows)?
+    } else {
+        HashMap::new()
+    };
     Ok(MessageWindow {
         messages: rows
             .into_iter()

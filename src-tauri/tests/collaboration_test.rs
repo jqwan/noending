@@ -514,12 +514,12 @@ fn candidate_sessions_are_task_scoped_stably_paged_and_include_archived() {
     let f = Fixture::new();
     let db = f.db();
     let first = db
-        .collaboration_candidate_sessions("t", None, 2, None, None)
+        .collaboration_candidate_sessions("t", None, 2, None, None, None)
         .unwrap();
     assert_eq!(first.items, vec!["a", "archived"]);
     assert!(first.next_cursor.is_some());
     let second = db
-        .collaboration_candidate_sessions("t", first.next_cursor.as_deref(), 2, None, None)
+        .collaboration_candidate_sessions("t", first.next_cursor.as_deref(), 2, None, None, None)
         .unwrap();
     // Archived sessions stay listed so the UI can grey them out with a reason.
     assert_eq!(second.items, vec!["b", "c"]);
@@ -530,7 +530,7 @@ fn candidate_sessions_are_task_scoped_stably_paged_and_include_archived() {
          UPDATE sessions SET title='Release outside', last_activity_at='2026-10-10' WHERE id='x';"
     ).unwrap();
     let matches = db
-        .collaboration_candidate_sessions("t", None, 1, None, Some("RELEASE"))
+        .collaboration_candidate_sessions("t", None, 1, None, None, Some("RELEASE"))
         .unwrap();
     assert_eq!(matches.items, ["c"]);
     let following = db
@@ -539,18 +539,19 @@ fn candidate_sessions_are_task_scoped_stably_paged_and_include_archived() {
             matches.next_cursor.as_deref(),
             1,
             None,
+            None,
             Some("RELEASE"),
         )
         .unwrap();
     assert_eq!(following.items, ["a"]);
     assert!(following.next_cursor.is_none());
     let project = db
-        .collaboration_candidate_sessions("t", None, 10, Some("p2"), Some("codex"))
+        .collaboration_candidate_sessions("t", None, 10, Some("p2"), None, Some("codex"))
         .unwrap();
     assert_eq!(project.items, ["c", "b"]);
 
     let unrelated = db
-        .collaboration_candidate_sessions("missing", None, 10, None, None)
+        .collaboration_candidate_sessions("missing", None, 10, None, None, None)
         .unwrap();
     assert!(unrelated.items.is_empty());
 }
@@ -1243,7 +1244,7 @@ fn changing_projects_keeps_the_current_run_and_changes_the_next_run_candidates()
         .unwrap();
     set_workstream_projects(&db, "t", &["p2".into()]).unwrap();
     let candidates = db
-        .collaboration_candidate_sessions("t", None, 10, None, None)
+        .collaboration_candidate_sessions("t", None, 10, None, None, None)
         .unwrap();
     assert_eq!(candidates.items, ["b", "c"]);
 
@@ -1278,7 +1279,7 @@ fn changing_projects_keeps_the_current_run_and_changes_the_next_run_candidates()
     let error = db
         .collaboration_start("t", &members, None, None, None, "restart")
         .unwrap_err();
-    assert!(error.to_string().contains("不在任务关联项目中"));
+    assert!(error.to_string().contains("不属于任务关联的项目或智能体"));
     assert!(db
         .collaboration_start(
             "t",

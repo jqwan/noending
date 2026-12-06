@@ -21,6 +21,7 @@ use crate::workspace::home::{NoEndingHome, ReservedPaths};
 use crate::workspace::project::{ProjectProjection, WorkspacePolicy};
 use crate::workspace::resolver::{ResolverContext, WorkspaceObserving, WorkspaceResolver};
 use crate::workspace::WorkspaceAttaching;
+use std::path::{Path, PathBuf};
 
 /// NoEnding Home, seen through Project policy.
 ///
@@ -30,6 +31,7 @@ use crate::workspace::WorkspaceAttaching;
 pub struct HomePolicy {
     reserved: ReservedPaths,
     default_workspace: Option<String>,
+    documents: Option<PathBuf>,
 }
 
 impl HomePolicy {
@@ -37,6 +39,11 @@ impl HomePolicy {
         Self {
             reserved: home.reserved(),
             default_workspace: Some(home.default_workspace_str()),
+            documents: if cfg!(target_os = "macos") {
+                dirs::document_dir()
+            } else {
+                None
+            },
         }
     }
 }
@@ -48,6 +55,12 @@ impl WorkspacePolicy for HomePolicy {
 
     fn default_workspace(&self) -> Option<String> {
         self.default_workspace.clone()
+    }
+
+    fn defer_background_probe(&self, canonical_path: &str) -> bool {
+        self.documents
+            .as_ref()
+            .is_some_and(|root| Path::new(canonical_path).starts_with(root))
     }
 
     fn exists_on_disk(&self, canonical_path: &str) -> bool {
@@ -98,5 +111,13 @@ impl WorkspaceLayer {
 impl WorkspaceAttaching for WorkspaceLayer {
     fn ensure_path(&self, conn: &Connection, raw_path: &str) -> Result<Option<String>> {
         self.projection().ensure_path(conn, raw_path)
+    }
+}
+
+pub(crate) struct BackgroundWorkspaceAttacher(pub Arc<WorkspaceLayer>);
+
+impl WorkspaceAttaching for BackgroundWorkspaceAttacher {
+    fn ensure_path(&self, conn: &Connection, raw_path: &str) -> Result<Option<String>> {
+        self.0.projection().ensure_ingested_path(conn, raw_path)
     }
 }

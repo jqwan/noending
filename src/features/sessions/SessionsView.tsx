@@ -284,7 +284,7 @@ export default function SessionsView({ navigate, scope }: {
       />
 
       <div className="board-scroll" ref={scrollRef}>
-          <BoardToolbar searchLabel="搜索会话" placeholder="搜索会话…（标题、目录或完整 ID）" query={query} onQueryChange={setQuery}>
+          <BoardToolbar searchLabel="搜索会话" placeholder="搜索标题、目录、源文件或会话 ID…" query={query} onQueryChange={setQuery}>
           <div className="toolbar ws-controls">
             <div className="ws-controls-group">
               <div className="ws-control">

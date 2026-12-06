@@ -201,6 +201,8 @@ fn run_process(
         command.env(key, value);
     }
 
+    #[cfg(target_os = "macos")]
+    super::exec_resolver::use_nvm_node(&mut command, program);
     let mut child = ChildGuard(command.spawn().map_err(ProcessFailure::Spawn)?);
 
     let output = if capture_output {

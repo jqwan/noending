@@ -25,3 +25,13 @@ export function sessionDisplayTitle(title: string | null | undefined): string {
   const t = (title ?? "").replace(/\s+/g, " ").trim();
   return t === "" ? UNTITLED_SESSION : t;
 }
+
+/** ISO → 本地可读时间；null / 非法值给出可读占位而不是 Invalid Date。 */
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${t.getFullYear()}/${pad(t.getMonth() + 1)}/${pad(t.getDate())} `
+    + `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+}

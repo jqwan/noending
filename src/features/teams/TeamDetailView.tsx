@@ -12,9 +12,10 @@ import PageHeader from "../../layout/PageHeader";
 import type { AgentRoleInput, AgentRoleVersion, RoleTemplate, TeamAgent, TeamEdit, TeamPosition } from "../../types";
 import { ContentPreview, emptyRole, inputOf, RoleFields, RoleListRow, TemplatePicker, versionOf } from "../agents/AgentRoles";
 import { PromptContent } from "./TeamPrompt";
-import { ReadFailure, TeamActionDialog, TeamForm } from "./TeamForms";
+import { TeamForm } from "./TeamForms";
+import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { forgetTeam, rememberTeam, teamAgentsResource, teamResource } from "./teamResources";
-import { useTeamRead } from "./useTeamRead";
+import { useResourceRead } from "../../hooks/useResourceRead";
 
 type TeamDialogView =
   | { mode: "edit-team" | "delete-team" | "pick-template" }
@@ -35,8 +36,8 @@ const dialogTitles = {
 export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   teamId: string; initialTitle?: string; navigate: (route: Route) => void;
 }) {
-  const { value: team, error, retry } = useTeamRead(teamResource, teamId);
-  const agents = useTeamRead(teamAgentsResource, "agents");
+  const { value: team, error, retry } = useResourceRead(teamResource, teamId);
+  const agents = useResourceRead(teamAgentsResource, "agents");
   const [dialog, setDialog] = useState<TeamDialog | null>(null);
   const memberRoles = new Map<string, string[]>();
   for (const position of team?.positions ?? []) {
@@ -122,7 +123,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
     </DetailLayout>}
     {team && dialog?.mode === "pick-template" && <TemplatePicker onClose={close}
       onPick={template => open({ mode: "edit-position", template })} />}
-    {team && dialog && dialog.mode !== "pick-template" && <TeamActionDialog key={dialog.mode}
+    {team && dialog && dialog.mode !== "pick-template" && <ActionDialog key={dialog.mode}
       wide={dialog.mode === "edit-position" || dialog.mode === "restore-position"}
       title={dialog.mode === "edit-position" && !dialog.position ? "新建职位" : dialogTitles[dialog.mode]} onClose={close}>
       {({ busy, onCancel, run }) => {
@@ -169,7 +170,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
           }
         }
       }}
-    </TeamActionDialog>}
+    </ActionDialog>}
   </div></DetailPanelProvider>;
 }
 

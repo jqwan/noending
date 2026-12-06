@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 import Icon from "./Icon";
 
-export function SearchField({ label, placeholder, value, onChange, disabled }: {
-  label: string; placeholder: string; value: string; onChange: (value: string) => void; disabled?: boolean;
+export function SearchField({ label, placeholder, value, onChange, disabled, dialogAutoFocus }: {
+  label: string; placeholder: string; value: string; onChange: (value: string) => void; disabled?: boolean; dialogAutoFocus?: boolean;
 }) {
   return <label className="board-search">
     <Icon name="search" />
     <input type="text" className="ws-search" aria-label={label} placeholder={placeholder}
-      value={value} disabled={disabled} onChange={event => onChange(event.target.value)} />
+      value={value} disabled={disabled} data-dialog-autofocus={dialogAutoFocus || undefined} onChange={event => onChange(event.target.value)} />
   </label>;
 }
 

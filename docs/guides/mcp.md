@@ -41,7 +41,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 会话控制（需桌面运行） | `session_terminals`、`session_start` |
 | 历史与证据 | `session_search`、`session_messages` |
 | 事项摘要 | `summary_search`、`summary_get`、`summary_context`、`summary_input`、`summary_submit` |
-| 任务 | `task_create`、`task_update`、`task_projects_set`、`task_items`、`task_item_create`、`task_item_update`、`task_item_note`、`task_item_delete` |
+| 任务 | `task_create`、`task_follow`、`task_unfollow`、`task_update`、`task_projects_set`、`task_items`、`task_item_create`、`task_item_update`、`task_item_note`、`task_item_delete` |
 | 项目与归档 | `path_register`、`project_rename`、`object_archive` |
 | 同步与配置 | `source_list`、`sync`、`summary_config_get`、`summary_config_set` |
 | 写请求状态 | `request_get` |
@@ -54,7 +54,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；登记使用 `path_register`。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）；后续调用及 `from_session` 使用返回的 `id`。未摄入或 Home 不匹配时返回 `not_found`，不扫描或自动同步，无需桌面运行。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
-- `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选。列表只读取元数据。
+- `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `follow_up:true` 查看当前智能体负责跟进的任务。创建时向 `task_create` 传入相同字段，系统按已验证的智能体身份建立关联。传入 `false` 或省略该字段时，创建仅发布任务，列表和计数按其余筛选条件查询。多个智能体可独立用 `task_follow {id}` 或 `task_unfollow {id}` 跟进或退出同一个任务。任务详情分别返回 `projects` 和 `agents`。列表只读取元数据。
 - `object_count` 沿用 `object_list` 的对象类型和筛选条件，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
 - 优先通过 `summary_search`、`summary_get` 获取事项；需要核对原始依据时，使用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 读取完整内容和前后讨论。
 - `session_messages` 使用当前 Home 中的 NoEnding 会话 ID，默认返回最近 8 条已同步消息，`limit` 按消息计数。每页从旧到新排列。提供 `from` 或 `to` 可从旧到新读取包含端点的编号范围，提供 `query` 可查找本会话中的命中片段。后续页只传 `id` 和 `cursor`（取上一页的 `next_cursor`）。消息的 `truncated` 为 true 时，用 `id` 和 `content_cursor`（取该条的 `next_content_cursor`）继续读正文。
@@ -118,8 +118,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 工具 | 参数与语义 |
 | --- | --- |
 | `mailbox_list` | `{session,state?:"unread"|"read"|"all",cursor?,limit?}`，分页读取，不自动标记 |
-| `mailbox_read` | `{session,message_id}`，返回正文、发件会话、服务端时间、read_at、revision 和 notify_immediately |
-| `mailbox_send` | `{session,message,from_session,notify_immediately?:boolean}`，必须显式提供有效发件会话 ID，内嵌终端也不例外；成功表示持久化 |
+| `mailbox_read` | `{session,message_id}`，返回正文、发件会话、服务端时间、read_at 和 revision |
+| `mailbox_send` | `{session,message,from_session}`，必须显式提供有效发件会话 ID，内嵌终端也不例外；成功表示持久化 |
 | `mailbox_mark` | `{session,message_id,revision,state:"read"|"unread",from_session?}`，只能标记自己的信箱 |
 | `mailbox_wait` | `{session,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。不改动已读，跨进程可用且无需桌面；宿主工具超时是客户端限制，用 `timeout_seconds` 对齐并按需再次调用 |
 
@@ -127,7 +127,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 读取不自动已读，标记使用实际读取到的版本，冲突后重读。会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送者可用 mailbox_read 查询自己已发出消息的当前状态，不能代收件会话标记。发送成功、已读与任务完成彼此独立。写请求复用 request_id；发送／标记回执不保存另一份正文。
 
-新信到达时，桌面可继续没有运行终端且支持 TUI 的收件对话。运行期自动查信提醒由用户控制，模型无设置接口。普通自动查信提醒在 Idle／Completed／Unknown 排队提交；`mailbox_send` 可选 `notify_immediately=true`（默认 false），请求统一的查信提醒，使用与手动通知相同的原生插队快捷键，在 Idle／Completed／Unknown／Working 可发，Waiting 时不发送。仍须用户开启自动查信提醒，Unknown 允许开启并尝试发送，不代表输入框已就绪；Interrupted／Failed 仍关闭自动查信提醒。多条请求合并，不指定单条消息或改变信箱顺序；开启自动查信提醒时检查现有未读请求，写入前复查未读状态。手动通知只提供整个信箱的查信提醒，允许在 Working／Unknown／Interrupted／Failed 插队，Waiting 时不可手动发送。不确认送达、不核对源文件、不自动重启重发。没有 TUI 的运行工具仍正常收信。操作细则见 CLI 指南及统一技能中的[信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
+新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。插队由用户在桌面上点击「提醒查信」触发。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
 ### 智能体身份与信箱
 

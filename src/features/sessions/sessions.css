@@ -49,6 +49,7 @@
   border-bottom-right-radius: var(--radius-sm);
 }
 .event.is-agent .body { align-self: flex-start; border-bottom-left-radius: var(--radius-sm); }
+.event.is-search-hit .body { outline: 2px solid var(--accent); outline-offset: 2px; }
 .event.tool .body { font-family: var(--mono); font-size: var(--font-size-sm); color: var(--text-muted); }
 /* 系统事件里的 Markdown：一份文档用 11.5px 等宽字渲染就不叫预览了。
    字号归回 .md-body 的 13px、字体归回正文字体；仍然保持 muted 颜色与 system 的降低
@@ -184,6 +185,7 @@
 }
 /* 顶部「还有 N 条更早消息」：向上滑会自动加载，也可以直接点这一条。 */
 .conversation-more { display: flex; justify-content: center; padding: 12px 0 20px; }
+.conversation-missing { padding: var(--space-sm) var(--space-md); }
 /* 中间回复块：默认收起，一行摘要当门（工作了多久、多少条）；展开后把这轮的
    中间消息缩进排在用户消息与最终回复之间。 */
 .turn-block { margin: 4px 0; }
@@ -505,9 +507,15 @@ button.btn.ghost.terminal-exited,
 .mailbox-message-detail { min-width: 0; }
 .mailbox-message-detail .mailbox-history-meta { flex-wrap: wrap; }
 .mailbox-message-detail .mailbox-history-sender { flex-basis: 200px; }
-.mailbox-message-id { margin-top: 12px; overflow-wrap: anywhere; }
+.mailbox-message-ids {
+  display: grid;
+  gap: var(--space-xs);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
 .mailbox-message-detail .mailbox-sender-name { white-space: normal; overflow-wrap: anywhere; }
-.mailbox-message-detail .mailbox-body { margin-top: 20px; line-height: 1.7; }
+.mailbox-message-detail .mailbox-body { margin-block: var(--space-lg); line-height: var(--line-height-body); }
 .mailbox-history-error { overflow-wrap: anywhere; }
 .mailbox-history-footer { display: flex; justify-content: flex-end; }
 .terminal-activity-marker.is-unknown { width:11px; height:11px; color:var(--text-muted); background:transparent; font-size:var(--font-size-xs); line-height:1; font-weight:var(--weight-semibold); }

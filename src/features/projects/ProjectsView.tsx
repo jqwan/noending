@@ -13,8 +13,8 @@ import { api } from "../../api";
 import PageHeader from "../../layout/PageHeader";
 import AgentBoardSummary, { type AgentBoardDetails } from "../agents/AgentBoardSummary";
 import { teamCatalogResource } from "../teams/teamResources";
-import { useTeamRead } from "../teams/useTeamRead";
-import { ReadFailure } from "../teams/TeamForms";
+import { useResourceRead } from "../../hooks/useResourceRead";
+import { ReadFailure } from "../../components/ActionDialog";
 import CreateAgentModal from "../agents/CreateAgentModal";
 import EmptyState from "../../components/EmptyState";
 import { showToast } from "../../components/Toast";
@@ -64,8 +64,8 @@ export default function ProjectsView(props: BoardProps) {
 }
 
 function AgentsBoard(props: BoardProps) {
-  const teams = useTeamRead(teamCatalogResource, "catalog");
-  const agents = useTeamRead(agentBoardProfilesResource, "agents");
+  const teams = useResourceRead(teamCatalogResource, "catalog");
+  const agents = useResourceRead(agentBoardProfilesResource, "agents");
   const [choice, setChoice] = useViewPreference("agents.team", "all", (value): value is string => typeof value === "string");
   const retry = () => { teams.retry(); agents.retry(); };
   useRefreshSignal(retry);
@@ -260,7 +260,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
       />
 
       <div className="board-scroll" ref={scrollRef}>
-        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索${label}…（名称或${agentOnly ? "档案目录" : "工作目录"}）`} query={query} onQueryChange={setQuery}>
+        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
             {agentOnly ? teamControl : <>

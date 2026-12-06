@@ -19,7 +19,8 @@ vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(),
-  listPackages: vi.fn(), mailboxList: vi.fn(), mailboxNotificationHint: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
+  listPackages: vi.fn(), mailboxList: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
+  listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
 const task = { id: "task", title: "统一首屏加载", description: "目标：稳定首屏。\n现状：已接入公共导航。", visibility: "normal" as const, created_at: "2026-11-08", updated_at: "2026-11-08" };
@@ -72,9 +73,23 @@ it("prepares the selected team and role board without reading the inactive tab",
   expect(api.listTeams).not.toHaveBeenCalled();
   vi.mocked(api.listRoleTemplates).mockImplementation(pending);
   render(<TeamsRolesView tab="templates" navigate={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "团队与角色" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "团队与模板" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "通用审阅" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
+});
+
+it("preloads instruction templates under the team board without reading tasks or other tabs", async () => {
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([
+    { id: "template", definition: { name: "每日回顾", description: "整理今天的进展", frequency: { kind: "daily", time: "17:00" } } },
+  ]);
+  await prepareNavigation({ view: "team-roles", tab: "schedule-templates" });
+  expect(api.listTeams).not.toHaveBeenCalled();
+  expect(api.listRoleTemplates).not.toHaveBeenCalled();
+  expect(api.listWorkstreamCards).not.toHaveBeenCalled();
+  vi.mocked(api.listScheduleTemplates).mockImplementation(pending);
+  render(<TeamsRolesView tab="schedule-templates" navigate={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "每日回顾" })).toBeTruthy();
 });
 
 it("prepares task items, summary controls and the collaboration status for the first task detail frame", async () => {
@@ -96,10 +111,10 @@ it("keeps auxiliary read failures recoverable inside the destination rather than
   await expect(prepareNavigation({ view: "workstream", workstreamId: "task" })).resolves.toMatchObject({ view: "workstream", workstreamId: "task" });
   render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
   expect(screen.getByRole("heading", { name: "任务描述" })).toBeTruthy();
-  await screen.findByRole("alert");
+  const retry = await screen.findByRole("button", { name: "重试读取" });
   expect(screen.getByRole("heading", { name: "接入公共加载流程" })).toBeTruthy();
   vi.mocked(api.getWorkstreamContextState).mockResolvedValue({ summary: { items: [{ id: "summary", title: "恢复读取的摘要", description: "", details: [] }] } } as never);
-  fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
+  fireEvent.click(retry);
   await screen.findByRole("heading", { name: "恢复读取的摘要" });
 });
 
@@ -118,11 +133,10 @@ it("renders prepared settings immediately and retains their controls during reva
 
 it("prepares the unread count before opening a bound terminal", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
-  vi.mocked(api.mailboxNotificationHint).mockResolvedValue(false);
   await prepareNavigation({ view: "terminal", terminalId: "t", initialSessionId: "s" });
   vi.mocked(api.mailboxList).mockImplementation(pending);
   await act(async () => {
-    render(<TerminalMailbox terminalId="t" sessionId="s" notification={null} error="" apply={vi.fn()} refresh={vi.fn()} navigate={vi.fn()} />);
+    render(<TerminalMailbox terminalId="t" sessionId="s" notification={null} error="" refresh={vi.fn()} navigate={vi.fn()} />);
   });
   expect(screen.getByRole("heading", { name: "信箱（0）" })).toBeTruthy();
   expect(screen.getByText("暂无未读来信")).toBeTruthy();

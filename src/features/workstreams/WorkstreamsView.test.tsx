@@ -18,6 +18,12 @@ it("uses the same searchable cards for both scopes with the correct toolbar acti
   vi.mocked(api.matchObjects).mockResolvedValue(["归档甲"]);
   const navigate = vi.fn();
   const { rerender } = render(<WorkstreamsView navigate={navigate} actionSeq={0} />);
+  const scopes = within(screen.getByRole("group", { name: "任务列表范围" }));
+  const archived = scopes.getByRole("button", { name: "已归档", pressed: false });
+  expect(scopes.getByRole("button", { name: "未归档", pressed: true })).toBeTruthy();
+  expect(scopes.queryByRole("button", { name: "指令模板" })).toBeNull();
+  fireEvent.click(archived);
+  expect(navigate).toHaveBeenCalledWith({ view: "workstreams", scope: "archived" });
   screen.getByRole("button", { name: "新建任务" });
   expect(screen.queryByRole("button", { name: "删除全部" })).toBeNull();
   screen.getByRole("button", { name: "普通任务" });

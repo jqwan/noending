@@ -1,4 +1,7 @@
 import "./workstreams.css";
+import { SearchField } from "../../components/BoardToolbar";
+import DialogChoice from "../../components/DialogChoice";
+import Notice from "../../components/Notice";
 import DialogActions from "../../components/DialogActions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -58,13 +61,13 @@ export default function WorkstreamProjectPickerModal({
   }, [passedProjects, onProjectsChange]);
 
   const sortedProjects = useMemo(() => {
-    return [...projects].sort((a, b) => {
+    return projects.filter(p => !p.is_agent || initialSelectedIds.includes(p.id)).sort((a, b) => {
       const aTime = a.last_activity_at || a.updated_at || a.created_at || "";
       const bTime = b.last_activity_at || b.updated_at || b.created_at || "";
       const cmp = bTime.localeCompare(aTime);
       return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
     });
-  }, [projects]);
+  }, [projects, initialSelectedIds]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -82,6 +85,10 @@ export default function WorkstreamProjectPickerModal({
       if (!path) return;
       const result = await api.addProjectPath(Array.isArray(path) ? path[0] : path);
       const nextProjects = await api.listProjectCards();
+      if (nextProjects.some(p => p.id === result.project_id && p.is_agent)) {
+        setError("这是智能体的档案目录，请通过关联智能体添加。");
+        return;
+      }
       setProjects(nextProjects);
       onProjectsChange?.(nextProjects);
       setSelected((ids) => (ids.includes(result.project_id) ? ids : [...ids, result.project_id]));
@@ -110,87 +117,29 @@ export default function WorkstreamProjectPickerModal({
   };
 
   return (
-    <Modal title={title} onClose={() => { if (!busy) onClose(); }}>
-      <div className="workstream-project-picker-modal">
-        <input
-          type="text"
-          className="workstream-project-search-input"
-          placeholder="搜索项目…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          disabled={busy}
-          autoFocus
-        />
-
-        <div className="workstream-project-modal-list">
-          {loading ? (
-            <div className="workstream-project-empty muted small">正在加载项目…</div>
-          ) : filteredProjects.length === 0 ? (
-            <div className="workstream-project-empty muted small">
-              {projects.length === 0 ? "暂无项目" : "无匹配项目"}
-            </div>
-          ) : (
-            filteredProjects.map((p) => {
-              const isChecked = selected.includes(p.id);
-              return (
-                <label
-                  key={p.id}
-                  className={`workstream-project-item${isChecked ? " checked" : ""}`}
-                  title={p.name}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    disabled={busy}
-                    aria-label={p.name}
-                    onChange={() => {
-                      setSelected((ids) =>
-                        isChecked ? ids.filter((id) => id !== p.id) : [...ids, p.id]
-                      );
-                    }}
-                  />
-                  <span className="workstream-project-item-icon">
-                    <Icon name="project" />
-                  </span>
-                  <span className="workstream-project-item-name truncate">
-                    {p.name}
-                  </span>
-                  {p.visibility === "archived" && (
-                    <span
-                      className="badge muted small"
-                      style={{ flexShrink: 0, fontSize: "var(--font-size-xs)", padding: "1px 6px" }}
-                    >
-                      已归档
-                    </span>
-                  )}
-                </label>
-              );
-            })
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="btn ghost small"
-          style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 6 }}
-          disabled={busy}
-          onClick={() => void browse()}
-        >
-          <Icon name="plus" />
-          <span>新增项目</span>
-        </button>
-
-        {error && <p role="alert" className="warning" style={{ margin: 0 }}>{error}</p>}
-
-        <DialogActions>
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>
-            取消
-          </button>
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void handleConfirm()}>
-            {busy ? "保存中…" : "确定"}
-          </button>
-        </DialogActions>
+    <Modal title={title} onClose={onClose} closeDisabled={busy}>
+      <div className="dialog-picker">
+        <SearchField label="搜索项目" placeholder="按名称搜索项目" value={search} onChange={setSearch}
+          disabled={busy} dialogAutoFocus />
+        {loading ? <p className="detail-empty" role="status">正在加载项目…</p>
+          : filteredProjects.length === 0 ? <p className="detail-empty">{search.trim() ? "没有匹配的项目。" : "暂无项目。"}</p>
+            : <div className="dialog-picker-list" role="group" aria-label="可关联项目" tabIndex={0}>
+              {filteredProjects.map(project => <DialogChoice key={project.id} icon="project" name={project.name}
+                checked={selected.includes(project.id)} disabled={busy} status={project.visibility === "archived" && <span className="badge">已归档</span>}
+                onChange={() => setSelected(ids => ids.includes(project.id) ? ids.filter(id => id !== project.id) : [...ids, project.id])} />)}
+            </div>}
+        {error && <Notice>{error}</Notice>}
       </div>
+      <DialogActions>
+        <button type="button" className="btn ghost dialog-actions-leading" disabled={busy} onClick={() => void browse()}>
+          <Icon name="plus" />新增项目
+        </button>
+        <span className="muted small" role="status">已选 {selected.length} 个项目</span>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+        <button type="button" className="btn primary" disabled={busy} onClick={() => void handleConfirm()}>
+          {busy ? "保存中…" : "确定"}
+        </button>
+      </DialogActions>
     </Modal>
   );
 }

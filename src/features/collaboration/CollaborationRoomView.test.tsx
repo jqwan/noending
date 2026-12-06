@@ -35,9 +35,9 @@ vi.mock("../../api", () => ({ api: {
 } }));
 
 const candidates: CollaborationCandidate[] = [
-  { session_id: "s1", project_id: "p1", title: "后端会话", agent: "codex", wake_modes: ["terminal"], unavailable_reason: null },
-  { session_id: "s2", project_id: "p2", title: "前端会话", agent: "claude_code", wake_modes: ["terminal", "desktop"], unavailable_reason: null },
-  { session_id: "s3", project_id: "p1", title: "归档会话", agent: "pi", wake_modes: ["desktop"], unavailable_reason: "会话已归档" },
+  { session_id: "s1", project_id: "p1", title: "后端会话", agent: "codex", agent_id: null, wake_modes: ["terminal"], unavailable_reason: null },
+  { session_id: "s2", project_id: "p2", title: "前端会话", agent: "claude_code", agent_id: null, wake_modes: ["terminal", "desktop"], unavailable_reason: null },
+  { session_id: "s3", project_id: "p1", title: "归档会话", agent: "pi", agent_id: null, wake_modes: ["desktop"], unavailable_reason: "会话已归档" },
 ];
 
 const message = (seq: number, body: string, sender: string | null = "s1"): CollaborationMessage => ({
@@ -53,6 +53,7 @@ const member = (patch: Partial<CollaborationMemberState> & { session_id: string 
   title: candidates.find(candidate => candidate.session_id === patch.session_id)?.title ?? null,
   agent: candidates.find(candidate => candidate.session_id === patch.session_id)?.agent ?? null,
   project_id: candidates.find(candidate => candidate.session_id === patch.session_id)?.project_id ?? null,
+  agent_id: null,
   wake_method: "terminal", wake_status: "opened", connection_state: "connected", phase: "listening",
   phase_since: null,
   last_heartbeat_at: ago(5), last_read_at: ago(60), last_read_seq: 1,
@@ -180,11 +181,11 @@ it("starts with members chosen from different projects on different pages", asyn
   fireEvent.click(await screen.findByRole("checkbox", { name: "后端会话" }));
   fireEvent.click(screen.getByRole("button", { name: "加载更多候选" }));
   fireEvent.click(await screen.findByRole("checkbox", { name: "前端会话" }));
-  fireEvent.click(screen.getByRole("button", { name: /^筛选候选项目：/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^筛选候选来源：/ }));
   fireEvent.click(screen.getByRole("option", { name: "前端项目" }));
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [candidates[1]], next_cursor: null });
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索候选会话" }), { target: { value: "claude" } });
-  await waitFor(() => expect(api.collaborationCandidates).toHaveBeenCalledWith("task-1", null, 20, "p2", "claude"));
+  await waitFor(() => expect(api.collaborationCandidates).toHaveBeenCalledWith("task-1", null, 20, "p2", "claude", null));
   expect(screen.queryByRole("checkbox", { name: "后端会话" })).toBeNull();
   expect(within(screen.getByRole("list", { name: "已选成员列表" })).getByText("后端会话")).toBeTruthy();
   chooseCoordinator("前端会话");

@@ -3,15 +3,15 @@ import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalNotifications } from "../../types";
-import { Modal, submitsOnEnter } from "../../components/common";
+import { submitsOnEnter } from "../../components/common";
 import Icon from "../../components/Icon";
 import { useViewState } from "../../hooks/useViewState";
 import { MailboxMessagePreview, useMailboxMessages } from "./MailboxMessages";
 import type { Route } from "../../app/routes";
 
-export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, apply, refresh, inputRef, navigate }: {
+export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, inputRef, navigate }: {
   terminalId: string; sessionId: string | null; notification: TerminalNotifications | null; error: string;
-  apply: (n: TerminalNotifications) => void; refresh: () => Promise<void>;
+  refresh: () => Promise<void>;
   inputRef?: RefObject<HTMLTextAreaElement>;
   navigate: (route: Route) => void;
 }) {
@@ -20,29 +20,20 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
   const [draft, setDraft] = useViewState(`mailbox.${session ?? terminalId}.draft`, "");
   const [editing, setEditing] = useState<{ message: MailboxMessage; text: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
-  const [skip, setSkip] = useState(false);
-  const [skipHint, setSkipHint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
-  useEffect(() => { let active = true; void api.mailboxNotificationHint().then(v => { if (active) setSkipHint(v); }).catch(e => { if (active) setError(String(e)); }); return () => { active = false; }; }, []);
   useEffect(() => {
-    if (notification?.enabled) { setEditing(null); setDeleting(null); }
+    if (notification?.managed) { setEditing(null); setDeleting(null); }
     if (page && editing && !page.items.some(m => m.id === editing.message.id && m.revision === editing.message.revision)) setEditing(null);
     if (page && deleting && !page.items.some(m => m.id === deleting)) setDeleting(null);
-  }, [notification?.enabled, page, editing, deleting]);
+  }, [notification?.managed, page, editing, deleting]);
   const run = async (fn: () => Promise<unknown>) => {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try { await fn(); }
     catch (e) { setError(String(e)); }
     finally { await Promise.all([refresh(), refreshMessages()]); pending.current = false; setBusy(false); }
-  };
-  const toggle = async (enabled: boolean) => {
-    if (!notification) return;
-    if (enabled && skip) { await api.mailboxNotificationHint(true); setSkipHint(true); }
-    apply(await api.terminalAutoNotifications(terminalId, notification.identity_revision, enabled)); setConfirm(false);
   };
   const edit = (m: MailboxMessage, body: string | null) => run(async () => {
     if (!notification) return;
@@ -67,24 +58,16 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
       setDraft(current => `${current.slice(0, start)}${paths.join("\n")}${current.slice(end)}`);
     });
   };
-  const enabled = notification?.enabled ?? false;
-  const mutable = !!confirmedSession && !enabled && !notification?.writing;
+  const managed = notification?.managed ?? false;
+  const mutable = !!confirmedSession && !managed && !notification?.writing;
   return <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.unread}）` : ""}</span></>} actions={<>
-        <button className={`btn ghost icon-button small${enabled ? " is-on" : ""}`} disabled={!confirmedSession || busy}
-          aria-label={enabled ? "关闭自动查信提醒" : "开启自动查信提醒"} title={enabled ? "关闭自动查信提醒" : "开启自动查信提醒"}
-          aria-pressed={enabled} onClick={() => {
-          if (enabled) void run(() => toggle(false));
-          else if (skipHint) void run(() => toggle(true));
-          else setConfirm(true);
-        }}><Icon name="bell" /></button>
         <button className="btn ghost icon-button small" aria-label="提醒查信" title="提醒查信（立即插队）"
           disabled={!confirmedSession || !page?.unread || busy} onClick={() => void run(() => api.mailboxRemind(terminalId))}><Icon name="send" /></button>
       </>} status={<>
       {(error || loadError || listError || notification?.error) && <p role="alert" className="small warning">{error || loadError || listError || notification?.error}</p>}
     </>}>
 
-    {enabled && <p className="small muted">自动查信提醒已开启，终端只读。操作授权或菜单前请先关闭。</p>}
-    {!enabled && confirmedSession && Boolean(page?.unread) && <p className="small muted">提醒会插队，请先清空草稿并退出终端菜单。</p>}
+    {!managed && confirmedSession && Boolean(page?.unread) && <p className="small muted">提醒会插队，请先清空草稿并退出终端菜单。</p>}
     {!session && notification && <p className="small muted">对话就绪后可以使用信箱。</p>}
     {((!session && !notification && !loadError) || (session && !page && !listError)) && <DetailLoading>正在读取信箱…</DetailLoading>}
     <div className="mailbox-unread-list" role="region" aria-label="未读来信列表" tabIndex={0}>
@@ -116,9 +99,5 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
         title="Enter 发送，Shift+Enter 换行" aria-keyshortcuts="Enter">发信</button>
     </form></DetailPanelFooter>
 
-    {confirm && <Modal title="开启自动查信提醒" onClose={() => !busy && setConfirm(false)} actions={<><button className="btn" disabled={busy} onClick={() => setConfirm(false)}>取消</button><button className="btn primary" disabled={busy} onClick={() => void run(() => toggle(true))}>开启自动查信提醒</button></>}>
-      <p>请保持聊天输入框就绪、无草稿，并退出授权或设置菜单。开启后终端只读，请通过侧栏信箱写信。</p>
-      <label><input type="checkbox" checked={skip} onChange={e => setSkip(e.target.checked)} />不再提示</label>
-    </Modal>}
   </DetailSection>;
 }

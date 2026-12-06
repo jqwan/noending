@@ -14,7 +14,7 @@ vi.mock("../features/sessions/SessionConversationView", () => ({ default: conver
 vi.mock("../features/sessions/SessionTerminalView", () => ({ default: terminal }));
 vi.mock("../features/skills/SkillDetailView", () => ({ default: skill }));
 vi.mock("../features/packages/PackageDetailView", () => ({ default: () => <div>已预载的插件包详情</div> }));
-vi.mock("../features/teams/TeamsRolesView", () => ({ default: () => <div>已预载的团队与角色看板</div> }));
+vi.mock("../features/teams/TeamsRolesView", () => ({ default: () => <div>已预载的团队与模板看板</div> }));
 vi.mock("../features/teams/TeamDetailView", () => ({ default: () => <div>已预载的团队详情</div> }));
 vi.mock("../features/teams/RoleTemplateDetailView", () => ({ default: () => <div>已预载的模板详情</div> }));
 vi.mock("../features/sessions/NewSessionView", () => ({
@@ -55,8 +55,9 @@ it("dispatches session overview, conversation and terminal routes with their ide
   await waitFor(() => expect(detail).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "s1", initialTitle: "T", initialTool: "codex", navigate }), expect.anything()));
   expect(conversation).not.toHaveBeenCalled();
 
-  rerender(<Router route={{ ...sessionRoute, entry: "conversation", initialTotal: 12 }} {...props} />);
-  await waitFor(() => expect(conversation).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "s1", initialTitle: "T", initialTool: "codex", initialTotal: 12, navigate }), expect.anything()));
+  const messageAnchor = { id: "m1", requestId: 1 };
+  rerender(<Router route={{ ...sessionRoute, entry: "conversation", initialTotal: 12, messageAnchor }} {...props} />);
+  await waitFor(() => expect(conversation).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "s1", initialTitle: "T", initialTool: "codex", initialTotal: 12, messageAnchor, navigate }), expect.anything()));
   rerender(<Router route={{ view: "terminal", terminalId: "t1", initialTitle: "T", initialTool: "codex", initialSessionId: "s1" }} {...props} />);
   await waitFor(() => expect(terminal).toHaveBeenLastCalledWith(expect.objectContaining({ terminalId: "t1", initialTitle: "T", initialTool: "codex", initialSessionId: "s1", navigate }), expect.anything()));
 });
@@ -70,7 +71,7 @@ it("dispatches the skill detail route", async () => {
 
 it.each([
   [{ view: "package" as const, packageId: "package-1" }, "已预载的插件包详情"],
-  [{ view: "team-roles" as const }, "已预载的团队与角色看板"],
+  [{ view: "team-roles" as const }, "已预载的团队与模板看板"],
   [{ view: "team" as const, teamId: "team-1" }, "已预载的团队详情"],
   [{ view: "role-template" as const, templateId: "template-1" }, "已预载的模板详情"],
 ])("renders the prepared %j route on its first commit", async (route, expected) => {

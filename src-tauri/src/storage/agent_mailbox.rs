@@ -78,19 +78,19 @@ struct Inbox {
     archived: bool,
 }
 
-const SELECT: &str = "SELECT m.id,m.sender_session_id,m.body,m.created_at,m.read_at,m.handler_session_id,m.completed_at,m.revision,m.seq,w.canonical_path
+const SELECT: &str = "SELECT m.id,m.sender_session_id,m.body,m.created_at,m.read_at,m.handler_session_id,m.completed_at,m.revision,m.seq,a.agent_id
     FROM agent_mailbox_messages m LEFT JOIN sessions s ON s.id=m.sender_session_id
     LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
-    LEFT JOIN workspace_paths w ON w.id=a.workspace_path_id WHERE m.agent_project_id=?1";
+    WHERE m.agent_project_id=?1";
 
 fn row_message(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: row.get(0)?,
         sender_session_id: row.get(1)?,
-        sender_agent_id: row
-            .get::<_, Option<String>>(9)?
-            .as_deref()
-            .and_then(crate::agent::archive_id),
+        sender_agent_id: match row.get_ref(9)? {
+            rusqlite::types::ValueRef::Null => None,
+            _ => Some(super::agent_profiles::read_agent_id(row, 9)?),
+        },
         body: row.get(2)?,
         created_at: row.get(3)?,
         read_at: row.get(4)?,
@@ -106,8 +106,8 @@ fn inbox(conn: &Connection, home: &NoEndingHome, agent: &str) -> Result<Inbox> {
     conn.query_row(
         "SELECT a.project_id,p.visibility='archived'
          FROM project_agents a JOIN projects p ON p.id=a.project_id
-         WHERE a.workspace_path_id=?1",
-        [&path_id],
+         WHERE a.agent_id=?1 AND a.workspace_path_id=?2",
+        params![id.to_string(), path_id],
         |row| {
             Ok(Inbox {
                 project_id: row.get(0)?,

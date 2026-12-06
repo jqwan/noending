@@ -21,6 +21,7 @@ vi.mock("../../api", () => ({
     getExtractionSettings: vi.fn(),
     latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
+    listSessionSchedules: vi.fn().mockResolvedValue([]),
     mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     terminalList: vi.fn().mockResolvedValue([]),

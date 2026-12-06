@@ -1,3 +1,4 @@
+import { scheduleTemplates } from "../features/schedules/resources";
 import { api } from "../api";
 import { sessionDetailCache, sessionContextCache } from "../features/sessions/sessionDetailCache";
 import { sessionDisplayTitle } from "../features/sessions/sessionDisplay";
@@ -29,6 +30,10 @@ export function prepareNavigationData(route: Route): Route | Promise<Route> {
       projectCardsCache.cards = cards.filter(card => !removedTargets.projects.has(card.id));
       return route;
     });
+  }
+  if (route.view === "schedule-template" || (route.view === "team-roles" && route.tab === "schedule-templates")) {
+    const pending = scheduleTemplates.ensure("catalog");
+    return pending ? pending.then(() => route) : route;
   }
   if (route.view === "workstreams" && workstreamCardsCache.cards === null) {
     return api.listWorkstreamCards().then(cards => {
@@ -144,7 +149,7 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     add(agentBoardProfilesResource.ensure("agents"));
     add(teamCatalogResource.ensure("catalog"));
   }
-  if (route.view === "team-roles") {
+  if (route.view === "team-roles" && route.tab !== "schedule-templates") {
     add(route.tab === "templates" ? roleTemplateCatalogResource.ensure("catalog") : teamCatalogResource.ensure("catalog"));
   }
   if (route.view === "team") {

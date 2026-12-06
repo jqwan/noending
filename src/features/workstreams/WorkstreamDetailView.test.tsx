@@ -126,8 +126,15 @@ it("shows the task identity and copies its full ID", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
-    await renderDetail();
+    const navigate = vi.fn();
+    vi.mocked(api.getWorkstreamContext).mockResolvedValue({ ...context(), agents: [{ id:"mom", project_id: "agent-project", name: "Mom", archived:false },{id:"ned", project_id:"ned-project", name:"Ned", archived:false}] });
+    render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
+    await screen.findByRole("button", { name: "Mom" });
     const info = screen.getByRole("heading", { name: "任务信息" }).closest("section")!;
+    const agents = within(screen.getByRole("region",{name:"关联智能体列表"}));
+    expect(agents.getByRole("button",{name:"Ned"})).toBeTruthy();
+    fireEvent.click(agents.getByRole("button", { name: "Mom" }));
+    expect(navigate).toHaveBeenCalledWith({ view: "project", entry: "agent", projectId: "agent-project", initialTitle: "Mom" });
     within(info).getByText("任务 ID");
     within(info).getByText("w1");
     fireEvent.click(within(info).getByRole("button", { name: "复制任务 ID" }));
@@ -139,7 +146,7 @@ it("shows the task identity and copies its full ID", async () => {
 });
 
 it("shows project session candidates and opens the chosen session's details", async () => {
-  vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [{ session_id: "s1", title: "项目中的会话", project_id: "pr", agent: "codex", wake_modes: ["terminal"], unavailable_reason: null }], next_cursor: null });
+  vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [{ session_id: "s1", title: "项目中的会话", project_id: "pr", agent_id: null, agent: "codex", wake_modes: ["terminal"], unavailable_reason: null }], next_cursor: null });
   const navigate = vi.fn();
   render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
 
@@ -148,6 +155,25 @@ it("shows project session candidates and opens the chosen session's details", as
   fireEvent.click(screen.getByRole("button", { name: "选择成员" }));
   fireEvent.click(await screen.findByRole("button", { name: "项目中的会话" }));
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "s1" }));
+});
+
+it("lets an agent-only task select two of the agent's archive sessions", async () => {
+  vi.mocked(api.getWorkstreamContext).mockResolvedValue({
+    ...context(), projects: [], agents: [{ id: "mom", project_id: "mom-project", name: "Mom", archived: false }],
+  });
+  vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [
+    { session_id: "s1", title: "Mom 的需求会话", project_id: "mom-project", agent_id: "mom", agent: "codex", wake_modes: ["terminal"], unavailable_reason: null },
+    { session_id: "s2", title: "Mom 的验收会话", project_id: "mom-project", agent_id: "mom", agent: "codex", wake_modes: ["terminal"], unavailable_reason: null },
+  ], next_cursor: null });
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "选择成员" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "选择协作成员" }));
+  fireEvent.click(await dialog.findByRole("checkbox", { name: "Mom 的需求会话" }));
+  fireEvent.click(dialog.getByRole("checkbox", { name: "Mom 的验收会话" }));
+  expect(dialog.getAllByText("智能体 · Mom")).toHaveLength(2);
+  expect(dialog.getByRole("heading", { name: "已选成员（2）" })).toBeTruthy();
+  expect(dialog.getByRole("button", { name: "开启协作" })).toHaveProperty("disabled", false);
 });
 
 it("prefills the edit form with the current task and its linked project", async () => {

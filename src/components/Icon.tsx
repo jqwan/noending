@@ -2,8 +2,10 @@
 const chatOutline = "M3.5 2.5h11A1.5 1.5 0 0 1 16 4v7.5a1.5 1.5 0 0 1-1.5 1.5H7l-5 3V4a1.5 1.5 0 0 1 1.5-1.5Z";
 const archiveOutline = "M3 3h12a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM3.5 6v7.5A1.5 1.5 0 0 0 5 15h8a1.5 1.5 0 0 0 1.5-1.5V6";
 const folderTop = "M2 7V4.5A1.5 1.5 0 0 1 3.5 3H7l2 2h5.5A1.5 1.5 0 0 1 16 6.5";
+const lockOutline = "M4.5 7.5h9A1.5 1.5 0 0 1 15 9v5A1.5 1.5 0 0 1 13.5 15.5h-9A1.5 1.5 0 0 1 3 14V9a1.5 1.5 0 0 1 1.5-1.5ZM9 10.5v2";
 
 const paths = {
+  clock: "M9 16A7 7 0 1 0 9 2a7 7 0 0 0 0 14ZM9 5v4l3 2",
   close: "M3 3l12 12M15 3L3 15",
   refresh: "M14.5 5.5A6.5 6.5 0 1 0 15.5 10M14.5 2v3.5H11",
   undo: "M7 2.5 3 6.5l4 4M3 6.5h7.5a4 4 0 0 1 0 8H7",
@@ -42,6 +44,7 @@ const paths = {
   chart: "M3 16V9M9 16V2M15 16V7",
   settings: "M2 4.5h14M2 13.5h14M6 2v5M12 11v5",
   play: "M5.5 3l10 6-10 6Z",
+  pause: "M6 3.5v11M12 3.5v11",
   more: "M4.5 9h.01M9 9h.01M13.5 9h.01",
   // 会话子页切换：概览（圆圈 i）与终端（提示符）。
   info: "M9 16A7 7 0 1 0 9 2a7 7 0 0 0 0 14ZM9 8v4M9 5.3h.01",
@@ -60,6 +63,8 @@ const paths = {
   filter: "M2 2.5h14L10.5 9v6.5l-3-2V9Z",
   sliders: "M2.5 6h13M6.5 3.5v5M2.5 12h13M11.5 9.5v5",
   bell: "M5 6a4 4 0 0 1 8 0v4l2 3H3l2-3V6ZM7 14.5a2 2 0 0 0 4 0",
+  lock: `${lockOutline}M6 7.5v-2a3 3 0 0 1 6 0v2`,
+  unlock: `${lockOutline}M6 7.5v-2a3 3 0 0 1 5.6-1.5`,
   send: "M16 2 11 16 8 10 2 7 16 2ZM8 10l8-8",
   inbox: "M3.5 3.5h11l1.5 6v4a1 1 0 0 1-1 1h-12a1 1 0 0 1-1-1v-4L3.5 3.5ZM2 9.5h4l1.5 2h3l1.5-2h4",
   collapseAll: "M4 4.5l5 3.5 5-3.5M4 13.5l5-3.5 5 3.5",

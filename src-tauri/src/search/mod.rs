@@ -1,5 +1,6 @@
 //! Object navigation and scoped conversation content search.
 use serde::Serialize;
+pub mod messages;
 pub mod navigation;
 pub mod objects;
 pub mod sessions;

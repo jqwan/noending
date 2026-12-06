@@ -7,10 +7,13 @@ import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
 import "./sessions.css";
 import PageHeader from "../../layout/PageHeader";
+import SessionSchedules from "../schedules/SessionSchedules";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import TerminalMailbox from "./TerminalMailbox";
 import { useMailbox, isTerminalReply } from "./useMailbox";
 import { DesktopContinueButton } from "./SessionHeaderActions";
+import SessionSearchButton from "./SessionSearchButton";
+import TerminalManagementControl from "./TerminalManagementControl";
 import { openSessionTerminal } from "./continueDesktop";
 import { preferredTerminal, terminalDestination } from "./sessionNavigation";
 import { copyToClipboard, Modal } from "../../components/common";
@@ -408,7 +411,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   };
 
   return (
-    <DetailPanelProvider kind="terminal" hint={notification?.heartbeat_input ? "此终端由智能体心跳使用，可在智能体详情停用" : notification?.enabled ? "自动查信提醒已开启，终端只读" : undefined}><div className="main fill detail-page">
+    <DetailPanelProvider kind="terminal" hint={mailboxNotification?.managed ? "终端已自动托管，可通过信箱发信或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
       <PageHeader
         title={headerTitle} icon={headerAgent ? <AgentToolIcon agent={headerAgent} size={18} /> : <Icon name="terminal" />}
         navigation={<SessionSubpageTabs sessionId={boundSessionId} title={headerTitle} terminalId={terminalId} terminalLive={state.kind === "ready" ? !exited : undefined}
@@ -416,6 +419,12 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
               terminalBusy={operation !== null} onTerminalBusyChange={setTerminalBusy} navigate={navigate} />}
         actions={
           <>
+            {boundSessionId && <SessionSearchButton key={boundSessionId} sessionId={boundSessionId} navigate={navigate} />}
+            {boundSessionId && mailboxNotification && (
+              <TerminalManagementControl key={`${terminalId}:${mailboxNotification.identity_revision}`}
+                notification={mailboxNotification} apply={applyNotification}
+                disabled={busy || state.kind !== "ready" || exited || mailboxNotification.identity_revision !== identity.revision} />
+            )}
             {boundSessionId && headerAgent && <DesktopContinueButton sessionId={boundSessionId} agent={headerAgent}
               sourceKind={meta?.sourceKind} archived={meta?.archived ?? false} />}
 
@@ -466,7 +475,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
           )}
           <DetailLayout mainClassName="detail-main-terminal" label="终端详情栏" panel={<>
               <TerminalMailbox key={`mailbox:${mailboxSessionId ?? terminalId}`} terminalId={terminalId} sessionId={mailboxSessionId} notification={mailboxNotification} error={mailboxError}
-                apply={applyNotification} refresh={refreshMailbox} inputRef={notificationInputRef} navigate={navigate} />
+                refresh={refreshMailbox} inputRef={notificationInputRef} navigate={navigate} />
+              {identity.revision >= 0 && boundSessionId && !meta?.archived && (
+                <SessionSchedules key={boundSessionId} sessionId={boundSessionId} />
+              )}
             </>}><div className={`terminal-host${isMacTerminal() ? " terminal-mac" : ""}`} data-platform={isWindowsTerminal() ? "windows" : isMacTerminal() ? "mac" : "other"} ref={containerRef} /></DetailLayout>
         </>
       )}

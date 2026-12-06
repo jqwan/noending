@@ -102,7 +102,7 @@ button.link {
 button.link:hover { text-decoration: underline; }
 
 /* 应用表单样式不作用于终端的隐藏输入层，macOS 与 Windows 都保持 TUI 原生输入。 */
-input[type="text"], input[type="search"], input:where(.input)[type="number"], textarea:where(:not(.terminal-host .xterm-helper-textarea)), select {
+input[type="text"], input[type="search"], input:where(.input):is([type="number"], [type="time"], [type="datetime-local"]), textarea:where(:not(.terminal-host .xterm-helper-textarea)), select {
   font-family: inherit;
   font-size: var(--font-size-base);
   line-height: var(--line-height-ui);
@@ -116,7 +116,7 @@ input[type="text"], input[type="search"], input:where(.input)[type="number"], te
   min-height: var(--control-height);
   transition: border-color var(--duration-normal) ease, box-shadow var(--duration-normal) ease;
 }
-input[type="text"], input[type="search"], input:where(.input)[type="number"], select { height: var(--control-height); }
+input[type="text"], input[type="search"], input:where(.input):is([type="number"], [type="time"], [type="datetime-local"]), select { height: var(--control-height); }
 input:focus, textarea:where(:not(.terminal-host .xterm-helper-textarea)):focus, select:focus {
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
@@ -223,6 +223,55 @@ label.field span { display: block; font-size: var(--font-size-sm); color: var(--
 }
 @media (max-width: 600px) {
   .modal { --modal-padding-block: 20px; --modal-padding-inline: 20px; max-height: 90dvh; }
+}
+
+/* Shared selection rows for modal pickers. Only the options scroll. */
+.dialog-picker { display: grid; gap: var(--space-md); min-width: 0; }
+.dialog-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  max-height: min(280px, 40dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-xs);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.dialog-choice {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.dialog-choice:hover { background: var(--bg-hover); }
+.dialog-choice:has(:checked) { background: var(--accent-wash); border-color: var(--border-subtle); }
+.dialog-choice:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
+.dialog-choice:has(:disabled) { cursor: default; }
+.dialog-choice > .ui-icon { color: var(--text-muted); }
+.dialog-choice > .badge { max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.dialog-choice > input { flex: none; margin: 0; }
+.dialog-choice-text { flex: 1; min-width: 0; display: grid; gap: var(--space-2xs); }
+.dialog-choice-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.dialog-actions-leading { margin-inline-end: auto; }
+.dialog-confirm-copy { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.dialog-form-group { margin: 0; min-width: 0; }
+.dialog-form-group > legend { padding-inline: var(--space-xs); }
+.dialog-form-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); }
+@media (max-width: 480px) {
+  .dialog-form-columns { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* 多行通知与状态徽章分工：通知承载说明和错误，badge 只显示短状态。 */

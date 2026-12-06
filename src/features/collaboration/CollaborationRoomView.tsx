@@ -6,6 +6,7 @@ import { timeAgo, Field } from "../../components/common";
 import type {
   CollaborationMemberState,
   CollaborationStartedMember,
+  TeamAgent,
   WorkstreamProject,
 } from "../../types";
 import CollaborationSetupModal, { type CollaborationSelection } from "./CollaborationSetupModal";
@@ -62,6 +63,7 @@ export default function CollaborationRoomView({
   taskId,
   taskTitle,
   projects,
+  agents = [],
   archived = false,
   navigate,
   showChat = true,
@@ -71,6 +73,7 @@ export default function CollaborationRoomView({
   taskId: string;
   taskTitle: string;
   projects: WorkstreamProject[];
+  agents?: TeamAgent[];
   archived?: boolean;
   navigate: (route: Route) => void;
   showChat?: boolean;
@@ -106,12 +109,14 @@ export default function CollaborationRoomView({
   const saved = useMemo<CollaborationSelection>(() => {
     if (!config || !room) return EMPTY;
     return {
-      selected: room.members.map(({ session_id, wake_method, title, project_id }) => ({ session_id, wake_method, title, project_id })),
+      selected: room.members.map(({ session_id, wake_method, title, project_id, agent_id }) => ({ session_id, wake_method, title, project_id, agent_id })),
       coordinator: config.coordinator_session_id,
     };
   }, [config, room]);
   const draftSelection = edited && edited.revision === revision ? edited.value : saved;
-  const selected = draftSelection.selected.filter(member => projects.some(project => project.id === member.project_id));
+  const selected = draftSelection.selected.filter(member =>
+    projects.some(project => project.id === member.project_id) || agents.some(agent => agent.id === member.agent_id),
+  );
   const selection: CollaborationSelection = {
     selected,
     coordinator: selected.some(member => member.session_id === draftSelection.coordinator) ? draftSelection.coordinator : null,
@@ -319,7 +324,7 @@ export default function CollaborationRoomView({
         />
       </section> : <>{feedback}{children}</>}</DetailLayout>
     {setupOpen && !running && !archived && <CollaborationSetupModal
-      taskId={taskId} projects={projects} selection={selection} firstMessage={draft.trim() || null}
+      taskId={taskId} projects={projects} agents={agents} selection={selection} firstMessage={draft.trim() || null}
       navigate={navigate} onChange={setSelection} onClose={() => setSetupOpen(false)}
       onStart={() => void start(draft.trim() || null)} />}
   </>);

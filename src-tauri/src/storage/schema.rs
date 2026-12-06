@@ -54,6 +54,7 @@ pub fn open_or_create(conn: &Connection) -> Result<()> {
     } else {
         return Err(format_mismatch(application_id, version));
     }
+    crate::schedules::seed_template(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -243,6 +244,24 @@ fn validate(conn: &Connection) -> Result<()> {
         ("sessions", &["agent_tool", "root_native_session_id"][..]),
         ("agent_tool_installations", &["agent_tool"][..]),
         ("ingest_sources", &["agent_tool"][..]),
+        (
+            "project_agents",
+            &["agent_id", "project_id", "workspace_path_id"][..],
+        ),
+        ("workstream_agents", &["workstream_id", "agent_id"][..]),
+        ("schedule_templates", &["definition"][..]),
+        (
+            "session_schedules",
+            &[
+                "session_id",
+                "template_id",
+                "definition",
+                "next_at",
+                "last_at",
+                "last_result",
+                "finished",
+            ][..],
+        ),
         ("agent_mailbox_messages", &["agent_project_id"][..]),
         ("session_contexts", &["refreshed_at"][..]),
         (
@@ -428,6 +447,22 @@ const CURRENT_SCHEMA: &str = r#"
       latest_message_seq INTEGER NOT NULL DEFAULT 0,
       UNIQUE(agent_tool, root_native_session_id)
     );
+    CREATE TABLE IF NOT EXISTS schedule_templates (
+      id TEXT PRIMARY KEY,
+      definition TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_schedules (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      template_id TEXT REFERENCES schedule_templates(id) ON DELETE SET NULL,
+      definition TEXT NOT NULL,
+      next_at INTEGER,
+      last_at INTEGER,
+      last_result TEXT,
+      finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1) AND (finished=0 OR next_at IS NULL))
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_schedules_target ON session_schedules(session_id);
+    CREATE INDEX IF NOT EXISTS idx_session_schedules_due ON session_schedules(next_at) WHERE next_at IS NOT NULL;
     -- The ONLY conversation store: user/assistant turns of the root source.
     -- Identity dedup is (session_id, source_identity_hash); sequence is
     -- NoEnding's own per-session storage order, independent of the current
@@ -597,10 +632,17 @@ END;
     CREATE INDEX IF NOT EXISTS idx_workstream_projects_project ON workstream_projects(project_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_paths_id_project ON workspace_paths(id,project_id);
     CREATE TABLE IF NOT EXISTS project_agents (
+      agent_id TEXT NOT NULL UNIQUE,
       project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       workspace_path_id TEXT NOT NULL UNIQUE,
       FOREIGN KEY(workspace_path_id,project_id) REFERENCES workspace_paths(id,project_id) ON UPDATE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS workstream_agents (
+      workstream_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL REFERENCES project_agents(agent_id) ON DELETE CASCADE,
+      PRIMARY KEY(workstream_id,agent_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_workstream_agents_agent ON workstream_agents(agent_id,workstream_id);
     CREATE VIEW IF NOT EXISTS project_session_membership AS
       SELECT s.id AS session_id, wp.project_id FROM sessions s
       JOIN workspace_paths wp ON wp.id=s.workspace_path_id;

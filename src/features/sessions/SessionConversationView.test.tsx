@@ -1,6 +1,6 @@
 import { notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SessionConversationView from "./SessionConversationView";
 import SessionDetailView from "./SessionDetailView";
@@ -29,6 +29,10 @@ vi.mock("../../api", () => ({
     getSessionContext: vi.fn(),
     mailboxList: vi.fn(),
     getSessionMessages: vi.fn(),
+    getSessionMessageContext: vi.fn(),
+    searchHistoryMessages: vi.fn(),
+    searchSessionMailbox: vi.fn(),
+    getSessionMailboxMessage: vi.fn(),
     getSessionTurnIntermediates: vi.fn(),
     getSessionUserMessageMarks: vi.fn(),
   },
@@ -124,6 +128,55 @@ function page(over: Partial<SessionMessageWindow> = {}): SessionMessageWindow {
 function mark(ordinal: number, preview: string): SessionMessageMark {
   return { ordinal, preview };
 }
+
+it("focuses the matching intermediate reply and continues into newer messages", async () => {
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail(session("me")));
+  vi.mocked(api.getSessionUserMessageMarks).mockResolvedValue([]);
+  vi.mocked(api.getSessionMessageContext).mockResolvedValue(page({
+    messages: [message(18, "user", "命中前文"), message(19, "assistant", "命中内容", { turn_final: false }), message(20, "assistant", "命中后文")],
+    total: 24, tail_ordinal: 24, remaining: 17, next_before_ordinal: 17,
+  }));
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [message(21, "user", "接下来的一条")], total: 24, tail_ordinal: 24 }));
+  const { container } = render(<SessionConversationView sessionId="me" messageAnchor={{ id: "m19", requestId: 1 }} navigate={vi.fn()} />);
+  const matched = await screen.findByText("命中内容");
+  expect(document.activeElement).toBe(matched.closest('[aria-current="location"]'));
+  expect(screen.getByText("命中前文")).toBeTruthy();
+  expect(screen.getByText("命中后文")).toBeTruthy();
+  expect(api.getSessionMessageContext).toHaveBeenCalledWith("me", "m19");
+  expect(api.getSessionMessages).not.toHaveBeenCalled();
+
+  fireEvent.scroll(sizeScroller(container, 1000, 400, 550));
+  expect(await screen.findByText("接下来的一条")).toBeTruthy();
+  expect(api.getSessionMessages).toHaveBeenCalledWith("me", { afterOrdinal: 20, limit: 60, includeIntermediates: true });
+});
+
+it("searches only this session from its header and opens the original unread mail", async () => {
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page());
+  vi.mocked(api.searchHistoryMessages).mockResolvedValue({ items: [], has_more: false });
+  vi.mocked(api.searchSessionMailbox).mockResolvedValue({ items: [
+    { id: "old-mail", session_id: "me", title: "用户", timestamp: "2026-11-20T12:00:00Z", snippet: "「交接」…" },
+  ], has_more: false });
+  vi.mocked(api.getSessionMailboxMessage).mockResolvedValue({ id: "old-mail", recipient_session_id: "me", sender_session_id: null,
+    body: "交接内容的全文", created_at: "2026-11-20T12:00:00Z", read_at: null, revision: 0 });
+  await renderConversation();
+  const trigger = screen.getByRole("button", { name: "搜索当前会话" });
+  fireEvent.click(trigger);
+  const search = screen.getByRole("dialog", { name: "搜索当前会话" });
+  fireEvent.change(within(search).getByRole("combobox"), { target: { value: "交接" } });
+  await waitFor(() => expect(api.searchHistoryMessages).toHaveBeenCalledWith("交接", "me"));
+  fireEvent.click(within(search).getByRole("button", { name: "信箱" }));
+  fireEvent.click(await within(search).findByRole("option", { name: /用户.*交接/ }));
+
+  const mail = screen.getByRole("dialog", { name: "来信" });
+  expect(await within(mail).findByText("交接内容的全文")).toBeTruthy();
+  expect(within(mail).getByText("未读")).toBeTruthy();
+  expect(api.searchSessionMailbox).toHaveBeenCalledWith("me", "交接");
+  expect(api.getSessionMailboxMessage).toHaveBeenCalledWith("me", "old-mail");
+  expect(screen.queryByRole("dialog", { name: "搜索当前会话" })).toBeNull();
+  fireEvent.keyDown(mail, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "来信" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
 
 async function renderConversation(marks: SessionMessageMark[] = []) {
   vi.mocked(api.getSessionDetail).mockResolvedValue(detail(session("me")));

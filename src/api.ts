@@ -1,3 +1,4 @@
+import type { ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule } from "./types";
 import { invalidateTargets } from "./app/removedTargets";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -68,6 +69,8 @@ export const api = {
   listProjectCards: () => invoke<ProjectCardData[]>("list_project_cards"),
   getProjectDetail: (projectId: string) =>
     invoke<ProjectDetailData>("get_project_detail", { projectId }),
+  refreshProjectPaths: (projectId: string, manual: boolean) =>
+    invoke<{ refreshed: boolean; moved_to: string | null; failed: number }>("refresh_project_paths", { projectId, manual }),
   renameProject: (projectId: string, name: string) =>
     invoke<Project>("rename_project", { projectId, name }),
   archiveProject: (projectId: string) => invoke<Project>("archive_project", { projectId }),
@@ -90,8 +93,8 @@ export const api = {
     invoke<WorkspaceSettings>("set_noending_home", { newHome }),
 
   listWorkstreamCards: () => invoke<WorkstreamCardData[]>("list_workstream_cards"),
-  createWorkstream: (title: string,description: string,projectIds: string[] = []) =>
-    invoke<Workstream>("create_workstream",{title,description,projectIds}),
+  createWorkstream: (title: string,description: string,projectIds: string[] = [], agentIds: string[] = []) =>
+    invoke<Workstream>("create_workstream",{title,description,projectIds,agentIds}),
   /** 路径选择器的只读预览：这个字符串若作为工作路径会怎样、会投到哪个 Project。
    *  仅供建议——真正决定发生在 create 时。 */
   probeWorkspacePath: (path: string) =>
@@ -100,8 +103,11 @@ export const api = {
    *  recent activity. Pure reads. */
   listRecentWorkspacePaths: (limit = 8) =>
     invoke<RecentWorkspacePath[]>("list_recent_workspace_paths", { limit }),
-  updateWorkstream: (w: Workstream) => invoke<void>("update_workstream", { workstream: w }),
+  updateWorkstream: (workstream: Workstream, projectIds: string[] | undefined, add: string[], remove: string[]) =>
+    invoke<void>("update_workstream", { workstream, projectIds, add, remove }),
 
+  changeWorkstreamAgents: (workstreamId: string, add: string[], remove: string[]) =>
+    invoke<void>("change_workstream_agents", { workstreamId, add, remove }),
   setWorkstreamProjects: (workstreamId: string,projectIds: string[]) =>
     invoke<void>("set_workstream_projects",{workstreamId,projectIds}),
   /** Archive blocks new sessions and preserves task data. */
@@ -150,13 +156,16 @@ export const api = {
    *  挂在各条最终回复的 `turn` 摘要上，展开时走 getSessionTurnIntermediates。 */
   getSessionMessages: (
     sessionId: string,
-    page: { beforeOrdinal?: number | null; afterOrdinal?: number | null; limit?: number } = {},
+    page: { beforeOrdinal?: number | null; afterOrdinal?: number | null; limit?: number; includeIntermediates?: boolean } = {},
   ) => invoke<SessionMessageWindow>("get_session_messages", {
     sessionId,
     beforeOrdinal: page.beforeOrdinal ?? null,
     afterOrdinal: page.afterOrdinal ?? null,
     limit: page.limit ?? null,
+    includeIntermediates: page.includeIntermediates ?? null,
   }),
+  getSessionMessageContext: (sessionId: string, messageId: string) =>
+    invoke<SessionMessageWindow | null>("get_session_message_context", { sessionId, messageId }),
   /** 一轮展开后的中间回复：起点用户消息与最终回复之间的全部消息（旧→新）。 */
   getSessionTurnIntermediates: (sessionId: string, afterOrdinal: number, beforeOrdinal: number) =>
     invoke<TurnIntermediates>("get_turn_intermediates", { sessionId, afterOrdinal, beforeOrdinal }),
@@ -259,9 +268,11 @@ export const api = {
   terminalInput: (terminalId: string, data: string, binary = false, inputRevision = 0) =>
     invoke<void>("terminal_input", { terminalId, data, binary, inputRevision }),
   terminalNotifications: (terminalId: string) => invoke<import("./types").TerminalNotifications>("terminal_notifications", { terminalId }),
-  terminalAutoNotifications: (terminalId: string, identityRevision: number, enabled: boolean) => invoke<import("./types").TerminalNotifications>("terminal_auto_notifications", { terminalId, identityRevision, enabled }),
+  terminalSetManaged: (terminalId: string, identityRevision: number, managed: boolean) => invoke<import("./types").TerminalNotifications>("terminal_set_managed", { terminalId, identityRevision, managed }),
   /** 界面按最新消息优先分页；CLI/MCP 的查收顺序独立保留。 */
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
+  getSessionMailboxMessage: (sessionId: string, messageId: string) =>
+    invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
   sendSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string, mode: "update" | "regenerate", recipient: string) =>
     invoke<void>("send_summary_delegation", { kind, target, mode, recipient }),
   latestSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string) =>
@@ -269,12 +280,12 @@ export const api = {
   mailboxSend: (session: string, body: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
-  mailboxNotificationHint: (skip?: boolean) => invoke<boolean>("mailbox_notification_hint", { skip }),
+  terminalManagementHint: (skip?: boolean) => invoke<boolean>("terminal_management_hint", { skip }),
   // 协作室：读取不隐式创建房间；首次开启前 room=null。
   collaborationRoomGet: (taskId: string) =>
     invoke<import("./types").CollaborationRoomView>("collaboration_room_get", { taskId }),
-  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null) =>
-    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query }),
+  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null, agentId: string | null = null) =>
+    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query, agentId }),
   collaborationRoomStart: (
     taskId: string,
     members: import("./types").CollaborationStartedMember[],
@@ -324,6 +335,10 @@ export const api = {
     invoke<void>("remove_ingest_source", { sourceId }),
 
   lookupNavigation: (query: string) => invoke<import("./types").NavigationResults>("lookup_navigation", { query }),
+  searchHistoryMessages: (query: string, sessionId?: string) =>
+    invoke<import("./types").MessageSearchResults>("search_history_messages", { query, sessionId }),
+  searchSessionMailbox: (sessionId: string, query: string) =>
+    invoke<import("./types").MessageSearchResults>("search_session_mailbox", { sessionId, query }),
   matchObjects: (kind: import("./types").NavigationItem["kind"], query: string, candidateIds: readonly string[]) => invoke<string[]>("match_objects", { kind, query, candidateIds }),
   waitForStartupToolDetection: () => invoke<void>("wait_for_startup_tool_detection"),
   getToolStatus: () =>
@@ -344,10 +359,20 @@ export const api = {
 
   agentMailboxList: (agentId: string, cursor?: number) =>
     invoke<import("./types").AgentMailboxPage>("agent_mailbox_list", { agentId, cursor }),
-  getAgentHeartbeat: (agentId: string) =>
-    invoke<import("./types").AgentHeartbeatSchedule | null>("get_agent_heartbeat", { agentId }),
-  setAgentHeartbeat: (agentId: string, settings: import("./types").AgentHeartbeatSettings | null) =>
-    invoke<import("./types").AgentHeartbeatSchedule | null>("set_agent_heartbeat", { agentId, settings }),
+  previewSchedule: (frequency: ScheduleFrequency) => invoke<number | null>("preview_schedule", { frequency }),
+  listScheduleTemplates: () => invoke<ScheduleTemplate[]>("list_schedule_templates"),
+  saveScheduleTemplate: (id: string | null, definition: ScheduleDefinition) =>
+    invoke<string>("save_schedule_template", { id, definition }),
+  deleteScheduleTemplate: (id: string) => invoke<void>("delete_schedule_template", { id }),
+  applyScheduleTemplate: (id: string) => invoke<number>("apply_schedule_template", { id }),
+  publishSessionSchedule: (sessionId: string, id: string, newTemplate: boolean) =>
+    invoke<void>("publish_session_schedule", { sessionId, id, newTemplate }),
+  listSessionSchedules: (sessionId: string) => invoke<SessionSchedule[]>("list_session_schedules", { sessionId }),
+  saveSessionSchedule: (sessionId: string, id: string | null, definition: ScheduleDefinition, templateId: string | null) =>
+    invoke<void>("save_session_schedule", { sessionId, id, definition, templateId }),
+  setSessionScheduleEnabled: (sessionId: string, id: string, enabled: boolean) =>
+    invoke<void>("set_session_schedule_enabled", { sessionId, id, enabled }),
+  deleteSessionSchedule: (sessionId: string, id: string) => invoke<void>("delete_session_schedule", { sessionId, id }),
   agentMailboxRead: (agentId: string, messageId: string) =>
     invoke<import("./types").AgentMailboxMessage>("agent_mailbox_read", { agentId, messageId }),
   agentMailboxSend: (agentId: string, body: string) =>
@@ -356,7 +381,7 @@ export const api = {
     invoke<import("./types").AgentMailboxMessage>("agent_mailbox_change", { agentId, change }),
   createAgentProfile: (input: import("./types").CreateAgentInput) =>
     invoke<Project>("create_agent_profile", { input }),
-  updateAgentProfile: (id: string, revision: string, patch: import("./types").AgentPatch) =>
+  updateAgentProfile: (id: string, revision: string | null, patch: import("./types").AgentPatch) =>
     invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
   prepareAgentFiles: (id: string) =>
     invoke<import("./types").ProjectAgent>("prepare_agent_files", { id }),

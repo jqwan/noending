@@ -253,6 +253,23 @@ pub struct SessionMessageWindow {
     pub next_before_ordinal: Option<i64>,
 }
 
+impl From<crate::storage::MessageWindow> for SessionMessageWindow {
+    fn from(window: crate::storage::MessageWindow) -> Self {
+        Self {
+            messages: window
+                .messages
+                .into_iter()
+                .map(SessionWindowMessage::from)
+                .collect(),
+            generation: window.generation,
+            total: window.total,
+            tail_ordinal: window.tail_ordinal,
+            remaining: window.remaining,
+            next_before_ordinal: window.next_before_ordinal,
+        }
+    }
+}
+
 /// One turn's expanded intermediates.
 #[derive(Serialize)]
 pub struct TurnIntermediates {
@@ -281,28 +298,37 @@ pub fn get_session_messages(
     before_ordinal: Option<i64>,
     after_ordinal: Option<i64>,
     limit: Option<i64>,
+    include_intermediates: Option<bool>,
 ) -> Result<SessionMessageWindow> {
     let limit = limit
         .unwrap_or(MESSAGE_PAGE_DEFAULT)
         .clamp(1, MESSAGE_PAGE_MAX);
     with_db(&state, |db| {
-        let window = match after_ordinal {
-            Some(after) => db.newer_window(&session_id, after, limit)?,
-            None => db.message_window(&session_id, before_ordinal, limit)?,
-        };
-        Ok(SessionMessageWindow {
-            messages: window
-                .messages
-                .into_iter()
-                .map(SessionWindowMessage::from)
-                .collect(),
-            generation: window.generation,
-            total: window.total,
-            tail_ordinal: window.tail_ordinal,
-            remaining: window.remaining,
-            next_before_ordinal: window.next_before_ordinal,
-        })
+        let turns_only = !include_intermediates.unwrap_or(false);
+        db.read_message_window(
+            &session_id,
+            before_ordinal,
+            after_ordinal,
+            limit,
+            turns_only,
+        )
+        .map(SessionMessageWindow::from)
     })
+}
+
+#[tauri::command]
+pub async fn get_session_message_context(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<Option<SessionMessageWindow>> {
+    let db = state.db.clone();
+    super::run_on_blocking_worker(move || {
+        Ok(db
+            .message_context(&session_id, &message_id)?
+            .map(SessionMessageWindow::from))
+    })
+    .await?
 }
 
 /// 一轮展开后的中间回复：用户消息（`after_ordinal`）与最终回复（`before_ordinal`）

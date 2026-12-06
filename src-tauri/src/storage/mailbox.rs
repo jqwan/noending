@@ -24,7 +24,6 @@ pub struct MailboxMessage {
     pub created_at: String,
     pub read_at: Option<String>,
     pub revision: i64,
-    pub notify_immediately: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct MailboxPage {
@@ -33,7 +32,9 @@ pub struct MailboxPage {
     pub unread: i64,
     pub next_cursor: Option<i64>,
 }
-const SELECT: &str = "SELECT id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,notify_immediately FROM mailbox_messages";
+// Format 1 retains the retired notification column with its default. All
+// deliveries use the terminal’s management state, so mailbox reads omit it.
+const SELECT: &str = "SELECT id,recipient_session_id,sender_session_id,body,created_at,read_at,revision FROM mailbox_messages";
 // Desktop invites are kept in the mailbox without notifying an embedded terminal.
 pub(crate) const DESKTOP_COLLABORATION_INVITE_PREFIX: &str = "collaboration-invite:desktop:";
 fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
@@ -46,7 +47,6 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
         created_at: r.get(offset + 4)?,
         read_at: r.get(offset + 5)?,
         revision: r.get(offset + 6)?,
-        notify_immediately: r.get(offset + 7)?,
     })
 }
 fn row(r: &Row<'_>) -> rusqlite::Result<MailboxMessage> {
@@ -71,17 +71,48 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     .optional()?
     .ok_or_else(|| other("信箱消息不存在"))
 }
+fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
+    let ids: BTreeSet<_> = items
+        .iter()
+        .filter_map(|m| m.sender_session_id.as_deref())
+        .collect();
+    if !ids.is_empty() {
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let mut lookup = conn.prepare(&format!(
+            "SELECT id,title,agent_tool FROM sessions WHERE id IN ({placeholders})"
+        ))?;
+        let senders = lookup
+            .query_map(rusqlite::params_from_iter(ids), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    MailboxSender {
+                        title: r.get(1)?,
+                        agent: r.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        for message in items {
+            message.sender = message
+                .sender_session_id
+                .as_ref()
+                .and_then(|id| senders.get(id))
+                .cloned();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn insert_message(
     c: &Connection,
     id: &str,
     session: &str,
     sender: Option<&str>,
     body: &str,
-    notify_immediately: bool,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,notify_immediately) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![id, session, sender, body, now(), notify_immediately],
+        "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at) VALUES(?1,?2,?3,?4,?5)",
+        params![id, session, sender, body, now()],
     )?;
     Ok(())
 }
@@ -93,20 +124,8 @@ impl Db {
         sender: Option<&str>,
         body: &str,
     ) -> Result<MailboxMessage> {
-        self.mailbox_send_with_notification(session, sender, body, false)
-    }
-    pub fn mailbox_send_with_notification(
-        &self,
-        session: &str,
-        sender: Option<&str>,
-        body: &str,
-        notify_immediately: bool,
-    ) -> Result<MailboxMessage> {
         if sender == Some(session) {
             return Err(other("不能给自己发送信箱消息"));
-        }
-        if notify_immediately && sender.is_none() {
-            return Err(other("立即通知请求必须来自会话"));
         }
         if body.trim().is_empty() {
             return Err(other("消息不能为空"));
@@ -118,13 +137,23 @@ impl Db {
             require_session(&tx, sender)?;
         }
         let id = new_id();
-        insert_message(&tx, &id, session, sender, body, notify_immediately)?;
+        insert_message(&tx, &id, session, sender, body)?;
         let result = message(&tx, session, &id)?;
         tx.commit()?;
         Ok(result)
     }
     pub fn mailbox_read(&self, session: &str, id: &str) -> Result<MailboxMessage> {
         message(&self.read(), session, id)
+    }
+    pub(crate) fn mailbox_read_with_sender(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Result<MailboxMessage> {
+        let conn = self.read();
+        let mut item = message(&conn, session, id)?;
+        attach_senders(&conn, std::slice::from_mut(&mut item))?;
+        Ok(item)
     }
     pub fn mailbox_list(
         &self,
@@ -183,34 +212,7 @@ impl Db {
         let mut items: Vec<_> = rows.into_iter().take(limit).map(|(_, m)| m).collect();
         drop(stmt);
         if latest_first {
-            let ids: BTreeSet<_> = items
-                .iter()
-                .filter_map(|m| m.sender_session_id.as_deref())
-                .collect();
-            if !ids.is_empty() {
-                let placeholders = vec!["?"; ids.len()].join(",");
-                let mut lookup = tx.prepare(&format!(
-                    "SELECT id,title,agent_tool FROM sessions WHERE id IN ({placeholders})"
-                ))?;
-                let senders = lookup
-                    .query_map(rusqlite::params_from_iter(ids), |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            MailboxSender {
-                                title: r.get(1)?,
-                                agent: r.get(2)?,
-                            },
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-                for message in &mut items {
-                    message.sender = message
-                        .sender_session_id
-                        .as_ref()
-                        .and_then(|id| senders.get(id))
-                        .cloned();
-                }
-            }
+            attach_senders(&tx, &mut items)?;
         }
         tx.commit()?;
         Ok(MailboxPage {
@@ -232,14 +234,6 @@ impl Db {
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
-    }
-    pub fn mailbox_immediate_unread(&self, session: &str) -> Result<Vec<String>> {
-        let c = self.read();
-        let mut stmt = c.prepare("SELECT id FROM mailbox_messages WHERE recipient_session_id=?1 AND read_at IS NULL AND notify_immediately=1 ORDER BY seq")?;
-        let rows = stmt
-            .query_map([session], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
     }
     pub fn mailbox_mark(
         &self,
@@ -311,13 +305,11 @@ impl Db {
             |r| r.get(0),
         )?)
     }
-    pub fn mailbox_arrivals(&self, after: i64) -> Result<Vec<(i64, String, String, bool)>> {
+    pub fn mailbox_arrivals(&self, after: i64) -> Result<Vec<(i64, String, String)>> {
         let c = self.read();
-        let mut stmt=c.prepare("SELECT seq,recipient_session_id,id,notify_immediately FROM mailbox_messages WHERE seq>?1 ORDER BY seq LIMIT 256")?;
+        let mut stmt=c.prepare("SELECT seq,recipient_session_id,id FROM mailbox_messages WHERE seq>?1 ORDER BY seq LIMIT 256")?;
         let rows = stmt
-            .query_map([after], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
+            .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }

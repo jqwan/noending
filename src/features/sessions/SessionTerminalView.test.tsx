@@ -15,10 +15,12 @@ import { listen } from "@tauri-apps/api/event";
 vi.mock("../../api", () => ({
   api: {
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
+    listSessionSchedules: vi.fn(),
+    listScheduleTemplates: vi.fn().mockResolvedValue([]),
     terminalList: vi.fn().mockResolvedValue([]),
-    terminalNotifications: vi.fn(async (terminalId: string) => ({ terminal_id: terminalId, session_id: "s", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, identity_revision: 0, enabled: false, writing:false, error:null })),
-    terminalAutoNotifications: vi.fn(),
-    mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}), mailboxSend: vi.fn(), mailboxRemind: vi.fn(), mailboxEdit: vi.fn(), mailboxNotificationHint:vi.fn().mockResolvedValue(false),
+    terminalNotifications: vi.fn(async (terminalId: string) => ({ terminal_id: terminalId, session_id: "s", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, identity_revision: 0, managed: false, writing:false, error:null })),
+    terminalSetManaged: vi.fn(),
+    mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}), mailboxSend: vi.fn(), mailboxRemind: vi.fn(), mailboxEdit: vi.fn(), terminalManagementHint:vi.fn().mockResolvedValue(false),
     getToolStatus: vi.fn().mockResolvedValue({ codex: { terminal_cli: true } }),
     getSessionDetail: vi.fn().mockResolvedValue({
       session: { agent: "codex", source_kind: "codex", archived_at: null, title: "会话" },
@@ -164,7 +166,7 @@ beforeEach(() => {
   const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
   restoreUserAgent = () => userAgent.mockRestore();
   sessionPages.clear(); sessionTerminals.clear(); viewState.clear();
-  vi.mocked(api.terminalNotifications).mockReset().mockImplementation(async terminalId => ({ terminal_id: terminalId, session_id: "s1", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, identity_revision: 1, enabled: false, writing:false, error:null }));
+  vi.mocked(api.terminalNotifications).mockReset().mockImplementation(async terminalId => ({ terminal_id: terminalId, session_id: "s1", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, identity_revision: 1, managed: false, writing:false, error:null }));
   vi.mocked(api.mailboxList).mockReset().mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
   vi.mocked(listen).mockReset().mockImplementation((event, handler) => {
     eventHandlers.set(event, handler as (e: unknown) => void);
@@ -174,6 +176,7 @@ beforeEach(() => {
   });
   vi.mocked(api.terminalList).mockReset().mockResolvedValue([snapshot({})]);
   vi.mocked(api.getSessionTerminalStates).mockReset().mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
+  vi.mocked(api.listSessionSchedules).mockReset().mockResolvedValue([]);
   vi.mocked(api.terminalClose).mockReset();
   vi.mocked(api.terminalReconnect).mockReset().mockResolvedValue(reconnected);
   vi.mocked(api.getSessionDetail).mockReset().mockResolvedValue(detail("会话"));
@@ -586,15 +589,26 @@ it("follows A to B without rebuilding the terminal and ignores old or duplicate 
   expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
 });
 
-it("clears the old title and detail target while the new native session is pending", async () => {
+it("updates the title, detail target and sidebar schedules when the native session changes", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ session_id: "a", session_title: "旧会话" }));
+  vi.mocked(api.listSessionSchedules).mockImplementation(async sessionId => [{
+    id: `schedule-${sessionId}`,
+    definition: { name: `指令 ${sessionId}`, description: "检查进度", frequency: { kind: "interval", minutes: 30 } },
+    template_id: null, next_at: null, last_at: null, last_result: null, finished: false,
+  }]);
   const navigate = vi.fn();
   renderView(navigate);
   await screen.findByText("旧会话");
   const term = FakeTerminal.last!;
+  const sidebar = within(screen.getByRole("complementary", { name: "终端详情栏" }));
+  const schedules = within(sidebar.getByRole("region", { name: "指令" }));
+  fireEvent.click(await schedules.findByRole("button", { name: /^指令 a/ }));
+  expect(screen.getByRole("dialog", { name: "编辑指令" })).toBeTruthy();
 
   pushIdentity(null, 2);
   expect(screen.queryByText("旧会话")).toBeNull();
+  expect(sidebar.queryByRole("region", { name: "指令" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "编辑指令" })).toBeNull();
   expect(screen.getByRole("heading", { name: "新会话" })).toBeTruthy();
   const entry = screen.getByRole("button", { name: "会话详情" }) as HTMLButtonElement;
   expect(entry.disabled).toBe(true);
@@ -605,6 +619,8 @@ it("clears the old title and detail target while the new native session is pendi
   expect(FakeTerminal.last).toBe(term);
 
   pushIdentity("b", 3);
+  expect(await sidebar.findByRole("button", { name: /^指令 b/ })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: /^指令 a/ })).toBeNull();
   await waitFor(() => expect(entry.disabled).toBe(false));
   fireEvent.click(entry);
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "b", initialTool: "codex" }));
@@ -908,14 +924,14 @@ it("collapses the status sidebar without changing ownership or losing a composer
   fireEvent.change(input, { target: { value: "keep this draft" } });
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.queryByRole("complementary", { name: "终端详情栏" })).toBeNull();
-  expect(api.terminalAutoNotifications).not.toHaveBeenCalled();
+  expect(api.terminalSetManaged).not.toHaveBeenCalled();
   view.unmount();
   renderView();
   await screen.findByRole("button", { name: "展开详情栏" });
   fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
   expect((screen.getByRole("textbox", { name: "写信" }) as HTMLTextAreaElement).value).toBe("keep this draft");
 });
-it("managed terminals block user input but still answer terminal queries and restore manual input on exit", async () => {
+it("managed terminals block user input but still answer terminal queries and restore manual input when the user takes control", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   renderView();
   await waitFor(() => expect(liveTerminals.get("t-1")?.inputReady).toBe(true));
@@ -923,11 +939,15 @@ it("managed terminals block user input but still answer terminal queries and res
   term.focus();
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "终端输入" }));
   const base = await api.terminalNotifications("t-1");
-  vi.mocked(api.terminalAutoNotifications).mockResolvedValueOnce({ ...base, revision: 1, input_revision: 1, enabled:true });
-  const enter = screen.getByRole("button", { name: "开启自动查信提醒" });
+  vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...base, revision: 1, input_revision: 1, managed:true });
+  const enter = screen.getByRole("button", { name: "开启自动托管" });
   enter.focus();
   fireEvent.click(enter);
-  fireEvent.click((await screen.findAllByRole("button", { name: "开启自动查信提醒" })).slice(-1)[0]!);
+  const dialog = await screen.findByRole("dialog", { name: "开启自动托管" });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "不再提示" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "开启自动托管" }));
+  await waitFor(() => expect(api.terminalManagementHint).toHaveBeenCalledWith(true));
+  expect(api.terminalSetManaged).toHaveBeenCalledWith("t-1", 1, true);
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "写信" })));
   expect(term.textarea.readOnly).toBe(true);
   term.focus();
@@ -936,7 +956,9 @@ it("managed terminals block user input but still answer terminal queries and res
   act(() => { FakeTerminal.last!.dataHandler("user typing"); FakeTerminal.last!.dataHandler("\x1b[1;1R"); });
   expect(api.terminalInput).toHaveBeenCalledWith("t-1", "\x1b[1;1R", undefined, 1);
   expect(api.terminalInput).not.toHaveBeenCalledWith("t-1", "user typing", undefined, 1);
-  act(() => (vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, revision: 2, input_revision: 2, enabled:false }), eventHandlers.get("terminal-notifications-changed")?.({ payload: null })));
+  vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...base, revision: 2, input_revision: 2, managed: false });
+  fireEvent.click(screen.getByRole("button", { name: "接管终端" }));
+  await waitFor(() => expect(api.terminalSetManaged).toHaveBeenLastCalledWith("t-1", 1, false));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "终端输入" })));
   expect(term.textarea.readOnly).toBe(false);
   act(() => FakeTerminal.last!.dataHandler("manual input"));
@@ -944,7 +966,7 @@ it("managed terminals block user input but still answer terminal queries and res
 });
 it("restores managed focus routing after remount and keeps a collapsed sidebar from taking focus", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
-  const base = { ...await api.terminalNotifications("t-1"), enabled:true, active_terminal_id: "t-1" };
+  const base = { ...await api.terminalNotifications("t-1"), managed:true, active_terminal_id: "t-1" };
   vi.mocked(api.terminalNotifications).mockResolvedValue(base);
   const first = renderView();
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "写信" })));
@@ -958,7 +980,7 @@ it("restores managed focus routing after remount and keeps a collapsed sidebar f
   FakeTerminal.last!.focus();
   expect(document.activeElement).not.toBe(input);
   expect(document.activeElement).not.toBe(FakeTerminal.last!.textarea);
-  act(() => (vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, revision: 2, input_revision:2, enabled:false }), eventHandlers.get("terminal-notifications-changed")?.({ payload: null })));
+  act(() => (vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, revision: 2, input_revision:2, managed:false }), eventHandlers.get("terminal-notifications-changed")?.({ payload: null })));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "终端输入" })));
 });
 it("preserves an unsent sidebar draft when its Session gets a replacement terminal", async () => {
@@ -975,7 +997,7 @@ it("preserves an unsent sidebar draft when its Session gets a replacement termin
 it("keeps the unread mailbox and its focus when returning before notification state arrives", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ id: "mail-1", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1, notify_immediately: false }],
+    items: [{ id: "mail-1", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
     total: 1, unread: 1, next_cursor: null,
   });
   const first = renderView();

@@ -1216,26 +1216,22 @@ fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current
     let db = f.db.as_ref().unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    for notify in ["false", "true"] {
-        let (ok, rejected) = f.run(
-            exe,
-            &[
-                "mailbox",
-                "send",
-                "--session",
-                "sender",
-                "--from-session",
-                "sender",
-                "--message",
-                "self mail",
-                "--notify-immediately",
-                notify,
-            ],
-        );
-        assert!(!ok, "{rejected}");
-        assert_eq!(rejected["error"]["code"], "operation_rejected");
-        assert_eq!(rejected["error"]["message"], "不能给自己发送信箱消息");
-    }
+    let (ok, rejected) = f.run(
+        exe,
+        &[
+            "mailbox",
+            "send",
+            "--session",
+            "sender",
+            "--from-session",
+            "sender",
+            "--message",
+            "self mail",
+        ],
+    );
+    assert!(!ok, "{rejected}");
+    assert_eq!(rejected["error"]["code"], "operation_rejected");
+    assert_eq!(rejected["error"]["message"], "不能给自己发送信箱消息");
     assert_eq!(db.mailbox_list("sender", "all", None, 50).unwrap().total, 0);
     let (ok, err) = f.run(
         exe,
@@ -1261,8 +1257,6 @@ fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current
         "中文 body",
         "--request-id",
         "mail-once",
-        "--notify-immediately",
-        "true",
     ];
     let (ok, sent) = f.run(exe, &args);
     assert!(ok, "{sent}");
@@ -1283,7 +1277,7 @@ fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current
     );
     assert!(ok, "{read}");
     assert_eq!(read["data"]["body"], "中文 body");
-    assert_eq!(read["data"]["notify_immediately"], true);
+    assert!(read["data"].get("notify_immediately").is_none());
     let (ok, ordinary) = f.run(
         exe,
         &[
@@ -1298,11 +1292,6 @@ fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current
         ],
     );
     assert!(ok, "{ordinary}");
-    assert!(
-        !db.mailbox_read("target", ordinary["data"]["message_id"].as_str().unwrap())
-            .unwrap()
-            .notify_immediately
-    );
     let ordinary_id = ordinary["data"]["message_id"].as_str().unwrap();
     db.mailbox_mark("target", ordinary_id, 1, true).unwrap();
     let (ok, invalid) = f.run(
@@ -1317,10 +1306,11 @@ fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current
             "--message",
             "invalid",
             "--notify-immediately",
-            "yes",
+            "true",
         ],
     );
     assert!(!ok, "{invalid}");
+    assert_eq!(invalid["error"]["code"], "invalid_arguments");
     assert!(read["data"]["read_at"].is_null());
     let (ok, denied) = f.run(
         exe,

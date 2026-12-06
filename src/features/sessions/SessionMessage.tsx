@@ -43,10 +43,11 @@ export function messageData(m: SessionMessage, agent: AgentTool | null): Session
 const TRUNCATE_AT = 240;
 
 /** 两种气泡：用户右、运行工具 左。 */
-export default function SessionMessage({ msg, ordinal }: {
+export default function SessionMessage({ msg, ordinal, highlighted }: {
   msg: SessionMessageData;
   /** 历史消息显示当前对话位置；sequence 仍用于滚动锚点。 */
   ordinal?: number;
+  highlighted?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [clamped, setClamped] = useState(false);
@@ -73,7 +74,8 @@ export default function SessionMessage({ msg, ordinal }: {
   // 键盘可达靠 role + tabIndex，焦点环由全局的 :focus-visible 给。
   return (
     <>
-      <div className={`event ${cls}`} data-seq={msg.sequence}>
+      <div className={`event ${cls}${highlighted ? " is-search-hit" : ""}`} data-seq={msg.sequence}
+        tabIndex={highlighted ? -1 : undefined} aria-current={highlighted ? "location" : undefined}>
         <div className="head">
           <span className="who">{msg.who}</span>
           <span className="when mono">{stamp}</span>

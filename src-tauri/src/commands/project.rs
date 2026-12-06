@@ -38,7 +38,7 @@ pub struct ProjectCardData {
     pub path_count: i64,
     /// Paths last observed as gone from disk; the card's "有目录缺失" signal.
     pub missing_path_count: i64,
-    /// Distinct tasks related through any working path.
+    /// Linked project tasks, or followed tasks on the agent board.
     pub workstream_count: i64,
     /// Associated sessions including archived sessions.
     pub session_count: i64,
@@ -108,7 +108,8 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
     let mut workstream_count: BTreeMap<String, i64> = BTreeMap::new();
     {
         let mut st = conn
-            .prepare("SELECT project_id,COUNT(*) FROM workstream_projects GROUP BY project_id")?;
+            .prepare("SELECT project_id,COUNT(*) FROM workstream_projects WHERE project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY project_id
+                UNION ALL SELECT a.project_id,COUNT(*) FROM workstream_agents w JOIN project_agents a ON a.agent_id=w.agent_id GROUP BY a.project_id")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for row in rows {
             let (id, count) = row?;
@@ -149,7 +150,8 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
     let mut workstream_activity: BTreeMap<String, Option<String>> = BTreeMap::new();
     {
         let mut st = conn.prepare(
-            "SELECT wsp.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_projects wsp ON wsp.workstream_id=w.id GROUP BY wsp.project_id",
+            "SELECT wsp.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_projects wsp ON wsp.workstream_id=w.id WHERE wsp.project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY wsp.project_id
+             UNION ALL SELECT a.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_agents wa ON wa.workstream_id=w.id JOIN project_agents a ON a.agent_id=wa.agent_id GROUP BY a.project_id",
         )?;
         let rows = st.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -223,6 +225,38 @@ pub fn get_project_detail(
         project_detail(db, &project_id, layer.projection().policy())?
             .ok_or_else(|| other(format!("Project {project_id} 不存在")))
     })
+}
+
+#[derive(Serialize)]
+pub struct ProjectPathRefresh {
+    refreshed: bool,
+    moved_to: Option<String>,
+    failed: usize,
+}
+
+#[tauri::command]
+pub async fn refresh_project_paths(
+    state: State<'_, AppState>,
+    layer: State<'_, Arc<WorkspaceLayer>>,
+    project_id: String,
+    manual: bool,
+) -> Result<ProjectPathRefresh> {
+    let db = state.db.clone();
+    let layer = layer.inner().clone();
+    run_on_blocking_worker(move || {
+        let (report, moved_to) = crate::workspace::project::reconcile_project_workspace_paths(
+            &db,
+            &layer.projection(),
+            &project_id,
+            manual,
+        )?;
+        Ok(ProjectPathRefresh {
+            refreshed: report.scanned > 0,
+            moved_to,
+            failed: report.failed.len(),
+        })
+    })
+    .await?
 }
 
 /// rename, and nothing else. A Project's only user-editable fact.
