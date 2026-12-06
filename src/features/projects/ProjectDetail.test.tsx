@@ -283,8 +283,8 @@ describe("ProjectDetail", () => {
     expect(archive.getByText("暂无活跃记录")).toBeTruthy();
     fireEvent.click(archive.getByRole("button", { name: "打开档案目录" }));
     expect(api.openPath).toHaveBeenCalledWith("/a/linked/worktree");
-    fireEvent.click(within(sessions).getByRole("button", { name: "开始对话" }));
-    expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1", archivePathId: "wp-linked" });
+    fireEvent.click(within(sessions).getByRole("button", { name: "新建会话" }));
+    expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1", preferArchive: true });
     fireEvent.click(projectTab);
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p1", initialTitle: "Test Project" });
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} />));

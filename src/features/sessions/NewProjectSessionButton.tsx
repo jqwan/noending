@@ -1,17 +1,16 @@
 import type { Route } from "../../app/routes";
 import Icon from "../../components/Icon";
 
-export default function NewProjectSessionButton({ projectId, archivePathId, navigate }: {
+export default function NewProjectSessionButton({ projectId, preferArchive, navigate }: {
   projectId: string;
-  archivePathId?: string;
+  preferArchive?: boolean;
   navigate: (route: Route) => void;
 }) {
-  const label = archivePathId ? "开始对话" : "新建会话";
   return (
-    <button type="button" className="btn ghost icon-button small" aria-label={label} title={label}
+    <button type="button" className="btn ghost icon-button small" aria-label="新建会话" title="新建会话"
       onClick={event => {
         event.stopPropagation();
-        navigate({ view: "new-session", projectId, ...(archivePathId && { archivePathId }) });
+        navigate({ view: "new-session", projectId, ...(preferArchive && { preferArchive }) });
       }}>
       <Icon name="plus" />
     </button>

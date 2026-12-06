@@ -18,9 +18,9 @@ vi.mock("../features/teams/TeamsRolesView", () => ({ default: () => <div>已预�
 vi.mock("../features/teams/TeamDetailView", () => ({ default: () => <div>已预载的团队详情</div> }));
 vi.mock("../features/teams/RoleTemplateDetailView", () => ({ default: () => <div>已预载的模板详情</div> }));
 vi.mock("../features/sessions/NewSessionView", () => ({
-  default: ({ agent, projectId, archivePathId }: { agent?: AgentTool; projectId?: string; archivePathId?: string }) => (
+  default: ({ agent, projectId, preferArchive }: { agent?: AgentTool; projectId?: string; preferArchive?: boolean }) => (
     <div>
-      <output aria-label="新会话预置">{`${agent ?? ""}:${projectId ?? ""}:${archivePathId ?? ""}`}</output>
+      <output aria-label="新会话预置">{`${agent ?? ""}:${projectId ?? ""}:${preferArchive ?? ""}`}</output>
       <input aria-label="首条消息" defaultValue="" />
     </div>
   ),
@@ -37,11 +37,11 @@ it("routes new-session presets and resets the draft when any preset changes", as
   for (const preset of [
     { agent: "claude_code" as const },
     { agent: "claude_code" as const, projectId: "p1" },
-    { agent: "claude_code" as const, projectId: "p1", archivePathId: "wp-archive" },
+    { agent: "claude_code" as const, projectId: "p1", preferArchive: true },
   ]) {
     fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "之前的草稿" } });
     rerender(<Router route={{ view: "new-session", ...preset }} navigate={navigate} goBack={goBack} actionSeq={0} />);
-    await waitFor(() => expect(screen.getByLabelText("新会话预置").textContent).toBe(`${preset.agent}:${preset.projectId ?? ""}:${preset.archivePathId ?? ""}`));
+    await waitFor(() => expect(screen.getByLabelText("新会话预置").textContent).toBe(`${preset.agent}:${preset.projectId ?? ""}:${preset.preferArchive ?? ""}`));
     expect((screen.getByLabelText("首条消息") as HTMLInputElement).value).toBe("");
   }
 });

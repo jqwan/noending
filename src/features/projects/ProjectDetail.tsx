@@ -422,8 +422,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 <Icon name="chat" />
                 <span>会话（{displayedSessions.length}）</span>
               </>} actions={project.visibility !== "archived" && !isDirectoryGroupProject(detail) && (
-                <NewProjectSessionButton projectId={project.id} navigate={navigate}
-                  archivePathId={agentView ? agent?.workspace_path_id : undefined} />
+                <NewProjectSessionButton projectId={project.id} navigate={navigate} preferArchive={agentView} />
               )}>
             <SessionMiniList sessions={displayedSessions}
               emptyText={agentView ? "这个智能体还没有会话。" : "这个项目下还没有会话。"} navigate={navigate} />

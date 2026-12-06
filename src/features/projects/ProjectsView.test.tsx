@@ -89,8 +89,11 @@ describe("Projects Board", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Ned/ }));
     expect(screen.queryByText("NoEnding")).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, entry: "agent", fromAgents: true });
-    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
-    expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: role.id });
+    for (const view of ["卡片视图", "列表视图"]) {
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+      expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: role.id, preferArchive: true });
+    }
   });
 
   it("filters agents by team membership using archive IDs and ignores old project filters", async () => {

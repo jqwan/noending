@@ -22,7 +22,7 @@ export type ProjectEntry = "agent";
 export type TeamRolesTab = "teams" | "templates";
 
 export type Route =
-  | { view: "new-session"; agent?: AgentTool; projectId?: string; archivePathId?: string }
+  | { view: "new-session"; agent?: AgentTool; projectId?: string; preferArchive?: boolean }
   | { view: "workstreams"; action?: ViewAction; scope?: WorkstreamScope }
   | { view: "workstream"; workstreamId: string; initialTitle?: string; entry?: WorkstreamEntry }
   | { view: "sessions"; scope?: SessionScope }

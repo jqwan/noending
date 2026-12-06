@@ -97,11 +97,11 @@ function renderRoute(
     case "new-session":
       return (
         <NewSessionView
-          key={`${route.agent ?? ""}:${route.projectId ?? ""}:${route.archivePathId ?? ""}`}
+          key={`${route.agent ?? ""}:${route.projectId ?? ""}:${route.preferArchive ?? false}`}
           navigate={navigate}
           agent={route.agent}
           projectId={route.projectId}
-          archivePathId={route.archivePathId}
+          preferArchive={route.preferArchive}
         />
       );
     case "workstreams":

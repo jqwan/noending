@@ -428,7 +428,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
                 <div className="project-list-actions">
                   <ProjectLifecycleActions project={c} onChanged={refresh} onRequestDelete={setDeleteTarget} />
                   {c.visibility !== "archived" && !isDirectoryGroupProject(c) && (
-                    <NewProjectSessionButton projectId={c.id} navigate={navigate} />
+                    <NewProjectSessionButton projectId={c.id} navigate={navigate} preferArchive={agentOnly} />
                   )}
                 </div>
               </article>
@@ -500,7 +500,7 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
         <div className="ws-card-actions" onClick={(e) => e.stopPropagation()}>
           <ProjectLifecycleActions project={card} onChanged={onChanged} onRequestDelete={onRequestDelete} />
           {card.visibility !== "archived" && !isDirectoryGroupProject(card) && (
-            <NewProjectSessionButton projectId={card.id} navigate={navigate} />
+            <NewProjectSessionButton projectId={card.id} navigate={navigate} preferArchive={agentOnly} />
           )}
         </div>
       </div>

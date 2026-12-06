@@ -32,7 +32,8 @@ export type NewSessionViewProps = {
   agent?: AgentTool | null;
   /** 预置选中的项目 ID；省略时恢复手动选择，首次使用选择默认工作目录所属项目。 */
   projectId?: string | null;
-  archivePathId?: string;
+  /** 将入口项目的档案目录作为本次默认选择。 */
+  preferArchive?: boolean;
   navigate: (r: Route) => void;
 };
 
@@ -45,7 +46,7 @@ const CLI_AGENTS: AgentTool[] = ["codex", "claude_code", "pi", "antigravity"];
 export default function NewSessionView({
   agent: initialTool,
   projectId: initialProjectId,
-  archivePathId,
+  preferArchive = false,
   navigate,
 }: NewSessionViewProps) {
   const allowedAgents = CLI_AGENTS;
@@ -86,7 +87,9 @@ export default function NewSessionView({
   const messageChanged = useRef(false);
   const [projectError, setProjectError] = useState("");
   const [projectLoadAttempt, setProjectLoadAttempt] = useState(0);
-  const [archiveDirectory, setArchiveDirectory] = useState<string>();
+  const [projectLoading, setProjectLoading] = useState(true);
+  const [archiveNotice, setArchiveNotice] = useState("");
+  const [projectDetailPaths, setProjectDetailPaths] = useState<Record<string, { canonical_path: string; exists: boolean }[]>>({});
 
   useEffect(() => {
     mounted.current = true;
@@ -124,11 +127,11 @@ export default function NewSessionView({
   useEffect(() => {
     let cancelled = false;
     setProjectError("");
-    if (archivePathId) setArchiveDirectory(undefined);
+    setProjectLoading(true);
     void Promise.all([
       api.listProjectCards(),
-      archivePathId ? Promise.resolve(null) : api.getWorkspaceSettings(),
-      archivePathId && initialProjectId ? api.getProjectDetail(initialProjectId) : Promise.resolve(null),
+      api.getWorkspaceSettings(),
+      preferArchive && initialProjectId ? api.getProjectDetail(initialProjectId).catch(() => null) : null,
     ])
       .then(async ([cards, settings, archiveProject]) => {
         if (cancelled) return;
@@ -137,15 +140,13 @@ export default function NewSessionView({
         const entryProject = cards.find(p => p.id === initialProjectId && isSelectableProject(p));
         let projectId = entryProject?.id ?? "";
         let defaultDir = "";
-        if (archivePathId) {
-          const path = archiveProject?.workspace_paths.find(path => path.id === archivePathId && path.exists);
-          if (!entryProject || archiveProject?.project.visibility !== "normal"
-            || archiveProject.agent?.workspace_path_id !== archivePathId || !path) {
-            throw new Error("智能体档案目录不可用，请先在详情页修复");
-          }
-          setArchiveDirectory(path.canonical_path);
+        const archiveDirectory = entryProject && archiveProject?.project.visibility === "normal"
+          ? archiveProject.workspace_paths.find(path => path.id === archiveProject.agent?.workspace_path_id && path.exists)?.canonical_path
+          : undefined;
+        if (archiveProject && initialProjectId) {
+          setProjectDetailPaths(paths => ({ ...paths, [initialProjectId]: archiveProject.workspace_paths }));
         }
-        if (!projectId && !archivePathId && initialProjectId !== "none"
+        if (!projectId && initialProjectId !== "none"
           && cards.some(p => p.id === preferences.projectId && isSelectableProject(p))) {
           projectId = preferences.projectId;
         }
@@ -171,15 +172,16 @@ export default function NewSessionView({
         }
         if (!projectChanged.current) {
           setSelectedProjectId(projectId);
+          setArchiveNotice(preferArchive && !archiveDirectory ? "档案目录不可用。请核对当前工作目录，或选择其他目录。" : "");
           updateNewSessionPreferences(current => ({
             ...current,
-            projectId: entryProject && !archivePathId ? projectId : current.projectId,
+            projectId: entryProject ? projectId : current.projectId,
           }));
           const project = cards.find(p => p.id === projectId);
           const directories = project?.search_paths.length ? project.search_paths : (project?.representative_paths ?? []);
           const rememberedDir = preferences.directories[projectId];
-          setSelectedDirPath(directories.includes(rememberedDir) ? rememberedDir
-            : directories.includes(defaultDir) ? defaultDir : (directories[0] ?? ""));
+          setSelectedDirPath(archiveDirectory ?? (directories.includes(rememberedDir) ? rememberedDir
+            : directories.includes(defaultDir) ? defaultDir : (directories[0] ?? "")));
           if (!messageChanged.current) setMessage(preferences.drafts[projectId] ?? preferences.drafts[""] ?? "");
           // Text typed before the project query completed belongs to the resolved project.
           if (preferences.drafts[""] !== undefined) {
@@ -194,10 +196,13 @@ export default function NewSessionView({
       })
       .catch((reason) => {
         if (!cancelled) setProjectError(`读取项目失败：${String(reason)}`);
+      })
+      .finally(() => {
+        if (!cancelled) setProjectLoading(false);
       });
 
     return () => { cancelled = true; };
-  }, [initialTool, initialProjectId, archivePathId, projectLoadAttempt]);
+  }, [initialTool, initialProjectId, preferArchive, projectLoadAttempt]);
 
   useEffect(() => {
     void toolStatusResource.revalidate("agent-tools").catch(console.error);
@@ -255,21 +260,19 @@ export default function NewSessionView({
       });
   }, [projects, selectedProjectId]);
 
-  const [projectDetailPaths, setProjectDetailPaths] = useState<Record<string, { canonical_path: string; exists: boolean }[]>>({});
+  const activeProjectId = selectedProject?.id;
+  const selectedProjectPaths = activeProjectId ? projectDetailPaths[activeProjectId] : undefined;
 
   useEffect(() => {
-    if (archivePathId || !selectedProjectId || !api.getProjectDetail) return;
+    if (!activeProjectId || selectedProjectPaths) return;
     let cancelled = false;
     api
-      .getProjectDetail(selectedProjectId)
+      .getProjectDetail(activeProjectId)
       .then((detail) => {
         if (!cancelled && detail?.workspace_paths) {
           setProjectDetailPaths((prev) => ({
             ...prev,
-            [selectedProjectId]: detail.workspace_paths.map((wp) => ({
-              canonical_path: wp.canonical_path,
-              exists: wp.exists,
-            })),
+            [activeProjectId]: detail.workspace_paths,
           }));
         }
       })
@@ -277,7 +280,7 @@ export default function NewSessionView({
     return () => {
       cancelled = true;
     };
-  }, [archivePathId, selectedProjectId]);
+  }, [activeProjectId, selectedProjectPaths]);
 
   const projectDirs: string[] = useMemo(() => {
     if (!selectedProject) return [];
@@ -304,10 +307,9 @@ export default function NewSessionView({
     }
   }, [projectDirs, selectedDirPath]);
 
-  const projectDirectory = projectDirs.includes(selectedDirPath) ? selectedDirPath : projectDirs[0];
-  const probeTarget = archivePathId ? undefined : projectDirectory;
+  const launchCwd = projectDirs.includes(selectedDirPath) ? selectedDirPath : projectDirs[0];
   useEffect(() => {
-    const target = probeTarget;
+    const target = launchCwd;
     if (!target || selectedProject?.kind === "git" || dirGitStates[target] !== undefined) return;
     if (!api.probeWorkspacePath) return;
     let cancelled = false;
@@ -325,18 +327,15 @@ export default function NewSessionView({
     return () => {
       cancelled = true;
     };
-  }, [probeTarget, selectedProject?.kind, dirGitStates]);
-
-  const launchCwd = archivePathId ? archiveDirectory : projectDirectory;
-  const archiveReady = !archivePathId || Boolean(archiveDirectory);
+  }, [launchCwd, selectedProject?.kind, dirGitStates]);
 
   // 没有目录不是错误：后端 `resolve_new_cwd` 会回落到 NoEnding 默认工作目录
   // （`CwdSource::DefaultWorkspace`，不存在时还有 `Unresolved`），并且这个决定本来就
   // 要向用户说明。前端再拦一道就等于否定了标签里那句「默认工作目录」——所以这里不拦。
   const loadLaunchPreview = useCallback(async () => {
-    if (!selectedTool || !agentAvailable || !archiveReady) return null;
+    if (!selectedTool || !agentAvailable || projectLoading) return null;
     return api.previewNewSession(selectedTool, launchCwd, runtimeOverride);
-  }, [selectedTool, launchCwd, runtimeOverride, agentAvailable, archiveReady]);
+  }, [selectedTool, launchCwd, runtimeOverride, agentAvailable, projectLoading]);
 
   const { preview, preparing, error, setError, refresh, clear: clearPreview } =
     useLaunchPreview(loadLaunchPreview);
@@ -345,6 +344,7 @@ export default function NewSessionView({
     if (next === selectedProjectId) return;
     projectChanged.current = true;
     setProjectError("");
+    setArchiveNotice("");
     clearPreview();
     setSelectedProjectId(next);
     // 用户亲手挑过之后，项目就不再是"默认"的了。
@@ -358,6 +358,7 @@ export default function NewSessionView({
 
   const handleDirChange = (next: string) => {
     if (next === selectedDirPath) return;
+    setArchiveNotice("");
     clearPreview();
     setSelectedDirPath(next);
     updateNewSessionPreferences(current => ({ ...current, directories: { ...current.directories, [selectedProjectId]: next } }));
@@ -414,7 +415,7 @@ export default function NewSessionView({
   const hasMessage = Boolean(message.trim());
   const messageUsesFile = message.length > INLINE_MESSAGE_LIMIT;
   const launchLabel = hasMessage ? "发送" : "打开终端";
-  const canSend = Boolean(selectedTool && agentAvailable && archiveReady && preview && !preparing && !busy);
+  const canSend = Boolean(selectedTool && agentAvailable && !projectLoading && preview && !preparing && !busy);
 
   /** 这一发落在哪个目录，必须说出来。后端 `CwdResolution` 分四档并备好 note，
    *  但对 New 流程而言 `default_workspace` 那档 `fallback` 是 false、`note` 是空——
@@ -477,28 +478,19 @@ export default function NewSessionView({
 
   return (
     <main className="main new-session-page" aria-labelledby="new-session-title">
-      <PageHeader title={archivePathId ? "开始对话" : "新建会话"} icon={<Icon name="chatPlus" />} />
+      <PageHeader title="新建会话" icon={<Icon name="chatPlus" />} />
       <div className="new-session-content">
         <div className="new-session-heading">
           <BrandLockup cap={13} />
           {/* 没选项目是合法起点（会话会落在默认工作目录），所以不能再拿「这里」填空——
               那读起来像指代不明。无项目时就直接问要做什么。 */}
           <h1 id="new-session-title">
-            {selectedProject && archivePathId ? `你想和 ${selectedProject.name} 处理什么？`
-              : selectedProject ? `你想在 ${selectedProject.name} 中构建什么？` : "你想构建什么？"}
+            {selectedProject ? `你想在 ${selectedProject.name} 中构建什么？` : "你想构建什么？"}
           </h1>
         </div>
 
         <form className="new-session-form" onSubmit={(e) => { e.preventDefault(); void start(); }}>
           <div className="new-session-context">
-            {archivePathId ? (
-              <div className="picker-control new-session-dir" title={archiveDirectory}>
-                <Icon name="folder" />
-                <span className="picker-control-label truncate">
-                  {archiveDirectory ? `档案目录 · ${dirLabel}` : "档案目录"}
-                </span>
-              </div>
-            ) : <>
             <div
               className={`picker-control new-session-project has-custom-menu${projectMenuOpen ? " open" : ""}`}
               ref={projectRef}
@@ -671,8 +663,6 @@ export default function NewSessionView({
                 </div>
               );
             })()}
-            </>}
-
           </div>
 
           <div className="new-session-composer" aria-busy={busy}>
@@ -826,6 +816,7 @@ export default function NewSessionView({
           {cwdNote && (
             <p className="new-session-note" role="status">{cwdNote}</p>
           )}
+          {archiveNotice && <p className="new-session-note" role="status">{archiveNotice}</p>}
           {(projectError || error) && (
             <div className="new-session-error" role="alert">
               <span>{projectError || error}</span>

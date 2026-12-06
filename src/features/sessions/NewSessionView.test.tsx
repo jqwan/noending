@@ -596,38 +596,50 @@ it("does not prepare another launch if the user leaves while startup fails", asy
   });
 });
 
-it("starts from the registered archive when the project also has another directory", async () => {
+it("preselects the registered archive and keeps the shared project and directory controls", async () => {
   const directory = "/tmp/noending/agents/example";
   const archive = { id: "archive-project", name: "协调员", visibility: "normal" as const };
   vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, {
     ...chatProject, ...archive, kind: "single_directory", is_agent: true,
     representative_paths: ["/other"], search_paths: ["/other", directory],
   }]);
-  vi.mocked(api.getProjectDetail).mockResolvedValue({
+  const detail = {
     project: archive,
     agent: { workspace_path_id: "wp-archive" },
-    workspace_paths: [{ id: "wp-archive", canonical_path: directory, exists: true }],
-  } as ProjectDetailData);
+    workspace_paths: [
+      { id: "wp-other", canonical_path: "/other", exists: true },
+      { id: "wp-archive", canonical_path: directory, exists: true },
+    ],
+  } as ProjectDetailData;
+  vi.mocked(api.getProjectDetail).mockImplementation(async id => {
+    if (id !== archive.id) throw new Error("无项目详情测试数据");
+    return detail;
+  });
   vi.mocked(api.launchEmbeddedNew).mockResolvedValue({ terminal_id: "archive-terminal", note: "", command_line: "", launched_via: "embedded" });
-  render(<NewSessionView projectId={archive.id} archivePathId="wp-archive" navigate={vi.fn()} />);
+  render(<NewSessionView projectId={archive.id} preferArchive navigate={vi.fn()} />);
   await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", directory, NATIVE_RUNTIME));
-  expect(screen.getByTitle(directory)).toBeTruthy();
-  expect(screen.queryByLabelText("所属项目")).toBeNull();
+  expect(screen.getByRole("heading", { name: "新建会话" })).toBeTruthy();
+  expect(screen.getByLabelText("所属项目")).toHaveProperty("value", archive.id);
+  expect(screen.getByLabelText("项目目录")).toHaveProperty("value", directory);
+  fireEvent.change(screen.getByLabelText("项目目录"), { target: { value: "/other" } });
+  await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/other", NATIVE_RUNTIME));
+  fireEvent.change(screen.getByLabelText("项目目录"), { target: { value: directory } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "打开终端" })).toHaveProperty("disabled", false));
   fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "核对交付" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", directory, "核对交付", NATIVE_RUNTIME);
 
   cleanup();
-  vi.mocked(api.previewNewSession).mockClear();
   vi.mocked(api.getProjectDetail).mockResolvedValue({
-    project: archive,
-    agent: { workspace_path_id: "wp-archive" },
-    workspace_paths: [{ id: "wp-archive", canonical_path: directory, exists: false }],
-  } as ProjectDetailData);
-  render(<NewSessionView projectId={archive.id} archivePathId="wp-archive" navigate={vi.fn()} />);
-  expect((await screen.findByRole("alert")).textContent).toContain("档案目录不可用");
-  expect(screen.getByRole("button", { name: "打开终端" })).toHaveProperty("disabled", true);
-  expect(api.previewNewSession).not.toHaveBeenCalled();
+    ...detail,
+    workspace_paths: detail.workspace_paths.map(path => ({ ...path, exists: path.id !== "wp-archive" })),
+  });
+  render(<NewSessionView projectId={archive.id} preferArchive navigate={vi.fn()} />);
+  await screen.findByText(/档案目录不可用/);
+  expect(screen.getByLabelText("项目目录")).toHaveProperty("value", "/other");
+  fireEvent.change(screen.getByLabelText("所属项目"), { target: { value: chatProject.id } });
+  expect(screen.queryByText(/档案目录不可用/)).toBeNull();
+  await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", NATIVE_RUNTIME));
 });
 
 describe("NewSessionView saved choices and drafts", () => {
