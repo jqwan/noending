@@ -9,8 +9,8 @@ description: 使用 NoEnding 查询工作区、找回记忆、跟进任务、收
 | --- | --- |
 | 产品用法、工作区统计或项目现状 | [产品帮助与工作区查询](references/product.md) |
 | 回顾对话、核对决定或原话 | [找回记忆](references/memory.md) |
-| 接续工作、跟进任务或交接 | [接手与推进任务](references/task.md) |
-| 查询或创建智能体、查看团队任命 | [智能体工具](references/agent.md) |
+| 按团队或项目查任务、接续工作或交接 | [接手与推进任务](references/task.md) |
+| 查询或创建智能体、查看团队任命和关联项目 | [智能体工具](references/agent.md) |
 | `【定时指令】` | 按标签下方的提示词处理。 |
 | `【来信提醒】` 或用户要求收发信 | [查信与回信](references/mailbox.md) |
 | 收到协作邀请、和成员分工或协调收尾 | [在协作室工作](references/collaboration.md) |

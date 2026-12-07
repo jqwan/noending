@@ -6,7 +6,11 @@
 
 从 NoEnding 内嵌终端也可以用 `ne agent self` 或 `agent_self {}` 核对自己的公开 ID 和名称。
 
-团队任命保存在当前 NoEnding Home 的 `teams/<团队 ID>.toml`。用目标智能体 ID 匹配 `positions[].members`，职位内容见 `role`，团队约定见 `team.guidelines`。任命不授予 NoEnding 操作权限。
+## 团队与关联项目
+
+团队配置保存在当前 NoEnding Home 的 `teams/<团队 ID>.toml`。用团队 ID 或 `team.name` 确认用户所指的团队。用目标智能体 ID 匹配 `positions[].members`，再看对应的 `role` 和 `team.guidelines`。按本次工作的团队与职位确定职责，实际操作仍按用户授权。
+
+团队文件顶层的 `project_ids` 是关联项目 ID。逐个用 `ne project show PROJECT_ID` 或 `object_get {kind:"project",id:PROJECT_ID}` 核对项目。遇到不可用的 ID，可在团队详情的「关联项目」核对当前关联，按有效项目继续查询。`project_ids` 缺省或为空时，团队没有项目关联。已有明确任务入口时，可以按[从团队接手任务](task.md#从团队接手任务)继续。
 
 ## 帮用户创建智能体
 
