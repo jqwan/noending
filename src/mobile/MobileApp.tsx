@@ -175,6 +175,14 @@ function AgentDetail({ api, id, epoch, onError, online, intents, open }: ViewPro
     <Composer completed={intents.completed?.target === id && intents.completed.action === "send" ? intents.completed.request_id : undefined} disabled={!online || !data || !!intents.record} onSend={text => intents.start("agent", id, "send", text)} />
   </div>;
 }
+function HomeScreenSteps() {
+  return <>
+    <p className="muted small">iPhone 在 Safari 分享菜单选择“添加到主屏幕”，如有“作为 Web App 打开”选项请开启。</p>
+    <p className="muted small">Android 在 Chrome 的“更多”菜单中安装网页应用或创建主屏幕快捷方式。</p>
+    <p className="muted small">主屏幕首次打开若需授权，请重新配对。应用仅在前台更新。</p>
+  </>;
+}
+
 function PairView({ api, status, reconnect, online }: { api: MobileApi; status: Status; reconnect: () => void; online: boolean }) {
   const [code, setCode] = useState(""); const [name, setName] = useState("");
   const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
@@ -196,13 +204,12 @@ function PairView({ api, status, reconnect, online }: { api: MobileApi; status: 
       catch (e) { setError(e instanceof Error ? e.message : "配对失败"); reconnect(); }
       finally { setBusy(false); submitting.current = false; }
     }}>
-      <label>设备名称<input type="text" value={name} placeholder="例如：我的 iPhone" autoComplete="off" onChange={e => setName(e.target.value)} maxLength={80} /></label>
+      <label>设备名称<input type="text" value={name} placeholder="例如我的手机" autoComplete="off" onChange={e => setName(e.target.value)} maxLength={80} /></label>
       <label>配对码<input type="text" value={code} placeholder="电脑显示的配对码" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} onChange={e => setCode(e.target.value)} maxLength={80} /></label>
       <button className="btn primary" type="submit" disabled={busy || !online || !name.trim() || !code.trim()}>{busy ? "正在请求…" : "请求配对"}</button>
     </form>}
     {pending && <><button className="btn" onClick={reconnect}>查看确认状态</button>{status.pairing_state === "none" && <button className="btn" onClick={() => setSubmitted(false)}>重新配对</button>}</>}
-    <details className="mobile-install-guide"><summary>添加到 iPhone 主屏幕</summary>
-      <p>在 Safari 分享菜单选择“添加到主屏幕”，如有“作为 Web App 打开”选项请开启。主屏幕首次打开若未继承授权，请重新配对。此应用不保证后台持续在线。</p></details>
+    <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>
   </main>;
 }
 
@@ -241,7 +248,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
     </div>}
     <main key={route.kind + ":" + (route.id ?? "")} className={`mobile-main ${route.id && ["session", "agent"].includes(route.kind) ? "mobile-main-session" : ""}`}>{content}</main>
     {!route.id && <details className="mobile-device-menu"><summary>{deviceName ? `已连接 · 设备：${deviceName}` : "已连接 · 设备已授权"}</summary>
-      <p className="muted small">iPhone：在 Safari 分享菜单选择“添加到主屏幕”，如有“作为 Web App 打开”选项请开启。首版仅在前台更新。退出授权后需要重新配对。</p>
+      <HomeScreenSteps />
       <button className="btn" onClick={() => { if (window.confirm("退出此设备的远程联机授权？")) onLogout(); }}>退出授权</button></details>}
     <nav className="mobile-nav" aria-label="主导航">
       {tabs.map(tab => <button key={tab.kind} className="mobile-nav-button" aria-current={route.kind === tab.kind ? "page" : undefined}

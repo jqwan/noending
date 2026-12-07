@@ -130,7 +130,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
             <li>在 Tailscale 管理控制台的 DNS 设置中启用 MagicDNS 和 HTTPS 证书。证书的机器域名会记录到公开证书日志，不代表服务公开。<button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/how-to/set-up-https-certificates")}>HTTPS 配置说明</button></li>
             <li>先启用上方本地服务，再按检测结果配置 Tailscale Serve 私有 HTTPS。不要使用 Funnel，也不要覆盖既有服务规则。停止 NoEnding 不会删除用户的 Serve 配置；若不再需要此映射，请按官方文档核对并手动移除对应规则。<button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/features/tailscale-serve")}>Serve 说明</button>{state.local_port && <span>当前本机端口：{state.local_port}。</span>}</li>
             {state.enabled && state.local_port && state.tailscale.state === "serve_needed" && <li><div className="settings-storage-path-box"><code className="settings-storage-path-text">{`tailscale serve --bg http://127.0.0.1:${state.local_port}`}</code><Copy value={`tailscale serve --bg http://127.0.0.1:${state.local_port}`} label="复制命令" /></div><span className="muted small">请先核对自己的 Serve 配置；仅在明确需要且没有冲突时手动执行。如果终端找不到 tailscale 命令，请按所用系统的 Tailscale 安装说明启用 CLI。</span></li>}
-            <li>重新检测后，用手机 Safari 打开完整 HTTPS 地址，完成配对。在 Safari 分享菜单中选“添加到主屏幕”，如有“作为 Web App 打开”选项请开启。</li>
+            <li>重新检测后，用手机浏览器打开完整 HTTPS 地址，完成配对。iPhone 可在 Safari 分享菜单中选择“添加到主屏幕”。Android 可在 Chrome 的“更多”菜单中安装网页应用或创建主屏幕快捷方式。</li>
             <li>离开 Wi-Fi 后再用蜂窝网络验证一次。无法访问时检查手机 VPN、电脑电源、Tailscale 登录及私网访问权限，或回到本页重新检测。</li>
           </ol>
         </details>
