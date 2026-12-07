@@ -147,6 +147,9 @@ pub fn run() {
                 if let Err(error) = agent::retire_builtin_role_templates(&home) {
                     eprintln!("[noending] could not retire built-in role templates: {error}");
                 }
+                if let Err(error) = agent::prepare_preset_agent_templates(&home) {
+                    eprintln!("[noending] could not prepare preset agent templates: {error}");
+                }
                 if let Err(error) = skills::Roots::current().and_then(|roots| {
                     agent::prepare_preset_profiles(&state.db, &home, &layer, &roots)
                 }) {
@@ -353,6 +356,9 @@ pub fn run() {
             commands::agent::create_agent_profile,
             commands::agent::update_agent_profile,
             commands::agent::prepare_agent_files,
+            commands::agent::list_agent_templates,
+            commands::agent::save_agent_template,
+            commands::agent::delete_agent_template,
             commands::agent::list_role_templates,
             commands::agent::get_role_template,
             commands::agent::role_template_applications,

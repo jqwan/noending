@@ -44,6 +44,7 @@ function sameRoute(a: Route, b: Route): boolean {
   }
   if (left.view === "team" && right.view === "team") return left.teamId === right.teamId;
   if (left.view === "schedule-template" && right.view === "schedule-template") return left.templateId === right.templateId;
+  if (left.view === "agent-template" && right.view === "agent-template") return left.templateId === right.templateId;
   if (left.view === "role-template" && right.view === "role-template") return left.templateId === right.templateId;
   if (left.view === "session" && right.view === "session") {
     return left.sessionId === right.sessionId && left.entry === right.entry && left.messageAnchor?.id === right.messageAnchor?.id;

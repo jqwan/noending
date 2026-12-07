@@ -114,7 +114,7 @@ function HeartbeatEditor({ schedule, sessionName, eligible, onClose, onSaved }: 
           onSaved();
         });
       }}>
-      <p className="muted small">定期检查的事项见档案文档中的「心跳指引」。</p>
+      <p className="muted small">定期检查的事项见 <code>HEARTBEAT.md</code>。</p>
     </ScheduleForm>}
   </ActionDialog>;
 }

@@ -18,6 +18,7 @@ vi.mock("../../api", () => ({
     restoreProject: vi.fn(),
     deleteProjectPermanently: vi.fn(),
     createAgentProfile: vi.fn(),
+    listAgentTemplates: vi.fn(),
   },
 }));
 
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.mocked(api.restoreProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.createAgentProfile).mockReset();
+  vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.matchObjects).mockReset().mockResolvedValue([]);
   clearReadResources();
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
@@ -136,16 +138,35 @@ describe("Projects Board", () => {
     expect(screen.getByText("共 2 项")).toBeTruthy();
   });
 
-  it("opens a newly created agent by its project ID", async () => {
+  it("creates agents from a selected template or the default empty template and opens their projects", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
+    vi.mocked(api.listAgentTemplates).mockResolvedValue({
+      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { soul: "复查交付", heartbeat: null, user: null, intro: null } }],
+      unreadable_templates: [],
+    });
     const stamp = "2026-11-19T00:00:00Z";
     const project = { id: "role-project", name: "评审员", visibility: "normal" as const, git_id: null, name_customized: true, created_at: stamp, updated_at: stamp };
     vi.mocked(api.createAgentProfile).mockResolvedValue(project);
     render(<ProjectsView navigate={navigate} agentOnly />);
     fireEvent.click(screen.getByRole("button", { name: "新建智能体" }));
     fireEvent.change(screen.getByRole("textbox", { name: /名称/ }), { target: { value: project.name } });
+    await waitFor(() => expect(screen.queryByText("正在读取智能体模板…")).toBeNull());
+    expect(within(screen.getByRole("dialog")).getAllByRole("textbox")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "智能体模板：空模板" }));
+    fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
+    expect(screen.getByText("写入 SOUL.md")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
+    expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, template: { id: "review", revision: "v1" } });
+
+    const second = { ...project, id: "empty-project", name: "空档案" };
+    vi.mocked(api.createAgentProfile).mockResolvedValue(second);
+    fireEvent.click(screen.getByRole("button", { name: "新建智能体" }));
+    expect(screen.getByRole("button", { name: "智能体模板：空模板" })).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "名称" }), { target: { value: second.name } });
+    fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
+    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: second.id, initialTitle: second.name, entry: "agent", fromAgents: true }));
+    expect(api.createAgentProfile).toHaveBeenLastCalledWith({ name: second.name });
   });
 
   it("bulk-deletes only eligible agent projects regardless of the board search", async () => {

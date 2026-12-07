@@ -15,7 +15,8 @@ function getRouteSection(route: Route): RailSection | null {
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
   if (route.view === "projects") return route.agentOnly ? "agents" : "projects";
   if (route.view === "project") return route.fromAgents ? "agents" : "projects";
-  if (route.view === "team-roles" || route.view === "team" || route.view === "role-template" || route.view === "schedule-template") return "team-roles";
+  if (route.view === "team-roles" || route.view === "team" || route.view === "role-template"
+    || route.view === "schedule-template" || route.view === "agent-template") return "team-roles";
   if (route.view === "agent-tools") return "agent-tools";
   if (route.view === "skills" || route.view === "skill") return "skills";
   if (route.view === "packages" || route.view === "package") return "packages";
@@ -71,6 +72,7 @@ export default function NavigationRail({ route, navigate }: {
       if (route.view === "team-roles") navigate(route);
       else if (route.view === "role-template") navigate({ view: "team-roles", tab: "templates" });
       else if (route.view === "schedule-template") navigate({ view: "team-roles", tab: "schedule-templates" });
+      else if (route.view === "agent-template") navigate({ view: "team-roles", tab: "agent-templates" });
       else navigate(getSectionRootRoute(targetSection));
     } else {
       // 点击固定栏其他图标，跳转到上次离开该图标界面时的某个子界面（若无记录则跳看板）

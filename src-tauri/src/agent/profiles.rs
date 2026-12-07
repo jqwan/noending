@@ -308,18 +308,17 @@ pub fn create_profile_with_roots(
     input: AgentCreate,
     roots: &crate::skills::Roots,
 ) -> Result<Project> {
-    create_user_profile(
-        db,
-        home,
-        layer,
-        roots,
-        AgentProfileInput {
-            name: input.name,
-            soul_md: input.soul_md,
-            intro: None,
-        },
-    )
-    .map(|(_, project)| project)
+    let _access = home.acquire_access()?;
+    let _lock = lock(home)?;
+    let mut documents = match input.template {
+        Some(version) => templates::load_current(home, &version)?.input.documents,
+        None => AgentTemplateDocuments::default(),
+    };
+    if input.soul_md.is_some() {
+        documents.soul = input.soul_md;
+    }
+    create_profile_locked(db, home, layer, roots, &input.name, documents, None)
+        .map(|(_, project)| project)
 }
 
 pub(crate) fn create_user_profile(
@@ -331,7 +330,19 @@ pub(crate) fn create_user_profile(
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    create_profile_locked(db, home, layer, roots, input, None)
+    create_profile_locked(
+        db,
+        home,
+        layer,
+        roots,
+        &input.name,
+        AgentTemplateDocuments {
+            soul: input.soul_md,
+            intro: input.intro,
+            ..Default::default()
+        },
+        None,
+    )
 }
 
 /// Initialize the workspace steward once while retaining the earlier preset's identity.
@@ -376,10 +387,11 @@ pub fn prepare_preset_profiles(
             home,
             layer,
             roots,
-            AgentProfileInput {
-                name: "Mora".into(),
-                soul_md: Some(MORA_SOUL.into()),
+            "Mora",
+            AgentTemplateDocuments {
+                soul: Some(MORA_SOUL.into()),
                 intro: Some(MORA_INTRO.into()),
+                ..Default::default()
             },
             Some(MORA_PRESET_ID),
         )?;
@@ -394,10 +406,11 @@ fn create_profile_locked(
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
     roots: &crate::skills::Roots,
-    seed: AgentProfileInput,
+    name: &str,
+    documents: AgentTemplateDocuments,
     preset_key: Option<&str>,
 ) -> Result<(uuid::Uuid, Project)> {
-    crate::storage::ensure_not_empty("智能体名称", &seed.name)?;
+    crate::storage::ensure_not_empty("智能体名称", name)?;
     let agent_id = uuid::Uuid::new_v4();
     let id = agent_id.to_string();
     ensure_profile_parent(home)?;
@@ -405,11 +418,8 @@ fn create_profile_locked(
     let staging = home.runtime_dir.join(format!("agent-create-{id}"));
     fs::create_dir(&staging)?;
     let preparation = (|| {
-        files::initialize(&staging, seed.soul_md.as_deref())?;
-        files::sync_identity(&staging, &id, seed.name.trim())?;
-        if let Some(intro) = seed.intro.as_deref() {
-            files::seed_intro(&staging, intro)?;
-        }
+        files::initialize_profile(&staging, &documents)?;
+        files::sync_identity(&staging, &id, name.trim())?;
         prepare_default_skill(db, home, roots, &staging)
     })();
     if let Err(error) = preparation {
@@ -430,8 +440,7 @@ fn create_profile_locked(
     let observation = projection.observer().observe(&root.to_string_lossy());
     let registered = db.tx(|tx| {
         let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?.path;
-        let project =
-            crate::storage::workspace::rename_project_conn(tx, &path.project_id, &seed.name)?;
+        let project = crate::storage::workspace::rename_project_conn(tx, &path.project_id, name)?;
         repo::register(tx, agent_id, &path)?;
         if let Some(key) = preset_key {
             tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, &id])?;
@@ -501,6 +510,15 @@ pub fn prepare_profile_files(
         .ok_or_else(|| other("智能体项目不存在"))?;
     files::sync_identity(&root, &id.to_string(), &project.name)?;
     files::initialize(&root, None)?;
+    if !path.exists {
+        crate::storage::workspace::update_workspace_path_observation_conn(
+            &db.write(),
+            &path.id,
+            true,
+            &path.git_state,
+            path.git_kind.as_deref(),
+        )?;
+    }
     Ok(files::inspect(&root))
 }
 
@@ -546,9 +564,9 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
             let result = (|| {
                 if let Some((id, root)) = registered_archive(&conn, home, &project_id)? {
                     files::sync_identity(&root, &id.to_string(), &project.name)?;
+                    files::ensure_entry_points(&root)?;
                     files::seed_heartbeat(&root)?;
                     files::seed_personal_space(&root)?;
-                    files::refresh_default_guide(&root)?;
                 }
                 Ok::<(), AppError>(())
             })();
@@ -742,6 +760,10 @@ mod tests {
             previous_compact_guide.to_owned(),
             previous_without_team_guidance.to_owned(),
             previous_without_personal_space.to_owned(),
+            default_guide.replace(
+                "修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`AGENTS.md`、`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护，智能体不得修改。",
+                "修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。",
+            ),
         ] {
             fs::write(&guide, previous).unwrap();
             refresh_archive_files(&db, &home).unwrap();

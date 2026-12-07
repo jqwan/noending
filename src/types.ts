@@ -850,13 +850,16 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentFileName = "agents" | "soul" | "heartbeat" | "user";
+export type AgentFileName = "soul" | "heartbeat" | "user" | "intro";
 export type AgentPatch = { file: AgentFileName; content: string };
 
+export type AgentTemplateDocuments = Record<AgentFileName, string | null>;
+export type AgentTemplateVersion = { id: string; revision: string };
+export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };
+export type AgentTemplate = AgentTemplateVersion & AgentTemplateInput;
+export type AgentTemplateCatalog = { templates: AgentTemplate[]; unreadable_templates: string[] };
+
 export interface ProjectAgent {
-  guide_is_default: boolean;
-  claude_md_missing: boolean;
-  agents: AgentFile;
   soul: AgentFile;
   heartbeat: AgentFile;
   user: AgentFile;
@@ -966,5 +969,5 @@ export interface AgentMailboxChange {
 
 export interface CreateAgentInput {
   name: string;
-  soul_md?: string;
+  template?: AgentTemplateVersion;
 }

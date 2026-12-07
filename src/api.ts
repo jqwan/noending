@@ -386,6 +386,11 @@ export const api = {
     invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
   prepareAgentFiles: (id: string) =>
     invoke<import("./types").ProjectAgent>("prepare_agent_files", { id }),
+  listAgentTemplates: () => invoke<import("./types").AgentTemplateCatalog>("list_agent_templates"),
+  saveAgentTemplate: (input: import("./types").AgentTemplateInput, version?: import("./types").AgentTemplateVersion) =>
+    invoke<import("./types").AgentTemplate>("save_agent_template", { input, version: version ?? null }),
+  deleteAgentTemplate: (version: import("./types").AgentTemplateVersion) =>
+    invoke<void>("delete_agent_template", { version }),
   listRoleTemplates: () => invoke<import("./types").RoleTemplateCatalog>("list_role_templates"),
   getRoleTemplate: (id: string) => invoke<import("./types").RoleTemplate | null>("get_role_template", { id }),
   roleTemplateApplications: (version: import("./types").RoleVersion) =>

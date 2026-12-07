@@ -1,5 +1,5 @@
 //! The archive files are the source of the content shown in the project.
-use super::{AgentFile, AgentPatch, ProjectAgent};
+use super::{AgentFile, AgentPatch, AgentTemplateDocuments, ProjectAgent};
 use crate::error::{other, AppError, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -28,31 +28,44 @@ const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
     "15a61f7f0cfaf81d6ebc2c2d27f4043e6e8dff48f5272691c8efb5c691cfd1f1",
     "36401b348b2e5c109a567505103906610695176eec8ca557ca63060ff8a27f5d",
     "e9760771047e3762a0a08bbe4f87701f45c82f34642573297e05b1f152763dd3",
+    "34441463627b5bfe6db45304077b77b6ce46a69bf82cc1a687d5dbdb70dc7175",
 ];
 const INTRO_LIMIT: usize = 200;
 
 pub(super) fn read_intro(root: &Path) -> String {
-    inspect_intro(root).content
+    let document = inspect_document(root, INTRO);
+    let text = document.content.trim();
+    if text.chars().nth(INTRO_LIMIT).is_some() {
+        return text.chars().take(INTRO_LIMIT - 1).chain(['…']).collect();
+    }
+    document.content
 }
 
-pub(super) fn seed_intro(root: &Path, content: &str) -> Result<()> {
+pub(super) fn validate_intro(content: &str) -> Result<()> {
     if content.trim().chars().count() > INTRO_LIMIT {
         return Err(other(format!("自我展示不能超过 {INTRO_LIMIT} 字")));
     }
-    Ok(create_document(root, INTRO, content)?)
+    Ok(())
 }
 
-fn inspect_intro(root: &Path) -> AgentFile {
-    let mut document = inspect_document(root, INTRO);
-    let text = document.content.trim();
-    if text.chars().nth(INTRO_LIMIT).is_some() {
-        document.content = text.chars().take(INTRO_LIMIT - 1).chain(['…']).collect();
+pub(super) fn initialize_profile(root: &Path, documents: &AgentTemplateDocuments) -> Result<()> {
+    if let Some(content) = &documents.intro {
+        validate_intro(content)?;
+        create_document(root, INTRO, content)?;
     }
-    document
+    if let Some(content) = &documents.user {
+        create_document(root, USER, content)?;
+    }
+    if let Some(content) = &documents.heartbeat {
+        create_document(root, HEARTBEAT, content)?;
+    }
+    initialize(root, documents.soul.as_deref())
 }
 
-pub(super) fn refresh_default_guide(root: &Path) -> Result<()> {
-    refresh_default(root, AGENTS, PREVIOUS_ENTRY_REVISIONS, STANDARD_ENTRY)
+pub(super) fn ensure_entry_points(root: &Path) -> Result<()> {
+    refresh_default(root, AGENTS, PREVIOUS_ENTRY_REVISIONS, STANDARD_ENTRY)?;
+    create_missing_document(root, AGENTS, STANDARD_ENTRY)?;
+    create_missing_document(root, CLAUDE, "@AGENTS.md\n")
 }
 
 pub(super) fn refresh_mora_defaults(root: &Path, soul: &str, intro: &str) -> Result<()> {
@@ -84,11 +97,7 @@ fn refresh_default(root: &Path, name: &str, defaults: &[&str], content: &str) ->
 }
 
 pub(super) fn seed_heartbeat(root: &Path) -> Result<()> {
-    match create_document(root, HEARTBEAT, include_str!("templates/HEARTBEAT.md")) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    create_missing_document(root, HEARTBEAT, include_str!("templates/HEARTBEAT.md"))
 }
 
 pub(super) fn seed_personal_space(root: &Path) -> Result<()> {
@@ -149,18 +158,11 @@ pub(super) fn read_document(root: &Path, name: &str) -> Result<Option<(String, S
 }
 
 pub fn inspect(root: &Path) -> ProjectAgent {
-    let agents = inspect_document(root, AGENTS);
     ProjectAgent {
-        guide_is_default: agents.content == STANDARD_ENTRY,
-        claude_md_missing: matches!(
-            fs::symlink_metadata(root.join(CLAUDE)),
-            Err(error) if error.kind() == ErrorKind::NotFound
-        ),
-        agents,
         soul: inspect_document(root, SOUL),
         heartbeat: inspect_document(root, HEARTBEAT),
         user: inspect_document(root, USER),
-        intro: inspect_intro(root),
+        intro: inspect_document(root, INTRO),
     }
 }
 
@@ -184,22 +186,12 @@ fn inspect_document(root: &Path, name: &str) -> AgentFile {
 }
 
 pub fn initialize(root: &Path, soul: Option<&str>) -> Result<()> {
-    if let Some((content, revision)) = read_document(root, AGENTS)? {
-        if content != STANDARD_ENTRY {
-            save_document(root, AGENTS, &revision, STANDARD_ENTRY)?;
-        }
-    }
-    for (name, content) in [
-        (AGENTS, STANDARD_ENTRY),
-        (SOUL, soul.unwrap_or(include_str!("templates/SOUL.md"))),
-        (CLAUDE, "@AGENTS.md\n"),
-    ] {
-        match create_document(root, name, content) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
+    ensure_entry_points(root)?;
+    create_missing_document(
+        root,
+        SOUL,
+        soul.unwrap_or(include_str!("templates/SOUL.md")),
+    )?;
     seed_heartbeat(root)?;
     seed_personal_space(root)
 }
@@ -216,6 +208,13 @@ pub(super) fn sync_identity(root: &Path, id: &str, name: &str) -> Result<()> {
 
 fn create_document(root: &Path, name: &str, content: &str) -> std::io::Result<()> {
     create_document_bytes(root, name, content.as_bytes())
+}
+
+fn create_missing_document(root: &Path, name: &str, content: &str) -> Result<()> {
+    match create_document(root, name, content) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => Ok(result?),
+    }
 }
 
 fn create_document_bytes(root: &Path, name: &str, content: &[u8]) -> std::io::Result<()> {
@@ -262,14 +261,14 @@ pub(super) fn write_document(
 
 pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Result<()> {
     let (name, content) = match patch {
-        AgentPatch::Agents { content } => (AGENTS, content),
         AgentPatch::Soul { content } => (SOUL, content),
         AgentPatch::Heartbeat { content } => (HEARTBEAT, content),
         AgentPatch::User { content } => (USER, content),
+        AgentPatch::Intro { content } => {
+            validate_intro(&content)?;
+            (INTRO, content)
+        }
     };
-    if revision.is_none() && name != USER {
-        return Err(other(format!("{name} 缺少版本，请重新读取")));
-    }
     match write_document(root, name, revision, &content) {
         Err(AppError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
             Err(other(format!("{name} 已变化，请重新读取")))

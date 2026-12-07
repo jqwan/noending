@@ -1619,6 +1619,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
             agent::AgentCreate {
                 name: name.into(),
                 soul_md: None,
+                template: None,
             },
             &roots,
         )

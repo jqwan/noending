@@ -1,9 +1,13 @@
 import { useId, useState } from "react";
 import { api } from "../../api";
+import { ReadFailure } from "../../components/ActionDialog";
 import { Modal } from "../../components/common";
+import CustomSelect from "../../components/CustomSelect";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
+import { useResourceRead } from "../../hooks/useResourceRead";
 import type { CreateAgentInput } from "../../types";
+import { agentDocuments, agentTemplateCatalog } from "./agentTemplates";
 
 export default function CreateAgentModal({
   open,
@@ -16,49 +20,42 @@ export default function CreateAgentModal({
 }) {
   const formId = useId();
   const [name, setName] = useState("");
-  const [soul, setSoul] = useState("");
+  const [templateId, setTemplateId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const { value, error: templatesError, retry } = useResourceRead(agentTemplateCatalog, "catalog", open);
+  const templates = value?.templates ?? [];
+  const template = templates.find(item => item.id === templateId);
+  const documentNames = agentDocuments.filter(({ file }) => template?.documents[file] != null)
+    .map(({ filename }) => filename);
 
   if (!open) return null;
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setError("请输入智能体名称");
-      return;
-    }
+  const canCreate = Boolean(name.trim()) && (templateId === "" || template != null);
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !canCreate) return;
     setBusy(true);
     setError("");
     try {
-      const input: CreateAgentInput = {
-        name: trimmedName,
-        soul_md: soul.trim() ? soul : undefined,
-      };
+      const input: CreateAgentInput = { name: name.trim() };
+      if (template) input.template = { id: template.id, revision: template.revision };
       const project = await api.createAgentProfile(input);
       onCreated(project.id, project.name);
     } catch (err) {
       setError(String(err));
+      if (template) retry();
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Modal
-      title="新建智能体"
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-    >
-      <div className="agent-modal">
-        <form onSubmit={handleSubmit} className="agent-form">
+    <Modal title="新建智能体" onClose={onClose} closeDisabled={busy}>
+      <form onSubmit={handleSubmit} className="ui-form">
         {error && <Notice tone="error">{error}</Notice>}
-        <div className="form-group" style={{ marginBottom: "var(--space-md)" }}>
-          <label className="label bold" htmlFor={`${formId}-name`}>
-            名称 <span style={{ color: "var(--danger)" }}>*</span>
-          </label>
+        <div className="dialog-field">
+          <label className="label bold" htmlFor={`${formId}-name`}>名称</label>
           <input
             id={`${formId}-name`}
             type="text"
@@ -66,22 +63,23 @@ export default function CreateAgentModal({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="例如：项目经理、架构顾问"
-            autoFocus
+            data-dialog-autofocus
+            required
             disabled={busy}
           />
         </div>
 
-        <div className="form-group" style={{ marginBottom: "var(--space-md)" }}>
-          <label className="label bold" htmlFor={`${formId}-soul`}>性格与交流方式</label>
-          <textarea
-            id={`${formId}-soul`}
-            className="input textarea"
-            rows={3}
-            value={soul}
-            onChange={event => setSoul(event.target.value)}
-            placeholder="例如，我先说结论，再说明依据。（可选）"
-            disabled={busy}
-          />
+        <div className="dialog-field">
+          <span className="label bold">智能体模板</span>
+          <CustomSelect ariaLabel="智能体模板" value={templateId}
+            onChange={setTemplateId} disabled={busy}
+            options={[{ value: "", label: "空模板" }, ...templates.map(item => ({ value: item.id, label: item.name }))]} />
+          {templatesError && <ReadFailure message={templatesError} retry={retry} />}
+          {!value && !templatesError && <span className="muted small">正在读取智能体模板…</span>}
+          {value && !templates.length && <span className="muted small">可在「团队与模板」中创建智能体模板。</span>}
+          {template && <span className="muted small">{documentNames.length
+            ? `写入 ${documentNames.join("、")}` : "此模板还没有填写文档。"}</span>}
+          {templateId && !template && <span className="muted small">此模板已移除，请重新选择。</span>}
         </div>
 
         <DialogActions>
@@ -96,13 +94,12 @@ export default function CreateAgentModal({
           <button
             type="submit"
             className="btn primary"
-            disabled={busy || !name.trim()}
+            disabled={busy || !canCreate}
           >
             {busy ? "创建中…" : "创建智能体"}
           </button>
         </DialogActions>
       </form>
-      </div>
     </Modal>
   );
 }

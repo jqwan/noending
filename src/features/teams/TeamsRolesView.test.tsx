@@ -16,6 +16,7 @@ vi.mock("../../api", () => ({ api: {
   listTeams: vi.fn(), getTeam: vi.fn(), createTeam: vi.fn(), changeTeam: vi.fn(), deleteTeam: vi.fn(),
   listTeamAgents: vi.fn(), listProjectCards: vi.fn(),
   listScheduleTemplates: vi.fn(), saveScheduleTemplate: vi.fn(), deleteScheduleTemplate: vi.fn(),
+  listAgentTemplates: vi.fn(), saveAgentTemplate: vi.fn(), deleteAgentTemplate: vi.fn(),
 } }));
 
 const template: RoleTemplate = {
@@ -40,6 +41,7 @@ beforeEach(() => {
   removedTargets.teams.clear();
   removedTargets.roleTemplates.clear();
   removedTargets.scheduleTemplates.clear();
+  removedTargets.agentTemplates.clear();
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([]);
@@ -83,6 +85,43 @@ it("creates and deletes an instruction template from the team board's third tab"
   await screen.findByText("还没有指令模板");
   expect(api.deleteScheduleTemplate).toHaveBeenCalledWith("daily-review");
   expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
+});
+
+it("manages the four archive documents of a template in the agent templates tab", async () => {
+  let templates: Awaited<ReturnType<typeof api.listAgentTemplates>>["templates"] = [];
+  vi.mocked(api.listAgentTemplates).mockImplementation(async () => ({ templates, unreadable_templates: [] }));
+  vi.mocked(api.saveAgentTemplate).mockImplementation(async (input, version) => {
+    const saved = { ...input, id: "review", revision: version ? "v2" : "v1" };
+    templates = [saved];
+    return saved;
+  });
+  vi.mocked(api.deleteAgentTemplate).mockImplementation(async () => { templates = []; });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "智能体模板" }));
+  await screen.findByText("还没有智能体模板。");
+
+  fireEvent.click(screen.getByRole("button", { name: "新建智能体模板" }));
+  const form = within(screen.getByRole("dialog", { name: "新建智能体模板" }));
+  fireEvent.change(form.getByRole("textbox", { name: "模板名称" }), { target: { value: "验收模板" } });
+  const documents = { "SOUL.md": "谨慎核对", "HEARTBEAT.md": "查看到期任务", "USER.md": "先给结论", "INTRO.md": "我负责验收" };
+  for (const [filename, text] of Object.entries(documents)) {
+    fireEvent.change(form.getByRole("textbox", { name: filename }), { target: { value: text } });
+  }
+  expect(form.getAllByRole("textbox")).toHaveLength(5);
+  fireEvent.click(form.getByRole("button", { name: "保存" }));
+  await screen.findByRole("heading", { name: "验收模板" });
+  expect(within(screen.getByRole("region", { name: "HEARTBEAT.md" })).getByText("查看到期任务")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑智能体模板" }));
+  const edit = within(screen.getByRole("dialog", { name: "编辑智能体模板" }));
+  expect(edit.getByRole("textbox", { name: "INTRO.md" })).toHaveProperty("value", "我负责验收");
+  fireEvent.change(edit.getByRole("textbox", { name: "INTRO.md" }), { target: { value: "我验收发布交付" } });
+  fireEvent.click(edit.getByRole("button", { name: "保存" }));
+  await screen.findByText("我验收发布交付");
+  fireEvent.click(screen.getByRole("button", { name: "删除智能体模板" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除模板" }));
+  await screen.findByText("还没有智能体模板。");
+  expect(api.deleteAgentTemplate).toHaveBeenCalledWith({ id: "review", revision: "v2" });
 });
 
 it("opens a named template from its subboard, edits details and previews team applications", async () => {

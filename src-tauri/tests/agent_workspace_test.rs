@@ -68,6 +68,7 @@ fn create_profile(f: &Fixture, name: &str) -> Profile {
         noending::agent::AgentCreate {
             name: name.into(),
             soul_md: Some(format!("角色代号：{name}")),
+            template: None,
         },
         &profile_roots(f),
     )
@@ -108,6 +109,166 @@ fn role_input(name: &str, prompt: &str) -> agent::RoleContent {
         description: String::new(),
         prompt: prompt.into(),
     }
+}
+
+#[test]
+fn agent_template_copies_four_documents_to_new_identity_and_preserves_independent_files() {
+    let f = Fixture::new();
+    let roots = profile_roots(&f);
+    let name = "验收模板";
+    let input = agent::AgentTemplateInput {
+        name: name.into(),
+        documents: agent::AgentTemplateDocuments {
+            soul: Some("只基于证据作判断。\n".into()),
+            heartbeat: Some("复查到期的验收。\n".into()),
+            user: Some("用户喜欢先看验收结果。\n".into()),
+            intro: Some("我可以帮助复查交付。\n".into()),
+        },
+    };
+    let template = agent::save_agent_template(&f.home, input.clone(), None).unwrap();
+    let listed = agent::list_agent_templates(&f.home).unwrap();
+    let listed = &listed.templates[0];
+    assert_eq!(listed.version.revision, template.version.revision);
+    assert_eq!(listed.input.documents.user, input.documents.user);
+
+    let create = |version| {
+        agent::create_profile_with_roots(
+            f.db(),
+            &f.home,
+            &f.layer,
+            agent::AgentCreate {
+                name: "验收员".into(),
+                soul_md: None,
+                template: Some(version),
+            },
+            &roots,
+        )
+    };
+    let project = create(listed.version.clone()).unwrap();
+    let detail = f.project_detail(&project.id).unwrap();
+    let profile = detail.agent.unwrap();
+    assert_ne!(profile.id, template.version.id);
+    let root = std::path::Path::new(&detail.workspace_paths[0].canonical_path);
+    for (filename, content) in [
+        ("SOUL.md", input.documents.soul),
+        ("HEARTBEAT.md", input.documents.heartbeat),
+        ("USER.md", input.documents.user),
+        ("INTRO.md", input.documents.intro),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(root.join(filename)).unwrap(),
+            content.unwrap()
+        );
+    }
+    let identity = std::fs::read_to_string(root.join("IDENTITY.md")).unwrap();
+    assert!(identity.contains(&profile.id.to_string()));
+    assert!(identity.contains("验收员"));
+
+    let mut edited = listed.input.clone();
+    edited.documents.intro = Some("这是原模板的新版自我展示。".into());
+    let updated =
+        agent::save_agent_template(&f.home, edited, Some(listed.version.clone())).unwrap();
+    assert!(create(listed.version.clone()).is_err());
+    assert_eq!(f.db().list_projects().unwrap().len(), 1);
+    let current = f.project_detail(&project.id).unwrap().agent.unwrap().files;
+    assert_eq!(current.intro.content, "我可以帮助复查交付。\n");
+    let replacement = "我也可以帮助复查发布手册。";
+    let other = agent::save_agent_template(
+        &f.home,
+        agent::AgentTemplateInput {
+            name: "发布手册模板".into(),
+            documents: agent::AgentTemplateDocuments {
+                intro: Some(replacement.into()),
+                ..Default::default()
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let catalog = agent::list_agent_templates(&f.home).unwrap();
+    let other = catalog
+        .templates
+        .iter()
+        .find(|item| item.version.id == other.version.id)
+        .unwrap();
+    assert!(other.input.documents.soul.is_none());
+    let version = current.intro.revision.as_deref();
+    assert!(agent::update_profile(
+        f.db(),
+        &f.home,
+        &project.id,
+        version,
+        agent::AgentPatch::Intro {
+            content: "字".repeat(201)
+        }
+    )
+    .is_err());
+    let restored = agent::update_profile(
+        f.db(),
+        &f.home,
+        &project.id,
+        version,
+        agent::AgentPatch::Intro {
+            content: other.input.documents.intro.clone().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(restored.intro.content, replacement);
+    assert_eq!(restored.heartbeat.revision, current.heartbeat.revision);
+    assert_eq!(restored.soul.revision, current.soul.revision);
+    assert_eq!(restored.user.revision, current.user.revision);
+    assert!(agent::delete_agent_template(&f.home, listed.version.clone()).is_err());
+    agent::delete_agent_template(&f.home, updated.version).unwrap();
+    agent::delete_agent_template(&f.home, other.version.clone()).unwrap();
+    assert!(agent::list_agent_templates(&f.home)
+        .unwrap()
+        .templates
+        .is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
+        replacement
+    );
+}
+
+#[test]
+fn mora_template_is_seeded_once_from_shipped_archive_without_user_impressions() {
+    let f = Fixture::new();
+    let prepare = || agent::prepare_preset_agent_templates(&f.home).unwrap();
+    prepare();
+    let mut catalog = agent::list_agent_templates(&f.home).unwrap();
+    let template = catalog.templates.pop().unwrap();
+    assert!(catalog.templates.is_empty());
+    assert_eq!(template.input.name, "Mora");
+    assert_eq!(
+        template.input.documents.soul.as_deref(),
+        Some(include_str!("../src/agent/templates/mora/SOUL.md"))
+    );
+    assert_eq!(
+        template.input.documents.intro.as_deref(),
+        Some(include_str!("../src/agent/templates/mora/INTRO.md"))
+    );
+    assert_eq!(
+        template.input.documents.heartbeat.as_deref(),
+        Some(include_str!("../src/agent/templates/HEARTBEAT.md"))
+    );
+    assert!(template.input.documents.user.is_none());
+
+    let mut input = template.input;
+    input.documents.soul = Some("用户修改过的模板。".into());
+    let edited = agent::save_agent_template(&f.home, input, Some(template.version)).unwrap();
+    prepare();
+    let current = agent::list_agent_templates(&f.home)
+        .unwrap()
+        .templates
+        .pop()
+        .unwrap();
+    assert_eq!(current.version.revision, edited.version.revision);
+    agent::delete_agent_template(&f.home, current.version).unwrap();
+    prepare();
+    assert!(agent::list_agent_templates(&f.home)
+        .unwrap()
+        .templates
+        .is_empty());
 }
 
 #[test]
@@ -162,7 +323,6 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(preset.name, "Mora");
     let detail = f.project_detail(&preset.id).unwrap();
     let profile = detail.agent.unwrap();
-    assert!(profile.files.guide_is_default);
     assert!(profile.files.intro.content.starts_with("我是 Mora。"));
     assert!(profile.files.intro.content.trim().chars().count() <= 200);
     assert_eq!(
@@ -440,7 +600,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
     );
 }
 #[test]
-fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
+fn archive_repair_fills_missing_files_and_preserves_existing_content() {
     let f = Fixture::new();
     let profile = create_profile(&f, "Curator");
     let peer = create_profile(&f, "Reviewer");
@@ -452,9 +612,6 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
     let expected_heartbeat = std::fs::read_to_string(&heartbeat).unwrap();
     let claude_entry = root.join("CLAUDE.md");
     let guide_template = std::fs::read_to_string(&guide).unwrap();
-    assert!(profile.files.guide_is_default);
-    assert_eq!(profile.files.agents.content, guide_template);
-    assert!(!profile.files.claude_md_missing);
     assert_eq!(
         guide_template,
         std::fs::read_to_string(
@@ -469,44 +626,19 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         "@AGENTS.md\n"
     );
 
-    let custom_guide = "先查看发布验收任务。\n";
-    let guide_revision = profile.files.agents.revision.as_deref();
-    let edited_guide = agent::update_profile(
-        f.db(),
-        &f.home,
-        &profile.project.id,
-        guide_revision,
-        agent::AgentPatch::Agents {
-            content: custom_guide.into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(edited_guide.agents.content, custom_guide);
-    assert!(agent::update_profile(
-        f.db(),
-        &f.home,
-        &profile.project.id,
-        guide_revision,
-        agent::AgentPatch::Agents {
-            content: "过期草稿".into()
-        },
-    )
-    .is_err());
+    let custom_guide = "已有的自定义运行指南。\n";
+    assert!(
+        serde_json::from_value::<agent::AgentPatch>(serde_json::json!({
+            "file": "agents",
+            "content": custom_guide,
+        }))
+        .is_err()
+    );
+    std::fs::write(&guide, custom_guide).unwrap();
     std::fs::remove_file(&claude_entry).unwrap();
     std::fs::remove_file(&identity).unwrap();
     std::fs::remove_file(&heartbeat).unwrap();
-    let external = f
-        .project_detail(&profile.project.id)
-        .unwrap()
-        .agent
-        .unwrap()
-        .files;
-    assert!(!external.guide_is_default);
-    assert_eq!(external.agents.state, "current");
-    assert_eq!(external.agents.content, custom_guide);
-    assert!(external.claude_md_missing);
     let prepared = agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
-    assert!(prepared.guide_is_default);
     assert_eq!(
         std::fs::read_to_string(&identity).unwrap(),
         expected_identity
@@ -515,11 +647,13 @@ fn reset_restores_the_managed_guide_and_fills_missing_archive_files() {
         std::fs::read_to_string(&heartbeat).unwrap(),
         expected_heartbeat
     );
-    assert!(!prepared.claude_md_missing);
     assert_eq!(
         std::fs::read_to_string(&claude_entry).unwrap(),
         "@AGENTS.md\n"
     );
+    assert_eq!(std::fs::read_to_string(&guide).unwrap(), custom_guide);
+    std::fs::remove_file(&guide).unwrap();
+    agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
     assert_eq!(std::fs::read_to_string(&guide).unwrap(), guide_template);
     assert!(!root.join("ROLE.toml").exists());
     assert_eq!(prepared.soul.revision, profile.files.soul.revision);
@@ -933,6 +1067,7 @@ fn agent_failed_skill_preparation_leaves_no_published_role_or_directory() {
         agent::AgentCreate {
             name: "Unpublished".into(),
             soul_md: None,
+            template: None,
         },
         &profile_roots(&f),
     );
@@ -986,6 +1121,13 @@ fn missing_generated_working_directory_can_be_recovered_while_the_profile_exists
         .unwrap()
         .is_some());
     agent::prepare_profile_files(f.db(), &f.home, &p.project.id).unwrap();
+    assert!(
+        f.db()
+            .get_workspace_path(&p.workspace_path.id)
+            .unwrap()
+            .unwrap()
+            .exists
+    );
     assert!(std::path::Path::new(&p.workspace_path.canonical_path)
         .join("AGENTS.md")
         .is_file());
