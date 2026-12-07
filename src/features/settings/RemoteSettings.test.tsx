@@ -5,7 +5,7 @@ import type { RemoteSettingsApi, RemoteSettingsState } from "./remoteSettingsTyp
 
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn().mockResolvedValue("data:image/png;base64,QR") } }));
 const off: RemoteSettingsState = {
-  enabled: false, access_url: null, local_port: null, devices: [], pairing: null, error: null,
+  enabled: false, start_on_launch: false, access_url: null, local_port: null, devices: [], pairing: null, error: null,
   tailscale: { state: "not_logged_in", message: "需要登录", dns_name: null },
 };
 const ready: RemoteSettingsState = {
@@ -16,7 +16,9 @@ function mock(initial = off) {
   let state = initial;
   const client: RemoteSettingsApi = {
     state: vi.fn(async () => state), probe: vi.fn(async () => state),
-    start: vi.fn(async () => state = ready), stop: vi.fn(async () => state = { ...state, enabled: false, access_url: null }),
+    setStartOnLaunch: vi.fn(async enabled => state = { ...state, start_on_launch: enabled }),
+    start: vi.fn(async () => state = { ...ready, start_on_launch: state.start_on_launch }),
+    stop: vi.fn(async () => state = { ...state, enabled: false, access_url: null }),
     createPair: vi.fn(async () => ({ code: "84C71AB3", pairing_id: "request-1", expires_at: new Date(Date.now() + 60000).toISOString() })),
     cancelPair: vi.fn(async () => state = { ...state, pairing: null }),
     decidePair: vi.fn(async (id, accept) => state = { ...state, pairing: null, devices: accept ? [{ id, name: "iPhone", created_at: "2026-01-01T00:00:00Z" }] : [] }),
@@ -53,6 +55,28 @@ it("probes without enabling, shows private QR only after explicit start, approve
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭联机" }));
   await screen.findByRole("button", { name: "启用联机" });
   expect(screen.queryByRole("img", { name: "手机访问地址二维码" })).toBeNull();
+});
+
+it("saves startup recovery independently from manually starting and stopping this launch", async () => {
+  const { client } = mock();
+  const label = "启动 NoEnding 时自动恢复远程联机";
+  const view = render(<RemoteSettings client={client} />);
+  const option = await screen.findByRole<HTMLInputElement>("checkbox", { name: label });
+  expect(option.checked).toBe(false);
+  fireEvent.click(option);
+  await screen.findByRole("checkbox", { name: label, checked: true });
+  expect(screen.getByRole("button", { name: "启用联机" })).toBeTruthy();
+  view.unmount();
+  render(<RemoteSettings client={client} />);
+  await screen.findByRole("checkbox", { name: label, checked: true });
+  fireEvent.click(screen.getByRole("button", { name: "启用联机" }));
+  fireEvent.click(await screen.findByRole("button", { name: "关闭联机" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText(/下次启动 NoEnding 会重新尝试联机/)).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "关闭联机" }));
+  await screen.findByRole("button", { name: "启用联机" });
+  fireEvent.click(screen.getByRole("checkbox", { name: label, checked: true }));
+  await screen.findByRole("checkbox", { name: label, checked: false });
 });
 
 it("shows a configuration conflict without issuing a command or enabling pairing", async () => {

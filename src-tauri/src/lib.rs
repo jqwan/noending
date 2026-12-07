@@ -98,7 +98,6 @@ pub fn run() {
             // PTY reader/wait threads can emit to the webview without ever
             // touching app state from a thread.
             app.manage(terminal::TerminalRegistry::new(Some(app.handle().clone())));
-            app.manage(remote::RemoteState::new(&home));
 
             {
                 let state = app.state::<commands::AppState>();
@@ -202,6 +201,10 @@ pub fn run() {
                     }
                 });
             }
+
+            let remote = remote::RemoteState::new(&home, &app.state::<commands::AppState>().db);
+            app.manage(remote.clone());
+            remote.restore_on_launch(app.handle().clone());
 
             Ok(())
         })
@@ -375,6 +378,7 @@ pub fn run() {
             commands::agent::change_team,
             commands::agent::delete_team,
             remote::remote_status,
+            remote::remote_set_start_on_launch,
             remote::remote_start,
             remote::remote_stop,
             remote::remote_probe_tailscale,

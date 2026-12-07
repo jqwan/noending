@@ -104,12 +104,23 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
           </div>
           {state.enabled
             ? <button className="btn small" disabled={busy} onClick={() => setConfirm({
-              title: "关闭远程联机？", text: "手机将无法继续访问。电脑上正在运行的会话不会被停止。已授权设备记录保留，下次显式启用联机后可继续连接。不会修改 Tailscale Serve 配置。", button: "关闭联机",
+              title: "关闭远程联机？",
+              text: "手机连接将断开，已授权设备和电脑上运行的会话会保留。" +
+                (state.start_on_launch ? "自动恢复已开启，下次启动 NoEnding 会重新尝试联机。" : ""),
+              button: "关闭联机",
               run: async () => { const next = await client.stop(); setState(next); setTicket(null); },
             })}>关闭联机</button>
             : <button className="btn small primary" disabled={busy} onClick={() => void perform(async () => { setState(await client.start()); setState(await client.probe()); })}>启用联机</button>}
         </div>
-        <p className="muted small">服务每次启动应用时默认关闭，只监听本机回环地址。电脑需保持运行且网络在线；退出应用、休眠或停止联机时手机连接可能中断。</p>
+        <label className="remote-settings-line">
+          <input type="checkbox" checked={state.start_on_launch} disabled={busy}
+            onChange={event => {
+              const enabled = event.currentTarget.checked;
+              void perform(async () => setState(await client.setStartOnLaunch(enabled)));
+            }} />
+          启动 NoEnding 时自动恢复远程联机
+        </label>
+        <p className="muted small">此选项从下次启动起生效。手机连接需要电脑保持运行且网络在线。</p>
         <div className="remote-settings-line">
           <strong>Tailscale</strong><span className="badge">{statusLabels[state.tailscale.state]}</span>
         </div>

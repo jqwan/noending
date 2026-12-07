@@ -5,6 +5,7 @@ export type PairRequest = { id: string; name: string; expires_at: string };
 export type PairTicket = { code: string; expires_at: string; pairing_id: string };
 export type RemoteSettingsState = {
   enabled: boolean;
+  start_on_launch: boolean;
   local_port: number | null;
   access_url: string | null;
   tailscale: {
@@ -18,6 +19,7 @@ export type RemoteSettingsState = {
 };
 export interface RemoteSettingsApi {
   state(): Promise<RemoteSettingsState>;
+  setStartOnLaunch(enabled: boolean): Promise<RemoteSettingsState>;
   probe(): Promise<RemoteSettingsState>;
   start(): Promise<RemoteSettingsState>;
   stop(): Promise<RemoteSettingsState>;
@@ -28,6 +30,7 @@ export interface RemoteSettingsApi {
 }
 export const remoteSettingsClient: RemoteSettingsApi = {
   state: () => invoke("remote_status"),
+  setStartOnLaunch: enabled => invoke("remote_set_start_on_launch", { enabled }),
   probe: () => invoke("remote_probe_tailscale"),
   start: () => invoke("remote_start"),
   stop: () => invoke("remote_stop"),

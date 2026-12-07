@@ -6,6 +6,8 @@ mod tailscale;
 
 use crate::{
     cli::{CliError, CliResult},
+    commands::AppState,
+    storage::Db,
     workspace::home::NoEndingHome,
 };
 use auth::{Auth, DeviceView, PairingCode, PairingView};
@@ -34,10 +36,12 @@ const MAX_BODY: usize = 32 * 1024;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const COOKIE: &str = "__Host-noending_remote";
 const API_PREFIX: &str = "/api/v1/";
+const START_ON_LAUNCH: &str = "remote.start_on_launch";
 
 #[derive(Clone, Serialize)]
 pub(crate) struct RemoteStatus {
     enabled: bool,
+    start_on_launch: bool,
     local_port: Option<u16>,
     access_url: Option<String>,
     tailscale: tailscale::Status,
@@ -53,6 +57,7 @@ struct Running {
 }
 struct Inner {
     running: Option<Running>,
+    start_on_launch: bool,
     epoch: u64,
     origin: Option<String>,
     tailscale: tailscale::Status,
@@ -77,7 +82,14 @@ fn unavailable() -> CliError {
 }
 
 impl RemoteState {
-    pub(crate) fn new(home: &NoEndingHome) -> Self {
+    pub(crate) fn new(home: &NoEndingHome, db: &Db) -> Self {
+        let (start_on_launch, settings_error) = match db.get_setting(START_ON_LAUNCH) {
+            Ok(value) => (value.as_deref() == Some("true"), None),
+            Err(error) => {
+                eprintln!("[noending] could not read remote launch preference: {error}");
+                (false, Some("无法读取远程联机的启动设置。".into()))
+            }
+        };
         let (auth, error) = match Auth::load(&home.runtime_dir.join("remote").join("devices.json"))
         {
             Ok(auth) => (Some(auth), None),
@@ -88,11 +100,12 @@ impl RemoteState {
             probe_guard: Arc::new(Mutex::new(())),
             inner: Arc::new(Mutex::new(Inner {
                 running: None,
+                start_on_launch,
                 epoch: 0,
                 origin: None,
                 tailscale: tailscale::Status::new("unknown", "尚未检测 Tailscale。"),
                 auth,
-                error,
+                error: error.or(settings_error),
             })),
         }
     }
@@ -101,6 +114,25 @@ impl RemoteState {
             .lock()
             .map_err(|_| fail("internal_error", "远程联机不可用。"))
     }
+
+    pub(crate) fn restore_on_launch(&self, app: AppHandle) {
+        if !self.lock().is_ok_and(|inner| inner.start_on_launch) {
+            return;
+        }
+        if let Err(error) = self.start(app) {
+            if let Ok(mut inner) = self.lock() {
+                inner.error = Some(format!("未能自动恢复远程联机。{}", error.message));
+            }
+        }
+    }
+
+    fn set_start_on_launch(&self, db: &Db, enabled: bool) -> CliResult<RemoteStatus> {
+        let mut inner = self.lock()?;
+        db.set_setting(START_ON_LAUNCH, if enabled { "true" } else { "false" })?;
+        inner.start_on_launch = enabled;
+        Ok(inner.status())
+    }
+
     fn start(&self, app: AppHandle) -> CliResult<RemoteStatus> {
         let mut inner = self.lock()?;
         if inner.auth.is_none() {
@@ -192,6 +224,7 @@ impl Inner {
     fn status(&self) -> RemoteStatus {
         RemoteStatus {
             enabled: self.running.is_some(),
+            start_on_launch: self.start_on_launch,
             local_port: self.running.as_ref().map(|r| r.port),
             access_url: self.origin.as_ref().map(|url| format!("{url}/mobile/")),
             tailscale: self.tailscale.clone(),
@@ -217,6 +250,18 @@ async fn desktop_work<T: Send + 'static>(
 #[tauri::command]
 pub(crate) async fn remote_status(remote: State<'_, RemoteState>) -> Result<RemoteStatus, String> {
     desktop_work(remote, |remote| remote.lock().map(|i| i.status())).await
+}
+#[tauri::command]
+pub(crate) async fn remote_set_start_on_launch(
+    state: State<'_, AppState>,
+    remote: State<'_, RemoteState>,
+    enabled: bool,
+) -> Result<RemoteStatus, String> {
+    let db = state.db.clone();
+    desktop_work(remote, move |remote| {
+        remote.set_start_on_launch(&db, enabled)
+    })
+    .await
 }
 #[tauri::command]
 pub(crate) async fn remote_start(
@@ -729,6 +774,39 @@ fn asset(app: &AppHandle, path: &str) -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_start_on_launch_is_saved_separately_from_running_state() {
+        let root =
+            std::env::temp_dir().join(format!("noending-remote-launch-{}", uuid::Uuid::new_v4()));
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        {
+            let db = Db::open(&home.db_path).unwrap();
+            let remote = RemoteState::new(&home, &db);
+            assert!(!remote.lock().unwrap().status().start_on_launch);
+            let saved = remote.set_start_on_launch(&db, true).unwrap();
+            assert!(saved.start_on_launch);
+            assert!(!saved.enabled);
+            assert!(remote.stop().unwrap().start_on_launch);
+        }
+        {
+            let db = Db::open(&home.db_path).unwrap();
+            let remote = RemoteState::new(&home, &db);
+            assert!(remote.lock().unwrap().status().start_on_launch);
+            assert!(
+                !remote
+                    .set_start_on_launch(&db, false)
+                    .unwrap()
+                    .start_on_launch
+            );
+        }
+        let db = Db::open(&home.db_path).unwrap();
+        let remote = RemoteState::new(&home, &db);
+        assert!(!remote.lock().unwrap().status().start_on_launch);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn synthetic_loopback_listener_serves_then_releases_port() {
         // Ephemeral loopback only; no real network/account/Tailscale settings.
@@ -775,7 +853,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("noending-remote-route-{}", uuid::Uuid::new_v4()));
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
-        let remote = RemoteState::new(&home);
+        let db = Db::open(&home.db_path).unwrap();
+        let remote = RemoteState::new(&home, &db);
         assert!(!remote.lock().unwrap().status().enabled);
         let (tx, _rx) = tokio::sync::watch::channel(false);
         let (done, stopped) = std::sync::mpsc::channel();
@@ -872,6 +951,7 @@ mod tests {
         );
         assert!(!remote.lock().unwrap().status().enabled);
         drop(remote);
+        drop(db);
         let _ = std::fs::remove_dir_all(root);
     }
 
