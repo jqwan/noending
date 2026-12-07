@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
 import { EVT_REMOVED, removedTargets, type RemovedTargets } from "../../app/removedTargets";
-import Router from "../../app/Router";
+import Router, { prepareRouteModule } from "../../app/Router";
 import type { Route } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
@@ -35,6 +35,8 @@ function Workspace({ initialRoute }: { initialRoute: Route }) {
   }, []);
   return <Router route={route} navigate={setRoute} goBack={() => {}} actionSeq={0} />;
 }
+
+beforeAll(() => prepareRouteModule({ view: "team-roles" }));
 
 beforeEach(() => {
   vi.resetAllMocks(); clearReadResources(); viewState.clear(); localStorage.clear();

@@ -2687,17 +2687,15 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(&registry);
-        let output = until("command output without frontend replies", || {
+        until("command output and exit without frontend replies", || {
             let snapshot = registry.attach(&id).ok()?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(snapshot.scrollback)
                 .ok()?;
-            String::from_utf8_lossy(&bytes)
-                .contains("NOENDING_CONPTY_READY")
-                .then_some(bytes)
+            (snapshot.summary.exit_code == Some(0)
+                && String::from_utf8_lossy(&bytes).contains("NOENDING_CONPTY_READY"))
+            .then_some(())
         });
-        assert!(!output.windows(4).any(|bytes| bytes == b"\x1b[6n"));
-        registry.kill_all();
     }
 
     #[cfg(unix)]

@@ -6,6 +6,7 @@ use noending::{
     workspace::{home::NoEndingHome, project, wiring::WorkspaceLayer},
 };
 use noending_lib as noending;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 struct Fixture {
@@ -369,6 +370,19 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
         .templates
         .is_empty());
 
+    let previous_default = "A default from an earlier build.\n";
+    let previous_revision = format!("{:x}", Sha256::digest(previous_default));
+    f.db()
+        .set_setting(
+            &format!("agent.preset.defaults.{}.SOUL.md", profile.id),
+            &previous_revision,
+        )
+        .unwrap();
+    std::fs::write(
+        archive.join("SOUL.md"),
+        previous_default.replace('\n', "\r\n"),
+    )
+    .unwrap();
     std::fs::write(archive.join("INTRO.md"), "我在这里帮你查工作记录。\n").unwrap();
     f.db().write().execute(
         "INSERT INTO projects(id,name,name_customized,created_at,updated_at) VALUES ('older','旧项目',1,'2020-01-01','2020-01-01')",
@@ -385,7 +399,12 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(archived.visibility, "archived");
     let retained = f.project_detail(&merged.survivor).unwrap().agent.unwrap();
     assert_eq!(retained.id, profile.id);
+    assert_eq!(retained.files.soul.content, profile.files.soul.content);
     assert_eq!(retained.files.intro.content, "我在这里帮你查工作记录。\n");
+
+    std::fs::remove_file(archive.join("INTRO.md")).unwrap();
+    agent::prepare_preset_profiles(&reopened, &f.home, &f.layer, &roots).unwrap();
+    assert!(!archive.join("INTRO.md").exists());
 
     agent::delete_team(
         &f.home,
@@ -424,17 +443,23 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     let namesake = create_profile(&f, "Mora");
     let archive = PathBuf::from(old.workspace_path.canonical_path);
     std::fs::write(archive.join("USER.md"), "保留现有印象").unwrap();
-    std::fs::write(archive.join("INTRO.md"), concat!(
+    let previous_intro = concat!(
         "我是 Mom。你可以带着一件反复落回自己手里的事来找我。",
-        "告诉我最近一次发生了什么、你希望有人替你做到哪一步，我会帮你设计智能体的性格与协作方式，再一起定下第一项试用任务。\n",
-    )).unwrap();
+        "告诉我最近一次发生了什么、你希望有人替你做到哪一步，我会把它整理成一个智能体的性格、职责和第一项试用任务。\n\n",
+        "如果你已经有一个智能体，却总要纠正它同一件事，也可以带一段例子来。我们一起找出它在哪一步理解错了，再改那一小段档案。\n",
+    );
+    std::fs::write(
+        archive.join("INTRO.md"),
+        previous_intro.replace('\n', "\r\n"),
+    )
+    .unwrap();
 
     let team_id = "bd83ff7c-43f1-4da7-bb26-788e47d9229d";
     let teams_dir = f.home.root.join("teams");
     std::fs::create_dir(&teams_dir).unwrap();
-    let (_, role) = include_str!("../src/agent/templates/teams/workspace-steward.toml")
-        .split_once("\n[position]\n")
-        .unwrap();
+    let steward =
+        include_str!("../src/agent/templates/teams/workspace-steward.toml").replace("\r\n", "\n");
+    let (_, role) = steward.split_once("\n[position]\n").unwrap();
     std::fs::write(
         teams_dir.join(format!("{team_id}.toml")),
         format!(

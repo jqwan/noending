@@ -362,10 +362,6 @@ pub fn prepare_preset_profiles(
         let id = parse_id(&previous_id)?;
         if let Some((project, _)) = project_archive_by_id(db, home, id)? {
             if project.name.eq_ignore_ascii_case("Mom") {
-                let archive = registered_archive(&db.read(), home, &project.id)?;
-                if let Some((_, root)) = archive {
-                    files::refresh_mora_defaults(&root, MORA_SOUL, MORA_INTRO)?;
-                }
                 project::rename_project_locked(db, home, &project.id, "Mora")?;
             }
         }
@@ -397,7 +393,14 @@ pub fn prepare_preset_profiles(
         )?;
         id
     };
-    let member = project_archive_by_id(db, home, id)?.map(|_| id);
+    let project = project_archive_by_id(db, home, id)?;
+    if let Some((project, _)) = &project {
+        let archive = registered_archive(&db.read(), home, &project.id)?;
+        if let Some((_, root)) = archive {
+            files::refresh_mora_defaults(db, id, &root, MORA_SOUL, MORA_INTRO)?;
+        }
+    }
+    let member = project.map(|_| id);
     super::teams::prepare_workspace_steward_locked(home, member)
 }
 

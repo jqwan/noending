@@ -68,28 +68,96 @@ pub(super) fn ensure_entry_points(root: &Path) -> Result<()> {
     create_missing_document(root, CLAUDE, "@AGENTS.md\n")
 }
 
-pub(super) fn refresh_mora_defaults(root: &Path, soul: &str, intro: &str) -> Result<()> {
-    // Revisions of the shipped Mom documents. User edits have a different revision.
-    refresh_default(
+pub(super) fn refresh_mora_defaults(
+    db: &crate::storage::Db,
+    id: uuid::Uuid,
+    root: &Path,
+    soul: &str,
+    intro: &str,
+) -> Result<()> {
+    // Bootstrap older installations that did not track their installed defaults.
+    refresh_preset_default(
+        db,
+        id,
         root,
         SOUL,
-        &["55aec8583f72a0caa961cefa43260b433a41faef7c95bcc7665d819e0b78b25f"],
         soul,
+        &[
+            "e87225fc61a280c492afedb17919d71d0074c4695a05d4a863995f5ccf3707d1",
+            "55aec8583f72a0caa961cefa43260b433a41faef7c95bcc7665d819e0b78b25f",
+            "52750952d712e63601a63b0337b14484398cb383be48bfb3de7e5da090a22c92",
+        ],
     )?;
-    refresh_default(
+    refresh_preset_default(
+        db,
+        id,
         root,
         INTRO,
+        intro,
         &[
+            "d8e033dc32cb28f9cebf2c2c0d86c9677006208bab772e63dad4df96630f432f",
             "f37372084b0c2f80a6db9f147a1aab0db3edddd29f7bf099ca1cb23cdb88b6c8",
             "97c21b9a5219a6a76802e9719a794d85b1d36c29cdd336ff012a6dff86462ecd",
+            "2c6d95e944c3f485506a29fdeb686674265596d6c62fd5cdc82d32e234e6bd60",
         ],
-        intro,
     )
 }
 
+fn refresh_preset_default(
+    db: &crate::storage::Db,
+    id: uuid::Uuid,
+    root: &Path,
+    name: &str,
+    content: &str,
+    legacy: &[&str],
+) -> Result<()> {
+    let Some((bytes, revision)) = read_document_bytes(root, name)? else {
+        return Ok(());
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(());
+    };
+    let key = format!("agent.preset.defaults.{id}.{name}");
+    let installed = db.get_setting(&key)?;
+    let current = default_revision(text);
+    let desired = default_revision(content);
+    if current != desired {
+        let known = match installed.as_deref() {
+            Some(revisions) => revisions.split_whitespace().any(|value| value == current),
+            None => legacy.contains(&current.as_str()),
+        };
+        if !known {
+            return Ok(());
+        }
+        // Record both revisions before writing. A restart can recover whether
+        // it sees the old document or the replacement.
+        db.set_setting(&key, &format!("{current} {desired}"))?;
+        save_document(root, name, &revision, content)?;
+    }
+    if installed.as_deref() != Some(desired.as_str()) {
+        db.set_setting(&key, &desired)?;
+    }
+    Ok(())
+}
+
+fn default_revision(content: &str) -> String {
+    if content.contains("\r\n") {
+        document_hash(content.replace("\r\n", "\n"))
+    } else {
+        document_hash(content)
+    }
+}
+
 fn refresh_default(root: &Path, name: &str, defaults: &[&str], content: &str) -> Result<()> {
-    if let Some((_, revision)) = read_document_bytes(root, name)? {
-        if defaults.contains(&revision.as_str()) {
+    if let Some((bytes, revision)) = read_document_bytes(root, name)? {
+        // Git checkouts can embed shipped defaults with CRLF. Only normalize for
+        // default recognition; the write still checks the exact file revision.
+        let matches_default = defaults.contains(&revision.as_str())
+            || std::str::from_utf8(&bytes)
+                .ok()
+                .filter(|text| text.contains("\r\n"))
+                .is_some_and(|text| defaults.contains(&default_revision(text).as_str()));
+        if matches_default {
             save_document(root, name, &revision, content)?;
         }
     }

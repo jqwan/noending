@@ -1326,7 +1326,9 @@ fn spawn_room_listener(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    apply_detached_flags(&mut command);
+    if apply_detached_flags(&mut command).is_err() {
+        return false;
+    }
     let Ok(mut child) = command.spawn() else {
         return false;
     };
@@ -1360,13 +1362,36 @@ fn spawn_room_listener(
     ready
 }
 
-fn apply_detached_flags(command: &mut std::process::Command) {
+fn apply_detached_flags(command: &mut std::process::Command) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        use windows_sys::Win32::{
+            Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE},
+            Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
+        };
         // CREATE_NO_WINDOW: a detached listener must not own a console.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+
+        // Redirecting the listener's stdio to NUL does not stop Windows from
+        // inheriting other inheritable handles. Keep the caller's pipes from
+        // staying open after this one-shot CLI process exits.
+        for handle in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            // SAFETY: each handle is borrowed from this process's stdio.
+            if unsafe { GetFileType(handle) == FILE_TYPE_PIPE }
+                && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
     }
     #[cfg(unix)]
     {
@@ -1375,6 +1400,7 @@ fn apply_detached_flags(command: &mut std::process::Command) {
     }
     #[cfg(not(any(windows, unix)))]
     let _ = command;
+    Ok(())
 }
 
 fn parse_tool(tool: Option<String>) -> CliResult<Option<String>> {
