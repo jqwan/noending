@@ -23,15 +23,16 @@ pub(crate) fn ensure_loaded() -> Result<()> {
 }
 
 fn load() -> std::result::Result<usize, String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let directory = executable
+    // Cargo may run tests from deps or its build directory. Use the directory
+    // where build.rs staged the matching runtime regardless of that layout.
+    #[cfg(any(dev, test))]
+    let directory = std::path::Path::new(env!("OUT_DIR")).join("conpty-runtime");
+    #[cfg(not(any(dev, test)))]
+    let directory = std::env::current_exe()
+        .map_err(|error| error.to_string())?
         .parent()
         .ok_or_else(|| "无法确定 ConPTY 资源目录".to_string())?
-        .join(if cfg!(dev) {
-            "conpty-runtime"
-        } else {
-            "conpty-bundle"
-        });
+        .join("conpty-bundle");
     let dll = directory.join("conpty.dll");
     for name in ["conpty.dll", "OpenConsole.exe"] {
         if !directory.join(name).is_file() {

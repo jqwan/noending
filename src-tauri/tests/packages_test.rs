@@ -5,7 +5,11 @@ use noending_lib::{
     packages::{self, Capabilities, Origin},
     skills::Roots,
 };
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 struct Fixture {
     root: PathBuf,
@@ -94,8 +98,8 @@ fn codex_reads_the_config_registry_and_resolves_single_version_roots() {
     assert_eq!(review.scopes.len(), 1);
     assert_eq!(review.scopes[0].state, packages::ToggleState::Enabled);
     assert_eq!(
-        review.install_path.as_deref(),
-        Some(cache_version.to_str().unwrap())
+        review.install_path.as_deref().map(Path::new),
+        Some(cache_version.as_path())
     );
     assert!(review.capabilities.uninstall);
     assert!(review.capabilities.toggle);
@@ -188,8 +192,8 @@ fn pi_packages_split_remote_and_local_sources_without_toggles() {
     let relative = entry(&inventory, "pi", "./local-toolkit");
     assert_eq!(relative.origin, Origin::Local);
     assert_eq!(
-        relative.install_path.as_deref(),
-        Some(local.to_str().unwrap())
+        relative.install_path.as_deref().map(Path::new),
+        Some(local.as_path())
     );
 }
 
@@ -665,7 +669,10 @@ fn import_preview_enumerates_local_marketplace_plugins() {
     let option = &preview.options[0];
     assert_eq!(option.agent, noending_lib::domain::AgentTool::ClaudeCode);
     assert_eq!(option.name, "my-claude-market");
-    assert_eq!(option.manifest, ".claude-plugin/marketplace.json");
+    assert_eq!(
+        Path::new(&option.manifest),
+        Path::new(".claude-plugin/marketplace.json")
+    );
     let names: Vec<&str> = option.plugins.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["review", "docs"]);
     assert_eq!(option.plugins[0].description, "Review helpers");

@@ -26,11 +26,9 @@ Microsoft distributes these files under the MIT license. `LICENSE` retains
 Microsoft's copyright and permission notice from the source project:
 https://github.com/microsoft/terminal/blob/main/LICENSE
 
-`build.rs` copies the pair into `<target>/<profile>/conpty-runtime` for development
-and `<target>/<profile>/deps/conpty-runtime` for native test executables. The
-Windows-only Tauri configuration installs the same pair into `conpty-bundle`
-beside the app; production binaries load that directory. Test executables using
-the production configuration also receive a `deps/conpty-bundle` copy.
+`build.rs` stages the pair in `OUT_DIR/conpty-runtime`. Development builds and
+unit tests use this build output directly. The Windows Tauri configuration
+installs the same pair into `conpty-bundle` beside the production app.
 Keeping dev-loaded files separate from Tauri's resource staging prevents hot
 rebuilds from overwriting binaries held open by the running app. Unchanged
 runtime files are not overwritten.
