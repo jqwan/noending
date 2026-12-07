@@ -2959,7 +2959,7 @@ mod tests {
         use activity::ActivityState::*;
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let terminal = registry.for_session(&session).unwrap();
-        let scheduled_prompt = "【NoEnding · 定时指令】\n\n核对任务";
+        let scheduled_prompt = "【定时指令】\n\n核对任务";
         assert!(!registry
             .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
             .unwrap());
@@ -3009,7 +3009,7 @@ mod tests {
             .unwrap());
     }
 
-    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【NoEnding · 来信提醒】";
+    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
     const EXPECTED_MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
     #[test]

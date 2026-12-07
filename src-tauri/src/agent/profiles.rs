@@ -56,7 +56,14 @@ pub(crate) fn archive_path_id(home: &NoEndingHome, id: uuid::Uuid) -> Result<Str
 }
 
 pub(crate) fn session_agent_id(db: &Db, session: &str) -> Result<Option<uuid::Uuid>> {
-    Ok(db.read().query_row(
+    session_agent_id_conn(&db.read(), session)
+}
+
+pub(crate) fn session_agent_id_conn(
+    conn: &rusqlite::Connection,
+    session: &str,
+) -> Result<Option<uuid::Uuid>> {
+    Ok(conn.query_row(
         "SELECT a.agent_id FROM sessions s JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id WHERE s.id=?1",
         [session], |row| repo::read_agent_id(row,0)).optional()?)
 }
@@ -540,6 +547,7 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                 if let Some((id, root)) = registered_archive(&conn, home, &project_id)? {
                     files::sync_identity(&root, &id.to_string(), &project.name)?;
                     files::seed_heartbeat(&root)?;
+                    files::seed_personal_space(&root)?;
                     files::refresh_default_guide(&root)?;
                 }
                 Ok::<(), AppError>(())
@@ -613,11 +621,143 @@ mod tests {
         let guide = archive.join("AGENTS.md");
         let heartbeat = archive.join("HEARTBEAT.md");
         let default_guide = include_str!("templates/AGENTS.md");
-        fs::write(&guide, default_guide.replace("，最多 100 字", "")).unwrap();
+        let previous_without_personal_space = r#"# 智能体运行指南
 
-        refresh_archive_files(&db, &home).unwrap();
-        assert_eq!(fs::read_to_string(&guide).unwrap(), default_guide);
+## 档案
+
+- `IDENTITY.md` 记录名称和智能体 ID。
+- `SOUL.md` 定义性格、价值观和交流方式。
+- `USER.md` 记录合作中了解到的用户偏好和关注点。
+- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 200 字。
+- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
+- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
+
+## 档案维护
+
+你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。
+
+## 团队职责
+
+处理团队工作时，按本次工作相关的团队职位和团队约定协作。有多个任命时，按当前任务选择相关职责。任命可通过 NoEnding Skill 查询，职责范围和操作授权分别核对。
+
+## 接续工作与任务记录
+
+接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理或由你跟进的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
+"#;
+        let previous_without_team_guidance = r#"# 智能体运行指南
+
+## 档案
+
+- `IDENTITY.md` 记录名称和智能体 ID。
+- `SOUL.md` 定义性格、价值观和交流方式。
+- `USER.md` 记录合作中了解到的用户偏好和关注点。
+- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 200 字。
+- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
+- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
+
+## 档案维护
+
+你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。
+
+## 接续工作与任务记录
+
+接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理或由你跟进的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
+"#;
+        let previous_compact_guide = r#"# 智能体运行指南
+
+## 档案
+
+- `IDENTITY.md` 记录名称和智能体 ID。
+- `SOUL.md` 定义性格、价值观和交流方式。
+- `USER.md` 记录合作中了解到的用户偏好和关注点。
+- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 100 字。
+- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
+- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
+
+## 档案维护
+
+你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。
+
+## 接续工作与任务记录
+
+接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理的任务、你跟进的任务，或当前会话所属项目关联的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
+"#;
+        let previous_default = r#"# 智能体运行指南
+
+## 档案目录
+
+- `AGENTS.md` 是运行指南，说明如何读档案和使用 NoEnding。NoEnding 提供默认模板。
+- `IDENTITY.md` 是 NoEnding 生成的身份证，记录你的名称和稳定的智能体 ID。
+- `SOUL.md` 定义你是谁、你重视什么，以及你如何与用户合作。
+- `USER.md` 是你自行维护的用户印象，记录你在合作中逐渐了解到的沟通习惯、偏好和关注点。
+- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 约定的事项检查。修改该文件需要用户授权。
+- `INTRO.md` 是你自行维护的公开自我展示，最多 100 字。用户和其他智能体都可以阅读。
+- `CLAUDE.md` 是 Claude Code 的入口，它会加载这份指南。
+
+## 确认自己是谁
+
+档案身份见 `IDENTITY.md`，协作方式见 `SOUL.md` 和已有的 `USER.md`。NoEnding Skill 说明如何核对 Home、会话身份和团队任命。
+
+## 维护档案
+
+当你对用户有了能改善后续合作的新认识，可以自行新建或更新 `USER.md`。更新前先读现有记录。区分已确认的偏好和暂时的判断，收到用户纠正时修订相关内容。把印象作为背景，按当前用户的指示和授权行动。
+
+得到用户对相应修改的授权后，再更新 `AGENTS.md` 或 `SOUL.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体的名称、技能配置和权限由用户决定。
+
+## 接上手里的工作
+
+需要跨会话跟进的工作，在 NoEnding 的任务记录里保留进度、交接和复查条件。用户要你接着做时，按 NoEnding Skill 找回上次的工作。
+
+操作遵循本次用户授权。需要修改 NoEnding 记录、发信、派工或加入协作时，按 NoEnding Skill 核对当前身份、对象和权限。
+"#;
+        let previous_required_read = previous_default
+            .replace(
+                "收到 `【心跳】` 时，按 `HEARTBEAT.md` 约定的事项检查。修改该文件需要用户授权。",
+                "`HEARTBEAT.md` 记录定期检查或需要跟进的事项。",
+            )
+            .replace(
+                "档案身份见 `IDENTITY.md`，协作方式见 `SOUL.md` 和已有的 `USER.md`。NoEnding Skill 说明如何核对 Home、会话身份和团队任命。",
+                "先读 `IDENTITY.md` 确认身份，再读 `SOUL.md` 和已有的 `USER.md`，了解你的协作方式。需要核对 NoEnding Home、会话身份或团队任命时，查看 NoEnding Skill。",
+            )
+            .replace(
+                "## 接上手里的工作\n\n",
+                "## 接上手里的工作\n\n收到应用单独发送的一行 `【心跳】` 时，按 NoEnding Skill 读取 `HEARTBEAT.md` 并处理其中已授权的事项。定时指令按当次提示词处理。\n\n",
+            );
+        let previous_labels = previous_required_read.replace("【心跳】", "【NoEnding · 心跳】");
+        let previous_guide = previous_labels
+            .replace(
+                "`HEARTBEAT.md` 记录定期检查或需要跟进的事项。",
+                "`HEARTBEAT.md` 写你收到心跳时要检查或处理的事项。",
+            )
+            .replace(
+                "收到应用单独发送的一行 `【NoEnding · 心跳】` 时，按 NoEnding Skill 读取 `HEARTBEAT.md` 并处理其中已授权的事项。定时指令按当次提示词处理。",
+                "收到 `【NoEnding · 心跳】` 时，按 NoEnding Skill 读取 `HEARTBEAT.md`。收到其他定时指令时，按当次提示词处理。",
+            );
+        for previous in [
+            previous_guide.replace("，最多 100 字", ""),
+            previous_guide,
+            previous_labels,
+            previous_required_read,
+            previous_default.to_owned(),
+            previous_compact_guide.to_owned(),
+            previous_without_team_guidance.to_owned(),
+            previous_without_personal_space.to_owned(),
+        ] {
+            fs::write(&guide, previous).unwrap();
+            refresh_archive_files(&db, &home).unwrap();
+            assert_eq!(fs::read_to_string(&guide).unwrap(), default_guide);
+        }
+
         assert!(!fs::read_to_string(&heartbeat).unwrap().trim().is_empty());
+        let personal = archive.join("personal");
+        let personal_index = personal.join("README.md");
+        assert_eq!(
+            fs::read_to_string(&personal_index).unwrap(),
+            include_str!("templates/personal/README.md")
+        );
+        let notes = personal.join("随手记.md");
+        fs::write(&notes, "我想保留的记录").unwrap();
+        fs::write(&personal_index, "这是我整理的索引。\n").unwrap();
         let custom_guide = "按用户确认的验收范围检查结果。";
         fs::write(&guide, custom_guide).unwrap();
         let custom_heartbeat = "只检查等待验收的发布事项。";
@@ -626,5 +766,19 @@ mod tests {
         refresh_archive_files(&db, &home).unwrap();
         assert_eq!(fs::read_to_string(&guide).unwrap(), custom_guide);
         assert_eq!(fs::read_to_string(&heartbeat).unwrap(), custom_heartbeat);
+        assert_eq!(
+            fs::read_to_string(&personal_index).unwrap(),
+            "这是我整理的索引。\n"
+        );
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "我想保留的记录");
+
+        fs::remove_file(&personal_index).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert!(!personal_index.exists());
+        assert!(notes.is_file());
+
+        fs::remove_dir_all(&personal).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert!(!personal.exists());
     }
 }

@@ -54,7 +54,6 @@ pub fn open_or_create(conn: &Connection) -> Result<()> {
     } else {
         return Err(format_mismatch(application_id, version));
     }
-    crate::schedules::seed_template(&tx)?;
     tx.commit()?;
     Ok(())
 }

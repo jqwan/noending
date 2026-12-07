@@ -30,7 +30,8 @@ export default function ScheduleTemplatesBoard({ navigate, creating, onCloseCrea
   const filtered = Boolean(term) || frequency !== "all";
   const rows = value?.filter(({ id, definition }) =>
     (frequency === "all" || definition.frequency.kind === frequency) &&
-    (id.toLocaleLowerCase() === term || [definition.name, definition.description, frequencyLabel(definition.frequency)]
+    (id.toLocaleLowerCase() === term || [definition.name, definition.description, frequencyLabel(definition.frequency),
+      definition.frequency.kind === "custom" ? definition.frequency.rule : ""]
       .some(text => text.toLocaleLowerCase().includes(term))),
   );
   if (sort === "name") rows?.sort((a, b) => a.definition.name.localeCompare(b.definition.name, "zh-Hans"));

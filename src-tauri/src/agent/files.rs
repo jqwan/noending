@@ -16,10 +16,20 @@ const INTRO: &str = "INTRO.md";
 const IDENTITY: &str = "IDENTITY.md";
 const HEARTBEAT: &str = "HEARTBEAT.md";
 const CLAUDE: &str = "CLAUDE.md";
+const PERSONAL_SPACE: &str = "personal";
+const PERSONAL_SPACE_INITIALIZED: &str = ".personal-space-initialized";
 const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
-const PREVIOUS_ENTRY_REVISION: &str =
-    "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54";
-const INTRO_LIMIT: usize = 100;
+const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
+    "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54",
+    "4baa718541fb5e45f10587e2485e1e4019406d60581eada0f6e311bba8c41eb5",
+    "ec9affb72f3ac6cefad50433f5d96270e5b90afcbcd35533f1ae01822c325ac5",
+    "21dc8907186a8489f91d15a8c7aaaa97f43285fd76d6b7d6b230ac99dff3e139",
+    "df5d484592e2c4efae376c0e199fad1e133b93bf17c35ba2ce694fba6a61aec7",
+    "15a61f7f0cfaf81d6ebc2c2d27f4043e6e8dff48f5272691c8efb5c691cfd1f1",
+    "36401b348b2e5c109a567505103906610695176eec8ca557ca63060ff8a27f5d",
+    "e9760771047e3762a0a08bbe4f87701f45c82f34642573297e05b1f152763dd3",
+];
+const INTRO_LIMIT: usize = 200;
 
 pub(super) fn read_intro(root: &Path) -> String {
     inspect_intro(root).content
@@ -42,7 +52,7 @@ fn inspect_intro(root: &Path) -> AgentFile {
 }
 
 pub(super) fn refresh_default_guide(root: &Path) -> Result<()> {
-    refresh_default(root, AGENTS, &[PREVIOUS_ENTRY_REVISION], STANDARD_ENTRY)
+    refresh_default(root, AGENTS, PREVIOUS_ENTRY_REVISIONS, STANDARD_ENTRY)
 }
 
 pub(super) fn refresh_mora_defaults(root: &Path, soul: &str, intro: &str) -> Result<()> {
@@ -79,6 +89,32 @@ pub(super) fn seed_heartbeat(root: &Path) -> Result<()> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+pub(super) fn seed_personal_space(root: &Path) -> Result<()> {
+    // Keep provisioning state outside the agent-owned space so removing its
+    // files or the whole directory does not trigger a later restore.
+    match fs::symlink_metadata(root.join(PERSONAL_SPACE_INITIALIZED)) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let personal = root.join(PERSONAL_SPACE);
+    match fs::create_dir(&personal) {
+        Ok(()) => {
+            if let Err(error) = create_document(
+                &personal,
+                "README.md",
+                include_str!("templates/personal/README.md"),
+            ) {
+                let _ = fs::remove_dir(&personal);
+                return Err(error.into());
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(create_document(root, PERSONAL_SPACE_INITIALIZED, "")?)
 }
 
 pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec<u8>, String)>> {
@@ -164,7 +200,8 @@ pub fn initialize(root: &Path, soul: Option<&str>) -> Result<()> {
             Err(error) => return Err(error.into()),
         }
     }
-    seed_heartbeat(root)
+    seed_heartbeat(root)?;
+    seed_personal_space(root)
 }
 
 pub(super) fn sync_identity(root: &Path, id: &str, name: &str) -> Result<()> {

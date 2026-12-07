@@ -4,11 +4,12 @@ import CustomSelect from "../../components/CustomSelect";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
 import Icon, { type IconName } from "../../components/Icon";
-import type { ScheduleDefinition, ScheduleFrequency } from "../../types";
+import type { HeartbeatScheduleDefinition, ScheduleDefinition, ScheduleFrequency, SessionSchedule } from "../../types";
 
 import { api } from "../../api";
+import CustomRepeatFields, { WeekdayPicker } from "./CustomRepeatFields";
+import { createRepeatRule, decodeRepeatRule, encodeRepeatRule, formatLocalDateTime, repeatRuleLabel, repeatWeekdays } from "./repeatRule";
 
-const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 export const frequencyOptions = [
   { value: "once", label: "单次触发" },
   { value: "interval", label: "固定间隔" },
@@ -17,11 +18,20 @@ export const frequencyOptions = [
   { value: "custom", label: "自定义重复" },
 ];
 export function frequencyLabel(frequency: ScheduleFrequency) {
-  if (frequency.kind === "custom") return frequency.rule;
+  if (frequency.kind === "custom") return repeatRuleLabel(frequency.rule, frequency.start);
   if (frequency.kind === "once") return "单次 · " + new Date(frequency.at * 1000).toLocaleString();
   if (frequency.kind === "interval") return `每 ${frequency.minutes} 分钟`;
-  const when = frequency.kind === "weekly" ? frequency.weekdays.map((d) => days[d - 1]).join("、") : "每天";
+  const when = frequency.kind === "weekly" ? frequency.weekdays.map(d => repeatWeekdays[d - 1]?.label).join("、") : "每天";
   return `${when} ${frequency.time}`;
+}
+
+export function ScheduleTiming({ schedule }: { schedule: SessionSchedule<{ frequency: ScheduleFrequency }> }) {
+  const { definition, finished, next_at, last_at, last_result } = schedule;
+  const status = finished ? "已结束" : next_at === null ? "已暂停" : `下次 ${new Date(next_at * 1000).toLocaleString()}`;
+  return <>
+    {frequencyLabel(definition.frequency)} · {status}
+    {last_at && <><br />上次 {new Date(last_at * 1000).toLocaleString()} · {last_result}</>}
+  </>;
 }
 
 export function IconAction({
@@ -79,26 +89,26 @@ export function ConfirmAction({
   );
 }
 
-export function ScheduleForm({
-  initial,
-  activeSchedule,
-  busy,
-  onCancel,
-  onSave,
-  children,
-  saveLabel = "保存",
-}: {
-  initial?: ScheduleDefinition;
+type ScheduleFormProps = {
   saveLabel?: string;
   activeSchedule?: boolean;
+  leadingFields?: ReactNode;
+  submitDisabled?: boolean;
   busy: boolean;
   onCancel: () => void;
-  onSave: (value: ScheduleDefinition) => void;
   children?: ReactNode;
-}) {
+} & (
+  | { kind?: "prompt"; initial?: ScheduleDefinition; onSave: (value: ScheduleDefinition) => void }
+  | { kind: "heartbeat"; initial?: HeartbeatScheduleDefinition; onSave: (value: HeartbeatScheduleDefinition) => void }
+);
+
+export function ScheduleForm(props: ScheduleFormProps) {
+  const { initial, activeSchedule, busy, onCancel, children, leadingFields, submitDisabled, saveLabel = "保存" } = props;
+  const heartbeat = props.kind === "heartbeat";
+  const prompt = props.kind === "heartbeat" ? undefined : props.initial;
   const id = useId();
-  const [name, setName] = useState(initial?.name ?? "");
-  const [description, setDescription] = useState(initial?.description ?? "");
+  const [name, setName] = useState(prompt?.name ?? "");
+  const [description, setDescription] = useState(prompt?.description ?? "");
   const initialFrequency = initial?.frequency;
   const [kind, setKind] = useState<ScheduleFrequency["kind"]>(initialFrequency?.kind ?? "interval");
   const [minutes, setMinutes] = useState(
@@ -107,35 +117,38 @@ export function ScheduleForm({
   const [time, setTime] = useState(
     initialFrequency && "time" in initialFrequency ? initialFrequency.time : "09:00",
   );
-  const [rule, setRule] = useState(
-    initialFrequency?.kind === "custom" ? initialFrequency.rule : "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
-  );
-  const [start, setStart] = useState(() => {
-    const at =
-      initialFrequency?.kind === "once"
-        ? initialFrequency.at
-        : initialFrequency?.kind === "custom"
-          ? initialFrequency.start
-          : Math.floor(Date.now() / 60000) * 60 + 60;
-    const date = new Date(at * 1000);
-    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  });
+  const initialCustom = initialFrequency?.kind === "custom" ? initialFrequency : undefined;
+  const initialStart = initialFrequency?.kind === "once" ? initialFrequency.at : initialCustom?.start;
+  const [start, setStart] = useState(() => formatLocalDateTime(initialStart ?? Math.floor(Date.now() / 60000) * 60 + 60));
+  // Keep the saved instant when a rule's anchor lands in a repeated local hour.
+  const sameStart = initialStart !== undefined && start === formatLocalDateTime(initialStart);
+  const startAt = sameStart ? initialStart : Date.parse(start) / 1000;
+  const [initialRepeat] = useState(() => initialCustom && decodeRepeatRule(initialCustom.rule, start));
+  const [repeat, setRepeat] = useState(() => initialRepeat ?? createRepeatRule(start));
+  const [advanced, setAdvanced] = useState(Boolean(initialCustom && !initialRepeat));
+  const [rawRule, setRawRule] = useState(initialCustom?.rule ?? "");
+  const visualRule = encodeRepeatRule(repeat);
+  // Rewriting an equivalent rule would reset the stored next execution time.
+  const keptRule = initialCustom && initialRepeat && sameStart && visualRule === encodeRepeatRule(initialRepeat)
+    ? initialCustom.rule : visualRule;
+  const rule = advanced ? (rawRule === initialCustom?.rule ? rawRule : rawRule.trim()) : keptRule;
+  const decodedRawRule = advanced ? decodeRepeatRule(rawRule, start) : undefined;
   const [preview, setPreview] = useState<{ key: string; text: string; valid: boolean }>();
-  const previewKey = JSON.stringify([rule.trim(), start]);
+  const previewKey = JSON.stringify([rule, startAt]);
   const previewReady = preview?.key === previewKey;
   const hasRule = Boolean(rule.trim());
-  const hasStart = Number.isFinite(Date.parse(start));
+  const hasStart = Number.isFinite(startAt);
   useEffect(() => {
     if (kind !== "custom" || !hasRule || !hasStart) return;
     let active = true;
     const timer = window.setTimeout(() => {
       api
-        .previewSchedule({ kind: "custom", rule: rule.trim(), start: Date.parse(start) / 1000 })
+        .previewSchedule({ kind: "custom", rule, start: startAt })
         .then((at) => {
           if (active)
             setPreview({
               key: previewKey,
-              valid: at !== null,
+              valid: at !== null || activeSchedule === false,
               text:
                 at === null ? "规则没有将来的触发时间。" : "下次触发 · " + new Date(at * 1000).toLocaleString(),
             });
@@ -148,13 +161,13 @@ export function ScheduleForm({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [kind, rule, start, previewKey, hasRule, hasStart]);
+  }, [kind, rule, startAt, previewKey, hasRule, hasStart, activeSchedule]);
   const [weekdays, setWeekdays] = useState(initialFrequency?.kind === "weekly" ? initialFrequency.weekdays : [1]);
   const frequency: ScheduleFrequency =
     kind === "custom"
-      ? { kind, rule: rule.trim(), start: Date.parse(start) / 1000 }
+      ? { kind, rule, start: startAt }
       : kind === "once"
-        ? { kind, at: Date.parse(start) / 1000 }
+        ? { kind, at: startAt }
         : kind === "interval"
           ? { kind, minutes: Number(minutes) }
           : kind === "weekly"
@@ -163,56 +176,70 @@ export function ScheduleForm({
   const pastOnce = frequency.kind === "once" && hasStart && activeSchedule
     && frequency.at * 1000 <= Date.now();
   const valid =
-    (kind !== "custom" || (previewReady && preview.valid)) &&
+    (kind !== "custom" || (hasRule && hasStart && previewReady && preview.valid)) &&
     (frequency.kind !== "once" || (hasStart && !pastOnce)) &&
     (frequency.kind !== "interval" || (Number.isInteger(frequency.minutes) && frequency.minutes >= 1 && frequency.minutes <= 4294967295)) &&
     (!("time" in frequency) || !!frequency.time) &&
-    name.trim() &&
-    description.trim() &&
+    (heartbeat || (name.trim() && description.trim())) &&
     (kind !== "weekly" || weekdays.length > 0);
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid && !busy) onSave({ name: name.trim(), description, frequency });
+        if (!valid || busy || submitDisabled) return;
+        if (props.kind === "heartbeat") props.onSave({ kind: "heartbeat", frequency });
+        else props.onSave({ name: name.trim(), description, frequency });
       }}
     >
       <div className="ui-form">
-        <div className="dialog-field">
-          <label className="label bold" htmlFor={id}>
-            名称
-          </label>
-          <input
-            id={id}
-            type="text"
-            className="input"
-            data-dialog-autofocus
-            required
-            disabled={busy}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div className="dialog-field">
-          <label className="label bold" htmlFor={id + "-prompt"}>
-            提示词
-          </label>
-          <textarea
-            id={id + "-prompt"}
-            className="input textarea"
-            rows={4}
-            placeholder="输入到点时发送给会话的内容"
-            required
-            disabled={busy}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </div>
+        {leadingFields}
+        {!heartbeat && <>
+          <div className="dialog-field">
+            <label className="label bold" htmlFor={id}>
+              名称
+            </label>
+            <input
+              id={id}
+              type="text"
+              className="input"
+              data-dialog-autofocus
+              required
+              disabled={busy}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+          <div className="dialog-field">
+            <label className="label bold" htmlFor={id + "-prompt"}>
+              提示词
+            </label>
+            <textarea
+              id={id + "-prompt"}
+              className="input textarea"
+              rows={4}
+              placeholder="输入到点时发送给会话的内容"
+              required
+              disabled={busy}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </div>
+        </>}
         <fieldset className="dialog-form-group inset-card compact ui-form">
           <legend className="label bold">触发设置</legend>
           <div className="dialog-form-columns">
             <div className="dialog-field">
-              <span className="label bold">重复频率</span>
+              <div className="schedule-frequency-label">
+                <span className="label bold">重复频率</span>
+                {kind === "custom" && <button type="button" className="link small" disabled={busy}
+                  onClick={() => {
+                    if (advanced) setRepeat(decodedRawRule ?? createRepeatRule(start));
+                    else if (rule) setRawRule(rule);
+                    setAdvanced(!advanced);
+                  }}>
+                  {advanced ? (decodedRawRule ? "使用图形设置" : "用图形设置替换规则") : "编辑高级规则"}
+                </button>}
+              </div>
               <CustomSelect
                 ariaLabel="重复频率"
                 value={kind}
@@ -272,8 +299,8 @@ export function ScheduleForm({
             )}
           </div>
           {pastOnce && <Notice tone="warning">请选择将来的开始时间。</Notice>}
-          {kind === "custom" && (
-            <div className="dialog-field">
+          {kind === "custom" && <>
+            {advanced ? <div className="dialog-field">
               <label className="label bold" htmlFor={id + "-rule"}>
                 重复规则（RRULE）
               </label>
@@ -283,39 +310,18 @@ export function ScheduleForm({
                 id={id + "-rule"}
                 required
                 disabled={busy}
-                value={rule}
-                onChange={(e) => setRule(e.target.value)}
+                value={rawRule}
+                onChange={(e) => setRawRule(e.target.value)}
               />
-              {hasRule && hasStart && (previewReady
-                ? <Notice tone={preview.valid ? "info" : "error"} role={preview.valid ? "status" : undefined}>{preview.text}</Notice>
-                : <span className="muted small" role="status">正在验证规则…</span>
-              )}
-            </div>
-          )}
-          {kind === "weekly" && (
-            <div className="dialog-field">
-              <span className="label bold">重复日</span>
-              <div className="toolbar schedule-weekdays" role="group" aria-label="重复日">
-                {days.map((day, i) => (
-                  <button
-                    key={day}
-                    className="btn small"
-                    type="button"
-                    aria-pressed={weekdays.includes(i + 1)}
-                    disabled={busy}
-                    onClick={() =>
-                      setWeekdays((selected) =>
-                        selected.includes(i + 1) ? selected.filter((d) => d !== i + 1) : [...selected, i + 1].sort(),
-                      )
-                    }
-                  >
-                    {day}
-                  </button>
-                ))}
-              </div>
-              {weekdays.length === 0 && <span className="warning small">请至少选择一天。</span>}
-            </div>
-          )}
+            </div> : <CustomRepeatFields rule={repeat} start={start} disabled={busy}
+              onChange={patch => setRepeat(current => ({ ...current, ...patch }))} />}
+            {hasRule && hasStart && (previewReady
+              ? <Notice tone={preview.valid ? "info" : "error"} role={preview.valid ? "status" : undefined}>{preview.text}</Notice>
+              : <span className="muted small" role="status">正在验证规则…</span>)}
+          </>}
+          {kind === "weekly" && <WeekdayPicker disabled={busy}
+            selected={repeatWeekdays.filter((_, index) => weekdays.includes(index + 1)).map(day => day.value)}
+            onChange={selected => setWeekdays(repeatWeekdays.flatMap((day, index) => selected.includes(day.value) ? [index + 1] : []))} />}
         </fieldset>
         {children}
       </div>
@@ -323,7 +329,7 @@ export function ScheduleForm({
         <button type="button" className="btn" disabled={busy} onClick={onCancel}>
           取消
         </button>
-        <button type="submit" className="btn primary" disabled={busy || !valid}>
+        <button type="submit" className="btn primary" disabled={busy || !valid || submitDisabled}>
           {busy ? "保存中…" : saveLabel}
         </button>
       </DialogActions>

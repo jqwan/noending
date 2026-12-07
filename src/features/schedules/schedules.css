@@ -4,6 +4,20 @@
   border-color: var(--accent);
   background: var(--accent-wash);
 }
+.schedule-repeat-interval {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-xs);
+}
+.schedule-repeat-interval > * { min-width: 0; }
+.schedule-repeat-note { margin: 0; }
+.schedule-frequency-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
 .schedule-template-source {
   display: flex;
   align-items: center;

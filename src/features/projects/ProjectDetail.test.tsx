@@ -7,14 +7,14 @@ import ProjectDetail from "./ProjectDetail";
 import { clearProjectDetailCache } from "./projectDetailCache";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import { api } from "../../api";
-import type { SkillInventory, ProjectDetailData, OperationStatus } from "../../types";
+import type { AgentHeartbeat, SkillInventory, ProjectDetailData, OperationStatus } from "../../types";
 
 vi.mock("../../api", () => ({
   api: {
     getExtractionSettings: vi.fn(),
     latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
-    getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
+    getSessionTerminalStates: vi.fn(),
     getProjectDetail: vi.fn(),
     refreshProjectPaths: vi.fn(),
     openPath: vi.fn(),
@@ -40,6 +40,9 @@ vi.mock("../../api", () => ({
     agentMailboxRead: vi.fn(),
     agentMailboxSend: vi.fn(),
     agentMailboxChange: vi.fn(),
+    listAgentHeartbeats: vi.fn(),
+    saveSessionSchedule: vi.fn(),
+    setSessionScheduleEnabled: vi.fn(),
     archiveProject: vi.fn(),
     deleteProjectPermanently: vi.fn(),
   },
@@ -72,6 +75,9 @@ beforeEach(() => {
   clearProjectDetailCache();
   navigate.mockReset();
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
+  vi.mocked(api.getSessionTerminalStates).mockReset().mockImplementation(async ids => Object.fromEntries(
+    ids.map(id => [id, { available: true, reason: null }]),
+  ));
   vi.mocked(api.listSkills).mockReset().mockResolvedValue({ resources: [], locations: [], warnings: [] });
   vi.mocked(api.listSkillCatalog).mockReset().mockResolvedValue({ resources: [], locations: [], warnings: [] });
   vi.mocked(api.getProjectContextState).mockReset().mockResolvedValue({project_id: "p1", summary: null, context_revision: 0, updated_at: null, pending: true, pending_sessions: 1, pending_session_summaries: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },});
@@ -85,6 +91,9 @@ beforeEach(() => {
   vi.mocked(api.agentMailboxRead).mockReset();
   vi.mocked(api.agentMailboxSend).mockReset();
   vi.mocked(api.agentMailboxChange).mockReset();
+  vi.mocked(api.listAgentHeartbeats).mockReset().mockResolvedValue([]);
+  vi.mocked(api.saveSessionSchedule).mockReset();
+  vi.mocked(api.setSessionScheduleEnabled).mockReset();
   vi.mocked(api.archiveProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([]);
@@ -462,6 +471,63 @@ describe("ProjectDetail", () => {
     expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "heartbeat-hash", { file: "heartbeat", content });
     expect(await within(section).findByText("查收发布验收回执。")).toBeTruthy();
     expect(document.activeElement).toBe(edit);
+  });
+
+  it("manages heartbeats in the sidebar and only offers eligible archive sessions", async () => {
+    const detail = agentProject();
+    const archiveSession = detail.sessions[1];
+    vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, sessions: [
+      ...detail.sessions,
+      { ...archiveSession, id: "archived", title: "已归档会话", archived_at: "2026-10-01T02:00:00Z" },
+      { ...archiveSession, id: "not-resumable", title: "不可续接的档案会话" },
+    ] });
+    vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(
+      ids.map(id => [id, { available: id !== "not-resumable", reason: null }]),
+    ));
+    const heartbeat: AgentHeartbeat = {
+      id: "heartbeat", session_id: archiveSession.id, template_id: null,
+      definition: { kind: "heartbeat", frequency: { kind: "interval", minutes: 45 } },
+      next_at: 2_000_000_000, last_at: null, last_result: null, finished: false,
+    };
+    vi.mocked(api.saveSessionSchedule).mockImplementation(async () => {
+      vi.mocked(api.listAgentHeartbeats).mockResolvedValue([heartbeat]);
+    });
+    vi.mocked(api.setSessionScheduleEnabled).mockImplementation(async (_session, _id, enabled) => {
+      vi.mocked(api.listAgentHeartbeats).mockResolvedValue([{ ...heartbeat, next_at: enabled ? heartbeat.next_at : null }]);
+    });
+    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+
+    const sidebar = await screen.findByRole("complementary", { name: "详情栏" });
+    const section = within(sidebar).getByRole("region", { name: "心跳设置" });
+    const archive = screen.getByRole("region", { name: "档案文档" });
+    expect(within(archive).getByRole("button", { name: "编辑心跳指引" })).toBeTruthy();
+    expect(within(archive).queryByRole("button", { name: "新建心跳" })).toBeNull();
+    expect(within(sidebar).queryByRole("region", { name: "心跳指引" })).toBeNull();
+    const add = within(section).getByRole("button", { name: "新建心跳" });
+    await waitFor(() => expect(add).toHaveProperty("disabled", false));
+    fireEvent.click(add);
+    const form = within(screen.getByRole("dialog", { name: "新建心跳" }));
+    const save = form.getByRole("button", { name: "保存" });
+    expect(save).toHaveProperty("disabled", true);
+    expect(form.queryByLabelText("提示词")).toBeNull();
+    fireEvent.click(form.getByRole("button", { name: /^接收会话/ }));
+    const choices = within(screen.getByRole("listbox", { name: "接收会话" }));
+    expect(choices.getAllByRole("option").map(option => option.textContent)).toEqual(["档案会话"]);
+    fireEvent.click(choices.getByRole("option", { name: "档案会话" }));
+    fireEvent.change(form.getByLabelText("间隔（分钟）"), { target: { value: "45" } });
+    fireEvent.click(save);
+    expect(api.saveSessionSchedule).toHaveBeenCalledWith(archiveSession.id, null, heartbeat.definition, null);
+    const pause = await within(section).findByRole("button", { name: "暂停档案会话的心跳" });
+    expect(within(section).queryByRole("button", { name: /删除.*心跳/ })).toBeNull();
+    fireEvent.click(within(section).getByRole("button", { name: "编辑档案会话的心跳" }));
+    const edit = within(screen.getByRole("dialog", { name: "编辑心跳" }));
+    expect(edit.getByLabelText("间隔（分钟）")).toHaveProperty("value", "45");
+    fireEvent.click(edit.getByRole("button", { name: "取消" }));
+    fireEvent.click(pause);
+    expect(api.setSessionScheduleEnabled).toHaveBeenCalledWith(archiveSession.id, heartbeat.id, false);
+    fireEvent.click(await within(section).findByRole("button", { name: "启用档案会话的心跳" }));
+    expect(api.setSessionScheduleEnabled).toHaveBeenCalledWith(archiveSession.id, heartbeat.id, true);
+    expect(await within(section).findByRole("button", { name: "暂停档案会话的心跳" })).toBeTruthy();
   });
 
   it("confirms a single guide reset and lists the missing files it will create", async () => {

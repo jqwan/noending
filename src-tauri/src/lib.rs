@@ -318,6 +318,7 @@ pub fn run() {
             schedules::save_schedule_template,
             schedules::delete_schedule_template,
             schedules::list_session_schedules,
+            schedules::list_agent_heartbeats,
             schedules::save_session_schedule,
             schedules::set_session_schedule_enabled,
             schedules::delete_session_schedule,

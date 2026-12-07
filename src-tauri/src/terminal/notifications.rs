@@ -62,7 +62,7 @@ impl ReminderKind<'_> {
         self == Self::Manual || state.managed
     }
 }
-pub(crate) const INCOMING_MAIL_REMINDER: &str = "【NoEnding · 来信提醒】";
+pub(crate) const INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
 const MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
 impl TerminalRegistry {

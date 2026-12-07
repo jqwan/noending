@@ -922,12 +922,22 @@ export interface ScheduleDefinition {
   frequency: ScheduleFrequency;
 }
 export interface ScheduleTemplate { id: string; definition: ScheduleDefinition }
-export interface SessionSchedule extends ScheduleTemplate {
+export interface HeartbeatScheduleDefinition {
+  kind: "heartbeat";
+  frequency: ScheduleFrequency;
+}
+export type SessionScheduleDefinition = ScheduleDefinition | HeartbeatScheduleDefinition;
+export interface SessionSchedule<D = ScheduleDefinition> {
+  id: string;
+  definition: D;
   template_id: string | null;
   next_at: number | null;
   last_at: number | null;
   last_result: string | null;
   finished: boolean;
+}
+export interface AgentHeartbeat extends SessionSchedule<HeartbeatScheduleDefinition> {
+  session_id: string;
 }
 
 export interface AgentMailboxMessage {

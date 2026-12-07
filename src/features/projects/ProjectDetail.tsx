@@ -13,6 +13,7 @@ import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, open
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentMailbox from "../agents/AgentMailbox";
+import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
@@ -436,6 +437,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailList>
           </DetailSection>
         )}
+          {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
+            archived={project.visibility === "archived"} sessions={displayedSessions} />}
           <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>

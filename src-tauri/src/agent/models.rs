@@ -70,7 +70,7 @@ pub(crate) struct AgentProfileInput {
     pub name: String,
     /// Optional personality and communication style (SOUL.md).
     pub soul_md: Option<String>,
-    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents. At most 100 characters.
+    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents. At most 200 characters.
     pub intro: Option<String>,
 }
 

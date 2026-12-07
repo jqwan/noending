@@ -7,12 +7,10 @@ use crate::{
 };
 use chrono::{Datelike, Days, Local, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 pub(crate) use worker::Scheduler;
-
-const HEARTBEAT_PROMPT: &str = "【NoEnding · 心跳】";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -106,14 +104,21 @@ pub(crate) async fn preview_schedule(frequency: Frequency) -> Result<Option<i64>
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Definition {
+    Prompt(PromptDefinition),
+    Heartbeat(HeartbeatDefinition),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Definition {
+pub(crate) struct PromptDefinition {
     pub(crate) name: String,
     pub(crate) description: String,
     frequency: Frequency,
 }
 
-impl Definition {
+impl PromptDefinition {
     fn validate(&self, now: i64) -> Result<Option<i64>> {
         if self.name.trim().is_empty() || self.description.trim().is_empty() {
             return Err(other("请填写名称和提示词"));
@@ -129,49 +134,65 @@ impl Definition {
     }
 }
 
-pub(crate) fn seed_template(conn: &Connection) -> Result<()> {
-    // The marker survives template deletion so opening the database never reinstalls it.
-    let initialized: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM settings WHERE key='schedule_templates.initialized')",
-        [],
-        |row| row.get(0),
-    )?;
-    if initialized {
-        return Ok(());
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HeartbeatDefinition {
+    kind: HeartbeatKind,
+    frequency: Frequency,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HeartbeatKind {
+    Heartbeat,
+}
+
+impl Definition {
+    fn validate(&self, now: i64) -> Result<Option<i64>> {
+        match self {
+            Self::Prompt(definition) => definition.validate(now),
+            Self::Heartbeat(definition) => definition.frequency.next(now),
+        }
     }
-    conn.execute(
-        "INSERT INTO settings(key,value) VALUES('schedule_templates.initialized','1')",
-        [],
-    )?;
-    let definition = Definition {
-        name: "NoEnding 心跳".into(),
-        description: HEARTBEAT_PROMPT.into(),
-        frequency: Frequency::Interval { minutes: 30 },
-    };
-    conn.execute(
-        "INSERT INTO schedule_templates(id,definition) VALUES (?1,?2)",
-        params![
-            Uuid::new_v4().to_string(),
-            serde_json::to_string(&definition)?
-        ],
-    )?;
-    Ok(())
+
+    fn frequency(&self) -> &Frequency {
+        match self {
+            Self::Prompt(definition) => &definition.frequency,
+            Self::Heartbeat(definition) => &definition.frequency,
+        }
+    }
+
+    fn delivery_text(&self) -> String {
+        match self {
+            Self::Prompt(definition) => {
+                format!("【定时指令】\n\n{}", definition.description)
+            }
+            Self::Heartbeat(_) => "【心跳】".into(),
+        }
+    }
 }
 
 #[derive(Serialize)]
 pub(crate) struct Template {
     pub(crate) id: String,
-    pub(crate) definition: Definition,
+    pub(crate) definition: PromptDefinition,
 }
 #[derive(Serialize)]
-pub(crate) struct Schedule {
+pub(crate) struct Schedule<D> {
     id: String,
     template_id: Option<String>,
-    definition: Definition,
+    definition: D,
     next_at: Option<i64>,
     last_at: Option<i64>,
     last_result: Option<String>,
     finished: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AgentHeartbeat {
+    session_id: String,
+    #[serde(flatten)]
+    schedule: Schedule<HeartbeatDefinition>,
 }
 
 #[tauri::command]
@@ -206,7 +227,7 @@ fn require_row(changed: usize) -> Result<()> {
 pub(crate) fn save_schedule_template(
     state: State<AppState>,
     id: Option<String>,
-    definition: Definition,
+    definition: PromptDefinition,
 ) -> Result<String> {
     definition.validate(Utc::now().timestamp())?;
     let raw = serde_json::to_string(&definition)?;
@@ -240,23 +261,70 @@ pub(crate) fn delete_schedule_template(state: State<AppState>, id: String) -> Re
 pub(crate) fn list_session_schedules(
     state: State<AppState>,
     session_id: String,
-) -> Result<Vec<Schedule>> {
-    let conn = state.db.read();
-    let mut st=conn.prepare("SELECT id,template_id,definition,next_at,last_at,last_result,finished FROM session_schedules WHERE session_id=? ORDER BY rowid DESC")?;
+) -> Result<Vec<Schedule<PromptDefinition>>> {
+    session_schedules(&state.db, &session_id)
+}
+
+fn session_schedules(db: &Db, session_id: &str) -> Result<Vec<Schedule<PromptDefinition>>> {
+    let conn = db.read();
+    let mut st = conn.prepare(
+        "SELECT id,template_id,definition,next_at,last_at,last_result,finished
+         FROM session_schedules WHERE session_id=? AND json_extract(definition,'$.kind') IS NULL
+         ORDER BY rowid DESC",
+    )?;
     let mut rows = st.query([session_id])?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
-        result.push(Schedule {
-            id: row.get(0)?,
-            template_id: row.get(1)?,
-            definition: serde_json::from_str(&row.get::<_, String>(2)?)?,
-            next_at: row.get(3)?,
-            last_at: row.get(4)?,
-            last_result: row.get(5)?,
-            finished: row.get(6)?,
+        result.push(read_schedule(row)?);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) fn list_agent_heartbeats(
+    state: State<AppState>,
+    agent_id: Uuid,
+) -> Result<Vec<AgentHeartbeat>> {
+    agent_heartbeats(&state.db, agent_id)
+}
+
+fn agent_heartbeats(db: &Db, agent_id: Uuid) -> Result<Vec<AgentHeartbeat>> {
+    let conn = db.read();
+    let mut st = conn.prepare(
+        "SELECT q.id,q.template_id,q.definition,q.next_at,q.last_at,q.last_result,q.finished,q.session_id
+         FROM project_agents a JOIN sessions s ON s.workspace_path_id=a.workspace_path_id
+         JOIN session_schedules q ON q.session_id=s.id
+         WHERE a.agent_id=? AND json_extract(q.definition,'$.kind')='heartbeat'
+         ORDER BY q.rowid DESC",
+    )?;
+    let mut rows = st.query([agent_id.to_string()])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        result.push(AgentHeartbeat {
+            session_id: row.get(7)?,
+            schedule: read_schedule(row)?,
         });
     }
     Ok(result)
+}
+
+fn read_schedule<D: DeserializeOwned>(row: &rusqlite::Row<'_>) -> Result<Schedule<D>> {
+    Ok(Schedule {
+        id: row.get(0)?,
+        template_id: row.get(1)?,
+        definition: serde_json::from_str(&row.get::<_, String>(2)?)?,
+        next_at: row.get(3)?,
+        last_at: row.get(4)?,
+        last_result: row.get(5)?,
+        finished: row.get(6)?,
+    })
+}
+
+fn require_heartbeat_session(conn: &Connection, session: &str) -> Result<()> {
+    if crate::agent::session_agent_id_conn(conn, session)?.is_none() {
+        return Err(other("只有智能体档案会话可以使用心跳"));
+    }
+    Ok(())
 }
 
 fn require_terminal(db: &Db, session_id: &str) -> Result<()> {
@@ -281,6 +349,12 @@ fn write_schedule(
     enabled: bool,
     now: i64,
 ) -> Result<()> {
+    if matches!(definition, Definition::Heartbeat(_)) {
+        require_heartbeat_session(conn, session)?;
+        if template.is_some() {
+            return Err(other("心跳不使用指令模板"));
+        }
+    }
     let candidate = definition.validate(now)?;
     let next = if enabled {
         Some(candidate.ok_or_else(|| other("该设置没有将来的触发时间"))?)
@@ -296,7 +370,8 @@ fn write_schedule(
                             THEN next_at ELSE ?1 END,
                finished=finished AND ?1 IS NULL AND json_extract(definition,'$.frequency')=json_extract(?2,'$.frequency'),
                definition=?2, template_id=?3
-             WHERE id=?4 AND session_id=?5",
+             WHERE id=?4 AND session_id=?5
+               AND json_extract(definition,'$.kind') IS json_extract(?2,'$.kind')",
             params![next, raw, template, id, session],
         )?;
         require_row(changed)?;
@@ -370,8 +445,12 @@ fn set_schedule_enabled(
         if finished {
             return Err(other("指令已结束，请先修改触发规则"));
         }
+        let definition: Definition = serde_json::from_str(&raw)?;
+        if matches!(definition, Definition::Heartbeat(_)) {
+            require_heartbeat_session(conn, session_id)?;
+        }
         Some(
-            serde_json::from_str::<Definition>(&raw)?
+            definition
                 .validate(now)?
                 .ok_or_else(|| other("该设置没有将来的触发时间"))?,
         )
@@ -414,13 +493,18 @@ pub(crate) async fn delete_session_schedule(
         let scheduler = app.state::<Scheduler>();
         let _guard = scheduler.lock()?;
         let state = app.state::<AppState>();
-        require_row(state.db.write().execute(
-            "DELETE FROM session_schedules WHERE session_id=? AND id=?",
-            params![session_id, id],
-        )?)?;
-        Ok(())
+        let conn = state.db.write();
+        delete_prompt_schedule(&conn, &session_id, &id)
     })
     .await?
+}
+
+fn delete_prompt_schedule(conn: &Connection, session_id: &str, id: &str) -> Result<()> {
+    require_row(conn.execute(
+        "DELETE FROM session_schedules WHERE session_id=? AND id=?
+         AND json_extract(definition,'$.kind') IS NULL",
+        params![session_id, id],
+    )?)
 }
 
 #[tauri::command]
@@ -444,7 +528,7 @@ fn apply_template(conn: &Connection, id: &str, now: i64) -> Result<usize> {
         )
         .optional()?
         .ok_or_else(|| other("模板已删除"))?;
-    let next = serde_json::from_str::<Definition>(&raw)?
+    let next = serde_json::from_str::<PromptDefinition>(&raw)?
         .validate(now)?
         .ok_or_else(|| other("请先将模板设为有将来触发时间的规则"))?;
     Ok(conn.execute(
@@ -469,6 +553,12 @@ pub(crate) fn publish_session_schedule(
             params![session_id, id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        if matches!(
+            serde_json::from_str::<Definition>(&raw)?,
+            Definition::Heartbeat(_)
+        ) {
+            return Err(other("心跳没有可保存为模板的提示词"));
+        }
         if new_template {
             let template = Uuid::new_v4().to_string();
             tx.execute(

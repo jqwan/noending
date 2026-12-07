@@ -164,8 +164,11 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     let profile = detail.agent.unwrap();
     assert!(profile.files.guide_is_default);
     assert!(profile.files.intro.content.starts_with("我是 Mora。"));
-    assert!(profile.files.intro.content.trim().chars().count() <= 100);
-    assert!(profile.files.soul.content.starts_with("# 我叫 Mora"));
+    assert!(profile.files.intro.content.trim().chars().count() <= 200);
+    assert_eq!(
+        profile.files.soul.content,
+        include_str!("../src/agent/templates/mora/SOUL.md")
+    );
     assert_eq!(profile.files.user.state, "missing");
     assert!(profile.files.heartbeat.content.contains("复查自己跟进"));
     let archive = detail
@@ -189,6 +192,18 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(positions[0]["members"], serde_json::json!([profile.id]));
     assert_eq!(positions[0]["name"], "工作区管家");
     assert_eq!(positions[0]["template"], serde_json::Value::Null);
+    let team_preset = include_str!("../src/agent/templates/teams/workspace-steward.toml")
+        .parse::<toml_edit::Document>()
+        .unwrap();
+    for field in ["description", "guidelines"] {
+        assert_eq!(team[field].as_str(), team_preset["team"][field].as_str());
+    }
+    for field in ["description", "prompt"] {
+        assert_eq!(
+            positions[0][field].as_str(),
+            team_preset["position"][field].as_str()
+        );
+    }
     assert!(agent::list_role_templates(&f.home)
         .unwrap()
         .templates
@@ -555,6 +570,12 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
     let user_path = root.join("USER.md");
     let intro_path = root.join("INTRO.md");
     let heartbeat_path = root.join("HEARTBEAT.md");
+    let personal_index = root.join("personal/README.md");
+    assert_eq!(
+        std::fs::read_to_string(&personal_index).unwrap(),
+        include_str!("../src/agent/templates/personal/README.md")
+    );
+    std::fs::write(&personal_index, "- 随手记.md\n").unwrap();
     assert_eq!(profile.files.user.state, "missing");
     assert_eq!(profile.files.intro.state, "missing");
     let prepared = agent::prepare_profile_files(f.db(), &f.home, project_id).unwrap();
@@ -562,6 +583,10 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
     assert_eq!(prepared.intro.state, "missing");
     assert!(!user_path.exists());
     assert!(!intro_path.exists());
+    assert_eq!(
+        std::fs::read_to_string(&personal_index).unwrap(),
+        "- 随手记.md\n"
+    );
 
     let impressions = "用户多次先问交付结论，再追问风险。\n";
     let introduction = "## 什么时候找我\n\n我可以帮你核对发布验收。\n";
