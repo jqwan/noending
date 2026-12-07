@@ -225,6 +225,14 @@ impl Db {
     pub fn mailbox_unread(&self, session: &str) -> Result<i64> {
         Ok(self.read().query_row("SELECT count(*) FROM mailbox_messages WHERE recipient_session_id=?1 AND read_at IS NULL",[session],|r|r.get(0))?)
     }
+    /// Remote explicit Resume can start with the fixed read-mail prompt only
+    /// for an unread message from the desktop user, not a session sender or
+    /// a desktop collaboration invitation (which does not notify terminals).
+    pub(crate) fn has_unread_user_mail(&self, session: &str) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE recipient_session_id=?1 AND sender_session_id IS NULL AND read_at IS NULL AND substr(id,1,length(?2))<>?2)",
+            params![session,DESKTOP_COLLABORATION_INVITE_PREFIX],|r|r.get(0))?)
+    }
     /// One cheap poll for waiters: unread count plus recipient-session liveness.
     /// A deleted session cascades its mailbox away, so liveness is what keeps a
     /// waiter from spinning forever on an inbox that can never fill again.

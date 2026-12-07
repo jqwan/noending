@@ -198,3 +198,14 @@
 
 .ui-section .settings-section-header { margin-bottom: 0; }
 .ui-section .settings-storage-card, .ui-section .extraction-settings-card { margin-bottom: 0; }
+
+.remote-settings-title, .remote-settings-line { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
+.remote-settings p { margin: 0; }
+.remote-settings-guide { padding-inline-start: var(--space-2xl); margin: var(--space-sm) 0 0; }
+.remote-settings-guide li { margin-block: var(--space-sm); }
+.remote-settings details summary { cursor: pointer; font-weight: var(--weight-medium); }
+.remote-ticket, .remote-settings-device { border-top: 1px solid var(--border-subtle); padding-top: var(--space-md); }
+.remote-settings-device { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); }
+.remote-settings-device > div { min-width: 0; overflow-wrap: anywhere; }
+.remote-pair-code { font-family: var(--mono); font-size: var(--font-size-display); letter-spacing: .1em; }
+.remote-access-qr { width: 176px; height: 176px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); }

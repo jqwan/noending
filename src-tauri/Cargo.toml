@@ -33,8 +33,13 @@ portable-pty = "0.9.0"
 base64 = "0.23.1"
 arboard = { version = "3.6.1", default-features = false }
 rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 rrule = "0.14"
+# Restricted loopback HTTP server for the explicitly enabled mobile PWA.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 junction = { version = "2.1", default-features = false }

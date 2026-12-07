@@ -1,0 +1,165 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import MobileApp from "./MobileApp";
+import { MobileError, type MobileApi, type Session, type Status, type HistoryPage } from "./contracts";
+const authorized: Status = { authorized: true, pairing_state: "approved", device_name: "测试手机" };
+const denied: Status = { authorized: false, pairing_state: "none", device_name: null };
+const session: Session = { id: "a", title: "原会话 A", agent: "codex", project_id: null, archived_at: null,
+  last_activity_at: null, activity: { state: "working", revision: 1, unread: false }, live: true, can_resume: true };
+const message = (ordinal: number, content: string) => ({ id: "m" + ordinal, ordinal, content, role: "assistant", ts: null });
+const page = (messages: HistoryPage["messages"], gen = 1, tail = messages[messages.length - 1]?.ordinal ?? 0, older: number | null = null): HistoryPage =>
+  ({ messages, generation: gen, total: tail, tail_ordinal: tail, remaining: 0, next_before_ordinal: older });
+function mock(initial = authorized) {
+  let status = initial;
+  const api: MobileApi = {
+    status: vi.fn(async () => status), pair: vi.fn(async () => { status = { ...denied, pairing_state: "pending" }; return { state: "pending" as const }; }),
+    logout: vi.fn(async () => { status = denied; }), agents: vi.fn(async () => [{ id: "agent", name: "测试智能体", intro: "", project_id: null }]),
+    sessions: vi.fn(async () => [session]), session: vi.fn(async () => session),
+    history: vi.fn(async (_id, params) => params?.after_ordinal == null ? page([message(1, "历史消息甲")]) : page([], 1, 1)),
+    mailbox: vi.fn(async () => ({ items: [], unread: 0, next_cursor: null })),
+    send: vi.fn(async () => ({ message_id: "mail", created_at: "2026-01-01" })),
+    resume: vi.fn(async () => ({ session_id: "a", already_live: false })),
+    receipt: vi.fn(async () => { throw new MobileError("未找到请求", 404); }),
+    projects: vi.fn(async () => [{ id: "p", name: "测试项目" }]),
+    project: vi.fn(async () => ({ id: "p", name: "测试项目" })),
+    tasks: vi.fn(async () => [{ id: "t", title: "测试任务", description: "任务说明" }]),
+    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", details: ["事项进度"] }] })),
+  };
+  return { api, setStatus: (next: Status) => { status = next; } };
+}
+afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
+const online = () => act(() => window.dispatchEvent(new Event("online")));
+const offline = () => act(() => window.dispatchEvent(new Event("offline")));
+async function openSession() { fireEvent.click(await screen.findByRole("button", { name: /原会话 A/ })); await screen.findByText("历史消息甲"); }
+
+it("does not read business data before pairing; waits for desktop approval and clears visible data and pending metadata after revocation", async () => {
+  const { api, setStatus } = mock(denied);
+  render(<MobileApp api={api} />);
+  await screen.findByRole("heading", { name: "授权此设备" });
+  expect(api.sessions).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "测试手机" } });
+  fireEvent.change(screen.getByLabelText("配对码"), { target: { value: "ABCDEFGH" } });
+  fireEvent.click(screen.getByRole("button", { name: "请求配对" }));
+  await screen.findByRole("heading", { name: "等待电脑确认" });
+  expect(api.pair).toHaveBeenCalledWith("ABCDEFGH", "测试手机");
+  expect(api.sessions).not.toHaveBeenCalled();
+  setStatus(authorized); online();
+  await openSession();
+  offline();
+  expect(screen.getByRole("heading", { name: "暂时无法连接电脑" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+  setStatus(denied); online();
+  await screen.findByRole("heading", { name: "授权此设备" });
+  expect(screen.queryByText("历史消息甲")).toBeNull();
+});
+
+it("recovers a lost response using the original receipt, never resends automatically, persists no message body", async () => {
+  const { api } = mock();
+  vi.mocked(api.send).mockRejectedValueOnce(new MobileError("断线", 0));
+  vi.mocked(api.receipt).mockResolvedValueOnce({ status: "completed", response: { ok: true, data: { message_id: "mail" } } });
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "私有中文正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+  const [intent, body] = vi.mocked(api.send).mock.calls[0];
+  expect(body).toBe("私有中文正文");
+  expect(intent.target).toBe("a");
+  const serialized = localStorage.getItem("noending.mobile.pending.v1");
+  if (serialized) expect(serialized).not.toContain("私有中文正文");
+  online();
+  await screen.findByText("已保存至信箱；等待智能体查阅。");
+  expect(api.receipt).toHaveBeenCalledWith(intent.request_id);
+  expect(api.send).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem("noending.mobile.pending.v1")).toBeNull();
+  expect((screen.getByLabelText("来信内容") as HTMLTextAreaElement).value).toBe("");
+});
+
+it("catches up across multiple pages after reconnect, deduplicates overlap and replaces rewritten history generation", async () => {
+  const { api } = mock();
+  render(<MobileApp api={api} />);
+  await openSession();
+  vi.mocked(api.history).mockImplementation(async (_id, params) => {
+    if (params?.after_ordinal === 1) return page([message(2, "补页乙"), message(3, "补页丙")], 1, 4);
+    if (params?.after_ordinal === 3) return page([message(3, "补页丙"), message(4, "补页丁")], 1, 4);
+    return page([], 1, 4);
+  });
+  offline(); online();
+  await screen.findByText("补页丁");
+  expect(screen.getAllByText("补页丙")).toHaveLength(1);
+  expect(screen.getByText("历史消息甲")).toBeTruthy();
+  expect(api.history).toHaveBeenCalledWith("a", { after_ordinal: 3 });
+  vi.mocked(api.history).mockImplementation(async (_id, params) =>
+    params?.after_ordinal != null ? page([], 2, 1) : page([message(1, "改写后的历史")], 2));
+  online();
+  await screen.findByText("改写后的历史");
+  expect(screen.queryByText("历史消息甲")).toBeNull();
+  expect(screen.queryByText("补页丁")).toBeNull();
+});
+
+it("navigates read-only projects/tasks and does not display old session response in a new view", async () => {
+  const { api } = mock();
+  let finish: (p: HistoryPage) => void = () => {};
+  vi.mocked(api.history).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", { name: /原会话 A/ }));
+  await waitFor(() => expect(api.history).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("button", { name: "项目" }));
+  fireEvent.click(await screen.findByRole("button", { name: /测试项目/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
+  await screen.findByText("事项进度");
+  await act(async () => finish(page([message(1, "不应串进任务的消息")])));
+  expect(screen.queryByText("不应串进任务的消息")).toBeNull();
+  expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+});
+
+it("retries only the original intent after a missing receipt and manual confirmation; a second intentional send gets a distinct ID", async () => {
+  const { api } = mock();
+  vi.mocked(api.send).mockRejectedValueOnce(new MobileError("响应丢失", 0));
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "相同正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  online();
+  const retry = await screen.findByRole("button", { name: "重试原请求" });
+  expect(api.send).toHaveBeenCalledTimes(1);
+  const original = vi.mocked(api.send).mock.calls[0];
+  fireEvent.click(retry);
+  await screen.findByText("已保存至信箱；等待智能体查阅。");
+  expect(vi.mocked(api.send).mock.calls[1]).toEqual(original);
+  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "相同正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(api.send).toHaveBeenCalledTimes(3));
+  expect(vi.mocked(api.send).mock.calls[2][0].request_id).not.toBe(original[0].request_id);
+});
+
+it("queries pending metadata on reload without persisting or reconstructing a private draft", async () => {
+  const { api } = mock();
+  localStorage.setItem("noending.mobile.pending.v1", JSON.stringify({
+    request_id: "5d1c6754-3f60-4d4c-8581-a3053f941729", kind: "session", action: "send", target: "a",
+  }));
+  render(<MobileApp api={api} />);
+  await screen.findByText("尚未找到该请求的回执，请核对后决定是否重试原请求。");
+  expect(api.receipt).toHaveBeenCalledWith("5d1c6754-3f60-4d4c-8581-a3053f941729");
+  expect(screen.queryByRole("button", { name: "重试原请求" })).toBeNull();
+  expect(api.send).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "结束待确认" })).toBeTruthy();
+});
+
+it("only resumes an eligible original session on explicit tap and writes to an agent mailbox by stable agent ID", async () => {
+  const { api } = mock();
+  vi.mocked(api.session).mockResolvedValue({ ...session, live: false, activity: null, can_resume: true });
+  render(<MobileApp api={api} />);
+  await openSession();
+  expect(api.resume).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "接续原会话" }));
+  await screen.findByText("原会话接续请求已确认。");
+  expect(vi.mocked(api.resume).mock.calls[0][0]).toMatchObject({ kind: "session", action: "resume", target: "a" });
+  fireEvent.click(screen.getByRole("button", { name: "智能体" }));
+  fireEvent.click(await screen.findByRole("button", { name: "测试智能体" }));
+  await screen.findByRole("heading", { name: "测试智能体" });
+  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "给智能体的信" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.send).mock.calls[0][0]).toMatchObject({ kind: "agent", action: "send", target: "agent" });
+});

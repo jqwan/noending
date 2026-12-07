@@ -1,0 +1,697 @@
+//! Explicit remote business projection, not a desktop/CLI/MCP dispatch bridge.
+use crate::{
+    cli::{receipts, CliError, CliResult},
+    commands::{self, AppState},
+    domain::{SessionListItem, SessionListScope},
+    storage::{Db, SessionFilter},
+    terminal::TerminalRegistry,
+    workspace::home::NoEndingHome,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::HashMap, path::PathBuf};
+use tauri::{AppHandle, Emitter, Manager};
+
+use super::auth::digest;
+
+fn err(code: &str, msg: &str) -> CliError {
+    CliError::new(code, msg)
+}
+fn invalid() -> CliError {
+    err("invalid_arguments", "请求参数无效。")
+}
+fn missing() -> CliError {
+    err("not_found", "请求的记录不存在或不可用。")
+}
+fn rejected() -> CliError {
+    err("operation_rejected", "当前状态不允许此操作，请在桌面检查。")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mail {
+    request_id: String,
+    body: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resume {
+    request_id: String,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> CliResult<T> {
+    serde_json::from_slice(body).map_err(|_| invalid())
+}
+fn request_path(home: &NoEndingHome, device: &str, request: &str) -> CliResult<PathBuf> {
+    if [device, request]
+        .iter()
+        .any(|id| !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == **id))
+    {
+        return Err(invalid());
+    }
+    Ok(home
+        .runtime_dir
+        .join("remote")
+        .join("requests")
+        .join(device)
+        .join(format!("{}.json", digest(request))))
+}
+fn write_once(
+    home: &NoEndingHome,
+    device: &str,
+    request: &str,
+    command: &Value,
+    execute: impl FnOnce() -> CliResult<Value>,
+) -> CliResult<Value> {
+    let path = request_path(home, device, request)?;
+    receipts::execute_at(&path, &serde_json::to_vec(command)?, execute)
+}
+
+fn query_number(
+    q: &HashMap<String, String>,
+    name: &str,
+    min: i64,
+    max: i64,
+) -> CliResult<Option<i64>> {
+    match q.get(name) {
+        None => Ok(None),
+        Some(value) => value
+            .parse::<i64>()
+            .ok()
+            .filter(|x| *x >= min && *x <= max)
+            .map(Some)
+            .ok_or_else(invalid),
+    }
+}
+fn limit(q: &HashMap<String, String>, default: usize, max: i64) -> CliResult<usize> {
+    Ok(query_number(q, "limit", 1, max)?
+        .map(|x| x as usize)
+        .unwrap_or(default))
+}
+fn query_allowed(q: &HashMap<String, String>, names: &[&str]) -> CliResult<()> {
+    if q.keys().all(|key| names.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+fn session_view(registry: &TerminalRegistry, row: &SessionListItem) -> Value {
+    let terminal = registry.for_session(&row.id);
+    json!({
+        "id": row.id, "title": row.title, "agent": row.agent,
+        "project_id":row.project_id,"archived_at":row.archived_at,"last_activity_at":row.last_activity_at,
+        "live":terminal.is_some(), "activity":terminal.map(|x|x.activity)
+    })
+}
+fn validate_mail(body: &str) -> CliResult<()> {
+    if body.trim().is_empty() || body.len() > 16_384 {
+        Err(err("invalid_arguments", "来信正文需非空且不超过 16 KiB。"))
+    } else {
+        Ok(())
+    }
+}
+fn session_exists(db: &Db, id: &str) -> CliResult<crate::domain::Session> {
+    db.get_session(id)
+        .map_err(|_| rejected())?
+        .ok_or_else(missing)
+}
+fn active_session(db: &Db, id: &str) -> CliResult<()> {
+    if session_exists(db, id)?.is_archived() {
+        return Err(rejected());
+    }
+    Ok(())
+}
+fn visible_project(db: &Db, id: &str) -> CliResult<crate::domain::Project> {
+    db.get_project(id)
+        .map_err(|_| rejected())?
+        .filter(|p| p.visibility == "normal")
+        .ok_or_else(missing)
+}
+fn safe_receipt(home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
+    let path = request_path(home, device, id)?;
+    let mut receipt = match receipts::show_at(id, &path) {
+        Ok(receipt) => receipt,
+        Err(e) if e.code == "request_interrupted" => {
+            return Ok(json!({"request_id":id,"status":"interrupted","response":null}))
+        }
+        Err(e) => return Err(e),
+    };
+    if receipt["response"]["error"]["code"] == "delivery_uncertain"
+        || receipt["response"]["error"]["code"] == "internal_error"
+    {
+        receipt["status"] = json!("interrupted");
+        receipt["response"] = Value::Null;
+    } else if let Some(response) = receipt.get_mut("response").and_then(Value::as_object_mut) {
+        response.remove("schema_version");
+    }
+    Ok(receipt)
+}
+
+fn read_history(
+    db: &Db,
+    id: &str,
+    before: Option<i64>,
+    after: Option<i64>,
+    limit: i64,
+) -> CliResult<Value> {
+    let page = db
+        .read_message_window(id, before, after, limit, false)
+        .map_err(|_| rejected())?;
+    let messages: Vec<_> = page
+        .messages
+        .into_iter()
+        .map(|m| {
+            json!({"id":m.message.id,"ordinal":m.ordinal,
+    "role":m.message.role,"content":m.message.content,"ts":m.message.ts})
+        })
+        .collect();
+    Ok(
+        json!({"messages":messages,"generation":page.generation,"total":page.total,
+    "tail_ordinal":page.tail_ordinal,"remaining":page.remaining,"next_before_ordinal":page.next_before_ordinal}),
+    )
+}
+
+fn resume_prompt(db: &Db, id: &str) -> CliResult<Option<&'static str>> {
+    Ok(db
+        .has_unread_user_mail(id)
+        .map_err(|_| rejected())?
+        .then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER))
+}
+fn resume_existing(
+    app: &AppHandle,
+    db: &Db,
+    registry: &TerminalRegistry,
+    id: &str,
+) -> CliResult<Value> {
+    let session = session_exists(db, id)?;
+    if session.is_archived() {
+        return Err(rejected());
+    }
+    registry.bind_discovered(db);
+    if registry.has_live(id) {
+        return Ok(json!({"session_id":id,"already_live":true}));
+    }
+    let adapter = crate::adapters::adapter_for(session.agent);
+    if !adapter.has_terminal_cli()
+        || !matches!(
+            adapter.continue_route(&session),
+            crate::adapters::ResumeRoute::Terminal
+        )
+    {
+        return Err(rejected());
+    }
+    let launcher = crate::launcher::SessionLauncher;
+    let workspace = commands::launch_workspace(app);
+    let mut prepared = launcher
+        .prepare_resume_in(db, id, &workspace)
+        .map_err(|_| rejected())?;
+    // Revalidate the prepared route, never force a desktop-only format to PTY.
+    if prepared.desktop_open.is_some() {
+        return Err(rejected());
+    }
+    prepared.embedded = true;
+    prepared.initial_message = resume_prompt(db, id)?.map(str::to_owned);
+    let embedded = crate::launcher::EmbeddedSpawn {
+        registry,
+        reconnect: None,
+        spawn: crate::terminal::spawn_embedded,
+    };
+    // The shared reservation excludes concurrent desktop/remote Resume through
+    // process spawn and registration. A live terminal is never restarted.
+    launcher
+        .launch_prepared_in(db, &prepared, &workspace, Some(&embedded))
+        .map_err(|e| {
+            if matches!(e, crate::error::AppError::AgentLaunchUncertain(_)) {
+                err(
+                    "delivery_uncertain",
+                    "接续可能已启动，请核对原会话状态，不要重复接续。",
+                )
+            } else {
+                rejected()
+            }
+        })?;
+    crate::commands::ingestion::enqueue(
+        app,
+        crate::commands::ingestion::IngestScope::RefreshSession(id.to_string()),
+    );
+    Ok(json!({"session_id":id,"already_live":false}))
+}
+
+fn send_session_mail(
+    db: &Db,
+    home: &NoEndingHome,
+    device: &str,
+    id: &str,
+    mail: &Mail,
+    notify: impl FnOnce(),
+) -> CliResult<Value> {
+    write_once(
+        home,
+        device,
+        &mail.request_id,
+        &json!(["session_mail", id, mail.body]),
+        || {
+            active_session(db, id)?;
+            let saved = db
+                .mailbox_send(id, None, &mail.body)
+                .map_err(|_| rejected())?;
+            notify();
+            Ok(json!({"message_id":saved.id,"created_at":saved.created_at}))
+        },
+    )
+}
+
+pub(super) fn dispatch(
+    app: &AppHandle,
+    home: &NoEndingHome,
+    device: &str,
+    method: &str,
+    path: &[&str],
+    q: &HashMap<String, String>,
+    body: &[u8],
+) -> CliResult<Value> {
+    let state = app.state::<AppState>();
+    let db = &state.db;
+    let registry = app.state::<TerminalRegistry>();
+    match (method, path) {
+        ("GET", ["agents"]) => {
+            query_allowed(q, &[])?;
+            let profiles = crate::agent::board_profiles(db, home).map_err(|_| rejected())?;
+            let mut rows = Vec::new();
+            for profile in profiles {
+                let Some(project) = db
+                    .get_project(&profile.project_id)
+                    .map_err(|_| rejected())?
+                else {
+                    continue;
+                };
+                if project.visibility == "normal" {
+                    rows.push(json!({"id":profile.id,"name":project.name,"intro":profile.intro,"project_id":project.id}));
+                }
+            }
+            Ok(json!(rows))
+        }
+        ("GET", ["sessions"]) => {
+            query_allowed(q, &["project_id", "limit"])?;
+            let items = db
+                .list_session_items(
+                    SessionFilter {
+                        project_id: q.get("project_id").cloned(),
+                        agent: None,
+                        scope: SessionListScope::default(),
+                    },
+                    Some(limit(q, 100, 200)?),
+                )
+                .map_err(|_| rejected())?;
+            Ok(json!(items
+                .iter()
+                .map(|row| session_view(&registry, row))
+                .collect::<Vec<_>>()))
+        }
+        ("GET", ["sessions", id]) => {
+            query_allowed(q, &[])?;
+            let row = session_exists(db, id)?;
+            let terminal = registry.for_session(id);
+            let available = if terminal.is_some() {
+                !row.is_archived()
+            } else {
+                crate::launcher::availability::terminal_resume_states(db, &[id.to_string()])
+                    .map_err(|_| rejected())?
+                    .get(*id)
+                    .is_some_and(|state| state.available)
+            };
+            // The raw availability reason can contain workstation paths.
+            let reason = (!available).then_some("当前会话不可在远程接续，请在桌面检查。");
+            Ok(
+                json!({"id":row.id,"title":row.title,"agent":row.agent,"project_id":row.project_id,
+                "archived_at":row.archived_at,"last_activity_at":row.last_activity_at,"live":terminal.is_some(),
+                "activity":terminal.map(|x|x.activity),"can_resume":available,"resume_reason":reason}),
+            )
+        }
+        ("GET", ["sessions", id, "messages"]) => {
+            query_allowed(q, &["before_ordinal", "after_ordinal", "limit"])?;
+            session_exists(db, id)?;
+            let before = query_number(q, "before_ordinal", 1, i64::MAX)?;
+            let after = query_number(q, "after_ordinal", 0, i64::MAX)?;
+            if before.is_some() && after.is_some() {
+                return Err(invalid());
+            }
+            read_history(db, id, before, after, limit(q, 60, 200)? as i64)
+        }
+        ("GET", ["sessions", id, "mailbox"]) => {
+            query_allowed(q, &["cursor", "limit"])?;
+            session_exists(db, id)?;
+            let page = db
+                .mailbox_list_latest(
+                    id,
+                    "all",
+                    query_number(q, "cursor", 1, i64::MAX)?,
+                    limit(q, 50, 100)?,
+                )
+                .map_err(|_| rejected())?;
+            Ok(json!(page))
+        }
+        ("POST", ["sessions", id, "mailbox"]) => {
+            query_allowed(q, &[])?;
+            let mail: Mail = decode(body)?;
+            validate_mail(&mail.body)?;
+            send_session_mail(db, home, device, id, &mail, || {
+                let _ = app.emit("mailbox-changed", ());
+                registry.kick_notifications("");
+            })
+        }
+        ("POST", ["sessions", id, "resume"]) => {
+            query_allowed(q, &[])?;
+            let req: Resume = decode(body)?;
+            write_once(
+                home,
+                device,
+                &req.request_id,
+                &json!(["resume", id]),
+                || resume_existing(app, db, &registry, id),
+            )
+        }
+        ("GET", ["agents", id, "mailbox"]) => {
+            query_allowed(q, &["cursor", "limit"])?;
+            let page = db
+                .agent_mailbox_list(
+                    home,
+                    id,
+                    None,
+                    crate::storage::agent_mailbox::Filter::All,
+                    query_number(q, "cursor", 1, i64::MAX)?,
+                    limit(q, 50, 100)?,
+                )
+                .map_err(|_| missing())?;
+            Ok(json!(page))
+        }
+        ("POST", ["agents", id, "mailbox"]) => {
+            query_allowed(q, &[])?;
+            let mail: Mail = decode(body)?;
+            validate_mail(&mail.body)?;
+            write_once(
+                home,
+                device,
+                &mail.request_id,
+                &json!(["agent_mail", id, mail.body]),
+                || {
+                    let saved = db
+                        .agent_mailbox_send(home, id, None, &mail.body)
+                        .map_err(|_| rejected())?;
+                    let _ = app.emit("cli-data-changed", ());
+                    Ok(json!({"message_id":saved.id,"created_at":saved.created_at}))
+                },
+            )
+        }
+        ("GET", ["projects"]) => {
+            query_allowed(q, &[])?;
+            Ok(json!(db
+                .list_projects()
+                .map_err(|_| rejected())?
+                .into_iter()
+                .filter(|p| p.visibility == "normal")
+                .map(|p| json!({"id":p.id,"name":p.name}))
+                .collect::<Vec<_>>()))
+        }
+        ("GET", ["projects", id]) => {
+            query_allowed(q, &[])?;
+            let p = visible_project(db, id)?;
+            Ok(json!({"id":p.id,"name":p.name}))
+        }
+        ("GET", ["tasks"]) => {
+            query_allowed(q, &["project_id"])?;
+            Ok(json!(db
+                .list_workstreams(q.get("project_id").map(String::as_str))
+                .map_err(|_| rejected())?
+                .into_iter()
+                .filter(|t| t.visibility == "normal")
+                .map(|t| json!({"id":t.id,"title":t.title,"description":t.description}))
+                .collect::<Vec<_>>()))
+        }
+        ("GET", ["tasks", id]) => {
+            query_allowed(q, &[])?;
+            let task = db
+                .get_workstream(id)
+                .map_err(|_| rejected())?
+                .filter(|t| t.visibility == "normal")
+                .ok_or_else(missing)?;
+            let items = crate::workspace::task_items::list(db, id).map_err(|_| rejected())?;
+            let items:Vec<_>=items.into_iter().map(|i|json!({"id":i.id,"title":i.title,"description":i.description,"details":i.details})).collect();
+            Ok(
+                json!({"id":task.id,"title":task.title,"description":task.description,"items":items}),
+            )
+        }
+        ("GET", ["requests", id]) => {
+            query_allowed(q, &[])?;
+            safe_receipt(home, device, id)
+        }
+        _ => Err(missing()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_preserves_all_ingested_prose_and_generation_on_rewrite() {
+        use crate::domain::{
+            AgentTool, ParsedSessionMessage, SessionMessageRole, SourceCursorUpdate,
+        };
+        let root =
+            std::env::temp_dir().join(format!("noending-remote-history-{}", uuid::Uuid::new_v4()));
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let (id, _) = db
+            .upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                "synthetic-history",
+                Some("合成历史"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let message = |id: &str, role: SessionMessageRole, text: &str| ParsedSessionMessage {
+            source_message_id: Some(id.into()),
+            role,
+            ts: None,
+            content: text.into(),
+        };
+        let cursor = |generation, start, end| SourceCursorUpdate {
+            file_identity: "synthetic-source".into(),
+            generation,
+            byte_offset: end,
+            last_seen_size: end,
+            mtime: None,
+            start_byte_offset: start,
+            prefix_hash: String::new(),
+        };
+        db.commit_ingest(
+            &id,
+            &[
+                message("u1", SessionMessageRole::User, "测试问题"),
+                message("a1", SessionMessageRole::Assistant, "中间回复"),
+                message("a2", SessionMessageRole::Assistant, "最终回复"),
+            ],
+            &cursor(0, 0, 100),
+        )
+        .unwrap();
+        let latest = read_history(&db, &id, None, None, 2).unwrap();
+        assert_eq!(latest["messages"][0]["content"], "中间回复");
+        assert_eq!(latest["messages"][1]["content"], "最终回复");
+        assert_eq!(latest["tail_ordinal"], 3);
+        let older =
+            read_history(&db, &id, latest["next_before_ordinal"].as_i64(), None, 2).unwrap();
+        assert_eq!(older["messages"][0]["content"], "测试问题");
+        db.commit_ingest(
+            &id,
+            &[message("u2", SessionMessageRole::User, "追加问题")],
+            &cursor(0, 100, 200),
+        )
+        .unwrap();
+        let delta = read_history(&db, &id, None, Some(3), 2).unwrap();
+        assert_eq!(delta["generation"], latest["generation"]);
+        assert_eq!(delta["messages"][0]["content"], "追加问题");
+        db.commit_ingest(
+            &id,
+            &[message("u3", SessionMessageRole::User, "替换历史")],
+            &cursor(1, 0, 100),
+        )
+        .unwrap();
+        let changed = read_history(&db, &id, None, None, 2).unwrap();
+        assert_ne!(changed["generation"], latest["generation"]);
+        assert_eq!(changed["messages"][0]["content"], "替换历史");
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_mail_retry_persists_once_and_receipt_is_device_scoped() {
+        use crate::domain::AgentTool;
+        let root =
+            std::env::temp_dir().join(format!("noending-remote-mail-{}", uuid::Uuid::new_v4()));
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let (id, _) = db
+            .upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                "synthetic-native",
+                Some("合成会话"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let device = uuid::Uuid::new_v4().to_string();
+        let other_device = uuid::Uuid::new_v4().to_string();
+        let request = uuid::Uuid::new_v4().to_string();
+        let mail = Mail {
+            request_id: request.clone(),
+            body: "合成来信".into(),
+        };
+        assert_eq!(resume_prompt(&db, &id).unwrap(), None);
+        let (sender, _) = db
+            .upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                "synthetic-sender",
+                Some("另一会话"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let agent_mail = db.mailbox_send(&id, Some(&sender), "智能体信").unwrap();
+        assert_eq!(resume_prompt(&db, &id).unwrap(), None);
+        db.mailbox_delete(&id, &agent_mail.id, agent_mail.revision)
+            .unwrap();
+
+        let sent = send_session_mail(&db, &home, &device, &id, &mail, || {}).unwrap();
+        assert_eq!(
+            resume_prompt(&db, &id).unwrap(),
+            Some(crate::terminal::notifications::INCOMING_MAIL_REMINDER)
+        );
+        let stored = db
+            .mailbox_read(&id, sent["message_id"].as_str().unwrap())
+            .unwrap();
+        db.mailbox_mark(&id, &stored.id, stored.revision, true)
+            .unwrap();
+        assert_eq!(resume_prompt(&db, &id).unwrap(), None);
+
+        let replay = send_session_mail(&db, &home, &device, &id, &mail, || {
+            panic!("a repeated send must not notify again")
+        })
+        .unwrap();
+        assert_eq!(sent, replay);
+        assert_eq!(
+            db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
+            1
+        );
+        assert!(db
+            .mailbox_read(&id, sent["message_id"].as_str().unwrap())
+            .unwrap()
+            .sender_session_id
+            .is_none());
+        let different = Mail {
+            request_id: request.clone(),
+            body: "不同正文".into(),
+        };
+        assert_eq!(
+            send_session_mail(&db, &home, &device, &id, &different, || {})
+                .unwrap_err()
+                .code,
+            "request_conflict"
+        );
+        assert_eq!(
+            safe_receipt(&home, &other_device, &request)
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        drop(db);
+        let db = Db::open(&home.db_path).unwrap();
+        let receipt = safe_receipt(&home, &device, &request).unwrap();
+        assert_eq!(receipt["status"], "completed");
+        assert_eq!(receipt["response"]["data"], sent);
+        assert_eq!(
+            send_session_mail(&db, &home, &device, &id, &mail, || panic!(
+                "persisted replay must not notify"
+            ))
+            .unwrap(),
+            sent
+        );
+        assert_eq!(
+            db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
+            1
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uncertain_or_interrupted_receipts_never_replay_an_effect() {
+        let root = std::env::temp_dir().join(format!(
+            "noending-remote-uncertain-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        let device = uuid::Uuid::new_v4().to_string();
+        let first = uuid::Uuid::new_v4().to_string();
+        let command = json!(["synthetic"]);
+        let failure = write_once(&home, &device, &first, &command, || {
+            Err(err("delivery_uncertain", "需核对"))
+        })
+        .unwrap_err();
+        assert_eq!(failure.code, "delivery_uncertain");
+        assert_eq!(
+            safe_receipt(&home, &device, &first).unwrap()["status"],
+            "interrupted"
+        );
+        assert_eq!(
+            write_once(&home, &device, &first, &command, || panic!(
+                "uncertain must not replay"
+            ))
+            .unwrap_err()
+            .code,
+            "delivery_uncertain"
+        );
+
+        let second = uuid::Uuid::new_v4().to_string();
+        let path = request_path(&home, &device, &second).unwrap();
+        std::fs::write(path, b"{").unwrap(); // synthetic interrupted receipt
+        assert_eq!(
+            safe_receipt(&home, &device, &second).unwrap()["status"],
+            "interrupted"
+        );
+        assert_eq!(
+            write_once(&home, &device, &second, &command, || panic!(
+                "interrupted must not replay"
+            ))
+            .unwrap_err()
+            .code,
+            "request_interrupted"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn validated_request_ids_and_body() {
+        assert!(validate_mail(" ").is_err());
+        assert!(validate_mail("a").is_ok());
+        assert!(validate_mail(&"a".repeat(16385)).is_err());
+        assert!(query_number(
+            &HashMap::from([("limit".into(), "1000".into())]),
+            "limit",
+            1,
+            200
+        )
+        .is_err());
+    }
+}

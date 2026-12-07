@@ -1,0 +1,52 @@
+export type ObjectKind = "session" | "agent" | "project" | "task";
+export type Agent = { id: string; name: string; intro: string | null; project_id: string | null };
+export type Project = { id: string; name: string };
+export type Task = { id: string; title: string; description: string };
+export type TaskDetail = Task & { items: { id: string; title: string; description: string; details: string[] }[] };
+export type Session = {
+  id: string; title: string | null; agent: string; project_id: string | null;
+  archived_at: string | null; last_activity_at: string | null;
+  activity: { state: string; revision: number; unread: boolean } | null;
+  live: boolean; can_resume?: boolean; resume_reason?: string | null;
+};
+export type ConversationMessage = { id: string; ordinal: number; role: string; content: string; ts: string | null };
+export type HistoryPage = {
+  generation: number; messages: ConversationMessage[]; total: number;
+  tail_ordinal: number; remaining: number; next_before_ordinal: number | null;
+};
+export type Letter = {
+  id: string; body: string; created_at: string; read_at: string | null;
+  sender_session_id?: string | null; sender_agent_id?: string | null;
+  completed_at?: string | null; handler_session_id?: string | null; revision: number;
+};
+export type LettersPage = { items: Letter[]; next_cursor: number | null; unread: number; total?: number };
+export type Status = {
+  authorized: boolean;
+  pairing_state: "none" | "pending" | "approved" | "expired" | "denied";
+  device_name: string | null;
+};
+export type IntentRecord = { request_id: string; kind: "session" | "agent"; target: string; action: "send" | "resume" };
+export type Receipt = {
+  status: "running" | "completed" | "interrupted";
+  response?: { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null;
+};
+export interface MobileApi {
+  status(): Promise<Status>;
+  pair(code: string, name: string): Promise<{ state: "pending" }>;
+  logout(): Promise<unknown>;
+  agents(): Promise<Agent[]>;
+  sessions(projectId?: string): Promise<Session[]>;
+  session(id: string): Promise<Session>;
+  history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
+  mailbox(kind: "session" | "agent", id: string, cursor?: number): Promise<LettersPage>;
+  send(intent: IntentRecord, body: string): Promise<{ message_id: string; created_at: string }>;
+  resume(intent: IntentRecord): Promise<{ session_id: string; already_live: boolean }>;
+  receipt(requestId: string): Promise<Receipt>;
+  projects(): Promise<Project[]>;
+  project(id: string): Promise<Project>;
+  tasks(projectId?: string): Promise<Task[]>;
+  task(id: string): Promise<TaskDetail>;
+}
+export class MobileError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code = "") { super(message); }
+}

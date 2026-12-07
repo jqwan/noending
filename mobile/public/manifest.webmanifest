@@ -1,0 +1,15 @@
+{
+  "id": "/mobile/",
+  "name": "NoEnding 远程联机",
+  "short_name": "NoEnding",
+  "start_url": "/mobile/",
+  "scope": "/mobile/",
+  "display": "standalone",
+  "lang": "zh-CN",
+  "theme_color": "#fafafb",
+  "background_color": "#fafafb",
+  "icons": [
+    { "src": "/mobile/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/mobile/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

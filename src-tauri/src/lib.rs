@@ -18,6 +18,7 @@ mod mcp;
 pub mod operations;
 pub mod packages;
 pub mod platform;
+mod remote;
 mod schedules;
 pub mod search;
 pub mod session_control;
@@ -97,6 +98,7 @@ pub fn run() {
             // PTY reader/wait threads can emit to the webview without ever
             // touching app state from a thread.
             app.manage(terminal::TerminalRegistry::new(Some(app.handle().clone())));
+            app.manage(remote::RemoteState::new(&home));
 
             {
                 let state = app.state::<commands::AppState>();
@@ -365,6 +367,14 @@ pub fn run() {
             commands::agent::create_team,
             commands::agent::change_team,
             commands::agent::delete_team,
+            remote::remote_status,
+            remote::remote_start,
+            remote::remote_stop,
+            remote::remote_probe_tailscale,
+            remote::remote_create_pairing,
+            remote::remote_approve_pairing,
+            remote::remote_cancel_pairing,
+            remote::remote_revoke_device,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -372,6 +382,9 @@ pub fn run() {
             // Documented product behavior: closing NoEnding ends every
             // embedded agent tool. The external-terminal path is unaffected.
             if let tauri::RunEvent::Exit = event {
+                if let Some(remote) = app.try_state::<remote::RemoteState>() {
+                    let _ = remote.stop();
+                }
                 if let Some(worker) = app.try_state::<schedules::Scheduler>() {
                     worker.shutdown();
                 }

@@ -6,6 +6,8 @@ import { api } from "../../api";
 import "./settings.css";
 
 import ContextSettings from "./ContextSettings";
+import RemoteSettings from "./RemoteSettings";
+import { remoteSettingsClient } from "./remoteSettingsTypes";
 import PageHeader from "../../layout/PageHeader";
 import { workspaceSettingsResource } from "./settingsResources";
 import { Modal, copyToClipboard, openPath, submitsOnEnter } from "../../components/common";
@@ -21,6 +23,7 @@ export default function SettingsView() {
       <div className="settings-pane">
         <AppearanceSettings />
         <ContextSettings />
+        <RemoteSettings client={remoteSettingsClient} />
         <WorkspaceStorageSettings />
       </div>
     </div>
