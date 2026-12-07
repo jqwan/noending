@@ -39,9 +39,6 @@ pub(crate) struct AgentCard {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectAgent {
-    pub guide_is_default: bool,
-    pub claude_md_missing: bool,
-    pub agents: AgentFile,
     pub soul: AgentFile,
     pub heartbeat: AgentFile,
     pub user: AgentFile,
@@ -61,6 +58,7 @@ pub struct ProjectAgentDetail {
 pub struct AgentCreate {
     pub name: String,
     pub soul_md: Option<String>,
+    pub template: Option<super::AgentTemplateVersion>,
 }
 
 /// Initial content for a new identity. Archive paths and IDs are allocated by NoEnding.
@@ -70,15 +68,15 @@ pub(crate) struct AgentProfileInput {
     pub name: String,
     /// Optional personality and communication style (SOUL.md).
     pub soul_md: Option<String>,
-    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents. At most 100 characters.
+    /// Optional initial content for INTRO.md, the agent’s public profile for people and other agents. At most 200 characters.
     pub intro: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "file", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentPatch {
-    Agents { content: String },
     Soul { content: String },
     Heartbeat { content: String },
     User { content: String },
+    Intro { content: String },
 }

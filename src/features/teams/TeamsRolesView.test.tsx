@@ -16,6 +16,7 @@ vi.mock("../../api", () => ({ api: {
   listTeams: vi.fn(), getTeam: vi.fn(), createTeam: vi.fn(), changeTeam: vi.fn(), deleteTeam: vi.fn(),
   listTeamAgents: vi.fn(), listProjectCards: vi.fn(),
   listScheduleTemplates: vi.fn(), saveScheduleTemplate: vi.fn(), deleteScheduleTemplate: vi.fn(),
+  listAgentTemplates: vi.fn(), saveAgentTemplate: vi.fn(), deleteAgentTemplate: vi.fn(),
 } }));
 
 const template: RoleTemplate = {
@@ -40,6 +41,7 @@ beforeEach(() => {
   removedTargets.teams.clear();
   removedTargets.roleTemplates.clear();
   removedTargets.scheduleTemplates.clear();
+  removedTargets.agentTemplates.clear();
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listRoleTemplates).mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([]);
@@ -83,6 +85,43 @@ it("creates and deletes an instruction template from the team board's third tab"
   await screen.findByText("还没有指令模板");
   expect(api.deleteScheduleTemplate).toHaveBeenCalledWith("daily-review");
   expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
+});
+
+it("manages the four archive documents of a template in the agent templates tab", async () => {
+  let templates: Awaited<ReturnType<typeof api.listAgentTemplates>>["templates"] = [];
+  vi.mocked(api.listAgentTemplates).mockImplementation(async () => ({ templates, unreadable_templates: [] }));
+  vi.mocked(api.saveAgentTemplate).mockImplementation(async (input, version) => {
+    const saved = { ...input, id: "review", revision: version ? "v2" : "v1" };
+    templates = [saved];
+    return saved;
+  });
+  vi.mocked(api.deleteAgentTemplate).mockImplementation(async () => { templates = []; });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "智能体模板" }));
+  await screen.findByText("还没有智能体模板。");
+
+  fireEvent.click(screen.getByRole("button", { name: "新建智能体模板" }));
+  const form = within(screen.getByRole("dialog", { name: "新建智能体模板" }));
+  fireEvent.change(form.getByRole("textbox", { name: "模板名称" }), { target: { value: "验收模板" } });
+  const documents = { "SOUL.md": "谨慎核对", "HEARTBEAT.md": "查看到期任务", "USER.md": "先给结论", "INTRO.md": "我负责验收" };
+  for (const [filename, text] of Object.entries(documents)) {
+    fireEvent.change(form.getByRole("textbox", { name: filename }), { target: { value: text } });
+  }
+  expect(form.getAllByRole("textbox")).toHaveLength(5);
+  fireEvent.click(form.getByRole("button", { name: "保存" }));
+  await screen.findByRole("heading", { name: "验收模板" });
+  expect(within(screen.getByRole("region", { name: "HEARTBEAT.md" })).getByText("查看到期任务")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑智能体模板" }));
+  const edit = within(screen.getByRole("dialog", { name: "编辑智能体模板" }));
+  expect(edit.getByRole("textbox", { name: "INTRO.md" })).toHaveProperty("value", "我负责验收");
+  fireEvent.change(edit.getByRole("textbox", { name: "INTRO.md" }), { target: { value: "我验收发布交付" } });
+  fireEvent.click(edit.getByRole("button", { name: "保存" }));
+  await screen.findByText("我验收发布交付");
+  fireEvent.click(screen.getByRole("button", { name: "删除智能体模板" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除模板" }));
+  await screen.findByText("还没有智能体模板。");
+  expect(api.deleteAgentTemplate).toHaveBeenCalledWith({ id: "review", revision: "v2" });
 });
 
 it("opens a named template from its subboard, edits details and previews team applications", async () => {
@@ -214,6 +253,70 @@ it("previews a team position separately from editing and assignment, and opens i
   fireEvent.click(preview);
   fireEvent.click(within(content).getByRole("button", { name: "模板 · 通用审阅" }));
   expect(await screen.findByRole("heading", { name: "通用审阅" })).toBeTruthy();
+});
+
+it("creates a reusable template from the current position draft without saving the position", async () => {
+  const team: Team = {
+    id: "team", revision: "r1", name: "发布组", description: "", guidelines: "", project_ids: [],
+    positions: [{ ...template, id: "review", template, customized: true, members: ["agent"] }],
+  };
+  let templates = [template];
+  vi.mocked(api.getTeam).mockResolvedValue(team);
+  vi.mocked(api.listRoleTemplates).mockImplementation(async () => ({ templates, unreadable_templates: [] }));
+  vi.mocked(api.saveRoleTemplate).mockRejectedValueOnce(new Error("模板目录不可写"))
+    .mockImplementation(async input => {
+      const saved = { ...input.content, template_name: input.template_name, id: "new-template", revision: "v1" };
+      templates = [...templates, saved];
+      return saved;
+    });
+
+  render(<TeamDetailView teamId={team.id} navigate={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑职位 审阅者" }));
+  const editor = within(screen.getByRole("dialog", { name: "编辑职位" }));
+  const draft = { name: "发布负责人", description: "统筹交付", prompt: "先检查关键回归" };
+  const positionName = editor.getByRole("textbox", { name: "职位名称" });
+  fireEvent.change(positionName, { target: { value: draft.name } });
+  fireEvent.change(editor.getByRole("textbox", { name: "简介（可选）" }), { target: { value: draft.description } });
+  const positionPrompt = editor.getByRole("textbox", { name: "职位提示词（可选）" });
+  fireEvent.change(positionPrompt, { target: { value: draft.prompt } });
+
+  const addTemplate = editor.getByRole("button", { name: "添加为职位模板" });
+  addTemplate.focus();
+  fireEvent.click(addTemplate);
+  const templateDialog = () => within(screen.getByRole("dialog", { name: "添加为职位模板" }));
+  expect(document.activeElement).toBe(templateDialog().getByRole("textbox", { name: "模板名称" }));
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "添加为职位模板" })).toBeNull();
+  expect(document.activeElement).toBe(addTemplate);
+  expect(positionPrompt).toHaveProperty("value", draft.prompt);
+  expect(api.saveRoleTemplate).not.toHaveBeenCalled();
+
+  fireEvent.click(addTemplate);
+  const templateName = templateDialog().getByRole("textbox", { name: "模板名称" });
+  expect(templateName).toHaveProperty("value", draft.name);
+  expect(templateDialog().getByRole("textbox", { name: "默认职位名称" })).toHaveProperty("value", draft.name);
+  expect(templateDialog().getByRole("textbox", { name: "简介（可选）" })).toHaveProperty("value", draft.description);
+  expect(templateDialog().getByRole("textbox", { name: "职位提示词（可选）" })).toHaveProperty("value", draft.prompt);
+  fireEvent.change(templateName, { target: { value: "发布 · 通用" } });
+  const saveTemplate = templateDialog().getByRole("button", { name: "保存模板" });
+  fireEvent.click(saveTemplate);
+  await templateDialog().findByText(/模板目录不可写/);
+  expect(templateName).toHaveProperty("value", "发布 · 通用");
+  fireEvent.click(saveTemplate);
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加为职位模板" })).toBeNull());
+  expect(api.saveRoleTemplate).toHaveBeenLastCalledWith({ template_name: "发布 · 通用", content: draft });
+  expect(api.changeTeam).not.toHaveBeenCalled();
+  expect(positionName).toHaveProperty("value", draft.name);
+  expect(positionPrompt).toHaveProperty("value", draft.prompt);
+
+  fireEvent.click(editor.getByRole("button", { name: "取消" }));
+  expect(screen.getByRole("button", { name: "编辑职位 审阅者" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "从模板添加职位" }));
+  fireEvent.click(await screen.findByRole("button", { name: "选择模板 发布 · 通用" }));
+  const newPosition = within(screen.getByRole("dialog", { name: "新建职位" }));
+  expect(newPosition.getByRole("textbox", { name: "职位名称" })).toHaveProperty("value", draft.name);
+  expect(newPosition.getByRole("textbox", { name: "职位提示词（可选）" })).toHaveProperty("value", draft.prompt);
+  expect(newPosition.queryByRole("button", { name: "添加为职位模板" })).toBeNull();
 });
 
 it("links several projects from team detail and lets users clear every link", async () => {

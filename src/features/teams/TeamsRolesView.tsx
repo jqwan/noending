@@ -14,6 +14,8 @@ import { TeamForm, TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { rememberRoleTemplate, rememberTeam, roleTemplateCatalogResource, teamCatalogResource } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
+import AgentTemplateForm from "../agents/AgentTemplateForm";
+import { agentDocuments, agentTemplateCatalog, changeAgentTemplateCatalog } from "../agents/agentTemplates";
 
 type BoardEntry = { id: string; name: string; description: string; meta?: string; category: string; search: string[]; route: Route };
 type BoardMode = "cards" | "list";
@@ -21,6 +23,7 @@ const boardTabs: { tab: TeamRolesTab; label: string; icon: IconName }[] = [
   { tab: "teams", label: "团队", icon: "team" },
   { tab: "templates", label: "职位模板", icon: "file" },
   { tab: "schedule-templates", label: "指令模板", icon: "clock" },
+  { tab: "agent-templates", label: "智能体模板", icon: "spark" },
 ];
 
 const boardFilters = {
@@ -37,6 +40,12 @@ const boardFilters = {
       { value: "all", label: "全部" }, { value: "written", label: "已填写" }, { value: "blank", label: "未填写" },
     ],
   },
+  "agent-templates": {
+    label: "档案文档",
+    options: [
+      { value: "all", label: "全部" }, { value: "written", label: "已填写" }, { value: "blank", label: "未填写" },
+    ],
+  },
 };
 
 export default function TeamsRolesView({ tab = "teams", navigate }: {
@@ -47,7 +56,8 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
   const closeCreate = () => setCreatingTab(null);
   const teams = tab === "teams";
   const schedules = tab === "schedule-templates";
-  const action = teams ? "新建团队" : schedules ? "新建指令模板" : "新建职位模板";
+  const agents = tab === "agent-templates";
+  const action = teams ? "新建团队" : schedules ? "新建指令模板" : agents ? "新建智能体模板" : "新建职位模板";
   return <div className="main board-page">
     <PageHeader title="团队与模板" icon={<Icon name="team" />} navigation={
       <div className="settings-seg icon-seg" role="group" aria-label="团队与模板子页">
@@ -62,12 +72,18 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
     {teams && <TeamsBoard navigate={navigate} />}
     {tab === "templates" && <TemplatesBoard navigate={navigate} />}
     {schedules && <ScheduleTemplatesBoard navigate={navigate} creating={creating} onCloseCreate={closeCreate} />}
+    {agents && <AgentTemplatesBoard navigate={navigate} />}
     {creating && !schedules && <ActionDialog key={tab} wide={!teams} title={action} onClose={closeCreate}>
       {({ busy, onCancel, run }) => teams
         ? <TeamForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
           const team = await api.createTeam(input);
           rememberTeam(team);
           navigate({ view: "team", teamId: team.id, initialTitle: team.name });
+        })} />
+        : agents ? <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
+          const template = await api.saveAgentTemplate(input);
+          changeAgentTemplateCatalog(template.id, template);
+          navigate({ view: "agent-template", templateId: template.id, initialTitle: template.name });
         })} />
         : <TemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
           const template = await api.saveRoleTemplate(input);
@@ -105,6 +121,21 @@ function TemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
   }));
   return <DirectoryBoard tab="templates" label="职位模板" icon="file" entries={entries} navigate={navigate}
     warnings={value?.unreadable_templates} error={error} retry={retry} searchHint="名称、简介、提示词或 ID" />;
+}
+
+function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
+  const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
+  const entries = value?.templates.map((template): BoardEntry => {
+    const documents = agentDocuments.filter(({ file }) => template.documents[file] != null);
+    return {
+      id: template.id, name: template.name, description: documents.map(({ filename }) => filename).join(" · "),
+      meta: `${documents.length} 份文档`, category: documents.length ? "written" : "blank",
+      search: [template.name, ...documents.map(({ filename }) => filename)],
+      route: { view: "agent-template", templateId: template.id, initialTitle: template.name },
+    };
+  });
+  return <DirectoryBoard tab="agent-templates" label="智能体模板" icon="spark" entries={entries} navigate={navigate}
+    warnings={value?.unreadable_templates} error={error} retry={retry} searchHint="名称、文件名或 ID" />;
 }
 
 function DirectoryBoard({ tab, label, icon, entries, searchHint, navigate, warnings, error, retry }: {

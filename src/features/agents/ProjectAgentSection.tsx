@@ -2,129 +2,75 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../../api";
-import { Modal } from "../../components/common";
+import { ActionDialog, ReadFailure } from "../../components/ActionDialog";
+import CustomSelect from "../../components/CustomSelect";
 import { DetailContent, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
+import { useResourceRead } from "../../hooks/useResourceRead";
 import type { AgentFile, AgentFileName, ProjectAgent } from "../../types";
 import { MD_COMPONENTS } from "../sessions/SessionMessage";
+import { agentTemplateCatalog, introLimit } from "./agentTemplates";
 import "./agents.css";
 
 const documents = [
-  { file: "soul", filename: "SOUL.md", title: "性格与交流方式", empty: "尚未设定性格与交流方式。" },
-  { file: "agents", filename: "AGENTS.md", title: "运行指南", empty: "运行指南为空。" },
-  { file: "heartbeat", filename: "HEARTBEAT.md", title: "心跳指引", empty: "尚未设定心跳事项。" },
-  { file: "user", filename: "USER.md", title: "用户印象", empty: "智能体还没有记录对用户的印象。" },
+  { file: "soul", filename: "SOUL.md", empty: "尚未设定性格与交流方式。" },
+  { file: "heartbeat", filename: "HEARTBEAT.md", empty: "尚未设定心跳事项。" },
+  { file: "user", filename: "USER.md", empty: "智能体还没有记录对用户的印象。" },
 ] as const;
 
-function AgentMarkdown({ content, label }: { content: string; label: string }) {
+export function AgentMarkdown({ content, label }: { content: string; label: string }) {
   return <DetailContent label={label} className="md-body agent-intro-body">
     <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{content}</ReactMarkdown>
   </DetailContent>;
 }
 
-export function AgentIntroduction({ document, onRefresh }: {
-  document: AgentFile;
-  onRefresh: () => void;
-}) {
-  return <DetailSection sectionId="agent-intro" label="自我展示"
-    title={<><Icon name="spark" /><span>自我展示</span></>}
-    actions={<button type="button" className="btn ghost icon-button small"
-      title="刷新自我展示" aria-label="刷新自我展示" onClick={onRefresh}><Icon name="refresh" /></button>}>
-    {document.content.trim() ? (
-      <AgentMarkdown label="自我展示内容" content={document.content} />
-    ) : <p className="detail-empty">{document.state === "unavailable" ? "无法读取 INTRO.md。" : "这个智能体还没有发布展示内容。"}</p>}
-  </DetailSection>;
-}
-
 type ArchiveProps = {
   projectId: string;
   archived: boolean;
-  onSaved: (agent: ProjectAgent, file?: AgentFileName) => void;
+  onSaved: (agent: ProjectAgent, file: AgentFileName) => void;
   onRefresh: () => void;
 };
 
-export default function ProjectAgentSection({ agent, active, ...props }: ArchiveProps & {
-  agent: ProjectAgent;
-  active: boolean;
-}) {
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [resetError, setResetError] = useState("");
-  const missingFiles = [
-    ...documents.filter(({ file }) => file !== "agents" && file !== "user" && agent[file].state === "missing").map(({ filename }) => filename),
-    ...(agent.claude_md_missing ? ["CLAUDE.md"] : []),
-  ];
-  const canReset = !props.archived && agent.agents.state !== "unavailable"
-    && (!agent.guide_is_default || missingFiles.length > 0);
+export function AgentIntroduction(props: ArchiveProps & { document: AgentFile }) {
+  return <AgentDocument {...props} file="intro" filename="INTRO.md" empty="这个智能体还没有发布展示内容。" />;
+}
 
-  useEffect(() => {
-    if (!active) setConfirmReset(false);
-  }, [active]);
-
-  async function resetFiles() {
-    if (resetting || !canReset) return;
-    setResetting(true);
-    setResetError("");
-    try {
-      props.onSaved(await api.prepareAgentFiles(props.projectId));
-      setConfirmReset(false);
-    } catch (error) {
-      setResetError(`重置运行指南失败：${String(error)}`);
-      props.onRefresh();
-    } finally {
-      setResetting(false);
-    }
-  }
-
+export default function ProjectAgentSection({ agent, ...props }: ArchiveProps & { agent: ProjectAgent }) {
   return <>
-    <DetailSection sectionId="agent-archive-documents" label="档案文档" title={<><Icon name="folder" /><span>档案文档</span></>}
-      status={missingFiles.length > 0 && <Notice tone="warning">档案文件缺失。</Notice>}>
-      <div>
-        {documents.map(({ file, ...document }) => (
-          <AgentDocument key={file} {...props} {...document} file={file} document={agent[file]}
-            onReset={file === "agents" && canReset ? () => { setResetError(""); setConfirmReset(true); } : undefined} />
-        ))}
-      </div>
-    </DetailSection>
-    {active && confirmReset && (
-      <Modal title="重置运行指南？" onClose={() => { if (!resetting) setConfirmReset(false); }}>
-        <ul>
-          <li><code>AGENTS.md</code> 恢复为 NoEnding 默认模板，现有的自定义内容会被替换。</li>
-          {missingFiles.map(filename => <li key={filename}>补建 <code>{filename}</code>。</li>)}
-        </ul>
-        {resetError && <Notice tone="error">{resetError}</Notice>}
-        <DialogActions>
-          <button type="button" className="btn" disabled={resetting} onClick={() => setConfirmReset(false)}>取消</button>
-          <button type="button" className="btn danger" disabled={resetting || !canReset} onClick={() => void resetFiles()}>
-            {resetting ? "重置中…" : "确认重置"}
-          </button>
-        </DialogActions>
-      </Modal>
-    )}
+    {documents.map(({ file, filename, empty }) => (
+      <AgentDocument key={file} {...props} file={file} filename={filename} empty={empty} document={agent[file]} />
+    ))}
   </>;
 }
 
-function AgentDocument({ projectId, archived, onSaved, onRefresh, file, title, filename, empty, document, onReset }: ArchiveProps & {
+function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename, empty, document }: ArchiveProps & {
   file: AgentFileName;
-  title: string;
   filename: string;
   empty: string;
   document: AgentFile;
-  onReset?: () => void;
 }) {
   const { content, revision, state } = document;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<{ value: string; revision: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [restore, setRestore] = useState<{ revision: string | null } | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const conflicted = draft !== null && draft.revision !== revision;
-  const canCreate = file === "user" && state === "missing";
+  const isIntro = file === "intro";
+  const label = isIntro ? "自我展示" : filename;
+  const editLabel = isIntro ? "编辑自我展示" : `编辑 ${filename}`;
+  const restoreLabel = `从模板恢复 ${isIntro ? "自我展示" : filename}`;
+  const introLength = isIntro ? Array.from((draft?.value ?? content).trim()).length : 0;
+  const overLimit = introLength > introLimit;
+  const displayContent = isIntro && overLimit
+    ? Array.from(content.trim()).slice(0, introLimit - 1).join("") + "…"
+    : content;
+  const canCreate = state === "missing";
   const canEdit = !archived && (revision !== null || canCreate);
-  const reset = editing ? undefined : onReset;
 
   useEffect(() => {
     if (!editing && returnFocus.current) {
@@ -141,7 +87,7 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, title, f
   }
 
   async function saveDraft(expected: string | null) {
-    if (!draft || saving || !canEdit) return;
+    if (!draft || saving || !canEdit || overLimit) return;
     setSaving(true);
     setError("");
     try {
@@ -158,15 +104,17 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, title, f
   const status = state === "missing" ? "文件缺失" : "无法读取";
 
   return (
-    <DetailSection sectionId={`agent-archive-${file}`} label={title} defaultExpanded={false} variant="row"
-      title={<><Icon name="file" /><span>{title}</span></>}
+    <DetailSection sectionId={isIntro ? "agent-intro" : `agent-archive-${file}`} label={label} defaultExpanded={isIntro}
+      title={<><Icon name={isIntro ? "spark" : "file"} /><span>{label}</span></>}
       status={state !== "current" && !canCreate && <span className="badge warn">{status}</span>}
-      actions={canEdit || reset ? ({ expand }) => <>
-        {reset && <button type="button" className="btn ghost icon-button small" aria-label="重置运行指南" title="重置运行指南"
-          onClick={reset}><Icon name="undo" /></button>}
-        {canEdit && <button ref={editButton} type="button" className="btn ghost icon-button small"
-          disabled={editing} title={`编辑 ${title}`} aria-label={`编辑${title}`}
-          onClick={() => { expand(); setError(""); setEditing(true); }}><Icon name="edit" /></button>}
+      actions={canEdit ? ({ expand }) => <>
+        <button type="button" className="btn ghost icon-button small" disabled={editing}
+          title={restoreLabel} aria-label={restoreLabel} onClick={() => { expand(); setRestore({ revision }); }}>
+          <Icon name="adopt" />
+        </button>
+        <button ref={editButton} type="button" className="btn ghost icon-button small"
+          disabled={editing} title={editLabel} aria-label={editLabel}
+          onClick={() => { expand(); setError(""); setEditing(true); }}><Icon name="edit" /></button>
       </> : undefined}>
       {error && <Notice tone="error">{error}</Notice>}
       {editing && !archived ? (
@@ -175,22 +123,67 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, title, f
             {filename} 已在外部修改。
             <div className="agent-editor-actions">
               <button type="button" className="btn small ghost" disabled={saving} onClick={closeEditor}>放弃草稿</button>
-              <button type="button" className="btn small primary" disabled={saving || !canEdit}
+              <button type="button" className="btn small primary" disabled={saving || !canEdit || overLimit}
                 onClick={() => void saveDraft(revision)}>覆盖文件修改</button>
             </div>
           </Notice>}
           <textarea className="input textarea" rows={6} value={draft?.value ?? content}
-            disabled={saving || !canEdit} aria-label={filename} autoFocus
+            disabled={saving || !canEdit} aria-label={label} aria-invalid={overLimit} autoFocus
             onChange={event => setDraft({ value: event.target.value, revision: draft ? draft.revision : revision })} />
+          {isIntro && <span className="muted small">{introLength} / {introLimit} 字</span>}
           <div className="agent-editor-actions">
             <button type="button" className="btn small" disabled={saving} onClick={closeEditor}>取消</button>
-            <button type="button" className="btn small primary" disabled={!draft || saving || !canEdit}
+            <button type="button" className="btn small primary" disabled={!draft || saving || !canEdit || overLimit || conflicted}
               onClick={() => { if (draft) void saveDraft(draft.revision); }}>{saving ? "保存中…" : "保存修改"}</button>
           </div>
         </div>
-      ) : content.trim() ? (
-        <AgentMarkdown label={`${title}内容`} content={content} />
+      ) : displayContent.trim() ? (
+        <AgentMarkdown label={`${label} 内容`} content={displayContent} />
       ) : <p className="detail-empty">{state === "current" || canCreate ? empty : status}</p>}
+      {restore && !archived && <RestoreAgentDocument file={file} title={restoreLabel} filename={filename}
+        onClose={() => setRestore(null)} onRestore={async content => {
+          try {
+            onSaved(await api.updateAgentProfile(projectId, restore.revision, { file, content }), file);
+          } catch (error) {
+            onRefresh();
+            throw error;
+          }
+        }} />}
     </DetailSection>
   );
+}
+
+function RestoreAgentDocument({ file, title, filename, onClose, onRestore }: {
+  file: AgentFileName;
+  title: string;
+  filename: string;
+  onClose: () => void;
+  onRestore: (content: string) => Promise<void>;
+}) {
+  const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
+  const [selected, setSelected] = useState("");
+  const templates = value?.templates.filter(template => template.documents[file] != null) ?? [];
+  const content = templates.find(template => template.id === selected)?.documents[file];
+
+  return <ActionDialog title={title} onClose={onClose}>
+    {({ busy, onCancel, run }) => <div className="ui-form">
+      {error && <ReadFailure message={error} retry={retry} />}
+      {!value && !error && <p className="muted small">正在读取智能体模板…</p>}
+      {value && !templates.length && <p className="muted">没有包含 {filename} 的智能体模板。</p>}
+      {!!templates.length && <div className="dialog-field">
+        <span className="label bold">智能体模板</span>
+        <CustomSelect ariaLabel="智能体模板" value={selected} placeholder="选择模板" onChange={setSelected}
+          options={templates.map(template => ({ value: template.id, label: template.name }))} disabled={busy} />
+      </div>}
+      {content != null && <div className="dialog-field">
+        <p className="dialog-confirm-copy">恢复后，以下内容会替换当前的 {filename}。</p>
+        <AgentMarkdown label="模板内容预览" content={content} />
+      </div>}
+      <DialogActions>
+        <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="button" className="btn primary" disabled={busy || content == null}
+          onClick={() => { if (content != null) run(() => onRestore(content)); }}>确认恢复</button>
+      </DialogActions>
+    </div>}
+  </ActionDialog>;
 }

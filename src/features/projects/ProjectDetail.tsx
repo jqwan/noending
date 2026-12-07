@@ -13,6 +13,7 @@ import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, open
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentMailbox from "../agents/AgentMailbox";
+import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
@@ -64,6 +65,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const cleanupBusyRef = useRef(false);
   const [refreshingPaths, setRefreshingPaths] = useState(false);
+  const [repairingArchive, setRepairingArchive] = useState(false);
   const pathRefresh = useRef<symbol | null>(null);
   const currentProjectId = useRef(projectId);
   currentProjectId.current = projectId;
@@ -141,24 +143,12 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const relatedTasks = (agentView ? detail?.agent_workstreams : detail?.workstreams) ?? [];
   const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
   const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
-  const onAgentSaved = (updated: ProjectAgent, file?: AgentFileName) => {
+  const onAgentSaved = (updated: ProjectAgent, file: AgentFileName) => {
     if (removedTargets.projects.has(projectId)) return;
     ++seqRef.current;
     setData(current => {
       if (!current?.agent) return current;
-      const agent = current.agent;
-      const next = {
-        ...current,
-        agent: {
-          ...agent,
-          agents: !file || file === "agents" ? updated.agents : agent.agents,
-          guide_is_default: !file || file === "agents" ? updated.guide_is_default : agent.guide_is_default,
-          claude_md_missing: file ? agent.claude_md_missing : updated.claude_md_missing,
-          soul: file === "soul" || (!file && agent.soul.state === "missing") ? updated.soul : agent.soul,
-          heartbeat: file === "heartbeat" || (!file && agent.heartbeat.state === "missing") ? updated.heartbeat : agent.heartbeat,
-          user: file === "user" ? updated.user : agent.user,
-        },
-      };
+      const next = { ...current, agent: { ...current.agent, [file]: updated[file] } };
       projectDetailCache.set(projectId, next);
       return next;
     });
@@ -177,6 +167,22 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     });
   }, [detail]);
   const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
+  const canRepairArchive = agentView && project?.visibility !== "archived"
+    && (archivePath?.exists === false || agent?.soul.state === "missing" || agent?.heartbeat.state === "missing");
+
+  async function repairArchive() {
+    if (!canRepairArchive || repairingArchive) return;
+    setRepairingArchive(true);
+    try {
+      await api.prepareAgentFiles(projectId);
+      clearProjectCardsCache();
+      notifyDataChanged(["projects", "sessions"]);
+    } catch (error) {
+      showToast(`修复档案失败：${String(error)}`);
+    } finally {
+      setRepairingArchive(false);
+    }
+  }
   const displayedSessions = agentView
     ? detail?.sessions.filter(session => session.workspace_path_id === agent?.workspace_path_id) ?? []
     : detail?.sessions ?? [];
@@ -333,7 +339,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
 
       <DetailLayout panel={<>
         {agent && <div hidden={!agentView}>
-          <AgentIntroduction document={agent.intro} onRefresh={refresh} />
+          <AgentIntroduction document={agent.intro} projectId={projectId}
+            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
         </div>}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>
@@ -386,7 +393,11 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         )}
         {!agent && <ProjectTeams projectId={projectId} navigate={navigate} />}
         {agentView && agent ? (
-          <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}>
+          <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
+            actions={canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
+              aria-label="修复档案" disabled={repairingArchive} onClick={() => void repairArchive()}>
+              <Icon name="undo" />
+            </button>}>
             <DetailFields>
               <Field label="名字">{project.name}</Field>
               <Field label="创建时间">
@@ -436,6 +447,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailList>
           </DetailSection>
         )}
+          {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
+            archived={project.visibility === "archived"} sessions={displayedSessions} />}
           <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
@@ -474,7 +487,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         {agent && <div className="agent-detail-sections" hidden={!agentView}>
           <AgentMailbox key={agent.id} agentId={agent.id} name={project.name}
             active={agentView} archived={project.visibility === "archived"} sessions={displayedSessions} />
-          <ProjectAgentSection projectId={projectId} agent={agent} active={agentView}
+          <ProjectAgentSection projectId={projectId} agent={agent}
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
         </div>}
       </DetailLayout>

@@ -41,6 +41,7 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
   vi.mocked(api.listSessionSchedules).mockImplementation(async () => [...rows]);
   vi.mocked(api.saveSessionSchedule).mockImplementation(
     async (_session, _id, definition, template_id) => {
+      if ("kind" in definition) throw new Error("Expected a prompt instruction");
       rows.push({
         id: "instance",
         definition,
@@ -73,6 +74,7 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加指令" })).toBeNull());
   fireEvent.click(await screen.findByRole("button", { name: "指令（1）" }));
   await screen.findByRole("region", { name: "会话指令" });
+  expect(screen.queryByRole("button", { name: "新建心跳" })).toBeNull();
   expect(api.saveSessionSchedule).toHaveBeenCalledWith(
     "s",
     null,
@@ -113,7 +115,7 @@ it("toggles an instruction before its delete button without opening the editor",
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("validates a custom rule and previews the next occurrence before saving a template", async () => {
+it("sets a custom monthly template with visual controls and previews it before saving", async () => {
   vi.mocked(api.previewSchedule).mockRejectedValueOnce("无法识别规则").mockResolvedValue(2000000000);
   const navigate = vi.fn();
   const board = render(<TeamsRolesView tab="schedule-templates" navigate={navigate} />);
@@ -129,17 +131,59 @@ it("validates a custom rule and previews the next occurrence before saving a tem
   fireEvent.click(screen.getByRole("button", { name: "编辑指令模板" }));
   fireEvent.click(screen.getByRole("button", { name: /重复频率/ }));
   fireEvent.click(screen.getByRole("option", { name: "自定义重复" }));
+  expect(screen.queryByLabelText("重复规则（RRULE）")).toBeNull();
   await screen.findByText("无法识别规则");
   expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
-  const rule = "FREQ=MONTHLY;BYDAY=1MO";
-  fireEvent.change(screen.getByLabelText("重复规则（RRULE）"), { target: { value: rule } });
+  fireEvent.change(screen.getByLabelText("重复间隔"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: /^每月规则/ }));
+  fireEvent.click(screen.getByRole("option", { name: "按星期" }));
+  fireEvent.click(screen.getByRole("button", { name: /^第几个星期/ }));
+  fireEvent.click(screen.getByRole("option", { name: "最后一个" }));
+  fireEvent.click(screen.getByRole("button", { name: /^星期几/ }));
+  fireEvent.click(screen.getByRole("option", { name: "周五" }));
+  fireEvent.click(screen.getByRole("button", { name: /^结束条件/ }));
+  fireEvent.click(screen.getByRole("option", { name: "重复指定次数" }));
+  fireEvent.change(screen.getByLabelText("重复次数"), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("触发时间"), { target: { value: "14:30" } });
   await screen.findByText(/下次触发/);
+  const rule = "FREQ=MONTHLY;INTERVAL=2;BYDAY=-1FR;BYHOUR=14;BYMINUTE=30;COUNT=3";
+  expect(api.previewSchedule).toHaveBeenLastCalledWith({ kind: "custom", rule, start: expect.any(Number) });
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(api.saveScheduleTemplate).toHaveBeenCalledWith(
     "template",
     expect.objectContaining({ frequency: { kind: "custom", rule, start: expect.any(Number) } }),
   );
+});
+
+it.each([
+  { rule: "RRULE:FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0", graphic: true },
+  { rule: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;WKST=SU", graphic: false },
+])("preserves a saved custom rule and its exact start when editing the prompt ($graphic)", async ({ rule, graphic }) => {
+  const frequency = { kind: "custom" as const, rule, start: 2_000_000_013 };
+  vi.mocked(api.previewSchedule).mockResolvedValue(2_000_000_100);
+  vi.mocked(api.saveSessionSchedule).mockResolvedValue(undefined);
+  vi.mocked(api.listSessionSchedules).mockResolvedValue([{
+    id: "instance", template_id: null, definition: { ...draft, frequency },
+    next_at: 2_000_000_100, last_at: null, last_result: null, finished: false,
+  }]);
+  render(<SessionSchedules sessionId="s" />);
+  fireEvent.click(await screen.findByRole("button", { name: /^NoEnding 心跳/ }));
+  const form = within(screen.getByRole("dialog", { name: "编辑指令" }));
+  if (graphic) {
+    expect(form.getByLabelText("触发时间")).toHaveProperty("value", "09:00");
+    expect(form.queryByLabelText("重复规则（RRULE）")).toBeNull();
+  } else {
+    expect(form.getByLabelText("重复规则（RRULE）")).toHaveProperty("value", rule);
+    expect(form.queryByLabelText("触发时间")).toBeNull();
+  }
+  fireEvent.change(form.getByLabelText("提示词"), { target: { value: "核对进度" } });
+  await form.findByText(/下次触发/);
+  fireEvent.click(form.getByRole("button", { name: "保存" }));
+  expect(api.saveSessionSchedule).toHaveBeenCalledWith(
+    "s", "instance", { ...draft, description: "核对进度", frequency }, null,
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 it("shows why scheduling is unavailable and enables creation after the terminal can resume", async () => {

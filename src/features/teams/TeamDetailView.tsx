@@ -8,14 +8,15 @@ import { DetailContent, DetailFields, DetailList, DetailListRow, DetailLoading, 
 import { SearchField } from "../../components/BoardToolbar";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
+import { showToast } from "../../components/Toast";
 import PageHeader from "../../layout/PageHeader";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
 import type { RoleContent, RoleVersion, RoleTemplate, TeamAgent, TeamEdit, TeamPosition } from "../../types";
 import { ContentPreview, emptyRole, inputOf, RoleFields, RoleListRow, TemplatePicker, versionOf } from "./RoleControls";
 import { PromptContent } from "./TeamPrompt";
-import { TeamForm } from "./TeamForms";
+import { TeamForm, TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
-import { forgetTeam, rememberTeam, teamAgentsResource, teamProjectCardsResource, teamResource } from "./teamResources";
+import { forgetTeam, rememberRoleTemplate, rememberTeam, teamAgentsResource, teamProjectCardsResource, teamResource } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 
 type TeamDialogView =
@@ -42,6 +43,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   useRefreshSignal(retry);
   const agents = useResourceRead(teamAgentsResource, "agents");
   const [dialog, setDialog] = useState<TeamDialog | null>(null);
+  const [templateDraft, setTemplateDraft] = useState<RoleContent | null>(null);
   const memberRoles = new Map<string, string[]>();
   for (const position of team?.positions ?? []) {
     for (const id of position.members) {
@@ -52,7 +54,10 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   }
   const agentsById = new Map((agents.value ?? []).map(agent => [agent.id, agent]));
   const displayName = (id: string) => agentsById.get(id)?.name ?? `不可用的智能体 · ${id.slice(0, 8)}`;
-  const close = () => setDialog(null);
+  const close = () => {
+    setDialog(null);
+    setTemplateDraft(null);
+  };
   const open = (view: TeamDialogView) => {
     if (team) setDialog({ ...view, version: dialog?.version ?? versionOf(team) });
   };
@@ -157,6 +162,7 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
             </>;
           case "edit-position":
             return <PositionForm position={dialog.position} template={dialog.template} busy={busy} onCancel={onCancel}
+              onAddTemplate={setTemplateDraft}
               onRestore={position => open({ mode: "restore-position", position })}
               onDelete={position => open({ mode: "delete-position", position })}
               onSave={input => save(dialog.position
@@ -184,6 +190,14 @@ export default function TeamDetailView({ teamId, initialTitle, navigate }: {
         }
       }}
     </ActionDialog>}
+    {templateDraft && <ActionDialog wide title="添加为职位模板" onClose={() => setTemplateDraft(null)}>
+      {({ busy, onCancel, run }) => <TemplateForm initialContent={templateDraft} busy={busy} onCancel={onCancel}
+        onSave={input => void run(async () => {
+          const template = await api.saveRoleTemplate(input);
+          rememberRoleTemplate(template);
+          showToast(`已添加职位模板「${template.template_name}」`);
+        })} />}
+    </ActionDialog>}
   </div></DetailPanelProvider>;
 }
 
@@ -206,8 +220,9 @@ function TeamProjects({ projectIds, navigate }: { projectIds: string[]; navigate
   </DetailList>;
 }
 
-function PositionForm({ position, template, busy, onCancel, onSave, onRestore, onDelete }: {
+function PositionForm({ position, template, busy, onCancel, onSave, onAddTemplate, onRestore, onDelete }: {
   position?: TeamPosition; template?: RoleTemplate; busy: boolean; onCancel: () => void; onSave: (input: RoleContent) => void;
+  onAddTemplate: (input: RoleContent) => void;
   onRestore: (position: TeamPosition) => void; onDelete: (position: TeamPosition) => void;
 }) {
   const source = position ?? template;
@@ -222,6 +237,8 @@ function PositionForm({ position, template, busy, onCancel, onSave, onRestore, o
         onClick={() => onDelete(position)}><Icon name="trash" /></button>
     </div>}
     <DialogActions>
+      {position && <button type="button" className="btn" disabled={busy || !input.name.trim()}
+        onClick={() => onAddTemplate(input)}>添加为职位模板</button>}
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
       <button type="submit" className="btn primary" disabled={busy || !input.name.trim()}>保存职位</button>
     </DialogActions>

@@ -952,7 +952,18 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     )
     .unwrap();
     let lookup = |query| lookup_with_context(&db, query, Some(&roots), Some(&home)).unwrap();
-    let schedule_id = lookup("NoEnding 心跳")
+    let schedule = serde_json::json!({
+        "name": "Scheduled release review",
+        "description": "Check release notes",
+        "frequency": {"kind": "interval", "minutes": 30},
+    });
+    db.write()
+        .execute(
+            "INSERT INTO schedule_templates(id,definition) VALUES (?1,?2)",
+            rusqlite::params!["review-schedule", schedule.to_string()],
+        )
+        .unwrap();
+    let schedule_id = lookup("Scheduled release review")
         .items
         .into_iter()
         .find(|hit| hit.kind == ObjectKind::ScheduleTemplate)

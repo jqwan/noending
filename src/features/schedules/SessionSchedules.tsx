@@ -11,7 +11,7 @@ import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { useTerminalResumeStates } from "../sessions/useTerminalResumeStates";
-import { ConfirmAction, frequencyLabel, IconAction, ScheduleForm } from "./ScheduleForm";
+import { ConfirmAction, frequencyLabel, IconAction, ScheduleForm, ScheduleTiming } from "./ScheduleForm";
 import { scheduleTemplates, sessionSchedules } from "./resources";
 
 type Edit =
@@ -89,22 +89,7 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
                 icon={<Icon name="clock" />}
                 title={task.definition.name}
                 onOpen={() => setEdit({ mode: "edit", task })}
-                description={
-                  <>
-                    {frequencyLabel(task.definition.frequency)} ·{" "}
-                    {task.finished
-                      ? "已结束"
-                      : task.next_at === null
-                        ? "已暂停"
-                        : `下次 ${new Date(task.next_at * 1000).toLocaleString()}`}
-                    {task.last_at && (
-                      <>
-                        <br />
-                        上次 {new Date(task.last_at * 1000).toLocaleString()} · {task.last_result}
-                      </>
-                    )}
-                  </>
-                }
+                description={<ScheduleTiming schedule={task} />}
                 actions={
                   <>
                     <IconAction label={`${enabled ? "暂停" : "启用"}${task.definition.name}`}

@@ -1,4 +1,4 @@
-import type { ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule } from "./types";
+import type { AgentHeartbeat, ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule, SessionScheduleDefinition } from "./types";
 import { invalidateTargets } from "./app/removedTargets";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -368,7 +368,8 @@ export const api = {
   publishSessionSchedule: (sessionId: string, id: string, newTemplate: boolean) =>
     invoke<void>("publish_session_schedule", { sessionId, id, newTemplate }),
   listSessionSchedules: (sessionId: string) => invoke<SessionSchedule[]>("list_session_schedules", { sessionId }),
-  saveSessionSchedule: (sessionId: string, id: string | null, definition: ScheduleDefinition, templateId: string | null) =>
+  listAgentHeartbeats: (agentId: string) => invoke<AgentHeartbeat[]>("list_agent_heartbeats", { agentId }),
+  saveSessionSchedule: (sessionId: string, id: string | null, definition: SessionScheduleDefinition, templateId: string | null) =>
     invoke<void>("save_session_schedule", { sessionId, id, definition, templateId }),
   setSessionScheduleEnabled: (sessionId: string, id: string, enabled: boolean) =>
     invoke<void>("set_session_schedule_enabled", { sessionId, id, enabled }),
@@ -385,6 +386,11 @@ export const api = {
     invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
   prepareAgentFiles: (id: string) =>
     invoke<import("./types").ProjectAgent>("prepare_agent_files", { id }),
+  listAgentTemplates: () => invoke<import("./types").AgentTemplateCatalog>("list_agent_templates"),
+  saveAgentTemplate: (input: import("./types").AgentTemplateInput, version?: import("./types").AgentTemplateVersion) =>
+    invoke<import("./types").AgentTemplate>("save_agent_template", { input, version: version ?? null }),
+  deleteAgentTemplate: (version: import("./types").AgentTemplateVersion) =>
+    invoke<void>("delete_agent_template", { version }),
   listRoleTemplates: () => invoke<import("./types").RoleTemplateCatalog>("list_role_templates"),
   getRoleTemplate: (id: string) => invoke<import("./types").RoleTemplate | null>("get_role_template", { id }),
   roleTemplateApplications: (version: import("./types").RoleVersion) =>

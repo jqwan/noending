@@ -30,19 +30,21 @@ export function TeamForm({ team, busy, onCancel, onSave }: FormProps & {
   </form>;
 }
 
-export function TemplateForm({ template, busy, onCancel, onSave }: FormProps & {
-  template?: RoleTemplate; onSave: (input: { template_name: string; content: RoleContent }) => void;
+export function TemplateForm({ template, initialContent, busy, onCancel, onSave }: FormProps & {
+  template?: RoleTemplate; initialContent?: RoleContent;
+  onSave: (input: { template_name: string; content: RoleContent }) => void;
 }) {
   const id = useId();
-  const [name, setName] = useState(template?.template_name ?? "");
-  const [content, setContent] = useState(template ? inputOf(template) : emptyRole);
+  const source = template ?? initialContent;
+  const [name, setName] = useState(template?.template_name ?? initialContent?.name ?? "");
+  const [content, setContent] = useState(source ? inputOf(source) : emptyRole);
   return <form className="team-role-form" onSubmit={event => {
     event.preventDefault();
     if (name.trim() && content.name.trim()) onSave({ template_name: name, content });
   }}>
     <label className="label bold" htmlFor={id}>模板名称</label>
     <input type="text" className="input" id={id} value={name} disabled={busy}
-      onChange={event => setName(event.target.value)} autoFocus required />
+      onChange={event => setName(event.target.value)} data-dialog-autofocus required />
     <RoleFields value={content} disabled={busy} defaultName onChange={setContent} />
     <DialogActions>
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>

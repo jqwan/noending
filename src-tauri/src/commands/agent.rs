@@ -61,6 +61,28 @@ pub async fn prepare_agent_files(
 }
 
 #[tauri::command]
+pub async fn list_agent_templates(app: AppHandle) -> Result<AgentTemplateCatalog> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::list_agent_templates(&home)).await?
+}
+
+#[tauri::command]
+pub async fn save_agent_template(
+    app: AppHandle,
+    input: AgentTemplateInput,
+    version: Option<AgentTemplateVersion>,
+) -> Result<AgentTemplate> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::save_agent_template(&home, input, version)).await?
+}
+
+#[tauri::command]
+pub async fn delete_agent_template(app: AppHandle, version: AgentTemplateVersion) -> Result<()> {
+    let home = home(&app)?;
+    run_on_blocking_worker(move || agent::delete_agent_template(&home, version)).await?
+}
+
+#[tauri::command]
 pub fn list_role_templates(app: AppHandle) -> Result<RoleTemplateCatalog> {
     agent::list_role_templates(&home(&app)?)
 }

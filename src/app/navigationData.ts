@@ -1,4 +1,5 @@
 import { scheduleTemplates } from "../features/schedules/resources";
+import { agentTemplateCatalog } from "../features/agents/agentTemplates";
 import { api } from "../api";
 import { sessionDetailCache, sessionContextCache } from "../features/sessions/sessionDetailCache";
 import { sessionDisplayTitle } from "../features/sessions/sessionDisplay";
@@ -149,7 +150,10 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     add(agentBoardProfilesResource.ensure("agents"));
     add(teamCatalogResource.ensure("catalog"));
   }
-  if (route.view === "team-roles" && route.tab !== "schedule-templates") {
+  if (route.view === "agent-template" || (route.view === "team-roles" && route.tab === "agent-templates")) {
+    add(agentTemplateCatalog.ensure("catalog"));
+  }
+  if (route.view === "team-roles" && (!route.tab || route.tab === "teams" || route.tab === "templates")) {
     add(route.tab === "templates" ? roleTemplateCatalogResource.ensure("catalog") : teamCatalogResource.ensure("catalog"));
   }
   if (route.view === "team") {

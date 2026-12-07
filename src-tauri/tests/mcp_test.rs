@@ -1414,7 +1414,8 @@ fn object_count_uses_the_list_filters_without_a_page_limit() {
 fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() {
     let f = Fixture::new();
     let mut client = f.start();
-    let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "intro":"可公开的介绍"});
+    let introduction = "字".repeat(200);
+    let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "intro":introduction});
     let mut args = profile.clone();
     args["request_id"] = json!("create-designer");
     let created = client.ok("agent_create", args);
@@ -1458,14 +1459,14 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     std::fs::write(&file, old.to_string()).unwrap();
     assert_eq!(cli(&["create", "--file", path])["ok"], false);
     assert_eq!(client.call("agent_create", old)["ok"], false);
-    let too_long = json!({"name":"超长介绍", "intro":"字".repeat(101)});
+    let too_long = json!({"name":"超长介绍", "intro":"字".repeat(201)});
     std::fs::write(&file, too_long.to_string()).unwrap();
     for error in [
         cli(&["create", "--file", path]),
         client.call("agent_create", too_long),
     ] {
         assert_eq!(error["ok"], false);
-        assert_eq!(error["error"]["message"], "自我展示不能超过 100 字");
+        assert_eq!(error["error"]["message"], "自我展示不能超过 200 字");
     }
     assert_eq!(client.ok("agent_list", json!({})), json!([created]));
     assert_eq!(
@@ -1476,13 +1477,13 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     assert_eq!(cli(&["role", "add", id, "--file", path])["ok"], false);
     assert_eq!(
         client.ok("agent_get", json!({"id":id})),
-        json!({"id":id,"name":"档案设计师","intro":"可公开的介绍"})
+        json!({"id":id,"name":"档案设计师","intro":introduction})
     );
-    let external_edit = "字".repeat(101);
+    let external_edit = "字".repeat(201);
     std::fs::write(root.join("INTRO.md"), &external_edit).unwrap();
     assert_eq!(
         client.ok("agent_get", json!({"id":id}))["intro"],
-        format!("{}…", "字".repeat(99))
+        format!("{}…", "字".repeat(199))
     );
     assert_eq!(
         std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
@@ -1618,6 +1619,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
             agent::AgentCreate {
                 name: name.into(),
                 soul_md: None,
+                template: None,
             },
             &roots,
         )

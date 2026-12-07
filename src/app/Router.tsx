@@ -40,6 +40,7 @@ const modules = {
   "team-roles": deferredRoute(() => import("../features/teams/TeamsRolesView")),
   "team": deferredRoute(() => import("../features/teams/TeamDetailView")),
   "schedule-template": deferredRoute(() => import("../features/schedules/ScheduleTemplateDetailView")),
+  "agent-template": deferredRoute(() => import("../features/agents/AgentTemplateDetailView")),
   "role-template": deferredRoute(() => import("../features/teams/RoleTemplateDetailView")),
   "project": deferredRoute(() => import("../features/projects/ProjectDetail")),
   "settings": deferredRoute(() => import("../features/settings/SettingsView")),
@@ -171,6 +172,10 @@ function renderRoute(
       return <TeamDetailView key={route.teamId} teamId={route.teamId} initialTitle={route.initialTitle} navigate={navigate} />;
     case "schedule-template": {
       const View = modules["schedule-template"].View;
+      return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;
+    }
+    case "agent-template": {
+      const View = modules["agent-template"].View;
       return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;
     }
     case "role-template":
