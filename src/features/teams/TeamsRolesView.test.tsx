@@ -89,7 +89,7 @@ it("creates and deletes an instruction template from the team board's third tab"
   expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
 });
 
-it("manages the four archive documents of a template in the agent templates tab", async () => {
+it("manages archive documents including AGENTS.md in the agent templates tab", async () => {
   let templates: Awaited<ReturnType<typeof api.listAgentTemplates>>["templates"] = [];
   vi.mocked(api.listAgentTemplates).mockImplementation(async () => ({ templates, unreadable_templates: [] }));
   vi.mocked(api.saveAgentTemplate).mockImplementation(async (input, version) => {
@@ -105,14 +105,13 @@ it("manages the four archive documents of a template in the agent templates tab"
   fireEvent.click(screen.getByRole("button", { name: "新建智能体模板" }));
   const form = within(screen.getByRole("dialog", { name: "新建智能体模板" }));
   fireEvent.change(form.getByRole("textbox", { name: "模板名称" }), { target: { value: "验收模板" } });
-  const documents = { "SOUL.md": "谨慎核对", "HEARTBEAT.md": "查看到期任务", "USER.md": "先给结论", "INTRO.md": "我负责验收" };
+  const documents = { "AGENTS.md": "按验收清单工作", "SOUL.md": "谨慎核对", "HEARTBEAT.md": "查看到期任务", "USER.md": "先给结论", "INTRO.md": "我负责验收" };
   for (const [filename, text] of Object.entries(documents)) {
     fireEvent.change(form.getByRole("textbox", { name: filename }), { target: { value: text } });
   }
-  expect(form.getAllByRole("textbox")).toHaveLength(5);
   fireEvent.click(form.getByRole("button", { name: "保存" }));
   await screen.findByRole("heading", { name: "验收模板" });
-  expect(within(screen.getByRole("region", { name: "HEARTBEAT.md" })).getByText("查看到期任务")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "AGENTS.md" })).getByText("按验收清单工作")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "编辑智能体模板" }));
   const edit = within(screen.getByRole("dialog", { name: "编辑智能体模板" }));

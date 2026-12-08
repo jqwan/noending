@@ -3,6 +3,7 @@ import { createReadResource } from "../../hooks/readResource";
 import type { AgentFileName, AgentTemplate } from "../../types";
 
 export const agentDocuments: { file: AgentFileName; filename: string }[] = [
+  { file: "agents", filename: "AGENTS.md" },
   { file: "soul", filename: "SOUL.md" },
   { file: "heartbeat", filename: "HEARTBEAT.md" },
   { file: "user", filename: "USER.md" },

@@ -22,7 +22,7 @@ vi.mock("../../api", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 const draft: ScheduleDefinition = {
   name: "NoEnding 心跳",
-  description: "请查收智能体来信",
+  description: "请查收本次会话的来信",
   frequency: { kind: "interval", minutes: 30 },
 };
 beforeEach(() => {

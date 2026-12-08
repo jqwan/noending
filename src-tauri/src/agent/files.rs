@@ -18,7 +18,9 @@ const HEARTBEAT: &str = "HEARTBEAT.md";
 const CLAUDE: &str = "CLAUDE.md";
 const PERSONAL_SPACE: &str = "personal";
 const PERSONAL_SPACE_INITIALIZED: &str = ".personal-space-initialized";
-const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
+pub(super) const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
+pub(super) const STANDARD_HEARTBEAT: &str = include_str!("templates/HEARTBEAT.md");
+const PREVIOUS_HEARTBEAT: &str = "f48426108d5eecd00ed79342de22dd540c6ac87a7955ada5c1e5782e200d06bb";
 const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
     "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54",
     "4baa718541fb5e45f10587e2485e1e4019406d60581eada0f6e311bba8c41eb5",
@@ -29,6 +31,7 @@ const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
     "36401b348b2e5c109a567505103906610695176eec8ca557ca63060ff8a27f5d",
     "e9760771047e3762a0a08bbe4f87701f45c82f34642573297e05b1f152763dd3",
     "34441463627b5bfe6db45304077b77b6ce46a69bf82cc1a687d5dbdb70dc7175",
+    "3f90e2091843d535c93248129c749b6a7b20f94af6c6882095cf6719a6dbc60a",
 ];
 const INTRO_LIMIT: usize = 200;
 
@@ -59,12 +62,16 @@ pub(super) fn initialize_profile(root: &Path, documents: &AgentTemplateDocuments
     if let Some(content) = &documents.heartbeat {
         create_document(root, HEARTBEAT, content)?;
     }
-    initialize(root, documents.soul.as_deref())
+    initialize(root, documents.agents.as_deref(), documents.soul.as_deref())
 }
 
 pub(super) fn ensure_entry_points(root: &Path) -> Result<()> {
     refresh_default(root, AGENTS, PREVIOUS_ENTRY_REVISIONS, STANDARD_ENTRY)?;
-    create_missing_document(root, AGENTS, STANDARD_ENTRY)?;
+    create_entry_points(root, STANDARD_ENTRY)
+}
+
+fn create_entry_points(root: &Path, guide: &str) -> Result<()> {
+    create_missing_document(root, AGENTS, guide)?;
     create_missing_document(root, CLAUDE, "@AGENTS.md\n")
 }
 
@@ -165,7 +172,16 @@ fn refresh_default(root: &Path, name: &str, defaults: &[&str], content: &str) ->
 }
 
 pub(super) fn seed_heartbeat(root: &Path) -> Result<()> {
-    create_missing_document(root, HEARTBEAT, include_str!("templates/HEARTBEAT.md"))
+    create_missing_document(root, HEARTBEAT, STANDARD_HEARTBEAT)
+}
+
+pub(super) fn refresh_heartbeat(root: &Path) -> Result<()> {
+    refresh_default(root, HEARTBEAT, &[PREVIOUS_HEARTBEAT], STANDARD_HEARTBEAT)?;
+    seed_heartbeat(root)
+}
+
+pub(super) fn is_previous_heartbeat(text: &str) -> bool {
+    default_revision(text) == PREVIOUS_HEARTBEAT
 }
 
 pub(super) fn seed_personal_space(root: &Path) -> Result<()> {
@@ -227,6 +243,7 @@ pub(super) fn read_document(root: &Path, name: &str) -> Result<Option<(String, S
 
 pub fn inspect(root: &Path) -> ProjectAgent {
     ProjectAgent {
+        agents: inspect_document(root, AGENTS),
         soul: inspect_document(root, SOUL),
         heartbeat: inspect_document(root, HEARTBEAT),
         user: inspect_document(root, USER),
@@ -253,8 +270,11 @@ fn inspect_document(root: &Path, name: &str) -> AgentFile {
     }
 }
 
-pub fn initialize(root: &Path, soul: Option<&str>) -> Result<()> {
-    ensure_entry_points(root)?;
+pub(super) fn initialize(root: &Path, agents: Option<&str>, soul: Option<&str>) -> Result<()> {
+    match agents {
+        Some(guide) => create_entry_points(root, guide)?,
+        None => ensure_entry_points(root)?,
+    }
     create_missing_document(
         root,
         SOUL,
@@ -329,6 +349,7 @@ pub(super) fn write_document(
 
 pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Result<()> {
     let (name, content) = match patch {
+        AgentPatch::Agents { content } => (AGENTS, content),
         AgentPatch::Soul { content } => (SOUL, content),
         AgentPatch::Heartbeat { content } => (HEARTBEAT, content),
         AgentPatch::User { content } => (USER, content),

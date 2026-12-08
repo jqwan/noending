@@ -371,38 +371,6 @@ pub(super) fn dispatch(
                 || resume_existing(app, db, &registry, id),
             )
         }
-        ("GET", ["agents", id, "mailbox"]) => {
-            query_allowed(q, &["cursor", "limit"])?;
-            let page = db
-                .agent_mailbox_list(
-                    home,
-                    id,
-                    None,
-                    crate::storage::agent_mailbox::Filter::All,
-                    query_number(q, "cursor", 1, i64::MAX)?,
-                    limit(q, 50, 100)?,
-                )
-                .map_err(|_| missing())?;
-            Ok(json!(page))
-        }
-        ("POST", ["agents", id, "mailbox"]) => {
-            query_allowed(q, &[])?;
-            let mail: Mail = decode(body)?;
-            validate_mail(&mail.body)?;
-            write_once(
-                home,
-                device,
-                &mail.request_id,
-                &json!(["agent_mail", id, mail.body]),
-                || {
-                    let saved = db
-                        .agent_mailbox_send(home, id, None, &mail.body)
-                        .map_err(|_| rejected())?;
-                    let _ = app.emit("cli-data-changed", ());
-                    Ok(json!({"message_id":saved.id,"created_at":saved.created_at}))
-                },
-            )
-        }
         ("GET", ["projects"]) => {
             query_allowed(q, &[])?;
             Ok(json!(db
@@ -568,9 +536,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        let agent_mail = db.mailbox_send(&id, Some(&sender), "智能体信").unwrap();
+        let session_mail = db.mailbox_send(&id, Some(&sender), "会话来信").unwrap();
         assert_eq!(resume_prompt(&db, &id).unwrap(), None);
-        db.mailbox_delete(&id, &agent_mail.id, agent_mail.revision)
+        db.mailbox_delete(&id, &session_mail.id, session_mail.revision)
             .unwrap();
 
         let sent = send_session_mail(&db, &home, &device, &id, &mail, || {}).unwrap();

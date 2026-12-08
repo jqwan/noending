@@ -39,6 +39,7 @@ pub(crate) struct AgentCard {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectAgent {
+    pub agents: AgentFile,
     pub soul: AgentFile,
     pub heartbeat: AgentFile,
     pub user: AgentFile,
@@ -75,6 +76,7 @@ pub(crate) struct AgentProfileInput {
 #[derive(Deserialize)]
 #[serde(tag = "file", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentPatch {
+    Agents { content: String },
     Soul { content: String },
     Heartbeat { content: String },
     User { content: String },

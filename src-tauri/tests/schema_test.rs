@@ -82,6 +82,15 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
+    let mailbox_tables = db
+        .read()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%mailbox%'")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(mailbox_tables, ["mailbox_messages"]);
     let columns = db
         .read()
         .prepare("SELECT name FROM pragma_table_info('task_items') ORDER BY cid")
@@ -505,7 +514,6 @@ fn matching_definition_does_not_bypass_agent_and_tool_column_checks() {
         ("sessions", "root_native_session_id"),
         ("agent_tool_installations", "agent_tool"),
         ("ingest_sources", "agent_tool"),
-        ("agent_mailbox_messages", "agent_project_id"),
     ] {
         let path = db_path(table);
         let db = Db::open(path.path()).unwrap();

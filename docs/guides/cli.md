@@ -31,7 +31,7 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 桌面应用启动时在技能库提供统一的 `noending` 技能，默认不为运行工具或项目启用。在项目详情的「配置技能」或技能详情中启用，也可配置用户级启用；之后新建或重新启动对应运行工具会话以加载。
 
-统一入口按请求选择产品帮助、智能体档案、记忆检索、任务管理、会话信箱和摘要提取参考，共用身份发现、访问入口及写入规则。检索不自动创建任务、发信或刷新摘要。终端控制、`ne agent self` 和智能体相关信箱操作需要同一 Home 的桌面端在线。
+统一入口按请求选择产品帮助、智能体档案、记忆检索、任务管理、会话信箱和摘要提取参考，共用身份发现、访问入口及写入规则。检索不自动创建任务、发信或刷新摘要。终端控制、`ne agent self` 和智能体档案会话的信箱操作需要同一 Home 的桌面端在线。
 
 内置技能的 `references/access.json` 提供固定到当前 Home 的 CLI 绝对路径，入口随技能分发，不修改全局 PATH，也不自动配置 MCP。该入口已带 `--home`，调用时不重复追加；独立安装的普通 `ne` 命令仍可按本文方式选择 Home。已有 MCP 连接应核对 `status.home` 与技能 Home 一致。
 
@@ -195,11 +195,9 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 收发和标记的运行工具操作规则见`noending` 技能的[信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。统一技能需在目标运行工具作用域启用；短提醒本身不能保证未接入 CLI/MCP 的运行工具自动查收。
 
-## 智能体名录与信箱
+## 智能体名录与身份
 
 在桌面端的「智能体」看板打开 Mora，点击「新建会话」并选择运行工具。初始工作目录为 Mora 的档案目录。Mora 可以解答产品用法、查询工作区、接续工作、整理摘要，以及设计和调校智能体与团队。桌面端为每个 Home 初始化一次 Mora 的档案。
-
-智能体详情页可以直接写信。即使当前没有打开对话，信件也会保存到这个智能体的信箱。同一档案的对话可以查阅来信，以当前版本接手。用户可以指定接手对话、转交或放回待处理。不同智能体的信箱按 `agent.id` 区分，改名后地址保持有效。
 
 ```sh
 ne agent create --name "交付协调员"
@@ -208,9 +206,6 @@ ne agent list
 ne agent list --name "协调"
 ne agent show AGENT_ID
 ne agent self
-ne agent-mailbox send --agent AGENT_ID --message "请核对交付"
-ne agent-mailbox list --state pending
-ne agent-mailbox claim --message-id LETTER_ID --revision N
 ```
 
 创建时选用 `--name` 或 `--file`。文件是 UTF-8 JSON，例如：
@@ -221,15 +216,11 @@ ne agent-mailbox claim --message-id LETTER_ID --revision N
 
 仅名称必填。公开介绍 `intro` 最多 200 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。创建可以离线完成，档案使用默认运行指南和 NoEnding Skill。
 
-`ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。用返回的 ID 投递，或通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
+`ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
 
-`ne agent self` 和信箱操作需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。内嵌和外置会话从本地文件读取私有档案和团队任命，具体位置见[智能体档案、团队与职位](agent-roles.md)。
+`ne agent self` 需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。内嵌和外置会话从本地文件读取私有档案和团队任命，具体位置见[智能体档案、团队与职位](agent-roles.md)。
 
-收发信需要终端绑定实际会话，旧的 `--from-session` 参数只用于核对。读或处理智能体来信时默认使用自己的智能体 ID。兼容的 `--agent` 参数也必须指向同一智能体。智能体档案对话使用普通会话信箱时，同样验证会话身份。
-
-CLI 和 MCP 的智能体信箱写入回执按来源会话隔离。在同一会话中查询 `request show` 或重试写入。来信和投递回执可以包含 `sender_agent_id`，发件对话属于某个智能体时，用它给该智能体回信。智能体项目的重命名、归档和恢复由桌面端执行。
-
-`read` 查看正文和版本，`mark-read` 确认查阅，`release` 放回待处理，`complete` 标为已处理。写入需要实际读取到的 `revision`，同一操作重试可沿用 `--request-id`。本阶段由智能体对话主动查阅。发给特定对话的信与协作邀请仍使用会话地址。
+智能体项目的重命名、归档和恢复由桌面端执行。联系智能体时，选择它的具体会话并使用[会话信箱](#会话信箱)。
 
 ## 协作室
 

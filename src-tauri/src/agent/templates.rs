@@ -18,6 +18,7 @@ const MORA_TEMPLATE_ID: Uuid = Uuid::from_u128(0xd1d885db_10e2_43f8_9763_755353b
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTemplateDocuments {
+    pub agents: Option<String>,
     pub soul: Option<String>,
     pub heartbeat: Option<String>,
     pub user: Option<String>,
@@ -186,26 +187,61 @@ pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
     let root = directory(home);
     roles::create_role_directory(&root)?;
     let marker = ".mora-initialized";
-    if files::read_document(&root, marker)?.is_some() {
+    let initialized = files::read_document(&root, marker)?;
+    if initialized
+        .as_ref()
+        .is_some_and(|(content, _)| content != "1\n")
+    {
         return Ok(());
     }
-    if load(&root, MORA_TEMPLATE_ID)?.is_none() {
-        store(
-            &root,
-            MORA_TEMPLATE_ID,
-            AgentTemplateInput {
-                name: "Mora".into(),
-                documents: AgentTemplateDocuments {
-                    soul: Some(include_str!("templates/mora/SOUL.md").into()),
-                    heartbeat: Some(include_str!("templates/HEARTBEAT.md").into()),
-                    intro: Some(include_str!("templates/mora/INTRO.md").into()),
-                    user: None,
+    match load(&root, MORA_TEMPLATE_ID)? {
+        Some(mut template) => {
+            let documents = &mut template.input.documents;
+            let add_guide = documents.agents.is_none();
+            let update_heartbeat = documents
+                .heartbeat
+                .as_deref()
+                .is_some_and(files::is_previous_heartbeat);
+            if add_guide {
+                documents.agents = Some(files::STANDARD_ENTRY.into());
+            }
+            if update_heartbeat {
+                documents.heartbeat = Some(files::STANDARD_HEARTBEAT.into());
+            }
+            if add_guide || update_heartbeat {
+                store(
+                    &root,
+                    MORA_TEMPLATE_ID,
+                    template.input,
+                    Some(&template.version.revision),
+                )?;
+            }
+        }
+        None if initialized.is_none() => {
+            store(
+                &root,
+                MORA_TEMPLATE_ID,
+                AgentTemplateInput {
+                    name: "Mora".into(),
+                    documents: AgentTemplateDocuments {
+                        agents: Some(files::STANDARD_ENTRY.into()),
+                        soul: Some(include_str!("templates/mora/SOUL.md").into()),
+                        heartbeat: Some(files::STANDARD_HEARTBEAT.into()),
+                        intro: Some(include_str!("templates/mora/INTRO.md").into()),
+                        user: None,
+                    },
                 },
-            },
-            None,
-        )?;
+                None,
+            )?;
+        }
+        _ => {}
     }
-    files::write_document(&root, marker, None, "1\n")
+    files::write_document(
+        &root,
+        marker,
+        initialized.as_ref().map(|(_, revision)| revision.as_str()),
+        "2\n",
+    )
 }
 
 pub fn delete_agent_template(home: &NoEndingHome, version: AgentTemplateVersion) -> Result<()> {

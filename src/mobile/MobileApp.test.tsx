@@ -146,8 +146,9 @@ it("queries pending metadata on reload without persisting or reconstructing a pr
   expect(screen.getByRole("button", { name: "结束待确认" })).toBeTruthy();
 });
 
-it("only resumes an eligible original session on explicit tap and writes to an agent mailbox by stable agent ID", async () => {
+it("only resumes on explicit tap and routes contact from an agent profile to its session", async () => {
   const { api } = mock();
+  vi.mocked(api.agents).mockResolvedValue([{ id: "agent", name: "测试智能体", intro: "", project_id: "agent-project" }]);
   vi.mocked(api.session).mockResolvedValue({ ...session, live: false, activity: null, can_resume: true });
   render(<MobileApp api={api} />);
   await openSession();
@@ -158,8 +159,13 @@ it("only resumes an eligible original session on explicit tap and writes to an a
   fireEvent.click(screen.getByRole("button", { name: "智能体" }));
   fireEvent.click(await screen.findByRole("button", { name: "测试智能体" }));
   await screen.findByRole("heading", { name: "测试智能体" });
-  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "给智能体的信" } });
+  expect(screen.queryByLabelText("来信内容")).toBeNull();
+  expect(api.mailbox).not.toHaveBeenCalled();
+  expect(api.sessions).toHaveBeenCalledWith("agent-project");
+  await openSession();
+  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "给当前会话的信" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(api.send).mock.calls[0][0]).toMatchObject({ kind: "agent", action: "send", target: "agent" });
+  expect(vi.mocked(api.send).mock.calls[0][0]).toMatchObject({ kind: "session", action: "send", target: "a" });
+  await waitFor(() => expect(api.mailbox).toHaveBeenCalledWith("a"));
 });

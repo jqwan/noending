@@ -81,19 +81,19 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       {!!item.details.length && <ul>{item.details.map((detail, i) => <li key={i}>{detail}</li>)}</ul>}</article>)}
   </>}</>;
 }
-function Mailbox({ api, kind, id, epoch, onError, online }: ViewProps & { kind: "session" | "agent"; id: string }) {
+function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }) {
   // Re-read the visible window from the newest page on every invalidation.
   // This keeps earlier read_at edits current and avoids gaps when many new
   // letters arrive while offline. Never continue from a stale cursor.
   const [depth, setDepth] = useState(1);
   const { data, error } = useRead(async () => {
     const rows = new Map<string, Letter>();
-    let page = await api.mailbox(kind, id);
+    let page = await api.mailbox(id);
     const unread = page.unread;
     page.items.forEach(letter => rows.set(letter.id, letter));
     let pages = 1;
     while (pages < depth && page.next_cursor !== null) {
-      page = await api.mailbox(kind, id, page.next_cursor);
+      page = await api.mailbox(id, page.next_cursor);
       page.items.forEach(letter => rows.set(letter.id, letter));
       pages++;
     }
@@ -107,8 +107,8 @@ function Mailbox({ api, kind, id, epoch, onError, online }: ViewProps & { kind: 
     <Loading loaded={!!data} error={error} empty={!letters.length} />
     {data && <p className="muted small">{data.unread} 封未查阅</p>}
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
-      <div className="mobile-message-meta"><strong>{letter.sender_session_id || letter.sender_agent_id ? "智能体来信" : "用户来信"}</strong>
-        <span>{letter.completed_at ? "已处理" : letter.read_at ? "已查阅" : "未查阅"}</span></div>
+      <div className="mobile-message-meta"><strong>{letter.sender_session_id ? "会话来信" : "用户来信"}</strong>
+        <span>{letter.read_at ? "已查阅" : "未查阅"}</span></div>
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
@@ -128,7 +128,7 @@ function Composer({ disabled, onSend, completed }: { disabled: boolean; onSend: 
     if (text.trim() && !disabled && !oversize && onSend(text)) sent.current = text;
   }}>
     <label className="mobile-sr-only" htmlFor="mobile-composer-text">来信内容</label>
-    <textarea id="mobile-composer-text" rows={2} placeholder="给智能体写一封来信…" value={text} onChange={e => setText(e.target.value)} />
+    <textarea id="mobile-composer-text" rows={2} placeholder="给当前会话写信…" value={text} onChange={e => setText(e.target.value)} />
     <button className="btn accent" type="submit" disabled={disabled || oversize || !text.trim()}><Icon name="send" />发送</button>
     {oversize && <p className="danger small" role="alert">来信不得超过 16 KiB，请缩短正文。</p>}
   </form>;
@@ -141,7 +141,7 @@ function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps &
     <NoticeError error={error} />
     {session && <div className="mobile-activity">
       <span className="badge">{activityLabel(session)}</span>{session.activity?.unread ? <span className="muted small">有未查看运行动态</span> : null}
-      {!session.live && session.can_resume && <button className="btn small" disabled={!online || !!intents.record} onClick={() => intents.start("session", id, "resume")}>接续原会话</button>}
+      {!session.live && session.can_resume && <button className="btn small" disabled={!online || !!intents.record} onClick={() => intents.start(id, "resume")}>接续原会话</button>}
       {!session.live && !session.can_resume && session.resume_reason && <span className="muted small">{session.resume_reason}</span>}
       {session.activity?.state === "waiting" && <span className="muted small">请到电脑处理授权或确认。</span>}
     </div>}
@@ -150,30 +150,29 @@ function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps &
       <button className="btn" aria-pressed={tab === "mailbox"} onClick={() => setTab("mailbox")}>信箱</button>
     </div>
     {tab === "history" ? <History api={api} id={id} epoch={epoch} onError={onError} online={online} />
-      : <Mailbox api={api} kind="session" id={id} epoch={epoch} onError={onError} online={online} />}
+      : <Mailbox api={api} id={id} epoch={epoch} onError={onError} online={online} />}
     {session && <p className="mobile-composer-hint muted small">{session.archived_at ? "归档会话仅供查阅。" : "发送即写入信箱，按电脑端的托管与接续条件提醒智能体；接续后可查信，已读以信箱实际状态为准。"}</p>}
     <Composer completed={intents.completed?.target === id && intents.completed.action === "send" ? intents.completed.request_id : undefined} disabled={!online || !session || !!session.archived_at || !!intents.record} onSend={text => {
-      const accepted = intents.start("session", id, "send", text);
+      const accepted = intents.start(id, "send", text);
       if (accepted) setTab("mailbox");
       return accepted;
     }} />
   </div>;
 }
-function AgentDetail({ api, id, epoch, onError, online, intents, open }: ViewProps & { id: string; intents: Intents; open: (route: Route) => void }) {
+function AgentDetail({ api, id, epoch, onError, open }: ViewProps & { id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
     const agent: Agent | undefined = (await api.agents()).find(a => a.id === id);
     if (!agent) throw new Error("智能体已不可用");
     return { agent, sessions: agent.project_id ? await api.sessions(agent.project_id) : [] };
   }, epoch, onError);
-  return <div className="mobile-session">
-    <NoticeError error={error} />
-    {data && <div className="mobile-agent-intro"><h2 className="mobile-detail-heading">{data.agent.name}</h2>
-      <p className="muted">{data.agent.intro}</p>
-      {data.sessions.length > 0 && <details><summary>最近会话 · {data.sessions.length}</summary><SessionRows sessions={data.sessions} open={open} /></details>}
-    </div>}
-    <Mailbox api={api} kind="agent" id={id} epoch={epoch} onError={onError} online={online} />
-    <Composer completed={intents.completed?.target === id && intents.completed.action === "send" ? intents.completed.request_id : undefined} disabled={!online || !data || !!intents.record} onSend={text => intents.start("agent", id, "send", text)} />
-  </div>;
+  return <><Loading loaded={!!data} error={error} />
+    {data && <><h2 className="mobile-detail-heading">{data.agent.name}</h2>
+      {data.agent.intro && <p className="muted mobile-agent-intro">{data.agent.intro}</p>}
+      <h3>最近会话</h3>
+      <SessionRows sessions={data.sessions} open={open} />
+      {!data.sessions.length && <EmptyState title="暂无关联会话" />}
+    </>}
+  </>;
 }
 function HomeScreenSteps() {
   return <>
@@ -224,7 +223,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
   if (route.id) {
     const detailProps = { ...props, id: route.id };
     content = route.kind === "session" ? <SessionDetail {...detailProps} intents={intents} /> :
-      route.kind === "agent" ? <AgentDetail {...detailProps} intents={intents} open={open} /> :
+      route.kind === "agent" ? <AgentDetail {...detailProps} open={open} /> :
       route.kind === "project" ? <ProjectDetail {...detailProps} open={open} /> : <TaskDetail {...detailProps} />;
   } else {
     content = route.kind === "session" ? <Sessions {...props} open={open} /> : route.kind === "agent" ? <Agents {...props} open={open} />
@@ -246,7 +245,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
         }}>结束待确认</button>}
       </div>}
     </div>}
-    <main key={route.kind + ":" + (route.id ?? "")} className={`mobile-main ${route.id && ["session", "agent"].includes(route.kind) ? "mobile-main-session" : ""}`}>{content}</main>
+    <main key={route.kind + ":" + (route.id ?? "")} className={`mobile-main ${route.id && route.kind === "session" ? "mobile-main-session" : ""}`}>{content}</main>
     {!route.id && <details className="mobile-device-menu"><summary>{deviceName ? `已连接 · 设备：${deviceName}` : "已连接 · 设备已授权"}</summary>
       <HomeScreenSteps />
       <button className="btn" onClick={() => { if (window.confirm("退出此设备的远程联机授权？")) onLogout(); }}>退出授权</button></details>}

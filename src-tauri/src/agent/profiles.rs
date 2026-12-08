@@ -512,7 +512,7 @@ pub fn prepare_profile_files(
         .get_project(project_id)?
         .ok_or_else(|| other("智能体项目不存在"))?;
     files::sync_identity(&root, &id.to_string(), &project.name)?;
-    files::initialize(&root, None)?;
+    files::initialize(&root, None, None)?;
     if !path.exists {
         crate::storage::workspace::update_workspace_path_observation_conn(
             &db.write(),
@@ -568,7 +568,7 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                 if let Some((id, root)) = registered_archive(&conn, home, &project_id)? {
                     files::sync_identity(&root, &id.to_string(), &project.name)?;
                     files::ensure_entry_points(&root)?;
-                    files::seed_heartbeat(&root)?;
+                    files::refresh_heartbeat(&root)?;
                     files::seed_personal_space(&root)?;
                 }
                 Ok::<(), AppError>(())
@@ -764,8 +764,12 @@ mod tests {
             previous_without_team_guidance.to_owned(),
             previous_without_personal_space.to_owned(),
             default_guide.replace(
-                "修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`AGENTS.md`、`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护，智能体不得修改。",
+                "修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。",
                 "修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。",
+            ),
+            default_guide.replace(
+                "用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。",
+                "`AGENTS.md`、`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护，智能体不得修改。",
             ),
         ] {
             fs::write(&guide, previous).unwrap();
@@ -773,7 +777,13 @@ mod tests {
             assert_eq!(fs::read_to_string(&guide).unwrap(), default_guide);
         }
 
-        assert!(!fs::read_to_string(&heartbeat).unwrap().trim().is_empty());
+        let default_heartbeat = files::STANDARD_HEARTBEAT;
+        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
+        let previous_heartbeat =
+            default_heartbeat.replace("查收本次会话的未读来信。", "查看智能体信箱中待接手的来信。");
+        fs::write(&heartbeat, previous_heartbeat).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
         let personal = archive.join("personal");
         let personal_index = personal.join("README.md");
         assert_eq!(

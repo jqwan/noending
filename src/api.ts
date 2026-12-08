@@ -357,8 +357,6 @@ export const api = {
   refreshToolRuntimeOptions: (agent: AgentTool) =>
     invoke<AgentRuntimeDiscovery>("refresh_tool_runtime_options", { agent }),
 
-  agentMailboxList: (agentId: string, cursor?: number) =>
-    invoke<import("./types").AgentMailboxPage>("agent_mailbox_list", { agentId, cursor }),
   previewSchedule: (frequency: ScheduleFrequency) => invoke<number | null>("preview_schedule", { frequency }),
   listScheduleTemplates: () => invoke<ScheduleTemplate[]>("list_schedule_templates"),
   saveScheduleTemplate: (id: string | null, definition: ScheduleDefinition) =>
@@ -374,12 +372,6 @@ export const api = {
   setSessionScheduleEnabled: (sessionId: string, id: string, enabled: boolean) =>
     invoke<void>("set_session_schedule_enabled", { sessionId, id, enabled }),
   deleteSessionSchedule: (sessionId: string, id: string) => invoke<void>("delete_session_schedule", { sessionId, id }),
-  agentMailboxRead: (agentId: string, messageId: string) =>
-    invoke<import("./types").AgentMailboxMessage>("agent_mailbox_read", { agentId, messageId }),
-  agentMailboxSend: (agentId: string, body: string) =>
-    invoke<import("./types").AgentMailboxMessage>("agent_mailbox_send", { agentId, body }),
-  agentMailboxChange: (agentId: string, change: import("./types").AgentMailboxChange) =>
-    invoke<import("./types").AgentMailboxMessage>("agent_mailbox_change", { agentId, change }),
   createAgentProfile: (input: import("./types").CreateAgentInput) =>
     invoke<Project>("create_agent_profile", { input }),
   updateAgentProfile: (id: string, revision: string | null, patch: import("./types").AgentPatch) =>

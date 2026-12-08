@@ -850,7 +850,7 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentFileName = "soul" | "heartbeat" | "user" | "intro";
+export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "intro";
 export type AgentPatch = { file: AgentFileName; content: string };
 
 export type AgentTemplateDocuments = Record<AgentFileName, string | null>;
@@ -860,6 +860,7 @@ export type AgentTemplate = AgentTemplateVersion & AgentTemplateInput;
 export type AgentTemplateCatalog = { templates: AgentTemplate[]; unreadable_templates: string[] };
 
 export interface ProjectAgent {
+  agents: AgentFile;
   soul: AgentFile;
   heartbeat: AgentFile;
   user: AgentFile;
@@ -941,30 +942,6 @@ export interface SessionSchedule<D = ScheduleDefinition> {
 }
 export interface AgentHeartbeat extends SessionSchedule<HeartbeatScheduleDefinition> {
   session_id: string;
-}
-
-export interface AgentMailboxMessage {
-  id: string;
-  sender_session_id: string | null;
-  body: string;
-  created_at: string;
-  read_at: string | null;
-  handler_session_id: string | null;
-  completed_at: string | null;
-  revision: number;
-}
-
-export interface AgentMailboxPage {
-  items: AgentMailboxMessage[];
-  unread: number;
-  next_cursor: number | null;
-}
-
-export interface AgentMailboxChange {
-  message_id: string;
-  revision: number;
-  operation: "read" | "release" | "complete" | "transfer";
-  target_session?: string;
 }
 
 export interface CreateAgentInput {

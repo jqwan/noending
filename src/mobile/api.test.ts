@@ -13,8 +13,8 @@ it("uses the independent same-origin API paths, no cache and cookie-only authent
   expect(fetcher.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" });
   await mobileApi.history("session/id", { after_ordinal: 60 });
   expect(fetcher.mock.calls[1][0]).toBe("/api/v1/sessions/session%2Fid/messages?after_ordinal=60&limit=60");
-  await mobileApi.send({ request_id: "req", kind: "agent", target: "agent", action: "send" }, "来信");
-  expect(fetcher.mock.calls[2][0]).toBe("/api/v1/agents/agent/mailbox");
+  await mobileApi.send({ request_id: "req", kind: "session", target: "session/id", action: "send" }, "来信");
+  expect(fetcher.mock.calls[2][0]).toBe("/api/v1/sessions/session%2Fid/mailbox");
   expect(fetcher.mock.calls[2][1]).toMatchObject({
     method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" }, body: '{"request_id":"req","body":"来信"}',

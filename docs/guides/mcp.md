@@ -29,14 +29,14 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 客户端通过协议获取各工具的参数结构、说明和读写提示。
 
-`runtime_list` 查询 Codex 等运行工具及其能力。会话和摘要相关工具用 `tool` 指定运行工具。`agent_list` 查询同一 Home 内有长期身份和信箱的智能体。
+`runtime_list` 查询 Codex 等运行工具及其能力。会话和摘要相关工具用 `tool` 指定运行工具。`agent_list` 查询同一 Home 内有长期身份的智能体。
 
 | 范围 | 工具 |
 | --- | --- |
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
-| 智能体身份与信箱 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_mailbox_list`、`agent_mailbox_read`、`agent_mailbox_send`、`agent_mailbox_change` |
+| 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self` |
 | 会话信箱 | `mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需桌面运行） | `session_terminals`、`session_start` |
 | 历史与证据 | `session_search`、`session_messages` |
@@ -129,7 +129,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。插队由用户在桌面上点击「提醒查信」触发。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
-### 智能体身份与信箱
+### 智能体身份
 
 `agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md` 和最多 200 字的公开介绍 `intro`。返回公开 ID 和名称。
 
@@ -141,16 +141,10 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `agent_list` | `{name?}` |
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
-| `agent_mailbox_list` | `{state?:"all"\|"unread"\|"pending"\|"in_progress"\|"completed",cursor?,limit?}` |
-| `agent_mailbox_read` | `{message_id}` |
-| `agent_mailbox_send` | `{agent,message,request_id?}` |
-| `agent_mailbox_change` | `{message_id,revision,operation:"read"\|"claim"\|"release"\|"complete",request_id?}` |
-
-发送时 `agent` 用公开 ID。查阅和处理默认使用自己的档案。兼容的 `agent` 和 `from_session` 参数必须与已验证的身份一致。来信和发信回执可以带 `sender_agent_id`。每封信最多有一个接手对话，接手方可以放回或完成，桌面用户可以转交。
 
 受信宿主从 NoEnding 内嵌终端启动 stdio MCP，并继承 `NOENDING_TERMINAL_ID` 和 `NOENDING_SESSION_ACCESS`。会话凭证随终端签发，有效期为 8 小时，终端关闭时撤销。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
-`agent_self`、智能体信箱和智能体对话的信箱在每次请求时重新验证凭证。信箱操作使用已绑定的会话。通用历史查询仍使用本地 Home 的访问边界。原生运行工具的文件访问由操作系统和启动权限决定。
+`agent_self` 和智能体档案会话的信箱在每次请求时重新验证凭证。收发信使用[会话信箱](#会话控制与信箱)。通用历史查询仍使用本地 Home 的访问边界。原生运行工具的文件访问由操作系统和启动权限决定。
 
 ### 当前会话自行提取摘要
 

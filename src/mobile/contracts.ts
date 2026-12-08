@@ -16,8 +16,7 @@ export type HistoryPage = {
 };
 export type Letter = {
   id: string; body: string; created_at: string; read_at: string | null;
-  sender_session_id?: string | null; sender_agent_id?: string | null;
-  completed_at?: string | null; handler_session_id?: string | null; revision: number;
+  sender_session_id: string | null; revision: number;
 };
 export type LettersPage = { items: Letter[]; next_cursor: number | null; unread: number; total?: number };
 export type Status = {
@@ -25,7 +24,7 @@ export type Status = {
   pairing_state: "none" | "pending" | "approved" | "expired" | "denied";
   device_name: string | null;
 };
-export type IntentRecord = { request_id: string; kind: "session" | "agent"; target: string; action: "send" | "resume" };
+export type IntentRecord = { request_id: string; kind: "session"; target: string; action: "send" | "resume" };
 export type Receipt = {
   status: "running" | "completed" | "interrupted";
   response?: { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null;
@@ -38,7 +37,7 @@ export interface MobileApi {
   sessions(projectId?: string): Promise<Session[]>;
   session(id: string): Promise<Session>;
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
-  mailbox(kind: "session" | "agent", id: string, cursor?: number): Promise<LettersPage>;
+  mailbox(id: string, cursor?: number): Promise<LettersPage>;
   send(intent: IntentRecord, body: string): Promise<{ message_id: string; created_at: string }>;
   resume(intent: IntentRecord): Promise<{ session_id: string; already_live: boolean }>;
   receipt(requestId: string): Promise<Receipt>;

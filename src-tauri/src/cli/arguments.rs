@@ -317,58 +317,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             },
             "agent" if action == "show" => Command::AgentGet { id: id(&words)? },
             "agent" if action == "self" && words.len() == 2 => Command::AgentSelf,
-            "agent-mailbox" if words.len() == 2 => {
-                let agent = if action == "send" {
-                    options.required("agent")?
-                } else {
-                    options.take("agent").unwrap_or_else(|| "self".into())
-                };
-                let from_session = options.take("from-session");
-                match action {
-                    "list" => Command::AgentMailboxList(crate::mailbox::AgentList {
-                        agent,
-                        from_session,
-                        state: serde_json::from_value(json!(options
-                            .take("state")
-                            .unwrap_or_else(|| "all".into())))
-                        .map_err(|_| invalid("信箱筛选无效"))?,
-                        cursor: options.optional_number("cursor")?,
-                        limit: options.number("limit", 50)?,
-                    }),
-                    "read" => Command::AgentMailboxRead(crate::mailbox::AgentRead {
-                        agent,
-                        from_session,
-                        message_id: options.required("message-id")?,
-                    }),
-                    "send" => Command::AgentMailboxSend(crate::mailbox::AgentSend {
-                        agent,
-                        from_session,
-                        message: options
-                            .message()?
-                            .ok_or_else(|| invalid("缺少 --message 或 --file"))?,
-                    }),
-                    "mark-read" | "claim" | "release" | "complete" => {
-                        use crate::mailbox::AgentOperation;
-                        let operation = match action {
-                            "mark-read" => AgentOperation::Read,
-                            "claim" => AgentOperation::Claim,
-                            "release" => AgentOperation::Release,
-                            _ => AgentOperation::Complete,
-                        };
-                        Command::AgentMailboxChange(crate::mailbox::AgentChange {
-                            agent,
-                            from_session,
-                            message_id: options.required("message-id")?,
-                            revision: options
-                                .required("revision")?
-                                .parse()
-                                .map_err(|_| invalid("revision 无效"))?,
-                            operation,
-                        })
-                    }
-                    _ => return Err(invalid("使用 agent-mailbox --help 查看用法")),
-                }
-            }
             "mailbox" if action == "list" && words.len() == 2 => {
                 Command::MailboxList(crate::mailbox::List {
                     session: options.required("session")?,
@@ -724,16 +672,10 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(resource: Option<&str>) -> CliResult<Value> {
     let usage = match resource {
-        None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne agent-mailbox --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
+        None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN --from-session ID", "ne room wait ROOM --run RUN --from-session ID [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --from-session ID --through-seq N", "ne room send ROOM --run RUN --from-session ID --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN --from-session ID", "ne room stop ROOM --run RUN --from-session ID"],
         Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self"],
-        Some("agent-mailbox") => vec![
-            "ne agent-mailbox list [--state all|unread|pending|in_progress|completed] [--cursor N] [--limit 50]",
-            "ne agent-mailbox read --message-id ID",
-            "ne agent-mailbox send --agent ID --message TEXT (or --file FILE)",
-            "ne agent-mailbox mark-read|claim|release|complete --message-id ID --revision N"
-        ],
         Some("mailbox") => vec!["ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID --from-session ID --message TEXT (or --file FILE)", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread [--from-session ID]", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
         Some("session") => vec!["ne session identity", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL [--cwd ABSOLUTE_PATH] [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session archive ID", "ne session unarchive ID", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec!["ne task follow ID", "ne task unfollow ID", "ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task item delete ID --item-id ID --revision N", "ne task list [--project ID] [--follow-up] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--follow-up] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--follow-up] [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],

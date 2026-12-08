@@ -41,8 +41,7 @@
 .mobile-composer { flex: none; display: flex; gap: var(--space-xs); align-items: flex-end; }
 .mobile-composer textarea { resize: vertical; min-height: 52px; max-height: 140px; }
 .mobile-composer-hint { margin: 0; }
-.mobile-agent-intro { flex: none; max-height: 30%; overflow: auto; }
-.mobile-agent-intro p { margin: 0 0 var(--space-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mobile-agent-intro { margin: 0 0 var(--space-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mobile-pair, .mobile-offline { text-align: center; padding: var(--space-2xl); width: min(100%, 480px); margin-inline: auto; overflow: auto; max-height: calc(100% - 60px); }
 .mobile-offline { padding-top: max(var(--space-3xl), env(safe-area-inset-top, 0px)); max-height: 100%; }
 .mobile-pair-icon { display: grid; place-items: center; width: 54px; height: 54px; margin: 0 auto var(--space-lg); background: var(--accent-wash); color: var(--accent); border-radius: var(--radius-lg); }

@@ -6,7 +6,7 @@ function load(): IntentRecord | null {
   try {
     const x = JSON.parse(localStorage.getItem(key) ?? "null");
     return x && typeof x.request_id === "string" && typeof x.target === "string" &&
-      ["agent", "session"].includes(x.kind) && ["send", "resume"].includes(x.action) ? x : null;
+      x.kind === "session" && ["send", "resume"].includes(x.action) ? x : null;
   } catch { return null; }
 }
 function store(record: IntentRecord | null) {
@@ -75,10 +75,10 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
       }
     } finally { busy.current = false; }
   }
-  function start(kind: IntentRecord["kind"], target: string, action: IntentRecord["action"], text?: string) {
+  function start(target: string, action: IntentRecord["action"], text?: string) {
     if (latest.current || busy.current || !authorized.current) return false;
     if (!globalThis.crypto?.randomUUID) { setNotice("安全连接不可用，无法创建请求。请使用私有 HTTPS 地址。"); return false; }
-    const current = { request_id: crypto.randomUUID(), kind, target, action };
+    const current: IntentRecord = { request_id: crypto.randomUUID(), kind: "session", target, action };
     body.current = text; setRetryable(action === "resume" || text !== undefined);
     latest.current = current; store(current); setRecord(current);
     void post(current);

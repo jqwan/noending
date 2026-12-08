@@ -60,10 +60,6 @@ pub(crate) enum Command {
     MailboxSend(crate::mailbox::Send),
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
-    AgentMailboxList(crate::mailbox::AgentList),
-    AgentMailboxRead(crate::mailbox::AgentRead),
-    AgentMailboxSend(crate::mailbox::AgentSend),
-    AgentMailboxChange(crate::mailbox::AgentChange),
     AgentCreate(crate::agent::AgentProfileInput),
     AgentList {
         name: Option<String>,
@@ -266,8 +262,6 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
-                | Self::AgentMailboxSend(_)
-                | Self::AgentMailboxChange(_)
                 | Self::RoomSend(_)
                 | Self::RoomStop(_)
                 | Self::RoomJoin { .. }
@@ -484,22 +478,6 @@ impl Service {
                     })?;
                 Ok(serde_json::to_value(identity)?)
             }
-            Command::AgentMailboxList(p) => {
-                let caller = self.agent_session(p.from_session.as_deref())?;
-                crate::mailbox::agent_list(&self.db, &self.home, &caller, p)
-            }
-            Command::AgentMailboxRead(p) => {
-                let caller = self.agent_session(p.from_session.as_deref())?;
-                crate::mailbox::agent_read(&self.db, &self.home, &caller, p)
-            }
-            Command::AgentMailboxSend(p) => {
-                let caller = self.agent_session(p.from_session.as_deref())?;
-                crate::mailbox::agent_send(&self.db, &self.home, &caller, p)
-            }
-            Command::AgentMailboxChange(p) => {
-                let caller = self.agent_session(p.from_session.as_deref())?;
-                crate::mailbox::agent_change(&self.db, &self.home, &caller, p)
-            }
             Command::RoomResolve { task } => crate::collaboration::room_view(&self.db, &task),
             Command::RoomShow { room } => crate::collaboration::room_view_by_room(&self.db, &room),
             Command::RoomMessages {
@@ -633,7 +611,7 @@ impl Service {
                 Ok(json!({"listening":false,"exit":code}))
             }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","agent_mailbox","room"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","room"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -1056,12 +1034,6 @@ impl Service {
             } => {
                 self.verify_delegated_sender(mail, sender)?;
                 self.agent_caller.has_credentials().then(|| sender.clone())
-            }
-            Command::AgentMailboxSend(p) => Some(self.agent_session(p.from_session.as_deref())?),
-            Command::AgentMailboxChange(p) => {
-                let caller = self.agent_session(p.from_session.as_deref())?;
-                crate::mailbox::own_agent(&self.db, &caller, &p.agent)?;
-                Some(caller)
             }
             Command::MailboxMark(p)
                 if crate::agent::session_agent_id(&self.db, &p.session)?.is_some() =>

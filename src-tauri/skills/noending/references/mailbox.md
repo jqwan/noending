@@ -16,23 +16,6 @@
 
 预计很快会收到需要接续的回信时，可用 `mailbox wait` / `mailbox_wait` 等待本次会话的新信。时限根据预计回信时间和宿主限制设置，收到所需回复或本轮时限到期即结束。用户要求持续查收时，按约定的结束条件处理。
 
-## 发给智能体的信
-
-派工或长期反馈可以写给智能体本身，使用公开的智能体 ID 作为地址。只有名字时，按[找到合作者](agent.md#找到合作者)查名录，按需阅读名片。要回应某段对话或传递只给那段对话的消息，使用那段对话的 Session ID 和上面的对话信箱。
-
-智能体信箱需要内嵌终端或继承该终端凭证的 MCP。已读、接手和已处理分别记录。接手后可标为已处理，或放回待处理供其他会话接手。关闭对话后，已接手状态保留，用户可在档案页转交。
-
-`sender_agent_id` 用于联系发信的智能体，`sender_session_id` 用于联系原对话。用户来信可在当前对话回复。`【来信提醒】` 对应本次会话信箱。
-
-| 操作 | CLI | MCP |
-| --- | --- | --- |
-| 查待接手来信 | `ne agent-mailbox list --state pending` | `agent_mailbox_list {state:"pending"}` |
-| 读取正文 | `ne agent-mailbox read --message-id LETTER` | `agent_mailbox_read {message_id:LETTER}` |
-| 发给智能体 | `ne agent-mailbox send --agent ID --message TEXT` | `agent_mailbox_send {agent:ID,message:TEXT}` |
-| 标为已读、接手、放回或完成 | `ne agent-mailbox mark-read\|claim\|release\|complete --message-id LETTER --revision N`，选用一个子命令 | `agent_mailbox_change {message_id:LETTER,revision:N,operation:"read"\|"claim"\|"release"\|"complete"}` |
-
-`handler_session_id` 是接手对话，`completed_at` 是完成时间。操作使用实际读到的 `revision`。
-
 # 操作参考
 
 | 操作 | CLI | MCP |

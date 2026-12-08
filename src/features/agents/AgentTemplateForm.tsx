@@ -12,7 +12,7 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
   const id = useId();
   const [name, setName] = useState(initial?.name ?? "");
   const [documents, setDocuments] = useState(initial?.documents ?? {
-    soul: null, heartbeat: null, user: null, intro: null,
+    agents: null, soul: null, heartbeat: null, user: null, intro: null,
   });
   const introLength = Array.from(documents.intro?.trim() ?? "").length;
 

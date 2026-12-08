@@ -12,7 +12,6 @@ import PageHeader from "../../layout/PageHeader";
 import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, openRemoteUrl } from "../../components/common";
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
-import AgentMailbox from "../agents/AgentMailbox";
 import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
@@ -168,7 +167,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   }, [detail]);
   const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
   const canRepairArchive = agentView && project?.visibility !== "archived"
-    && (archivePath?.exists === false || agent?.soul.state === "missing" || agent?.heartbeat.state === "missing");
+    && (archivePath?.exists === false || agent?.agents.state === "missing"
+      || agent?.soul.state === "missing" || agent?.heartbeat.state === "missing");
 
   async function repairArchive() {
     if (!canRepairArchive || repairingArchive) return;
@@ -485,8 +485,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
               emptyText={agentView ? "这个智能体还没有会话。" : "这个项目下还没有会话。"} navigate={navigate} />
           </DetailSection>
         {agent && <div className="agent-detail-sections" hidden={!agentView}>
-          <AgentMailbox key={agent.id} agentId={agent.id} name={project.name}
-            active={agentView} archived={project.visibility === "archived"} sessions={displayedSessions} />
           <ProjectAgentSection projectId={projectId} agent={agent}
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
         </div>}

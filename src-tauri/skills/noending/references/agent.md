@@ -18,7 +18,7 @@
 
 ## 找到合作者
 
-用 `ne agent list` 或 `agent_list {}` 找同一 Home 内的智能体。已知名字的一部分时，用 `ne agent list --name TEXT` 或 `agent_list {name:TEXT}` 筛选。重名时，按需要用 `ne agent show ID` 或 `agent_get {id}` 阅读各自的自我介绍，确认收件人后用其公开 ID 投递。
+用 `ne agent list` 或 `agent_list {}` 找同一 Home 内的智能体。已知名字的一部分时，用 `ne agent list --name TEXT` 或 `agent_list {name:TEXT}` 筛选。重名时，用 `ne agent show ID` 或 `agent_get {id}` 查阅各自的自我介绍。需要联系时，先确定目标会话，再用其会话 ID [发信](mailbox.md)。
 
 ## 在指定目录新建会话
 

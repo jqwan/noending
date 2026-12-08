@@ -32,7 +32,7 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   } finally { window.clearTimeout(timeout); }
 }
 const sessionPath = (id: string) => "/sessions/" + enc(id);
-const mailboxPath = (kind: "session" | "agent", id: string) => "/" + kind + "s/" + enc(id) + "/mailbox";
+const mailboxPath = (id: string) => sessionPath(id) + "/mailbox";
 export const mobileApi: MobileApi = {
   status: () => request("/status"),
   pair: (code, name) => request("/pair", { code, name }),
@@ -41,8 +41,8 @@ export const mobileApi: MobileApi = {
   sessions: projectId => request("/sessions" + query({ project_id: projectId, limit: 100 })),
   session: id => request(sessionPath(id)),
   history: (id, params) => request(sessionPath(id) + "/messages" + query({ ...params, limit: 60 })),
-  mailbox: (kind, id, cursor) => request(mailboxPath(kind, id) + query({ cursor, limit: 50 })),
-  send: (intent, body) => request(mailboxPath(intent.kind, intent.target), { request_id: intent.request_id, body }),
+  mailbox: (id, cursor) => request(mailboxPath(id) + query({ cursor, limit: 50 })),
+  send: (intent, body) => request(mailboxPath(intent.target), { request_id: intent.request_id, body }),
   resume: intent => request(sessionPath(intent.target) + "/resume", { request_id: intent.request_id }),
   receipt: id => request("/requests/" + enc(id)),
   projects: () => request("/projects"),

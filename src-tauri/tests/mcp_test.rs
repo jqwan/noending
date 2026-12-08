@@ -240,16 +240,7 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
         agent_tools.sort_unstable();
         assert_eq!(
             agent_tools,
-            [
-                "agent_create",
-                "agent_get",
-                "agent_list",
-                "agent_mailbox_change",
-                "agent_mailbox_list",
-                "agent_mailbox_read",
-                "agent_mailbox_send",
-                "agent_self",
-            ]
+            ["agent_create", "agent_get", "agent_list", "agent_self",]
         );
         let start = tools
             .iter()
@@ -1766,13 +1757,6 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         "session_access_required"
     );
     assert_eq!(
-        public.call(
-            "agent_mailbox_list",
-            json!({"agent":recipient,"from_session":manager})
-        )["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
         public.call("mailbox_list", json!({"session":manager}))["error"]["code"],
         "session_access_required"
     );
@@ -1822,22 +1806,24 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let mut startup_client = bound("startup", "startup-test-access");
     assert_eq!(startup_client.ok("agent_self", json!({})), identity);
     assert_eq!(
-        startup_client.call("agent_mailbox_list", json!({}))["error"]["code"],
+        startup_client.call("mailbox_list", json!({"session":manager}))["error"]["code"],
         "sender_unbound"
     );
     startup_bound.store(true, Ordering::Release);
     assert_eq!(startup_client.ok("agent_self", json!({})), identity);
-    assert!(startup_client.ok("agent_mailbox_list", json!({}))["items"].is_array());
+    assert!(startup_client.ok("mailbox_list", json!({"session":manager}))["items"].is_array());
     startup_client.finish();
 
     let output = Command::new(env!("CARGO_BIN_EXE_ne"))
         .args([
             "--home",
             f.home.root.to_str().unwrap(),
-            "agent-mailbox",
+            "mailbox",
             "send",
-            "--agent",
-            &recipient,
+            "--session",
+            &manager,
+            "--from-session",
+            &sender,
             "--message",
             "交付已就绪",
             "--request-id",
@@ -1850,7 +1836,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{receipt}");
     let letter = receipt["data"]["message_id"].as_str().unwrap();
-    assert_eq!(receipt["data"]["sender_agent_id"], sender_agent);
+    assert_eq!(receipt["data"]["session"], manager);
 
     let mut sender_client = bound("sender", "sender-test-access");
     assert_eq!(
@@ -1858,19 +1844,12 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         json!({"id":sender_agent,"name":"发布顾问"})
     );
     assert_eq!(
-        sender_client.call("agent_mailbox_list", json!({"agent":recipient}))["error"]["code"],
-        "permission_denied"
-    );
-    assert_eq!(
-        sender_client.call(
-            "agent_mailbox_list",
-            json!({"agent":recipient,"from_session":manager})
-        )["error"]["code"],
+        sender_client.call("mailbox_list", json!({"session":manager}))["error"]["code"],
         "identity_mismatch"
     );
     let replay = sender_client.ok(
-        "agent_mailbox_send",
-        json!({"agent":recipient,"message":"交付已就绪","request_id":"delivery"}),
+        "mailbox_send",
+        json!({"session":manager,"from_session":sender,"message":"交付已就绪","request_id":"delivery"}),
     );
     assert_eq!(replay["message_id"], letter);
     let shown = sender_client.ok("request_get", json!({"id":"delivery"}));
@@ -1882,18 +1861,23 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         manager_client.call("request_get", json!({"id":"delivery"}))["error"]["code"],
         "not_found"
     );
-    let page = manager_client.ok("agent_mailbox_list", json!({"state":"pending"}));
+    let page = manager_client.ok("mailbox_list", json!({"session":manager,"state":"unread"}));
     assert_eq!(page["unread"], 1);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    let envelope = manager_client.ok("agent_mailbox_read", json!({"message_id":letter}));
-    assert_eq!(envelope["sender_session_id"], sender);
-    assert_eq!(envelope["sender_agent_id"], sender_agent);
-    let claimed = manager_client.ok(
-        "agent_mailbox_change",
-        json!({"message_id":letter,"revision":envelope["revision"],"operation":"claim"}),
+    let envelope = manager_client.ok(
+        "mailbox_read",
+        json!({"session":manager,"message_id":letter}),
     );
-    assert_eq!(claimed["handler_session_id"], manager);
+    assert_eq!(envelope["sender_session_id"], sender);
+    assert!(envelope["read_at"].is_null());
     let mut peer_client = bound("peer", "peer-test-access");
+    assert_eq!(
+        peer_client.call(
+            "mailbox_read",
+            json!({"session":manager,"message_id":letter})
+        )["error"]["code"],
+        "identity_mismatch"
+    );
     let followup = json!({"title":"复核试用反馈","follow_up":true,"request_id":"review-feedback"});
     let mine = json!({"kind":"task","follow_up":true});
     assert_eq!(
@@ -1999,23 +1983,6 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         )["count"],
         1
     );
-
-    assert_eq!(
-        peer_client.ok("agent_mailbox_read", json!({"message_id":letter}))["id"],
-        letter
-    );
-    assert_eq!(
-        peer_client.call(
-            "agent_mailbox_change",
-            json!({"message_id":letter,"revision":claimed["revision"],"operation":"complete"})
-        )["ok"],
-        false
-    );
-    let done = manager_client.ok(
-        "agent_mailbox_change",
-        json!({"message_id":letter,"revision":claimed["revision"],"operation":"complete"}),
-    );
-    assert!(done["completed_at"].is_string());
 
     switched.store(true, Ordering::Release);
     assert_eq!(
