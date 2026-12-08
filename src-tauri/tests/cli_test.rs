@@ -813,12 +813,11 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
         String::from_utf8_lossy(&output.stderr)
     );
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Windows can report the working directory with its 8.3 spelling.
+    let query_path = result["data"]["query_path"].as_str().unwrap();
     assert_eq!(
-        result["data"]["query_path"],
-        noending::workspace::normalize_path(
-            &std::fs::canonicalize(&nested).unwrap().to_string_lossy()
-        )
-        .unwrap()
+        std::fs::canonicalize(query_path).unwrap(),
+        std::fs::canonicalize(&nested).unwrap()
     );
     assert_eq!(result["data"]["project"]["id"], pid);
     assert_eq!(result["data"]["matched_path"], inner.to_str().unwrap());
