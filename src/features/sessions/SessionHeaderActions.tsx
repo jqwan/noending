@@ -6,7 +6,7 @@ import { Modal } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
 import { capsOf } from "./sessionFormats";
-import { continueSessionDesktopWithToast, desktopContinueState, useToolStatus } from "./continueDesktop";
+import { desktopContinueState, useDesktopOpen, useToolStatus } from "./continueDesktop";
 import type { AgentTool, AgentToolStatusEntry } from "../../types";
 
 export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, cwdExists, toolStatus, className = "btn ghost icon-button", label = "在桌面应用中继续" }: {
@@ -15,15 +15,13 @@ export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, 
 }) {
   const localStatus = useToolStatus(toolStatus === undefined);
   const status = toolStatus === undefined ? localStatus : toolStatus;
-  const [busy, setBusy] = useState(false);
+  const { busy, open } = useDesktopOpen(agent);
   if (!capsOf(agent, sourceKind).desktop) return null;
   const availability = desktopContinueState({ agent, source_kind: sourceKind, archived_at: archived ? "archived" : null, cwd_exists: cwdExists }, status?.[agent]);
-  return <button className={className} aria-label={label} title={availability.title}
+  return <button className={className} aria-label={label} aria-busy={busy} title={busy ? "正在打开桌面应用…" : availability.title}
     disabled={busy || availability.disabled} onClick={(e) => {
       e.stopPropagation();
-      if (busy) return;
-      setBusy(true);
-      void continueSessionDesktopWithToast(sessionId).finally(() => setBusy(false));
+      void open(sessionId);
     }}><Icon name="desktop" /></button>;
 }
 

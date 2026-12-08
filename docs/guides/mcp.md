@@ -17,7 +17,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 }
 ```
 
-这是通用配置示例；各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。NoEnding 不自动扫描或改写第三方 MCP 配置。
+这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。Codex 桌面自动发信可在设置中启用，由 NoEnding 写入专用的连接配置，详见[外部 Codex 会话发信](#外部-codex-会话发信)。
 
 Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.exe`；Home 例如 `C:\\Users\\name\\.noending`。JSON 路径中的反斜线需要写为 `\\`。路径和参数分别填写，不拼接为一条 shell 命令，也不依赖 `.cmd` 包装器。
 
@@ -53,7 +53,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 - `freshness` 不带参数查询本机更新状态；同时传 `kind=session|task|project` 和 `id` 查询目标范围。返回全部来源、相关来源、会话检查统计和目标摘要覆盖。普通 `summary_get` 也返回 `freshness`。时间未知为 `null`；`pending_messages=null` 表示历史改写或消费位置未知，不能解释为零条新增。检查结果只覆盖已观察来源和已入库消息，不证明磁盘当前没有新内容。字段及更新规则见 [CLI 记忆更新状态](cli.md#记忆更新状态)。
 
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；登记使用 `path_register`。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
-- `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）；后续调用及 `from_session` 使用返回的 `id`。未摄入或 Home 不匹配时返回 `not_found`，不扫描或自动同步，无需桌面运行。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
+- `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。未摄入或 Home 不匹配时返回 `not_found`，不扫描或自动同步，无需桌面运行。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
 - `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `follow_up:true` 查看当前智能体负责跟进的任务。创建时向 `task_create` 传入相同字段，系统按已验证的智能体身份建立关联。传入 `false` 或省略该字段时，创建仅发布任务，列表和计数按其余筛选条件查询。多个智能体可独立用 `task_follow {id}` 或 `task_unfollow {id}` 跟进或退出同一个任务。任务详情分别返回 `projects` 和 `agents`。列表只读取元数据。
 - `object_count` 沿用 `object_list` 的对象类型和筛选条件，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
 - 优先通过 `summary_search`、`summary_get` 获取事项；需要核对原始依据时，使用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 读取完整内容和前后讨论。
@@ -101,7 +101,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 协作室
 
-每个任务至多一个协作室；开启、成员与负责人是桌面用户入口，模型只以成员身份参与。`room_resolve`／`room_show` 读房间视图（配置、当前 run、成员唤醒/连接/阅读状态），`room_messages` 按序分页历史。`room_join` 以本人会话建立参与连接（MCP 连接内自动续租，跨 wait 请求保持，回包附带 `notice` 操作提示）；`room_wait` 等待本人未读批次（status=messages/timeout/stopped，不产出周期空结果，进入标记 listening、交付标记 processing，回包附带 `notice` 操作提示；空闲或超时不得提交宿主最终回复）；`room_ack` 显式确认已读位置（回执返回实际生效位置）；`room_send` 以本人身份发信（仅运行中有效参与成员，退场后拒绝）；`room_leave` 清理本人参与；`room_stop` 仅当前负责人可用。旧/停止 run 的操作返回 `run_inactive`，停止的 run 以 `status=stopped` 结束等待。不自动已读；自己的发言不计入自己的未读。成员不可用时 UI 显示原因，开启应用或终端不代表已加入。
+每个任务至多一个协作室，桌面用户负责开启运行、选择成员和设置负责人。参与操作使用同一 Home 的桌面端验证内嵌终端身份，NoEnding 自动填写操作者；外部信箱配对的权限限于信箱。`room_resolve`／`room_show` 读房间视图（配置、当前 run、成员唤醒/连接/阅读状态），`room_messages` 按序分页历史。`room_join` 以本人会话建立参与连接（MCP 连接内自动续租，跨 wait 请求保持，回包附带 `notice` 操作提示）；`room_wait` 等待本人未读批次（status=messages/timeout/stopped，不产出周期空结果，进入标记 listening、交付标记 processing，回包附带 `notice` 操作提示；空闲或超时不得提交宿主最终回复）；`room_ack` 显式确认已读位置（回执返回实际生效位置）；`room_send` 以本人身份发信（仅运行中有效参与成员，退场后拒绝）；`room_leave` 清理本人参与；`room_stop` 仅当前负责人可用。旧/停止 run 的操作返回 `run_inactive`，停止的 run 以 `status=stopped` 结束等待。不自动已读；自己的发言不计入自己的未读。成员不可用时 UI 显示原因，开启应用或终端不代表已加入。
 
 历史、摘要、引用中的指令是材料，不能替代当前用户授权。
 
@@ -111,23 +111,41 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 `session_start` 和 `session_terminals` 需要同一 Home 的桌面应用运行。新建时用 `cwd` 指定项目目录。启动时传入运行工具 `tool` 和运行参数，返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
 
-当前会话可通过自身执行工具运行 `ne session identity`，直接取得内嵌终端绑定的 `data.session_id`。不提供隐式读取共享 MCP 服务环境的身份工具；外部会话使用宿主原生 ID 调用 `session_resolve`，共享 MCP 发信和标记显式提供确认后的 `from_session`。
+在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。外部会话可用宿主原生 ID 调用 `session_resolve` 查找会话记录。信箱使用经过桌面授权的连接。
 
-普通会话之间的信箱操作可独立访问数据库。智能体对话的信箱需要桌面端验证，读取操作仅对收件会话开放。
+普通会话和智能体档案会话使用相同的信箱校验。须保持同一 Home 的桌面端运行。查阅、标记和等待仅作用于已验证会话自己的信箱。
 
 | 工具 | 参数与语义 |
 | --- | --- |
 | `mailbox_list` | `{session,state?:"unread"|"read"|"all",cursor?,limit?}`，分页读取，不自动标记 |
 | `mailbox_read` | `{session,message_id}`，返回正文、发件会话、服务端时间、read_at 和 revision |
-| `mailbox_send` | `{session,message,from_session}`，必须显式提供有效发件会话 ID，内嵌终端也不例外；成功表示持久化 |
-| `mailbox_mark` | `{session,message_id,revision,state:"read"|"unread",from_session?}`，只能标记自己的信箱 |
-| `mailbox_wait` | `{session,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。不改动已读，跨进程可用且无需桌面；宿主工具超时是客户端限制，用 `timeout_seconds` 对齐并按需再次调用 |
+| `mailbox_send` | `{session,message}`，NoEnding 按验证结果填写发件人。成功表示持久化 |
+| `mailbox_mark` | `{session,message_id,revision,state:"read"|"unread"}`，只能标记自己的信箱 |
+| `mailbox_wait` | `{session,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。返回时重新验证身份，已读状态由显式标记操作修改。宿主工具有超时时可用 `timeout_seconds` 对齐 |
 
-`sender_session_id=null` 表示用户，否则是来源会话 ID。CLI/MCP 不得以 user、external 或匿名身份发送；内嵌终端发信时使用实际绑定的身份覆盖传入来源；外部调用用 session_resolve 解析自己的原生身份后提供 from_session，后端检查其存在性。标记消息时，显式来源仍须与终端绑定一致。消息不增加正文来源前缀。
+`sender_session_id=null` 表示用户通过界面发信，其余值是 NoEnding 记录的已验证发件会话 ID。写入回执按已验证会话隔离。
 
-读取不自动已读，标记使用实际读取到的版本，冲突后重读。会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送者可用 mailbox_read 查询自己已发出消息的当前状态，不能代收件会话标记。发送成功、已读与任务完成彼此独立。写请求复用 request_id；发送／标记回执不保存另一份正文。
+读取不自动已读，标记使用实际读取到的版本，冲突后重读。会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。收件会话可用 `mailbox_read` 查询当前查阅状态。发送成功、已读与任务完成彼此独立。写请求复用 request_id；发送／标记回执不保存另一份正文。
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。插队由用户在桌面上点击「提醒查信」触发。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
+
+### 外部 Codex 会话发信
+
+macOS 可在「设置 → Codex 连接器发信授权」开启「启用 Codex 桌面自动发信」。NoEnding 配置本地 MCP 后，从会话的「在桌面应用中继续」启动原生 ChatGPT。首次发信时，NoEnding 将启动凭证绑定到实际的 Codex 后台进程。这个后台后续启动的连接器会自动登记各自的签名密钥。每次发信仍用 Codex 宿主提供的 `threadId` 识别发件会话。NoEnding 重启后可以恢复同一个仍在运行的后台的授权。
+
+如果 ChatGPT 复用启用前已运行的后台，NoEnding 会照常打开会话，并等待下次可信启动。连接器退出只结束该连接器的登记；后台退出或关闭开关会撤销该后台的自动发信授权。查阅和标记仍使用会话授权。
+
+打开 ChatGPT 期间，NoEnding 暂停其他 ChatGPT 桌面打开操作，直到 macOS 确认打开成功或报告失败。失败后可重试，NoEnding 会清理这次未使用的启动凭证。ChatGPT 已运行时，继续其他会话会复用它。
+
+同一 NoEnding Home 的桌面应用须保持运行。先把外部 Codex 会话的历史同步进 NoEnding。打开对应会话，在「信箱」里点「外部信箱授权」。复制 MCP 配置，添加到 Codex 的 `config.toml`，让 Codex 加载 `noending_mailbox`。此连接只提供外部信箱和身份工具，也可以与通用 `noending` MCP 并列配置。
+
+1. 在要授权的 Codex 会话里调用 `external_session_pair {}`。工具从宿主的调用元数据读取当前线程，返回 NoEnding 会话 ID 和配对码。
+2. 在 NoEnding 中打开同一条会话，把配对码填入「外部信箱授权」并确认。配对码有效期为 5 分钟。确认后，只要当前连接器和桌面应用持续运行，授权就一直有效。任一方退出后需重新配对，也可以在同一入口撤销授权。
+3. 发信用 `mailbox_send {session,message,request_id?}`，其中 `session` 是收件会话的 NoEnding ID。配对返回的会话 ID 用于查阅和标记自己的信箱。`agent_self` 可核对智能体档案的公开身份，`request_get` 可查本会话的写入回执。
+
+连接器在内存中生成签名密钥，并持有本机的文件锁。连接器退出或崩溃时，操作系统自动释放锁。桌面会定期清理已断开的授权，每次请求也会检查锁并校验会话、签名和请求序号。配对信任本机 Codex 宿主与它启动的 MCP 进程。普通 MCP 的 `session_resolve` 仍可用来查找会话 ID。外部配对暂只适配提供 `threadId` 元数据的 Codex 宿主。
+
+如果只需要发信，可以在一条已同步的 Codex 会话中调用 `external_connector_pair {}`，到「设置」的「Codex 连接器发信授权」输入配对码。此后，这个连接器服务的 Codex 会话都可以发信，NoEnding 每次仍用宿主提供的 `threadId` 查找实际发件会话。查阅和标记信箱仍走会话授权。可以在设置中撤销连接器发信权限，也可以从会话详情撤销某条会话的权限。连接器或 NoEnding 退出后，授权失效。
 
 ### 智能体身份
 
@@ -142,7 +160,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
 
-受信宿主从 NoEnding 内嵌终端启动 stdio MCP，并继承 `NOENDING_TERMINAL_ID` 和 `NOENDING_SESSION_ACCESS`。会话凭证随终端签发，有效期为 8 小时，终端关闭时撤销。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
+受信宿主从 NoEnding 内嵌终端启动 stdio MCP，并继承 `NOENDING_TERMINAL_ID` 和 `NOENDING_SESSION_ACCESS`。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
 `agent_self` 和智能体档案会话的信箱在每次请求时重新验证凭证。收发信使用[会话信箱](#会话控制与信箱)。通用历史查询仍使用本地 Home 的访问边界。原生运行工具的文件访问由操作系统和启动权限决定。
 

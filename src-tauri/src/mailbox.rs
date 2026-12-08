@@ -1,6 +1,6 @@
 //! Mailbox data contracts shared by CLI, MCP and desktop. No PTY delivery state.
 use crate::{
-    cli::{CliError, CliResult},
+    cli::{receipts, service::Command, CliError, CliResult},
     storage::Db,
     workspace::home::NoEndingHome,
 };
@@ -34,8 +34,6 @@ pub struct Read {
 pub struct Send {
     pub session: String,
     pub message: String,
-    /// Explicit sender Session ID; an inherited terminal binding takes precedence.
-    pub from_session: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +42,6 @@ pub struct Mark {
     pub message_id: String,
     pub revision: i64,
     pub state: String,
-    pub from_session: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -59,50 +56,47 @@ pub struct Wait {
     pub limit: usize,
 }
 
-pub(crate) fn actor(db: &Db, home: &NoEndingHome, claimed: Option<&str>) -> CliResult<String> {
-    let terminal = std::env::var(crate::session_control::CALLER_TERMINAL_ENV)
-        .ok()
-        .filter(|v| !v.is_empty());
-    let session = if terminal.is_some() {
-        crate::session_control::request(
-            home,
-            crate::session_control::ControlCommand::Identity { claimed: None },
-            None,
-        )?["session_id"]
-            .as_str()
-            .map(str::to_owned)
-    } else {
-        claimed.map(str::to_owned)
-    }
-    .ok_or_else(|| {
-        CliError::new(
-            "sender_unavailable",
-            "需要可识别的发件会话 ID；请先解析原生会话身份",
-        )
-    })?;
-    if db.get_session(&session)?.is_none() {
-        return Err(CliError::new("sender_unavailable", "来源会话不存在"));
-    }
-    Ok(session)
-}
-pub(crate) fn send(db: &Db, sender: &str, p: Send) -> CliResult<serde_json::Value> {
-    let m = db.mailbox_send(&p.session, Some(sender), &p.message)?;
-    // Receipts never retain a second copy of editable/deletable message content.
-    Ok(
-        serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),
-    )
-}
-pub(crate) fn mark(db: &Db, home: &NoEndingHome, p: Mark) -> CliResult<serde_json::Value> {
-    let current = actor(db, home, p.from_session.as_deref())?;
-    if p.from_session.as_deref().is_some_and(|id| id != current) {
+pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
+    if current != claimed {
         return Err(CliError::new(
-            "sender_identity_changed",
-            "来源会话与当前终端绑定不一致",
+            "identity_mismatch",
+            "请求中的会话与已验证身份不一致",
         ));
     }
-    if current != p.session {
-        return Err(CliError::new("identity_mismatch", "只能标记自己信箱的消息"));
+    Ok(())
+}
+
+pub(crate) fn send_as(
+    db: &Db,
+    home: &NoEndingHome,
+    sender: &str,
+    p: Send,
+    request_id: Option<&str>,
+    on_sent: impl FnOnce(),
+) -> CliResult<serde_json::Value> {
+    let send = || {
+        let m = db.mailbox_send(&p.session, Some(sender), &p.message)?;
+        on_sent();
+        Ok(
+            serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),
+        )
+    };
+    if let Some(id) = request_id {
+        let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
+        receipts::execute_for(home, id, Some(sender), &payload, send)
+    } else {
+        send()
     }
+}
+
+pub(crate) fn mark_as(
+    db: &Db,
+    home: &NoEndingHome,
+    current: &str,
+    p: Mark,
+    request_id: Option<&str>,
+) -> CliResult<serde_json::Value> {
+    require_session(current, &p.session)?;
     let read = match p.state.as_str() {
         "read" => true,
         "unread" => false,
@@ -113,11 +107,24 @@ pub(crate) fn mark(db: &Db, home: &NoEndingHome, p: Mark) -> CliResult<serde_jso
             ))
         }
     };
-    let m = db.mailbox_mark(&p.session, &p.message_id, p.revision, read)?;
-    Ok(serde_json::json!({"message_id":m.id,"revision":m.revision,"read_at":m.read_at}))
+    let mark = || {
+        let m = db.mailbox_mark(current, &p.message_id, p.revision, read)?;
+        Ok(serde_json::json!({"message_id":m.id,"revision":m.revision,"read_at":m.read_at}))
+    };
+    if let Some(id) = request_id {
+        let payload = serde_json::to_vec(&Command::MailboxMark(p.clone()))?;
+        receipts::execute_for(home, id, Some(current), &payload, mark)
+    } else {
+        mark()
+    }
 }
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
-pub(crate) fn wait(db: &Db, p: Wait) -> CliResult<serde_json::Value> {
+pub(crate) fn wait(
+    db: &Db,
+    p: Wait,
+    authorize: impl Fn() -> CliResult<()>,
+) -> CliResult<serde_json::Value> {
+    authorize()?;
     if !(1..=100).contains(&p.limit) {
         return Err(CliError::new("invalid_arguments", "limit 需在 1～100 之间"));
     }
@@ -130,6 +137,7 @@ pub(crate) fn wait(db: &Db, p: Wait) -> CliResult<serde_json::Value> {
         })
         .transpose()?;
     let mut fetch = || {
+        authorize()?;
         db.mailbox_list(&p.session, "unread", None, p.limit)
             .map_err(CliError::from)
     };

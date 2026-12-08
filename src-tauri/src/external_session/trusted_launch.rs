@@ -1,0 +1,469 @@
+//! The desktop binds a launch key to the actual Codex backend process.
+//! Its connectors register their own signing keys and lifetime locks.
+use super::{ConnectorProof, PresenceProbe};
+use crate::{
+    cli::{transport, CliError, CliResult},
+    platform::connector_process::{self, ProcessIdentity},
+    workspace::home::NoEndingHome,
+};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf};
+use uuid::Uuid;
+
+pub(crate) const LAUNCH_KEY_ENV: &str = "NOENDING_CODEX_LAUNCH_KEY";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    pub epoch: String,
+    pub connector_id: Uuid,
+    pub connector_key: [u8; 32],
+    pub launch_key: [u8; 32],
+    pub signature: Vec<u8>,
+}
+
+impl Registration {
+    pub(super) fn signed_bytes(&self) -> CliResult<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            "noending.codex-launch/v1",
+            &self.epoch,
+            self.connector_id,
+            self.connector_key,
+            self.launch_key,
+        ))?)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Approval {
+    connector_id: Uuid,
+    public_key: [u8; 32],
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct BackendApproval {
+    launch_key: [u8; 32],
+    process: ProcessIdentity,
+    connectors: Vec<Approval>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LaunchAuthorization {
+    pub enabled: bool,
+    tickets: Vec<[u8; 32]>,
+    /// Older desktop versions only recorded the approved connector.
+    active: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backends: Vec<BackendApproval>,
+    pub excluded_sessions: HashSet<String>,
+}
+
+#[derive(Serialize)]
+pub struct LaunchStatus {
+    pub supported: bool,
+    pub enabled: bool,
+    pub connected: bool,
+}
+
+pub(super) fn connector_directory(home: &NoEndingHome) -> PathBuf {
+    home.runtime_dir.join("codex-desktop-mailbox")
+}
+
+impl LaunchAuthorization {
+    fn path(home: &NoEndingHome) -> PathBuf {
+        home.data_dir.join("codex-desktop-mailbox.json")
+    }
+
+    pub(super) fn load(home: &NoEndingHome) -> CliResult<Self> {
+        match fs::read(Self::path(home)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn save(&self, home: &NoEndingHome) -> CliResult<()> {
+        write_private_atomic(&Self::path(home), &serde_json::to_string(self)?)
+    }
+
+    pub(super) fn issue(&mut self, home: &NoEndingHome) -> CliResult<String> {
+        // A confirmed cold launch supersedes any earlier unclaimed ticket.
+        // Backends that have already registered keep their approvals.
+        let key = super::new_signing_key();
+        self.tickets.clear();
+        self.tickets.push(key.verifying_key().to_bytes());
+        self.save(home)?;
+        Ok(base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            key.to_bytes(),
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn discard(&mut self, home: &NoEndingHome, key: &str) -> CliResult<()> {
+        use base64::Engine;
+        let bytes: [u8; 32] = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(key)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| CliError::new("invalid_launch_key", "无效的 Codex 启动凭证"))?;
+        let public_key = ed25519_dalek::SigningKey::from_bytes(&bytes)
+            .verifying_key()
+            .to_bytes();
+        if let Some(index) = self.tickets.iter().position(|ticket| *ticket == public_key) {
+            self.tickets.remove(index);
+            self.save(home)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn register(
+        &mut self,
+        home: &NoEndingHome,
+        epoch: &str,
+        request: Registration,
+    ) -> CliResult<Option<ConnectorProof>> {
+        let denied = || {
+            CliError::new(
+                "untrusted_codex_launch",
+                "Codex 启动凭证无效或属于另一个后台",
+            )
+        };
+        if !self.enabled || request.epoch != epoch {
+            return Err(denied());
+        }
+        if self.active.as_ref().is_some_and(|active| {
+            active.connector_id == request.connector_id
+                && active.public_key == request.connector_key
+        }) {
+            return Ok(None);
+        }
+        let pending = self
+            .tickets
+            .iter()
+            .position(|ticket| *ticket == request.launch_key);
+        let backend = self
+            .backends
+            .iter_mut()
+            .find(|backend| backend.launch_key == request.launch_key);
+        if pending.is_none() && backend.is_none() {
+            return Err(denied());
+        }
+        let launch_key = VerifyingKey::from_bytes(&request.launch_key).map_err(|_| denied())?;
+        let signature = Signature::from_slice(&request.signature).map_err(|_| denied())?;
+        launch_key
+            .verify_strict(&request.signed_bytes()?, &signature)
+            .map_err(|_| denied())?;
+        let approval = Approval {
+            connector_id: request.connector_id,
+            public_key: request.connector_key,
+        };
+        let proof = Self::open_proof(home, &approval).ok_or_else(denied)?;
+        let parent =
+            connector_process::connector_parent(&proof.presence.file).ok_or_else(denied)?;
+        if let Some(backend) = backend {
+            if backend.process != parent {
+                return Err(denied());
+            }
+            if let Some(previous) = backend
+                .connectors
+                .iter()
+                .find(|previous| previous.connector_id == approval.connector_id)
+            {
+                return (previous.public_key == approval.public_key)
+                    .then_some(None)
+                    .ok_or_else(denied);
+            }
+            backend.connectors.push(approval);
+        } else {
+            self.tickets.remove(pending.ok_or_else(denied)?);
+            self.backends.push(BackendApproval {
+                launch_key: request.launch_key,
+                process: parent,
+                connectors: vec![approval],
+            });
+        }
+        self.save(home)?;
+        Ok(Some(proof))
+    }
+
+    fn approvals(&self) -> impl Iterator<Item = (&Approval, Option<&ProcessIdentity>)> {
+        self.active
+            .iter()
+            .map(|legacy| (legacy, None))
+            .chain(self.backends.iter().flat_map(|backend| {
+                backend
+                    .connectors
+                    .iter()
+                    .map(|connector| (connector, Some(&backend.process)))
+            }))
+    }
+
+    pub(super) fn connected(&self, home: &NoEndingHome) -> bool {
+        self.enabled
+            && self.approvals().any(|(approval, backend)| {
+                Self::open_proof(home, approval)
+                    .is_some_and(|proof| Self::matches_backend(backend, &proof))
+            })
+    }
+
+    pub(super) fn restore_proof(&self, home: &NoEndingHome, id: Uuid) -> Option<ConnectorProof> {
+        if !self.enabled {
+            return None;
+        }
+        let (approval, backend) = self
+            .approvals()
+            .find(|(approval, _)| approval.connector_id == id)?;
+        let proof = Self::open_proof(home, approval)?;
+        Self::matches_backend(backend, &proof).then_some(proof)
+    }
+
+    pub(super) fn allows_proof(&self, proof: &ConnectorProof) -> bool {
+        self.enabled
+            && self.approvals().any(|(approval, backend)| {
+                approval.connector_id == proof.connector_id
+                    && approval.public_key == proof.key.to_bytes()
+                    && proof.presence.is_live()
+                    && Self::matches_backend(backend, proof)
+            })
+    }
+
+    fn matches_backend(backend: Option<&ProcessIdentity>, proof: &ConnectorProof) -> bool {
+        backend.is_none_or(|backend| {
+            connector_process::connector_parent(&proof.presence.file).as_ref() == Some(backend)
+        })
+    }
+
+    fn open_proof(home: &NoEndingHome, approval: &Approval) -> Option<ConnectorProof> {
+        let key = VerifyingKey::from_bytes(&approval.public_key)
+            .ok()
+            .filter(|key| !key.is_weak())?;
+        Some(ConnectorProof {
+            key,
+            connector_id: approval.connector_id,
+            presence: PresenceProbe::open(&connector_directory(home), approval.connector_id)
+                .ok()?,
+            last_sequence: 0,
+        })
+    }
+
+    pub(super) fn clear_disconnected(&mut self, home: &NoEndingHome) -> CliResult<()> {
+        let mut changed = false;
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| Self::open_proof(home, active).is_none())
+        {
+            self.active = None;
+            changed = true;
+        }
+        let previous_backends = self.backends.len();
+        self.backends.retain_mut(|backend| {
+            let live = backend.process.is_live();
+            let previous_connectors = backend.connectors.len();
+            backend.connectors.retain(|approval| {
+                Self::open_proof(home, approval).is_some_and(|proof| {
+                    live && Self::matches_backend(Some(&backend.process), &proof)
+                })
+            });
+            changed |= previous_connectors != backend.connectors.len();
+            live
+        });
+        if changed || previous_backends != self.backends.len() {
+            self.save(home)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> CliResult<()> {
+    let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    transport::private_write(&tmp, content)?;
+    let result = fs::rename(&tmp, path);
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    Ok(result?)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_codex_config(home: &NoEndingHome) -> CliResult<()> {
+    let root = crate::platform::paths::resolve_agent_data_dir(crate::domain::AgentTool::Codex)
+        .ok_or_else(|| CliError::new("codex_config_missing", "找不到 Codex 配置目录"))?;
+    fs::create_dir_all(&root)?;
+    configure_codex(&root.join("config.toml"), &crate::cli::executable()?, home)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn configure_codex(
+    path: &std::path::Path,
+    cli: &std::path::Path,
+    home: &NoEndingHome,
+) -> CliResult<()> {
+    use toml_edit::{value, Array, Document, Item, Table};
+
+    let path = if path.is_symlink() {
+        fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let before = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let invalid = || {
+        CliError::new(
+            "codex_config_conflict",
+            "Codex 的 noending_mailbox 配置与当前 NoEnding 数据目录冲突",
+        )
+    };
+    let mut config = before
+        .parse::<Document>()
+        .map_err(|e| CliError::new("codex_config_invalid", e))?;
+    let server = config
+        .entry("mcp_servers")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(invalid)?
+        .entry("noending_mailbox")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(invalid)?;
+    let home_root = home.root_str();
+    let expected_args = ["mcp", "serve", "--home", home_root.as_str()];
+    let cli_path = cli.to_string_lossy();
+    if server.is_empty() {
+        server.insert("command", value(cli_path.as_ref()));
+        server.insert("args", value(expected_args.into_iter().collect::<Array>()));
+    } else if server.get("command").and_then(Item::as_str) != Some(cli_path.as_ref())
+        || !server
+            .get("args")
+            .and_then(Item::as_array)
+            .is_some_and(|args| {
+                args.iter()
+                    .map(toml_edit::Value::as_str)
+                    .eq(expected_args.iter().copied().map(Some))
+            })
+    {
+        return Err(invalid());
+    }
+    let env = server
+        .entry("env")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(invalid)?;
+    match env.get("NOENDING_EXTERNAL_HOST") {
+        Some(item) if item.as_str() != Some("codex") => return Err(invalid()),
+        Some(_) => {}
+        None => {
+            env.insert("NOENDING_EXTERNAL_HOST", value("codex"));
+        }
+    }
+
+    fn append_env_name(table: &mut dyn toml_edit::TableLike, field: &str) -> CliResult<()> {
+        let array = table
+            .entry(field)
+            .or_insert(value(Array::new()))
+            .as_array_mut()
+            .ok_or_else(|| {
+                CliError::new(
+                    "codex_config_invalid",
+                    format!("Codex 的 {field} 必须为数组"),
+                )
+            })?;
+        if !array
+            .iter()
+            .any(|value| value.as_str() == Some(LAUNCH_KEY_ENV))
+        {
+            array.push(LAUNCH_KEY_ENV);
+        }
+        Ok(())
+    }
+    append_env_name(server, "env_vars")?;
+    let policy = config
+        .entry("shell_environment_policy")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(invalid)?;
+    append_env_name(policy, "exclude")?;
+
+    let after = config.to_string();
+    if after != before {
+        let current = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        if current != before {
+            return Err(CliError::new(
+                "codex_config_changed",
+                "Codex 配置已变化，请重试",
+            ));
+        }
+        write_private_atomic(&path, &after)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Cleanup(PathBuf);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retry_replaces_an_unclaimed_launch_key_and_failure_discards_only_its_own_key() {
+        let root = std::env::temp_dir().join(format!("noending-codex-launch-{}", Uuid::new_v4()));
+        let _cleanup = Cleanup(root.clone());
+        let home = NoEndingHome::new(&root.to_string_lossy(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let mut launch = LaunchAuthorization::default();
+        let earlier = launch.issue(&home).unwrap();
+        let latest = launch.issue(&home).unwrap();
+        assert_ne!(earlier, latest);
+        launch.discard(&home, &earlier).unwrap();
+        assert_eq!(LaunchAuthorization::load(&home).unwrap().tickets.len(), 1);
+        launch.discard(&home, &latest).unwrap();
+        assert!(LaunchAuthorization::load(&home).unwrap().tickets.is_empty());
+    }
+
+    #[test]
+    fn codex_config_forwards_only_the_launch_variable_name_and_preserves_unrelated_settings() {
+        let root = std::env::temp_dir().join(format!("noending-codex-config-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let path = root.join("config.toml");
+        let cli = root.join("ne");
+        let home = NoEndingHome::new(&root.join("noending").to_string_lossy(), None).unwrap();
+        fs::write(
+            &path,
+            "# existing configuration\n[shell_environment_policy]\nexclude = [\"EXISTING\"]\n[mcp_servers.custom]\ncommand = \"keep-me\"\n",
+        ).unwrap();
+
+        configure_codex(&path, &cli, &home).unwrap();
+        let once = fs::read_to_string(&path).unwrap();
+        assert!(once.contains("# existing configuration"));
+        assert!(once.contains("command = \"keep-me\""));
+        assert!(once.contains("exclude = [\"EXISTING\", \"NOENDING_CODEX_LAUNCH_KEY\"]"));
+        assert!(once.contains("env_vars = [\"NOENDING_CODEX_LAUNCH_KEY\"]"));
+        configure_codex(&path, &cli, &home).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), once);
+
+        let other = NoEndingHome::new(&root.join("other").to_string_lossy(), None).unwrap();
+        assert_eq!(
+            configure_codex(&path, &cli, &other).unwrap_err().code,
+            "codex_config_conflict"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), once);
+    }
+}

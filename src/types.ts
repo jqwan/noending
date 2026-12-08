@@ -500,6 +500,7 @@ export interface TerminalResumeState {
 
 export interface SessionDetail {
   session: Session;
+  external_mailbox_supported?: boolean;
   /** Conversation：根源的 user/assistant 消息，带当前会话顺序编号。 */
   messages: SessionWindowMessage[];
   /** 会话消息统计：用户消息与 模型回复总数。 */

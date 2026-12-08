@@ -147,6 +147,13 @@ export const api = {
     return result;
   },
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
+  externalSessionMcpConfig: () => invoke<string>("external_session_mcp_config"),
+  approveExternalSession: (sessionId: string, code: string) => invoke<void>("approve_external_session", { sessionId, code }),
+  revokeExternalSession: (sessionId: string) => invoke<void>("revoke_external_session", { sessionId }),
+  approveExternalConnector: (code: string) => invoke<void>("approve_external_connector", { code }),
+  revokeExternalConnector: () => invoke<void>("revoke_external_connector"),
+  codexLaunchStatus: () => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("codex_launch_status"),
+  setCodexLaunchEnabled: (enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_codex_launch_enabled", { enabled }),
   revealSessionSource: (sessionId: string) => invoke<void>("reveal_session_source", { sessionId }),
   /** 在系统默认浏览器打开 http(s) 链接（后端只放行 http/https）。 */
   openRemoteUrl: (url: string) => invoke<void>("open_remote_url", { url }),

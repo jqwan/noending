@@ -1,4 +1,7 @@
 pub mod cancellation;
+#[cfg(target_os = "macos")]
+pub(crate) mod codex_desktop;
+pub(crate) mod connector_process;
 #[cfg(windows)]
 pub mod conpty;
 pub mod desktop;

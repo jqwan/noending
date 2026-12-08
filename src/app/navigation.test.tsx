@@ -19,6 +19,7 @@ vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(),
+  codexLaunchStatus: vi.fn(),
   listPackages: vi.fn(), mailboxList: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));
@@ -30,6 +31,7 @@ beforeEach(() => {
   setPackageCatalogCache(null);
   vi.mocked(api.getDefaultTool).mockResolvedValue(null);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
+  vi.mocked(api.codexLaunchStatus).mockResolvedValue({ supported: false, enabled: false, connected: false });
   vi.mocked(api.listTeamAgents).mockResolvedValue([]);
   vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
   vi.mocked(api.getWorkstreamContext).mockResolvedValue({ workstream: task, projects: [] });

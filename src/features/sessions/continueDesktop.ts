@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../../api";
 import { showToast } from "../../components/Toast";
 import { capsOf } from "./sessionFormats";
@@ -45,6 +45,34 @@ export function continueSessionDesktopWithToast(sessionId: string): Promise<void
   return api.continueSessionDesktop(sessionId)
     .then((open) => showToast(open.note || "已在桌面应用中打开"))
     .catch((e) => showToast(`打开失败：${String(e)}`));
+}
+
+const openingApps = new Set<AgentTool>();
+const desktopOpenListeners = new Set<() => void>();
+
+function subscribeToDesktopOpens(listener: () => void) {
+  desktopOpenListeners.add(listener);
+  return () => { desktopOpenListeners.delete(listener); };
+}
+
+/** All entry points for the same app wait for its current open request. */
+export function useDesktopOpen(agent: AgentTool) {
+  const busy = useSyncExternalStore(subscribeToDesktopOpens, () => openingApps.has(agent));
+  const open = async (
+    sessionId: string,
+    resume: (id: string) => void | Promise<void> = continueSessionDesktopWithToast,
+  ) => {
+    if (openingApps.has(agent)) return;
+    openingApps.add(agent);
+    desktopOpenListeners.forEach(listener => listener());
+    try {
+      await resume(sessionId);
+    } finally {
+      openingApps.delete(agent);
+      desktopOpenListeners.forEach(listener => listener());
+    }
+  };
+  return { busy, open };
 }
 
 /** Running instances remain viewable even when a new resume is unavailable. */

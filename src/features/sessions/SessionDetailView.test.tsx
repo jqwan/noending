@@ -29,6 +29,8 @@ vi.mock("../../api", () => ({
     launchEmbeddedResume: vi.fn(),
     continueSessionDesktop: vi.fn(),
     getSessionDetail: vi.fn(),
+    approveExternalSession: vi.fn(),
+    revokeExternalSession: vi.fn(),
     revealSessionSource: vi.fn(),
     revealSessionMemberSource: vi.fn(),
     getSessionContext: vi.fn().mockResolvedValue({
@@ -166,6 +168,24 @@ it("renders session message stats in the sidebar", async () => {
   expect(screen.getByText("会话统计")).toBeTruthy();
   expect(screen.getByText("用户消息 5")).toBeTruthy();
   expect(screen.getByText("助手回复 8")).toBeTruthy();
+});
+
+it("approves or revokes an external mailbox connection for the displayed session", async () => {
+  vi.mocked(api.approveExternalSession).mockRejectedValueOnce("配对码已过期").mockResolvedValueOnce(undefined);
+  vi.mocked(api.revokeExternalSession).mockResolvedValue(undefined);
+  await renderDetail(detail(session("me"), { external_mailbox_supported: true }));
+  fireEvent.click(screen.getByRole("button", { name: "外部信箱授权" }));
+  const input = screen.getByRole("textbox", { name: "配对码" });
+  fireEvent.change(input, { target: { value: "expired" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认授权" }));
+  await screen.findByText("配对码已过期");
+  fireEvent.change(input, { target: { value: "replacement" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认授权" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "外部信箱授权" })).toBeNull());
+  expect(api.approveExternalSession).toHaveBeenLastCalledWith("me", "replacement");
+  fireEvent.click(screen.getByRole("button", { name: "外部信箱授权" }));
+  fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
+  await waitFor(() => expect(api.revokeExternalSession).toHaveBeenCalledWith("me"));
 });
 
 // 执行信息

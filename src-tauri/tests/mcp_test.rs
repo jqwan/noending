@@ -28,12 +28,19 @@ impl Fixture {
         command
             .args(["--home", self.home.root.to_str().unwrap(), "mcp", "serve"])
             .env("NOENDING_HOME", self.root.join("wrong-home"))
+            .env_remove("NOENDING_EXTERNAL_HOST")
+            .env_remove("NOENDING_CODEX_LAUNCH_KEY")
             .env_remove("NOENDING_TERMINAL_ID")
             .env_remove("NOENDING_SESSION_ACCESS");
         command
     }
     fn start(&self) -> Client {
         Client::start(self.command(env!("CARGO_BIN_EXE_ne")))
+    }
+    fn start_as(&self, session: &str) -> Client {
+        let mut command = self.command(env!("CARGO_BIN_EXE_ne"));
+        support::session_credentials(&mut command, session);
+        Client::start(command)
     }
 }
 impl Drop for Fixture {
@@ -128,7 +135,14 @@ impl Client {
         self.response(id)
     }
     fn call(&mut self, name: &str, arguments: Value) -> Value {
-        let response = self.request("tools/call", json!({"name":name,"arguments":arguments}));
+        self.call_with_meta(name, arguments, None)
+    }
+    fn call_with_meta(&mut self, name: &str, arguments: Value, meta: Option<Value>) -> Value {
+        let mut params = json!({"name":name,"arguments":arguments});
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        let response = self.request("tools/call", params);
         assert!(response.get("error").is_none(), "{response}");
         let result = &response["result"];
         let content = result["structuredContent"].clone();
@@ -267,10 +281,15 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
             .unwrap();
         assert_eq!(send["annotations"]["readOnlyHint"], false);
         assert_eq!(send["annotations"]["openWorldHint"], false);
-        assert!(send["inputSchema"]["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("from_session")));
+        let mark = tools
+            .iter()
+            .find(|tool| tool["name"] == "mailbox_mark")
+            .unwrap();
+        for tool in [send, mark] {
+            assert!(tool["inputSchema"]["properties"]
+                .get("from_session")
+                .is_none());
+        }
         assert_eq!(
             client.call("session_terminals", json!({}))["error"]["code"],
             "desktop_unavailable"
@@ -662,7 +681,8 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender-native','jsonl','/sender'),('target','codex','target-native','jsonl','/target')").unwrap();
     let _host=DesktopHost::start(&f.home,move|command,sender_terminal|match command {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
-        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}=>unreachable!(),
+        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}
+        |ControlCommand::PairExternalSession{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
             Ok(json!({"session_id":"sender"}))
@@ -673,45 +693,6 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
     command.env("NOENDING_TERMINAL_ID", "caller-terminal");
     let mut client = Client::start(command);
-    assert_eq!(
-        client.call(
-            "mailbox_send",
-            json!({"session":"target","message":"missing sender"})
-        )["error"]["code"],
-        "invalid_arguments"
-    );
-    let sent = client.ok("mailbox_send", json!({"session":"target","from_session":"not-an-ingested-session","message":"use actual terminal binding"}));
-    let rejected = client.call(
-        "mailbox_send",
-        json!({"session":"sender","from_session":"target","message":"self after binding"}),
-    );
-    assert_eq!(rejected["error"]["code"], "operation_rejected");
-    assert_eq!(rejected["error"]["message"], "不能给自己发送信箱消息");
-    assert_eq!(db.mailbox_list("sender", "all", None, 50).unwrap().total, 0);
-    let delivered = client.ok("mailbox_send", json!({"session":"target","from_session":"target","message":"actual binding differs from recipient"}));
-    let delivered = client.ok(
-        "mailbox_read",
-        json!({"session":"target","message_id":delivered["message_id"]}),
-    );
-    assert_eq!(delivered["sender_session_id"], "sender");
-    let mail = client.ok(
-        "mailbox_read",
-        json!({"session":"target","message_id":sent["message_id"]}),
-    );
-    assert_eq!(mail["sender_session_id"], "sender");
-    assert_eq!(
-        client.call("mailbox_mark", json!({"session":"target","message_id":sent["message_id"],"revision":mail["revision"],"state":"read","from_session":"sender"}))["error"]["code"],
-        "identity_mismatch"
-    );
-    assert_eq!(
-        client.call("mailbox_mark", json!({"session":"target","message_id":sent["message_id"],"revision":mail["revision"],"state":"read","from_session":"target"}))["error"]["code"],
-        "sender_identity_changed"
-    );
-    assert!(client.ok(
-        "mailbox_read",
-        json!({"session":"target","message_id":sent["message_id"]})
-    )["read_at"]
-        .is_null());
     assert_eq!(
         client.ok("session_terminals", json!({"session":"a"}))["session"],
         "a"
@@ -743,58 +724,110 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
 }
 
 #[test]
-fn mailbox_tools_persist_and_mark_without_a_desktop_and_reject_anonymous_or_wrong_recipient() {
+fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts() {
     let f = Fixture::new();
-    f.home.ensure_dirs().unwrap();
     let db = Db::open(&f.home.db_path).unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
-    let mut c = f.start();
-    let rejected = c.call(
-        "mailbox_send",
-        json!({"session":"sender","from_session":"sender","message":"self mail"}),
-    );
-    assert_eq!(rejected["error"]["code"], "operation_rejected");
-    assert_eq!(rejected["error"]["message"], "不能给自己发送信箱消息");
-    assert_eq!(db.mailbox_list("sender", "all", None, 50).unwrap().total, 0);
-    for arguments in [
-        json!({"session":"target","message":"anonymous"}),
-        json!({"session":"target","from_session":null,"message":"null sender"}),
+    let _host = support::session_desktop(&f.home, &["sender", "target"]);
+    let mut public = f.start();
+    for (tool, args) in [
+        (
+            "mailbox_send",
+            json!({"session":"target","message":"omitted sender"}),
+        ),
+        ("mailbox_list", json!({"session":"target"})),
+        (
+            "mailbox_read",
+            json!({"session":"target","message_id":"letter"}),
+        ),
+        (
+            "mailbox_mark",
+            json!({"session":"target","message_id":"letter","revision":1,"state":"read"}),
+        ),
+        (
+            "mailbox_wait",
+            json!({"session":"target","timeout_seconds":0}),
+        ),
     ] {
         assert_eq!(
-            c.call("mailbox_send", arguments)["error"]["code"],
-            "invalid_arguments"
+            public.call(tool, args)["error"]["code"],
+            "session_access_required"
         );
     }
+    let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+    command.env("NOENDING_TERMINAL_ID", "sender");
+    let mut terminal_id_only = Client::start(command);
     assert_eq!(
-        c.call(
+        terminal_id_only.call(
             "mailbox_send",
-            json!({"session":"target","from_session":"user","message":"fake user"})
+            json!({"session":"target","message":"no terminal credential"})
         )["error"]["code"],
-        "sender_unavailable"
+        "session_access_required"
     );
-    let sent=c.ok("mailbox_send",json!({"session":"target","from_session":"sender","message":"persisted text","request_id":"mailbox-once"}));
-    let replay = c.ok("mailbox_send", json!({"session":"target","from_session":"sender","message":"persisted text","request_id":"mailbox-once"}));
-    assert_eq!(replay["message_id"], sent["message_id"]);
-    assert_eq!(c.call("mailbox_send", json!({"session":"target","from_session":"sender","message":"changed text","request_id":"mailbox-once"}))["error"]["code"], "request_conflict");
+    terminal_id_only.finish();
+
+    let mut sender = f.start_as("sender");
+    let mut recipient = f.start_as("target");
+    let args = json!({"session":"target","message":"persisted text","request_id":"mailbox-once"});
+    let mut old_send = args.clone();
+    old_send["from_session"] = json!("sender");
+    assert_eq!(
+        sender.call("mailbox_send", old_send)["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 0);
+    let sent = sender.ok("mailbox_send", args.clone());
     let mid = sent["message_id"].as_str().unwrap();
-    let mail = c.ok("mailbox_read", json!({"session":"target","message_id":mid}));
-    assert_eq!(mail["body"], "persisted text");
-    assert!(mail.get("notify_immediately").is_none());
-    assert!(mail["read_at"].is_null());
-    let mark = json!({"session":"target","message_id":mid,"revision":mail["revision"],"state":"read","from_session":"target"});
-    c.ok("mailbox_mark", mark);
-    let page = c.ok("mailbox_list", json!({"session":"target"}));
-    assert_eq!(page["unread"], 0);
-    assert_eq!(page["total"], 1);
-    let old_field = c.call("mailbox_send", json!({"session":"target","from_session":"sender","message":"ordinary","notify_immediately":true}));
-    assert_eq!(old_field["error"]["code"], "invalid_arguments");
-    assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 1);
-    c.finish();
-    let mut c = f.start();
-    assert!(
-        c.ok("mailbox_read", json!({"session":"target","message_id":mid}))["read_at"].is_string()
+    assert_eq!(sender.ok("mailbox_send", args.clone()), sent);
+    let mut modified = args;
+    modified["message"] = json!("modified");
+    assert_eq!(
+        sender.call("mailbox_send", modified)["error"]["code"],
+        "request_conflict"
     );
-    c.finish();
+    assert_eq!(
+        sender.ok("request_get", json!({"id":"mailbox-once"}))["response"]["data"]["message_id"],
+        mid
+    );
+    assert_eq!(
+        recipient.call("request_get", json!({"id":"mailbox-once"}))["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        public.call("request_get", json!({"id":"mailbox-once"}))["error"]["code"],
+        "not_found"
+    );
+    let read = json!({"session":"target","message_id":mid});
+    assert_eq!(
+        sender.call("mailbox_read", read.clone())["error"]["code"],
+        "identity_mismatch"
+    );
+    let mail = recipient.ok("mailbox_read", read.clone());
+    assert_eq!(mail["sender_session_id"], "sender");
+    assert_eq!(mail["body"], "persisted text");
+    assert!(mail["read_at"].is_null());
+    let mark =
+        json!({"session":"target","message_id":mid,"revision":mail["revision"],"state":"read"});
+    assert_eq!(
+        sender.call("mailbox_mark", mark.clone())["error"]["code"],
+        "identity_mismatch"
+    );
+    let mut old_mark = mark.clone();
+    old_mark["from_session"] = json!("target");
+    assert_eq!(
+        recipient.call("mailbox_mark", old_mark)["error"]["code"],
+        "invalid_arguments"
+    );
+    recipient.ok("mailbox_mark", mark);
+    assert_eq!(
+        recipient.ok("mailbox_list", json!({"session":"target"}))["unread"],
+        0
+    );
+    assert!(recipient.ok("mailbox_read", read)["read_at"].is_string());
+    assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 1);
+    sender.finish();
+    recipient.finish();
+    public.finish();
 }
 
 #[test]
@@ -803,16 +836,18 @@ fn mailbox_wait_returns_unread_immediately_and_reports_server_timeout_without_ma
     f.home.ensure_dirs().unwrap();
     let db = Db::open(&f.home.db_path).unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
-    let mut c = f.start();
+    let _host = support::session_desktop(&f.home, &["sender", "target"]);
+    let mut sender = f.start_as("sender");
+    let mut c = f.start_as("target");
     let waited = c.ok(
         "mailbox_wait",
         json!({"session":"target","timeout_seconds":1}),
     );
     assert_eq!(waited["status"], "timeout");
     assert_eq!(waited["items"].as_array().unwrap().len(), 0);
-    let sent = c.ok(
+    let sent = sender.ok(
         "mailbox_send",
-        json!({"session":"target","from_session":"sender","message":"等待后返回"}),
+        json!({"session":"target","message":"等待后返回"}),
     );
     let waited = c.ok(
         "mailbox_wait",
@@ -829,6 +864,7 @@ fn mailbox_wait_returns_unread_immediately_and_reports_server_timeout_without_ma
         1
     );
     c.finish();
+    sender.finish();
 }
 
 #[test]
@@ -837,7 +873,9 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
     f.home.ensure_dirs().unwrap();
     let db = Db::open(&f.home.db_path).unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
-    let mut c = f.start();
+    let _host = support::session_desktop(&f.home, &["sender", "target"]);
+    let mut sender = f.start_as("sender");
+    let mut c = f.start_as("target");
     let id = c.begin(
         "tools/call",
         json!({"name":"mailbox_wait","arguments":{"session":"target"}}),
@@ -847,9 +885,9 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
     // rmcp suppresses the response of a cancelled request; the cancelled wait
     // must not wedge the connection and later requests must keep working.
     std::thread::sleep(Duration::from_millis(500));
-    let sent = c.ok(
+    let sent = sender.ok(
         "mailbox_send",
-        json!({"session":"target","from_session":"sender","message":"取消后照常"}),
+        json!({"session":"target","message":"取消后照常"}),
     );
     let waited = c.ok(
         "mailbox_wait",
@@ -859,7 +897,7 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
     assert_eq!(waited["items"][0]["id"], sent["message_id"]);
     c.ok(
         "mailbox_mark",
-        json!({"session":"target","message_id":waited["items"][0]["id"],"revision":waited["items"][0]["revision"],"state":"read","from_session":"target"}),
+        json!({"session":"target","message_id":waited["items"][0]["id"],"revision":waited["items"][0]["revision"],"state":"read"}),
     );
     let _id = c.begin(
         "tools/call",
@@ -995,7 +1033,8 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     assert_eq!(receipt["revision"], 1);
     client.finish();
 
-    let mut client = f.start();
+    let _host = support::session_desktop(&f.home, &[&session.id]);
+    let mut client = f.start_as(&session.id);
     let prior = client.ok("summary_get", json!({"kind":"project","id":project.id}));
     assert!(prior["summary"].is_null());
     let next = client.ok("summary_context", json!({"kind":"project","id":project.id}));
@@ -1063,7 +1102,10 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
     let view = c.ok("room_show", json!({"room":room}));
     assert_eq!(view["run"]["status"], "starting");
     assert_eq!(view["members"].as_array().unwrap().len(), 2);
-    let inbox = c.ok("mailbox_list", json!({"session":"peer","state":"unread"}));
+    let _host = support::session_desktop(&f.home, &["peer", "coord", "outsider"]);
+    let mut peer = f.start_as("peer");
+    let inbox = peer.ok("mailbox_list", json!({"session":"peer","state":"unread"}));
+
     let invitation = inbox["items"][0]["body"].as_str().unwrap();
     assert_eq!(inbox["items"][0]["recipient_session_id"], "peer");
     assert!(invitation.contains(&run));
@@ -1071,11 +1113,32 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
     let page = c.ok("room_messages", json!({"room":room,"run":run}));
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
 
-    // Speaking requires a live participation, so the member joins first.
-    let joined = c.ok(
-        "room_join",
-        json!({"room":room,"run":run,"from_session":"peer"}),
+    let own = json!({"room":room,"run":run});
+    for (tool, args) in [
+        ("room_join", own.clone()),
+        ("room_wait", own.clone()),
+        ("room_leave", own.clone()),
+        ("room_stop", own.clone()),
+        ("room_ack", json!({"room":room,"run":run,"through_seq":1})),
+        (
+            "room_send",
+            json!({"room":room,"run":run,"message":"unauthorized"}),
+        ),
+    ] {
+        assert_eq!(
+            c.call(tool, args)["error"]["code"],
+            "session_access_required",
+            "{tool}"
+        );
+    }
+    let old = json!({"room":room,"run":run,"from_session":"coord"});
+    assert_eq!(
+        peer.call("room_stop", old)["error"]["code"],
+        "invalid_arguments"
     );
+
+    // Speaking requires a live participation, so the member joins first.
+    let joined = peer.ok("room_join", json!({"room":room,"run":run}));
     assert!(
         joined["notice"]
             .as_str()
@@ -1083,41 +1146,51 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
         "join names the next action: {joined}"
     );
 
-    let sent = c.ok(
+    let sent = peer.ok(
         "room_send",
-        json!({"room":room,"run":run,"from_session":"peer","message":"成员汇报"}),
+        json!({"room":room,"run":run,"message":"成员汇报"}),
     );
     assert!(sent["seq"].is_i64());
+    assert_eq!(sent["sender_session_id"], "peer");
 
-    let rejected = c.call(
+    let mut outsider = f.start_as("outsider");
+    let rejected = outsider.call(
         "room_send",
-        json!({"room":room,"run":run,"from_session":"outsider","message":"外人发言"}),
+        json!({"room":room,"run":run,"message":"外人发言"}),
     );
     assert_eq!(rejected["error"]["code"], "operation_rejected");
 
-    let denied = c.call(
-        "room_stop",
-        json!({"room":room,"run":run,"from_session":"peer"}),
-    );
+    let denied = peer.call("room_stop", json!({"room":room,"run":run}));
     assert_eq!(denied["error"]["code"], "operation_rejected");
 
-    let view = c.ok(
-        "room_stop",
-        json!({"room":room,"run":run,"from_session":"coord"}),
-    );
+    let mut coordinator = f.start_as("coord");
+    let stop = json!({"room":room,"run":run,"request_id":"coordinator-stop"});
+    let view = coordinator.ok("room_stop", stop.clone());
     assert_eq!(view["run"]["status"], "stopped");
+    assert_eq!(coordinator.ok("room_stop", stop.clone()), view);
+    assert_eq!(
+        c.call("room_stop", stop)["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        peer.call("request_get", json!({"id":"coordinator-stop"}))["error"]["code"],
+        "not_found"
+    );
     let page = c.ok("room_messages", json!({"room":room}));
     let last = page["items"].as_array().unwrap().last().unwrap();
     assert_eq!(last["kind"], "stop");
     assert_eq!(last["sender_session_id"], "coord");
 
-    let closed = c.call(
+    let closed = peer.call(
         "room_send",
-        json!({"room":room,"run":run,"from_session":"peer","message":"停后发言"}),
+        json!({"room":room,"run":run,"message":"停后发言"}),
     );
     assert_eq!(closed["error"]["code"], "run_inactive");
     let view = c.ok("room_resolve", json!({"task":"task1"}));
     assert_eq!(view["run"]["status"], "stopped");
+    outsider.finish();
+    coordinator.finish();
+    peer.finish();
     c.finish();
 }
 
@@ -1159,19 +1232,17 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
         .unwrap();
     let room = started.room.id.clone();
     let run = started.run.id.clone();
-    let mut c = f.start();
+    let _host = support::session_desktop(&f.home, &["peer"]);
+    let mut c = f.start_as("peer");
 
     // Waiting before joining is rejected instead of silently leaking a lease.
     let premature = c.call(
         "room_wait",
-        json!({"room":room,"run":run,"from_session":"peer","timeout_seconds":1}),
+        json!({"room":room,"run":run,"timeout_seconds":1}),
     );
     assert_eq!(premature["error"]["code"], "join_required");
 
-    let joined = c.ok(
-        "room_join",
-        json!({"room":room,"run":run,"from_session":"peer"}),
-    );
+    let joined = c.ok("room_join", json!({"room":room,"run":run}));
     assert!(joined["connection_id"].as_str().is_some());
     assert!(
         joined["notice"]
@@ -1181,10 +1252,7 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     );
 
     // The start notice is the first batch; the wait returns immediately.
-    let waited = c.ok(
-        "room_wait",
-        json!({"room":room,"run":run,"from_session":"peer"}),
-    );
+    let waited = c.ok("room_wait", json!({"room":room,"run":run}));
     assert_eq!(waited["status"], "messages");
     assert_eq!(waited["items"].as_array().unwrap().len(), 1);
     assert_eq!(waited["items"][0]["kind"], "start");
@@ -1196,11 +1264,11 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     // Acknowledge, then an empty mailbox honours the server bound.
     c.ok(
         "room_ack",
-        json!({"room":room,"run":run,"from_session":"peer","through_seq":waited["items"][0]["seq"]}),
+        json!({"room":room,"run":run,"through_seq":waited["items"][0]["seq"]}),
     );
     let waited = c.ok(
         "room_wait",
-        json!({"room":room,"run":run,"from_session":"peer","timeout_seconds":1}),
+        json!({"room":room,"run":run,"timeout_seconds":1}),
     );
     assert_eq!(waited["status"], "timeout");
     assert!(
@@ -1224,7 +1292,7 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
         .unwrap();
     let waited = c.ok(
         "room_wait",
-        json!({"room":room,"run":run,"from_session":"peer","timeout_seconds":10}),
+        json!({"room":room,"run":run,"timeout_seconds":10}),
     );
     assert_eq!(waited["status"], "messages");
     assert_eq!(waited["items"][0]["body"], "来自负责人");
@@ -1267,17 +1335,11 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     // Repeating join on this connection reuses its resource. After this MCP
     // process closes, a replacement connection must establish its own lease
     // even though the previous heartbeat is still fresh.
-    let repeated = c.ok(
-        "room_join",
-        json!({"room":room,"run":run,"from_session":"peer"}),
-    );
+    let repeated = c.ok("room_join", json!({"room":room,"run":run}));
     assert_eq!(repeated["connection_id"], joined["connection_id"]);
     c.finish();
-    let mut c = f.start();
-    let reconnected = c.ok(
-        "room_join",
-        json!({"room":room,"run":run,"from_session":"peer"}),
-    );
+    let mut c = f.start_as("peer");
+    let reconnected = c.ok("room_join", json!({"room":room,"run":run}));
     assert_ne!(
         reconnected["connection_id"], joined["connection_id"],
         "a new MCP connection cannot reuse a resource owned by the closed connection"
@@ -1287,16 +1349,13 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     let read_seq = waited["items"][0]["seq"].as_i64().unwrap();
     let acked = c.ok(
         "room_ack",
-        json!({"room":room,"run":run,"from_session":"peer","through_seq":read_seq}),
+        json!({"room":room,"run":run,"through_seq":read_seq}),
     );
     assert_eq!(acked["through_seq"], read_seq);
-    let lower = c.ok(
-        "room_ack",
-        json!({"room":room,"run":run,"from_session":"peer","through_seq":0}),
-    );
+    let lower = c.ok("room_ack", json!({"room":room,"run":run,"through_seq":0}));
     assert_eq!(lower["through_seq"], read_seq);
 
-    let accepted_args = json!({"room":room,"run":run,"from_session":"peer",
+    let accepted_args = json!({"room":room,"run":run,
         "message":"已查阅负责人消息","request_id":"mcp-accepted-before-leave"});
     let accepted = c.ok("room_send", accepted_args.clone());
 
@@ -1306,7 +1365,7 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     let pending_wait = c.begin(
         "tools/call",
         json!({"name":"room_wait","arguments":
-        {"room":room,"run":run,"from_session":"peer","timeout_seconds":2}}),
+        {"room":room,"run":run,"timeout_seconds":2}}),
     );
     let listening_deadline = Instant::now() + Duration::from_secs(1);
     loop {
@@ -1328,10 +1387,7 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     }
 
     // A later wait needs a fresh join as well.
-    c.ok(
-        "room_leave",
-        json!({"room":room,"run":run,"from_session":"peer"}),
-    );
+    c.ok("room_leave", json!({"room":room,"run":run}));
     let ended = c.response(pending_wait);
     assert_eq!(
         ended["result"]["structuredContent"]["error"]["code"], "join_required",
@@ -1347,12 +1403,12 @@ fn collaboration_room_wait_ack_leave_flow_across_mcp_requests() {
     assert_eq!(member["connection_state"], "left");
     let premature = c.call(
         "room_wait",
-        json!({"room":room,"run":run,"from_session":"peer","timeout_seconds":1}),
+        json!({"room":room,"run":run,"timeout_seconds":1}),
     );
     assert_eq!(premature["error"]["code"], "join_required");
     let rejected = c.call(
         "room_send",
-        json!({"room":room,"run":run,"from_session":"peer","message":"退场后新发言"}),
+        json!({"room":room,"run":run,"message":"退场后新发言"}),
     );
     assert_eq!(rejected["error"]["code"], "operation_rejected");
     let replayed = c.ok("room_send", accepted_args);
@@ -1578,6 +1634,588 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
 }
 
 #[test]
+fn external_mailbox_pairs_one_connection_and_one_session_before_attributing_writes() {
+    use noending_lib::{
+        agent, session_control::DesktopHost, skills::Roots, workspace::wiring::WorkspaceLayer,
+    };
+    use std::sync::Arc;
+
+    let f = Fixture::new();
+    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
+    let native_home = f.root.join("native");
+    std::fs::create_dir(&native_home).unwrap();
+    let project = agent::create_profile_with_roots(
+        &db,
+        &f.home,
+        &WorkspaceLayer::new(&f.home),
+        agent::AgentCreate {
+            name: "测试智能体".into(),
+            soul_md: None,
+            template: None,
+        },
+        &Roots {
+            codex: native_home.join(".codex"),
+            claude: native_home.join(".claude"),
+            pi: native_home.join(".pi/agent"),
+            dsh: native_home.join(".dsh"),
+            home: native_home,
+        },
+    )
+    .unwrap();
+    let path = &db.list_workspace_paths_for_project(&project.id).unwrap()[0];
+    let session = |native| {
+        db.upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            native,
+            None,
+            Some(&path.canonical_path),
+            Some(&path.id),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let sender = session("thread-one");
+    let recipient = db
+        .upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            "thread-two",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let host = DesktopHost::start_with_external_sessions(
+        &f.home,
+        db.clone(),
+        |_, _| unreachable!("external mailbox operations use the desktop grant registry"),
+        || {},
+    )
+    .unwrap();
+    let connector = || {
+        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+        command.env("NOENDING_EXTERNAL_HOST", "codex");
+        Client::start(command)
+    };
+    let call = |client: &mut Client, thread: &str, tool, arguments| {
+        client.call_with_meta(tool, arguments, Some(json!({"threadId":thread})))
+    };
+    let mut client = connector();
+    let from_sender =
+        json!({"session":recipient,"message":"fixture letter","request_id":"external-one"});
+    assert_eq!(
+        client.call("external_session_pair", json!({}))["error"]["code"],
+        "session_context_missing"
+    );
+    assert_eq!(
+        call(
+            &mut client,
+            "thread-one",
+            "mailbox_send",
+            from_sender.clone()
+        )["error"]["code"],
+        "session_access_required"
+    );
+    let pairing = call(
+        &mut client,
+        "thread-one",
+        "external_session_pair",
+        json!({}),
+    );
+    assert_eq!(pairing["data"]["session_id"], sender);
+    let code = pairing["data"]["code"].as_str().unwrap();
+    assert_eq!(
+        host.approve_external_session(&recipient, code)
+            .unwrap_err()
+            .code,
+        "invalid_pairing"
+    );
+    host.approve_external_session(&sender, code).unwrap();
+    assert_eq!(
+        host.approve_external_session(&sender, code)
+            .unwrap_err()
+            .code,
+        "invalid_pairing"
+    );
+    assert_eq!(
+        call(&mut client, "thread-one", "agent_self", json!({}))["data"]["name"],
+        "测试智能体"
+    );
+
+    let mut second = connector();
+    assert_eq!(
+        call(
+            &mut second,
+            "thread-one",
+            "mailbox_send",
+            from_sender.clone()
+        )["error"]["code"],
+        "invalid_session_proof"
+    );
+    assert_eq!(
+        call(
+            &mut client,
+            "thread-two",
+            "mailbox_send",
+            from_sender.clone()
+        )["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        call(
+            &mut client,
+            "thread-one",
+            "mailbox_list",
+            json!({"session":recipient})
+        )["error"]["code"],
+        "identity_mismatch"
+    );
+    let false_sender = json!({"session":sender,"from_session":recipient,"message":"wrong sender","request_id":"external-one"});
+    assert_eq!(
+        call(&mut client, "thread-one", "mailbox_send", false_sender)["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        db.mailbox_list(&recipient, "all", None, 10).unwrap().total,
+        0
+    );
+
+    let sent = call(
+        &mut client,
+        "thread-one",
+        "mailbox_send",
+        from_sender.clone(),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(
+        call(
+            &mut client,
+            "thread-one",
+            "mailbox_send",
+            from_sender.clone()
+        ),
+        sent
+    );
+    assert_eq!(
+        call(
+            &mut client,
+            "thread-one",
+            "request_get",
+            json!({"id":"external-one"})
+        )["data"]["status"],
+        "completed"
+    );
+    let mailbox = db.mailbox_list(&recipient, "all", None, 10).unwrap();
+    assert_eq!(mailbox.total, 1);
+    assert_eq!(
+        mailbox.items[0].sender_session_id.as_deref(),
+        Some(sender.as_str())
+    );
+    assert_eq!(mailbox.items[0].body, "fixture letter");
+
+    let pairing = call(
+        &mut second,
+        "thread-two",
+        "external_session_pair",
+        json!({}),
+    );
+    host.approve_external_session(&recipient, pairing["data"]["code"].as_str().unwrap())
+        .unwrap();
+    let reply = call(
+        &mut second,
+        "thread-two",
+        "mailbox_send",
+        json!({"session":sender,"message":"ordinary session reply","request_id":"external-two"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let reply = db
+        .mailbox_read(&sender, reply["data"]["message_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(reply.sender_session_id.as_deref(), Some(recipient.as_str()));
+
+    host.revoke_external_session(&sender);
+    assert_eq!(
+        call(&mut client, "thread-one", "mailbox_send", from_sender)["error"]["code"],
+        "session_access_required"
+    );
+
+    let pending = call(
+        &mut client,
+        "thread-one",
+        "external_session_pair",
+        json!({}),
+    );
+    let code = pending["data"]["code"].as_str().unwrap();
+    client.finish();
+    assert_eq!(
+        host.approve_external_session(&sender, code)
+            .unwrap_err()
+            .code,
+        "invalid_pairing"
+    );
+
+    let desktop_endpoint: Value = serde_json::from_slice(
+        &std::fs::read(f.home.runtime_dir.join("desktop-control.json")).unwrap(),
+    )
+    .unwrap();
+    let directory = desktop_endpoint["directory"].as_str().unwrap();
+    let lock = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "lock"))
+        .expect("the live connector holds a file lock");
+    // Killing the approved child skips graceful shutdown. The desktop
+    // detects the release and prunes the grant without another request.
+    second.child.kill().unwrap();
+    second.child.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lock.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the desktop did not clean up the disconnected connector"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut replacement = connector();
+    let own_mailbox = json!({"session":recipient});
+    assert_eq!(
+        call(
+            &mut replacement,
+            "thread-two",
+            "mailbox_list",
+            own_mailbox.clone()
+        )["error"]["code"],
+        "session_access_required"
+    );
+    let fresh = call(
+        &mut replacement,
+        "thread-two",
+        "external_session_pair",
+        json!({}),
+    );
+    assert_eq!(fresh["data"]["status"], "pending");
+    host.approve_external_session(&recipient, fresh["data"]["code"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        call(&mut replacement, "thread-two", "mailbox_list", own_mailbox)["data"]["total"],
+        1
+    );
+
+    let mut shared = connector();
+    let pairing = call(
+        &mut shared,
+        "thread-one",
+        "external_connector_pair",
+        json!({}),
+    );
+    let code = pairing["data"]["code"].as_str().unwrap();
+    assert_eq!(
+        host.approve_external_session(&sender, code)
+            .unwrap_err()
+            .code,
+        "invalid_pairing"
+    );
+    host.approve_external_connector(code).unwrap();
+    assert_eq!(
+        call(
+            &mut shared,
+            "thread-two",
+            "external_connector_pair",
+            json!({})
+        )["data"]["status"],
+        "paired"
+    );
+
+    for (thread, from, to) in [
+        ("thread-one", &sender, &recipient),
+        ("thread-two", &recipient, &sender),
+    ] {
+        let sent = call(
+            &mut shared,
+            thread,
+            "mailbox_send",
+            json!({"session":to,"message":"sent under connector approval"}),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        let saved = db
+            .mailbox_read(to, sent["data"]["message_id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(saved.sender_session_id.as_deref(), Some(from.as_str()));
+    }
+    assert_eq!(
+        call(
+            &mut shared,
+            "thread-one",
+            "mailbox_list",
+            json!({"session":sender})
+        )["error"]["code"],
+        "session_access_required"
+    );
+    let letter = json!({"session":recipient,"message":"explicit scope check"});
+    assert_eq!(
+        call(
+            &mut replacement,
+            "thread-one",
+            "mailbox_send",
+            letter.clone()
+        )["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        call(
+            &mut shared,
+            "unknown-thread",
+            "mailbox_send",
+            letter.clone()
+        )["error"]["code"],
+        "not_found"
+    );
+    host.revoke_external_session(&sender);
+    assert_eq!(
+        call(&mut shared, "thread-one", "mailbox_send", letter)["error"]["code"],
+        "session_access_required"
+    );
+    let other_letter = json!({"session":sender,"message":"second thread still authorized"});
+    assert_eq!(
+        call(
+            &mut shared,
+            "thread-two",
+            "mailbox_send",
+            other_letter.clone()
+        )["ok"],
+        true
+    );
+    host.revoke_external_connector();
+    assert_eq!(
+        call(&mut shared, "thread-two", "mailbox_send", other_letter)["error"]["code"],
+        "invalid_session_proof"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_parent() {
+    use noending_lib::session_control::DesktopHost;
+    use std::sync::Arc;
+
+    let f = Fixture::new();
+    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
+    let session = |native| {
+        db.upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            native,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let owner = session("native-one");
+    let other = session("native-two");
+    let (wake_tx, wake_rx) = mpsc::channel();
+    let start_host = || {
+        let notify = wake_tx.clone();
+        let db_at_notification = db.clone();
+        let recipient = other.clone();
+        DesktopHost::start_with_external_sessions(
+            &f.home,
+            db.clone(),
+            |_, _| unreachable!(),
+            move || {
+                notify
+                    .send(db_at_notification.mailbox_unread(&recipient).unwrap())
+                    .unwrap();
+            },
+        )
+        .unwrap()
+    };
+    let host = start_host();
+    let connector = |key: Option<&str>, another_backend: bool| {
+        let exe = env!("CARGO_BIN_EXE_ne");
+        let mut command = if another_backend {
+            let mut shell = Command::new("/bin/sh");
+            shell
+                .args([
+                    "-c",
+                    "exec 3<&0; \"$@\" <&3 3<&- & wait \"$!\"",
+                    "fixture",
+                    exe,
+                ])
+                .arg("--home")
+                .arg(&f.home.root)
+                .args(["mcp", "serve"])
+                .env_remove("NOENDING_TERMINAL_ID")
+                .env_remove("NOENDING_SESSION_ACCESS");
+            shell
+        } else {
+            f.command(exe)
+        };
+        command.env("NOENDING_EXTERNAL_HOST", "codex");
+        if let Some(key) = key {
+            command.env("NOENDING_CODEX_LAUNCH_KEY", key);
+        }
+        Client::start(command)
+    };
+    let send = |client: &mut Client, thread: &str, recipient: &str, message: &str| {
+        client.call_with_meta(
+            "mailbox_send",
+            json!({"session":recipient,"message":message}),
+            Some(json!({"threadId":thread})),
+        )
+    };
+    let mut existing = connector(None, false);
+    assert!(!host.codex_launch_status().unwrap().enabled);
+    host.set_codex_launch_enabled(true).unwrap();
+    let key = host.issue_codex_launch_key().unwrap().unwrap();
+    assert_eq!(
+        send(&mut existing, "native-one", &other, "untrusted reused host")["error"]["code"],
+        "session_access_required"
+    );
+    // A catalog-only connector may shut down before Codex starts the one
+    // that runs the turn. Neither discovering tools nor reading can consume
+    // the launch credential or register this backend.
+    let mut discovery = connector(Some(&key), false);
+    let catalog = discovery.request("tools/list", json!({}));
+    assert!(catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == "mailbox_send"));
+    assert_eq!(
+        discovery.call_with_meta(
+            "mailbox_list",
+            json!({"session":owner}),
+            Some(json!({"threadId":"native-one"})),
+        )["error"]["code"],
+        "session_access_required"
+    );
+    assert!(!host.codex_launch_status().unwrap().connected);
+    discovery.finish();
+    let mut trusted = connector(Some(&key), false);
+    let first_request =
+        json!({"session":other,"message":"first trusted letter","request_id":"trusted-wake"});
+    let first = trusted.call_with_meta(
+        "mailbox_send",
+        first_request.clone(),
+        Some(json!({"threadId":"native-one"})),
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(wake_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+    assert_eq!(
+        trusted.call_with_meta(
+            "mailbox_send",
+            first_request,
+            Some(json!({"threadId":"native-one"})),
+        ),
+        first
+    );
+    assert!(wake_rx.try_recv().is_err());
+    assert!(host.codex_launch_status().unwrap().connected);
+
+    let mut unrelated = connector(Some(&key), true);
+    assert_eq!(
+        send(
+            &mut unrelated,
+            "native-one",
+            &other,
+            "different backend cannot use the bound launch key"
+        )["error"]["code"],
+        "session_access_required"
+    );
+    unrelated.finish();
+    assert_eq!(
+        send(
+            &mut trusted,
+            "unregistered-native",
+            &other,
+            "unknown origin"
+        )["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        trusted.call(
+            "mailbox_send",
+            json!({"session":other,"message":"missing origin"})
+        )["error"]["code"],
+        "session_context_missing"
+    );
+
+    let mut sibling = connector(Some(&key), false);
+    let second = send(&mut sibling, "native-two", &owner, "concurrent connector");
+    assert_eq!(second["ok"], true, "{second}");
+    drop(host);
+    let host = start_host();
+    assert!(host.codex_launch_status().unwrap().connected);
+    let recovered = send(
+        &mut trusted,
+        "native-two",
+        &owner,
+        "reused authenticated host",
+    );
+    assert_eq!(recovered["ok"], true, "{recovered}");
+    trusted.finish();
+    sibling.finish();
+    assert!(!host.codex_launch_status().unwrap().connected);
+    let mut replacement = connector(Some(&key), false);
+    let third = send(
+        &mut replacement,
+        "native-two",
+        &owner,
+        "replacement connector",
+    );
+    assert_eq!(third["ok"], true, "{third}");
+    for (source, recipient, message) in [
+        (&owner, &other, first),
+        (&other, &owner, second),
+        (&other, &owner, recovered),
+        (&other, &owner, third),
+    ] {
+        let saved = db
+            .mailbox_read(recipient, message["data"]["message_id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(saved.sender_session_id.as_deref(), Some(source.as_str()));
+    }
+
+    let retired_key = host.issue_codex_launch_key().unwrap().unwrap();
+    let mut short_lived_backend = connector(Some(&retired_key), true);
+    let sent = send(
+        &mut short_lived_backend,
+        "native-two",
+        &owner,
+        "separately authorized backend",
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    short_lived_backend.finish();
+    let mut reused_retired_key = connector(Some(&retired_key), false);
+    assert_eq!(
+        send(
+            &mut reused_retired_key,
+            "native-two",
+            &owner,
+            "retired backend cannot be replaced with a different one",
+        )["error"]["code"],
+        "session_access_required"
+    );
+    host.set_codex_launch_enabled(false).unwrap();
+    assert_eq!(
+        send(&mut replacement, "native-one", &other, "revoked launch")["error"]["code"],
+        "session_access_required"
+    );
+    assert!(!host.codex_launch_status().unwrap().connected);
+    assert_eq!(db.mailbox_list(&other, "all", None, 10).unwrap().total, 1);
+}
+
+#[test]
 fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session() {
     use noending_lib::{
         agent,
@@ -1763,7 +2401,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     assert_eq!(
         public.call(
             "mailbox_send",
-            json!({"session":manager,"from_session":sender,"message":"冒名投递"})
+            json!({"session":manager,"message":"未授权投递"})
         )["error"]["code"],
         "session_access_required"
     );
@@ -1822,8 +2460,6 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
             "send",
             "--session",
             &manager,
-            "--from-session",
-            &sender,
             "--message",
             "交付已就绪",
             "--request-id",
@@ -1849,7 +2485,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     );
     let replay = sender_client.ok(
         "mailbox_send",
-        json!({"session":manager,"from_session":sender,"message":"交付已就绪","request_id":"delivery"}),
+        json!({"session":manager,"message":"交付已就绪","request_id":"delivery"}),
     );
     assert_eq!(replay["message_id"], letter);
     let shown = sender_client.ok("request_get", json!({"id":"delivery"}));

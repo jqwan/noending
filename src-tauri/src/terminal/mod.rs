@@ -39,7 +39,6 @@ use crate::storage::{new_id, now};
 /// subpage switch can repaint, not to archive the whole conversation (the
 /// ingested Session is the archive).
 const SCROLLBACK_CAP: usize = 256 * 1024;
-const SESSION_ACCESS_TTL: std::time::Duration = std::time::Duration::from_secs(8 * 60 * 60);
 
 /// Initial PTY size. The frontend resizes on attach as soon as it knows the
 /// real cell geometry; TUIs handle the early SIGWINCH fine.
@@ -157,7 +156,7 @@ impl Scrollback {
 /// emit, so contention is bounded to microseconds.
 struct TerminalRecord {
     summary: TerminalSummary,
-    session_access: (String, std::time::Instant),
+    session_access: String,
     launch_agent_id: Option<uuid::Uuid>,
     /// Current native root identity, supplied by the launch or an agent tool event.
     /// It also retains a switched-to identity while its source is not ingested.
@@ -841,8 +840,7 @@ impl TerminalRegistry {
         terminal: &str,
         access: &str,
     ) -> crate::cli::CliResult<VerifiedTerminalAccess> {
-        let denied =
-            || crate::cli::CliError::new("session_access_denied", "会话凭证无效、已过期或已撤销");
+        let denied = || crate::cli::CliError::new("session_access_denied", "会话凭证无效或已撤销");
         let _identity = self.identity_mutations.lock().map_err(|_| denied())?;
         let records = self.records.lock().map_err(|_| denied())?;
         let record = records
@@ -850,10 +848,7 @@ impl TerminalRegistry {
             .ok_or_else(denied)?
             .lock()
             .map_err(|_| denied())?;
-        if !record.summary.live
-            || std::time::Instant::now() >= record.session_access.1
-            || record.session_access.0 != access
-        {
+        if !record.summary.live || record.session_access != access {
             return Err(denied());
         }
         Ok(VerifiedTerminalAccess {
@@ -1066,7 +1061,7 @@ impl TerminalRegistry {
         summary: TerminalSummary,
         root_native_session_id: Option<String>,
         identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
-        session_access: (String, std::time::Instant),
+        session_access: String,
         launch_agent_id: Option<uuid::Uuid>,
         scrollback: Scrollback,
         master: Box<dyn portable_pty::MasterPty + Send>,
@@ -1269,7 +1264,7 @@ pub fn spawn_embedded(
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
     let terminal_id = new_id();
-    let session_access = (new_id(), std::time::Instant::now() + SESSION_ACCESS_TTL);
+    let session_access = new_id();
     let prepared_identity = if target.registry.app.is_some() {
         identity::prepare(cmd, target.agent, &terminal_id)?
     } else {
@@ -1289,10 +1284,7 @@ pub fn spawn_embedded(
     // The webview uses xterm; a GUI launch may have no TERM or inherit "dumb",
     // which makes Codex stop before its lifecycle hooks can run.
     wrapped.env(crate::session_control::CALLER_TERMINAL_ENV, &terminal_id);
-    wrapped.env(
-        crate::session_control::SESSION_ACCESS_ENV,
-        &session_access.0,
-    );
+    wrapped.env(crate::session_control::SESSION_ACCESS_ENV, &session_access);
     wrapped.env("TERM", "xterm-256color");
     #[cfg(windows)]
     wrapped.env("COLORTERM", "truecolor");
@@ -1726,7 +1718,7 @@ mod tests {
             },
             root_native_session_id: native_id.map(str::to_string),
             launch_agent_id: None,
-            session_access: (new_id(), std::time::Instant::now() + SESSION_ACCESS_TTL),
+            session_access: new_id(),
             identity_bridge: None,
             scrollback: Scrollback::default(),
             cols: INITIAL_COLS,
@@ -1748,7 +1740,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_credential_requires_a_live_terminal_and_expires() {
+    fn agent_credential_is_bound_to_one_live_terminal() {
         let registry = registry();
         let terminal = identity_terminal(&registry, AgentTool::Codex, None, Some("session"));
         let record = registry
@@ -1758,7 +1750,7 @@ mod tests {
             .get(&terminal)
             .unwrap()
             .clone();
-        let credential = record.lock().unwrap().session_access.0.clone();
+        let credential = record.lock().unwrap().session_access.clone();
         assert_eq!(
             registry
                 .verify_session_access(&terminal, &credential)
@@ -1770,14 +1762,31 @@ mod tests {
         assert!(registry
             .verify_session_access(&terminal, &terminal)
             .is_err());
-        record.lock().unwrap().session_access.1 = Instant::now();
+        record.lock().unwrap().summary.live = false;
         assert!(registry
             .verify_session_access(&terminal, &credential)
             .is_err());
-        record.lock().unwrap().session_access.1 = Instant::now() + SESSION_ACCESS_TTL;
-        registry.close(&terminal);
+
+        let replacement = identity_terminal(&registry, AgentTool::Codex, None, Some("session"));
+        let replacement_credential = registry.records.lock().unwrap()[&replacement]
+            .lock()
+            .unwrap()
+            .session_access
+            .clone();
         assert!(registry
-            .verify_session_access(&terminal, &credential)
+            .verify_session_access(&replacement, &credential)
+            .is_err());
+        assert_eq!(
+            registry
+                .verify_session_access(&replacement, &replacement_credential)
+                .unwrap()
+                .session_id
+                .as_deref(),
+            Some("session")
+        );
+        registry.close(&replacement).unwrap();
+        assert!(registry
+            .verify_session_access(&replacement, &replacement_credential)
             .is_err());
     }
 
@@ -1791,7 +1800,7 @@ mod tests {
         let credential = {
             let mut record = record.lock().unwrap();
             record.launch_agent_id = Some(agent_id);
-            record.session_access.0.clone()
+            record.session_access.clone()
         };
         let verify = || {
             let current = registry.verify_session_access(&terminal, &credential)?;

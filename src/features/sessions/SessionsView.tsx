@@ -7,6 +7,7 @@ import { useViewState, useViewScroll, useViewPreference, preferenceValues } from
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./sessions.css";
 import { api } from "../../api";
+import { continueSessionDesktopWithToast } from "./continueDesktop";
 
 import PageHeader from "../../layout/PageHeader";
 import EmptyState from "../../components/EmptyState";
@@ -140,14 +141,6 @@ export default function SessionsView({ navigate, scope }: {
         ),
       );
   }, [candidates, search]);
-
-  /** 行内「继续」：直接在会话格式对应的桌面应用里打开（无预览）；格式没有
-   *  桌面路由时按钮本来就是灰的，这里的报错是兜底。 */
-  const resume = (sessionId: string) => {
-    api.continueSessionDesktop(sessionId)
-      .then((open) => showToast(open.note || "已在桌面应用中打开"))
-      .catch((e) => showToast(`打开失败：${String(e)}`));
-  };
 
   const archiveTarget = sessions?.find((s) => s.id === archiveSessionId) ?? null;
   const archive = async () => {
@@ -387,7 +380,7 @@ export default function SessionsView({ navigate, scope }: {
               projectNameById={projectNameById}
               viewMode={viewMode}
               onOpen={(id) => { const s = shown.find(s => s.id === id); navigate({ view: "session", sessionId: id, initialTitle: sessionDisplayTitle(s?.title), initialTool: s?.agent }); }}
-              onResume={resume}
+              onResume={continueSessionDesktopWithToast}
               onArchive={setArchiveSessionId}
               onRestore={(id) => { const target = sessions?.find((s) => s.id === id); if (target) void unarchive(target); }}
               onDelete={setPurgeSessionId}

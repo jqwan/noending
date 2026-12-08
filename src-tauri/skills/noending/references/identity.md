@@ -8,7 +8,7 @@
 
 1. 通过当前运行工具的执行入口运行 `ne session identity`，使用返回的 `data.session_id`。无需自行读取环境变量或筛选终端列表。
 2. 返回 `terminal_context_missing`，或只有 MCP 而无执行工具时，使用宿主明确提供的当前原生会话 ID，调用 `ne session resolve --tool TOOL --native-id NATIVE_ID` / `session_resolve {tool,native_id}`，使用返回的 `id`。该查询只做精确转换，不扫描、不自动同步；未命中先核对 Home。
-3. 仍无法定位时，请用户提供“自己在 NoEnding 中对应的会话 ID”。使用 `ne session show ID` / `object_get {kind:"session",id:ID}` 核对记录存在后即可使用，无需再查原生 ID；不要将用户指定的收件会话 ID 当成自己。
+3. 仍无法定位时，请用户提供“自己在 NoEnding 中对应的会话 ID”。用 `ne session show ID` / `object_get {kind:"session",id:ID}` 核对记录。会话 ID 可用于查询和指定收件方。使用自己的信箱时，后端还会验证内嵌凭证或外部会话配对。
 
 `sender_unbound` 表示内嵌终端尚未绑定，等待摄入后重试；`desktop_unavailable` 表示同一 Home 的桌面控制不可用，`sender_unavailable` 表示来源终端已失效。这些错误不能通过手工指定其他会话来绕过。
 

@@ -12,6 +12,7 @@ import {
   terminalContinueState,
   desktopContinueState,
   resolveSessionContinueMode,
+  useDesktopOpen,
   useToolStatus,
 } from "./continueDesktop";
 import { api } from "../../api";
@@ -111,7 +112,7 @@ export default function SessionCards({
   projectNameById: Map<string, string>;
   viewMode?: "cards" | "list";
   onOpen: (sessionId: string) => void;
-  onResume: (sessionId: string) => void;
+  onResume: (sessionId: string) => void | Promise<void>;
   onArchive: (sessionId: string) => void;
   onRestore?: (sessionId: string) => void;
   onDelete?: (sessionId: string) => void;
@@ -219,7 +220,7 @@ interface SessionRowProps {
   resumeState?: TerminalResumeState;
   toolStatus: Record<string, AgentToolStatusEntry> | null;
   onOpen: (id: string) => void;
-  onResume: (sessionId: string) => void;
+  onResume: (sessionId: string) => void | Promise<void>;
   onTerminalResume?: (session: SessionListItem) => void;
   onArchive: (id: string) => void;
   onRestore?: (id: string) => void;
@@ -306,7 +307,7 @@ interface SessionCardProps {
   resumeState?: TerminalResumeState;
   toolStatus: Record<string, AgentToolStatusEntry> | null;
   onOpen: (id: string) => void;
-  onResume: (sessionId: string) => void;
+  onResume: (sessionId: string) => void | Promise<void>;
   onTerminalResume?: (session: SessionListItem) => void;
   onArchive: (id: string) => void;
   onRestore?: (id: string) => void;
@@ -428,7 +429,7 @@ export function SessionResumeButton({
 }: {
   session: SessionListItem;
   toolStatus: Record<string, AgentToolStatusEntry> | null;
-  onResume: (sessionId: string) => void;
+  onResume: (sessionId: string) => void | Promise<void>;
   onTerminalResume?: (session: SessionListItem) => void;
   navigate?: (r: Route) => void;
   terminals?: TerminalSummary[];
@@ -436,6 +437,7 @@ export function SessionResumeButton({
   resumeState?: TerminalResumeState;
 }) {
   const [terminalBusy, setTerminalBusy] = useState(false);
+  const desktop = useDesktopOpen(session.agent);
   const mode = resolveSessionContinueMode(session);
 
   const boundTerminals = useMemo(() => {
@@ -486,12 +488,13 @@ export function SessionResumeButton({
   return (
     <button
       className="btn small ghost icon-button"
-      title={title}
+      title={desktop.busy ? "正在打开桌面应用…" : title}
       aria-label={`在桌面应用中继续${sessionDisplayTitle(session.title)}`}
-      disabled={disabled}
+      aria-busy={desktop.busy}
+      disabled={disabled || desktop.busy}
       onClick={(e) => {
         e.stopPropagation();
-        onResume(session.id);
+        void desktop.open(session.id, onResume);
       }}
     >
       <Icon name="desktop" />

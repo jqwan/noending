@@ -360,21 +360,14 @@ pub(crate) fn set_coordinator(
 
 pub(crate) fn send(
     db: &Db,
-    home: &NoEndingHome,
     room_id: &str,
     run_id: &str,
     body: &str,
-    claimed_sender: Option<&str>,
+    sender: &str,
     request_id: &str,
 ) -> CliResult<Value> {
     guard_current_run(db, room_id, run_id)?;
-    // CLI/MCP callers resolve through the mailbox actor rules (terminal
-    // binding wins over an explicit claim); the desktop sends as the user.
-    let sender = match claimed_sender {
-        Some(_) => Some(crate::mailbox::actor(db, home, claimed_sender)?),
-        None => None,
-    };
-    let message = db.collaboration_send(room_id, run_id, sender.as_deref(), body, request_id)?;
+    let message = db.collaboration_send(room_id, run_id, Some(sender), body, request_id)?;
     Ok(json!(message))
 }
 
@@ -389,14 +382,12 @@ pub(crate) fn messages(
     Ok(json!(page))
 }
 
-/// CLI/MCP send contract: an explicit member session (the terminal binding
-/// wins, mirroring mailbox rules) writing to the room's current run.
+/// CLI/MCP send contract. Attribution comes from the verified session.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoomSend {
     pub room: String,
     pub run: String,
-    pub from_session: String,
     pub message: String,
 }
 /// CLI/MCP stop contract: only the run's current coordinator may stop.
@@ -405,7 +396,6 @@ pub struct RoomSend {
 pub struct RoomStop {
     pub room: String,
     pub run: String,
-    pub from_session: String,
 }
 pub(crate) fn room_view_by_room(db: &Db, room_id: &str) -> CliResult<Value> {
     let room = db
@@ -421,21 +411,19 @@ pub(crate) const BEAT_SECS: u64 = 10;
 pub(crate) struct RoomJoin {
     pub room: String,
     pub run: String,
-    pub from_session: String,
     pub holder: String,
     /// The concrete holder instance: an MCP server connection id, or the CLI
     /// resident kind. Reuse is bound to it, not just to the holder kind.
     pub holder_instance: String,
 }
-pub(crate) fn join(db: &Db, home: &NoEndingHome, p: RoomJoin) -> CliResult<Value> {
-    let session = crate::mailbox::actor(db, home, Some(&p.from_session))?;
+pub(crate) fn join(db: &Db, session: &str, p: RoomJoin) -> CliResult<Value> {
     guard_current_run(db, &p.room, &p.run)?;
     let cutoff =
         (chrono::Utc::now() - chrono::Duration::seconds(CONNECTED_WINDOW_SECS)).to_rfc3339();
     let outcome = db.collaboration_join(
         &p.room,
         &p.run,
-        &session,
+        session,
         &p.holder,
         &p.holder_instance,
         &cutoff,
@@ -459,33 +447,28 @@ pub(crate) fn join(db: &Db, home: &NoEndingHome, p: RoomJoin) -> CliResult<Value
 pub(crate) struct RoomAck {
     pub room: String,
     pub run: String,
-    pub from_session: String,
     pub through_seq: i64,
 }
-pub(crate) fn ack(db: &Db, home: &NoEndingHome, p: RoomAck) -> CliResult<Value> {
-    let session = crate::mailbox::actor(db, home, Some(&p.from_session))?;
+pub(crate) fn ack(db: &Db, session: &str, p: RoomAck) -> CliResult<Value> {
     guard_current_run(db, &p.room, &p.run)?;
-    let through = db.collaboration_ack(&p.room, &p.run, &session, p.through_seq)?;
+    let through = db.collaboration_ack(&p.room, &p.run, session, p.through_seq)?;
     Ok(json!({"through_seq": through}))
 }
 
 pub(crate) struct RoomLeave {
     pub room: String,
     pub run: String,
-    pub from_session: String,
 }
 /// Leaving is member cleanup: allowed on a stopped run, idempotent, and it
 /// never touches another run's participation.
-pub(crate) fn leave(db: &Db, home: &NoEndingHome, p: RoomLeave) -> CliResult<Value> {
-    let session = crate::mailbox::actor(db, home, Some(&p.from_session))?;
-    db.collaboration_leave(&p.room, &p.run, &session)?;
+pub(crate) fn leave(db: &Db, session: &str, p: RoomLeave) -> CliResult<Value> {
+    db.collaboration_leave(&p.room, &p.run, session)?;
     Ok(json!({"left": true}))
 }
 
 pub(crate) struct RoomWait {
     pub room: String,
     pub run: String,
-    pub from_session: String,
     pub timeout_seconds: Option<u64>,
     pub limit: usize,
 }
@@ -493,11 +476,15 @@ pub(crate) struct RoomWait {
 /// participation listening; handing out a batch marks it processing until the
 /// next wait. A stopped run ends the wait with status=stopped instead of an
 /// error, so every waiter learns about the stop.
-pub(crate) fn room_wait(db: &Db, home: &NoEndingHome, p: RoomWait) -> CliResult<Value> {
+pub(crate) fn room_wait(
+    db: &Db,
+    session: &str,
+    p: RoomWait,
+    authorize: impl Fn() -> CliResult<()>,
+) -> CliResult<Value> {
     if !(1..=100).contains(&p.limit) {
         return Err(CliError::new("invalid_arguments", "limit 需在 1～100 之间"));
     }
-    let session = crate::mailbox::actor(db, home, Some(&p.from_session))?;
     let current = db
         .collaboration_current_run(&p.room)?
         .ok_or_else(|| CliError::new("run_inactive", "协作室还没有任何运行"))?;
@@ -527,14 +514,15 @@ pub(crate) fn room_wait(db: &Db, home: &NoEndingHome, p: RoomWait) -> CliResult<
     // the entry connection so a superseded wait cannot repaint the new one.
     db.collaboration_set_phase(&entry_connection, Some("listening"))?;
     let mut fetch = || {
-        db.collaboration_wait_page(&p.room, &p.run, &session, p.limit)
+        authorize()?;
+        db.collaboration_wait_page(&p.room, &p.run, session, p.limit)
             .map_err(CliError::from)
     };
     room_wait_loop(
         db,
         &p.room,
         &p.run,
-        &session,
+        session,
         &entry_connection,
         &current.status,
         deadline,
@@ -661,16 +649,25 @@ pub(crate) fn spawn_mcp_heartbeat(
     room_id: String,
     run_id: String,
     connection_id: String,
+    authorize: impl Fn() -> bool + Send + Sync + 'static,
 ) -> bool {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return false;
     };
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let authorize = std::sync::Arc::new(authorize);
     crate::platform::cancellation::track_flag(flag.clone());
     runtime.spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(BEAT_SECS)).await;
             if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let verify = authorize.clone();
+            if !matches!(
+                tokio::task::spawn_blocking(move || verify()).await,
+                Ok(true)
+            ) {
                 return;
             }
             match db.collaboration_renew(&connection_id) {
@@ -690,7 +687,13 @@ pub(crate) fn spawn_mcp_heartbeat(
 /// when superseded, deleted, the run moves on or stops, or the console is
 /// cancelled. It never marks the participation left — a vanished process must
 /// look disconnected, not like an intentional leave.
-pub(crate) fn listen(db: &Db, room_id: &str, run_id: &str, connection_id: &str) -> i32 {
+pub(crate) fn listen(
+    db: &Db,
+    room_id: &str,
+    run_id: &str,
+    connection_id: &str,
+    authorize: impl Fn() -> bool,
+) -> i32 {
     loop {
         match db.collaboration_renew(connection_id) {
             Ok(store::RenewOutcome::Renewed) => {}
@@ -708,6 +711,9 @@ pub(crate) fn listen(db: &Db, room_id: &str, run_id: &str, connection_id: &str) 
             return 0;
         }
         std::thread::sleep(std::time::Duration::from_secs(BEAT_SECS));
+        if !authorize() {
+            return 0;
+        }
     }
 }
 

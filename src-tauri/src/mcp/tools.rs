@@ -241,14 +241,12 @@ fn default_page_limit() -> usize {
 struct RoomJoin {
     room: String,
     run: String,
-    from_session: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RoomWait {
     room: String,
     run: String,
-    from_session: String,
     timeout_seconds: Option<u64>,
     #[serde(default = "default_page_limit")]
     #[schemars(range(min = 1, max = 100))]
@@ -259,7 +257,6 @@ struct RoomWait {
 struct RoomAck {
     room: String,
     run: String,
-    from_session: String,
     through_seq: i64,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -267,7 +264,6 @@ struct RoomAck {
 struct RoomLeave {
     room: String,
     run: String,
-    from_session: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -441,6 +437,26 @@ struct NativeSession {
     native_id: String,
 }
 
+pub(super) fn external_pair() -> Spec {
+    Spec::new(
+        "external_session_pair",
+        "Start NoEnding mailbox pairing for the current external session. Show the returned code to the user for approval in the matching NoEnding session. After approval, use the returned session_id as your own NoEnding session ID.",
+        false,
+        false,
+        |_: Empty| Command::ExternalSessionPair { connector: false },
+    )
+}
+
+pub(super) fn external_connector_pair() -> Spec {
+    Spec::new(
+        "external_connector_pair",
+        "Request one-time approval in NoEnding Settings to send mail from verified Codex sessions handled by the current live connector. Show the returned code to the user. This approval is only for sending.",
+        false,
+        false,
+        |_: Empty| Command::ExternalSessionPair { connector: true },
+    )
+}
+
 pub(super) fn catalog() -> Vec<Spec> {
     vec![
         Spec::new("status", "Read NoEnding Home, version and capabilities. Does not start the desktop app or synchronize.", false, false, |_: Empty| Command::Status),
@@ -457,18 +473,18 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_list", "Find unarchived agents in this NoEnding Home, optionally by name. Returns their public IDs and names. Use an ID to read the introduction or address a letter.", false, false, |p: AgentList| Command::AgentList { name:p.name }),
         Spec::new("agent_get", "Read an agent's public name, stable ID and self-presentation (INTRO.md), shared with people and other agents in this NoEnding Home. Use agent_list if you need to find the public agent ID.", false, false, |p: Id| Command::AgentGet { id:p.id }),
         Spec::new("agent_self", "Return the public ID and name of the agent associated with this connection. Requires a NoEnding session credential.", false, false, |_: Empty| Command::AgentSelf),
-        Spec::new("mailbox_list", "List a Session mailbox. Reading never marks messages read. Persistent; works without desktop. Use next_cursor for more pages.",false,false,Command::MailboxList),
-        Spec::new("mailbox_read", "Read one persistent mailbox message and its revision. Does not change read state. Sender is user when sender_session_id is null; otherwise reply to that Session only within authorized collaboration.",false,false,Command::MailboxRead),
-        Spec::new("mailbox_send", "Persist a message in another Session mailbox. Requires explicit from_session with a valid sender Session ID, including embedded terminals; never user/external. Inherited terminal identity overrides the supplied sender; external callers use the supplied existing Session ID. Success means stored, not read or completed; desktop may wake/remind independently. Desktop automatically queues a check-mail reminder for managed terminals when eligible.",true,false,Command::MailboxSend),
+        Spec::new("mailbox_list", "List your verified Session mailbox. Reading never marks messages read. Use next_cursor for more pages.",false,false,Command::MailboxList),
+        Spec::new("mailbox_read", "Read one message and its revision from your verified Session mailbox. Does not change read state. Sender is user when sender_session_id is null; otherwise reply to that Session only within authorized collaboration.",false,false,Command::MailboxRead),
+        Spec::new("mailbox_send", "Persist a message in another Session mailbox. NoEnding supplies the sender from the verified session. Success means stored, not read or completed; desktop may wake/remind independently. Desktop automatically queues a check-mail reminder for managed terminals when eligible.",true,false,Command::MailboxSend),
         Spec::new("mailbox_mark", "Explicitly mark your own mailbox message read or unread, using the revision you actually read. Reading is not task completion. No notification controls.",true,false,Command::MailboxMark),
         Spec::new("room_resolve", "Read one task's collaboration room view (config, current run, per-member wake/connection/read state). Read-only; room is null when the task has none. Does not create, start or wake anything.", false, false, |p: RoomTask| Command::RoomResolve { task: p.task }),
         Spec::new("room_show", "Read one collaboration room view by room ID. Same view as room_resolve; use the ID when the task is unknown. Read-only.", false, false, |p: RoomId| Command::RoomShow { room: p.room }),
         Spec::new("room_messages", "Page one collaboration room's shared messages, ascending by per-room seq. Omit cursor for the newest page; use next_cursor to page older (back) or newer (forward). Cursors are room-bound. Read-only.", false, false, |p: RoomMessages| Command::RoomMessages {room:p.room,run:p.run,cursor:p.cursor,limit:p.limit}),
-        Spec::new("room_join", "Join a collaboration run as your own member session and establish the participation lease (renewed automatically for MCP across wait requests; CLI spawns a resident listener). Returns role, processing start position and the beat cadence. Re-joining replaces the previous connection; only the current run accepts joins.", true, false, |p: RoomJoin| Command::RoomJoin {room:p.room,run:p.run,from_session:p.from_session,holder:"mcp".to_string()}),
-        Spec::new("room_wait", "Wait for your unread batch in the collaboration run (join first). Returns immediately when unread exists (status=messages, forward next_cursor continues the batch); otherwise keeps waiting server-side with no periodic empty output until new mail, cancellation, the run stopping (status=stopped) or timeout_seconds elapsing (status=timeout). Entry marks you listening; the delivered batch marks you processing. Never auto-acknowledges; page on with room_messages and ack the handled position.", false, false, |p: RoomWait| Command::RoomWait {room:p.room,run:p.run,from_session:p.from_session,timeout_seconds:p.timeout_seconds,limit:p.limit}),
-        Spec::new("room_ack", "Acknowledge your processed position through one per-room seq after handling the batch. Forward-only within the current run; does not change your phase. Requires an earlier room_join.", true, false, |p: RoomAck| Command::RoomAck {room:p.room,run:p.run,from_session:p.from_session,through_seq:p.through_seq}),
-        Spec::new("room_leave", "End your own participation in this run's room. Idempotent, allowed on a stopped run, never touches other runs.", true, false, |p: RoomLeave| Command::RoomLeave {room:p.room,run:p.run,from_session:p.from_session}),
-        Spec::new("room_send", "Send one message to a collaboration room's current run as your own member session (from_session follows the mailbox rules; terminal binding wins). Only run members may write. The run must not be stopped; retries reuse the request envelope.", true, false, Command::RoomSend),
+        Spec::new("room_join", "Join a collaboration run as your own member session and establish the participation lease (renewed automatically for MCP across wait requests; CLI spawns a resident listener). Returns role, processing start position and the beat cadence. Re-joining replaces the previous connection; only the current run accepts joins.", true, false, |p: RoomJoin| Command::RoomJoin {room:p.room,run:p.run,holder:"mcp".to_string()}),
+        Spec::new("room_wait", "Wait for your unread batch in the collaboration run (join first). Returns immediately when unread exists (status=messages, forward next_cursor continues the batch); otherwise keeps waiting server-side with no periodic empty output until new mail, cancellation, the run stopping (status=stopped) or timeout_seconds elapsing (status=timeout). Entry marks you listening; the delivered batch marks you processing. Never auto-acknowledges; page on with room_messages and ack the handled position.", false, false, |p: RoomWait| Command::RoomWait {room:p.room,run:p.run,timeout_seconds:p.timeout_seconds,limit:p.limit}),
+        Spec::new("room_ack", "Acknowledge your processed position through one per-room seq after handling the batch. Forward-only within the current run; does not change your phase. Requires an earlier room_join.", true, false, |p: RoomAck| Command::RoomAck {room:p.room,run:p.run,through_seq:p.through_seq}),
+        Spec::new("room_leave", "End your own participation in this run's room. Idempotent, allowed on a stopped run, never touches other runs.", true, false, |p: RoomLeave| Command::RoomLeave {room:p.room,run:p.run}),
+        Spec::new("room_send", "Send one message to a collaboration room's current run as your verified member session. Only run members may write. The run must not be stopped; retries reuse the request envelope.", true, false, Command::RoomSend),
         Spec::new("room_stop", "Stop a collaboration run. Only the room's current coordinator session may call this; the desktop user always can. Appends a stop notice with the real initiator and ends every waiter.", true, false, Command::RoomStop),
         Spec::new("mailbox_wait", "Wait for unread mail in one mailbox instead of re-polling mailbox_list. Existing unread mail returns immediately as a mailbox_list page with status=messages. Otherwise the server waits until unread mail arrives, cancellation, disconnect, recipient session deletion (not_found), or the optional timeout_seconds elapses (status=timeout). Use a timeout that fits the host for a short wait when a reply is expected soon. Stop when the expected reply arrives or the overall waiting window expires. For continuous listening requested by the user, follow their stopping condition. The tool never marks mail read. Use mailbox_list next_cursor for subsequent pages and mailbox_mark to mark a message.",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),

@@ -13,6 +13,7 @@ import { workspaceSettingsResource } from "./settingsResources";
 import { Modal, copyToClipboard, openPath, submitsOnEnter } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
+import CodexLaunchSettings from "./CodexLaunchSettings";
 import type { WorkspaceSettings } from "../../types";
 
 /** Settings：设置页合并为统一平铺视图，聚焦于主题外观、摘要提取与本地存储数据。 */
@@ -24,6 +25,7 @@ export default function SettingsView() {
         <AppearanceSettings />
         <ContextSettings />
         <RemoteSettings client={remoteSettingsClient} />
+        <CodexLaunchSettings />
         <WorkspaceStorageSettings />
       </div>
     </div>

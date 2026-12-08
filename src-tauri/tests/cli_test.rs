@@ -1,4 +1,5 @@
 //! Exercise standalone console/desktop process entries, JSON and installed names.
+mod support;
 use noending::{cli, storage::Db, workspace::home::NoEndingHome};
 use noending_lib as noending;
 use serde_json::Value;
@@ -29,12 +30,19 @@ impl Fixture {
         }
     }
     fn run(&self, exe: &Path, args: &[&str]) -> (bool, Value) {
-        let output = Command::new(exe)
+        self.run_as(exe, args, None)
+    }
+    fn run_as(&self, exe: &Path, args: &[&str], session: Option<&str>) -> (bool, Value) {
+        let mut command = Command::new(exe);
+        command
             .args(args)
             .env("NOENDING_HOME", &self.home.root)
             .env_remove("NOENDING_TERMINAL_ID")
-            .output()
-            .unwrap();
+            .env_remove("NOENDING_SESSION_ACCESS");
+        if let Some(session) = session {
+            support::session_credentials(&mut command, session);
+        }
+        let output = command.output().unwrap();
         let value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
             panic!(
                 "{e}: stdout={} stderr={}",
@@ -1027,7 +1035,25 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }),
         },
         ControlCommand::List { session } => Ok(json!({"items":[],"session":session})),
-        ControlCommand::VerifyAgentSession { .. } | ControlCommand::VerifyAgentProfile { .. } => {
+        ControlCommand::VerifyAgentSession { access } => {
+            match (sender_terminal.as_deref(), access.as_str()) {
+                (Some("bound-terminal"), "test-access-bound-terminal") => {
+                    Ok(json!({"session_id":"bound-session","identity_revision":0,"agent_id":null}))
+                }
+                (Some("pending-terminal"), "test-access-pending-terminal") => {
+                    Ok(json!({"session_id":null,"identity_revision":0,"agent_id":null}))
+                }
+                _ => Err(cli::CliError {
+                    code: "session_access_denied".into(),
+                    message: "fixture credential refused".into(),
+                    details: None,
+                }),
+            }
+        }
+        ControlCommand::VerifyAgentProfile { .. }
+        | ControlCommand::PairExternalSession { .. }
+        | ControlCommand::RegisterCodexLaunch { .. }
+        | ControlCommand::CallExternalSession { .. } => {
             unreachable!()
         }
         ControlCommand::Start(options) => {
@@ -1062,21 +1088,10 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
                 assert_eq!(value["data"]["session_id"], "bound-session");
             }
         }
-        for (sender, terminal, expected) in [
-            (None, "bound-terminal", Some("invalid_arguments")),
-            (Some("other-session"), "bound-terminal", None),
-            (Some("not-an-ingested-session"), "bound-terminal", None),
-            (Some("bound-session"), "bound-terminal", None),
-            (
-                Some("bound-session"),
-                "pending-terminal",
-                Some("sender_unbound"),
-            ),
-            (
-                Some("bound-session"),
-                "closed-terminal",
-                Some("sender_unavailable"),
-            ),
+        for (terminal, expected) in [
+            ("bound-terminal", None),
+            ("pending-terminal", Some("sender_unbound")),
+            ("closed-terminal", Some("session_access_denied")),
         ] {
             let mut command = Command::new(executable);
             command.args([
@@ -1087,14 +1102,8 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
                 "--message",
                 "bound sender message",
             ]);
-            if let Some(sender) = sender {
-                command.args(["--from-session", sender]);
-            }
-            let output = command
-                .env("NOENDING_HOME", &f.home.root)
-                .env("NOENDING_TERMINAL_ID", terminal)
-                .output()
-                .unwrap();
+            support::session_credentials(&mut command, terminal);
+            let output = command.env("NOENDING_HOME", &f.home.root).output().unwrap();
             let value: Value = serde_json::from_slice(&output.stdout).unwrap();
             if let Some(code) = expected {
                 assert!(!output.status.success(), "{value}");
@@ -1109,7 +1118,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             .unwrap()
             .mailbox_list("target", "all", None, 50)
             .unwrap();
-    assert_eq!(received.items.len(), 6);
+    assert_eq!(received.items.len(), 2);
     assert!(received
         .items
         .iter()
@@ -1211,158 +1220,94 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
 }
 
 #[test]
-fn mailbox_cli_persists_without_desktop_requires_session_sender_and_uses_current_revision() {
-    let f = Fixture::new();
+fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
+    let (f, exe, _host) = mailbox_wait_fixture();
     let db = f.db.as_ref().unwrap();
-    db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')").unwrap();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (ok, rejected) = f.run(
-        exe,
-        &[
-            "mailbox",
-            "send",
-            "--session",
-            "sender",
-            "--from-session",
-            "sender",
-            "--message",
-            "self mail",
-        ],
-    );
-    assert!(!ok, "{rejected}");
-    assert_eq!(rejected["error"]["code"], "operation_rejected");
-    assert_eq!(rejected["error"]["message"], "不能给自己发送信箱消息");
-    assert_eq!(db.mailbox_list("sender", "all", None, 50).unwrap().total, 0);
-    let (ok, err) = f.run(
-        exe,
-        &[
-            "mailbox",
-            "send",
-            "--session",
-            "target",
-            "--message",
-            "text",
-        ],
-    );
-    assert!(!ok);
-    assert_eq!(err["error"]["code"], "invalid_arguments");
-    let args = [
+    let send = [
         "mailbox",
         "send",
         "--session",
         "target",
-        "--from-session",
-        "sender",
         "--message",
         "中文 body",
         "--request-id",
         "mail-once",
     ];
-    let (ok, sent) = f.run(exe, &args);
-    assert!(ok, "{sent}");
-    let (ok, replay) = f.run(exe, &args);
-    assert!(ok, "{replay}");
-    assert_eq!(sent["data"]["message_id"], replay["data"]["message_id"]);
-    let mid = sent["data"]["message_id"].as_str().unwrap();
-    let (ok, read) = f.run(
-        exe,
-        &[
-            "mailbox",
-            "read",
-            "--session",
-            "target",
-            "--message-id",
-            mid,
-        ],
-    );
-    assert!(ok, "{read}");
-    assert_eq!(read["data"]["body"], "中文 body");
-    assert!(read["data"].get("notify_immediately").is_none());
-    let (ok, ordinary) = f.run(
-        exe,
-        &[
-            "mailbox",
-            "send",
-            "--session",
-            "target",
-            "--from-session",
-            "sender",
-            "--message",
-            "ordinary",
-        ],
-    );
-    assert!(ok, "{ordinary}");
-    let ordinary_id = ordinary["data"]["message_id"].as_str().unwrap();
-    db.mailbox_mark("target", ordinary_id, 1, true).unwrap();
-    let (ok, invalid) = f.run(
-        exe,
-        &[
-            "mailbox",
-            "send",
-            "--session",
-            "target",
-            "--from-session",
-            "sender",
-            "--message",
-            "invalid",
-            "--notify-immediately",
-            "true",
-        ],
-    );
-    assert!(!ok, "{invalid}");
-    assert_eq!(invalid["error"]["code"], "invalid_arguments");
-    assert!(read["data"]["read_at"].is_null());
-    let (ok, denied) = f.run(
-        exe,
-        &[
-            "mailbox",
-            "mark",
-            "--session",
-            "target",
-            "--message-id",
-            mid,
-            "--revision",
-            "1",
-            "--state",
-            "read",
-            "--from-session",
-            "sender",
-        ],
-    );
+    let (ok, err) = f.run(&exe, &send);
     assert!(!ok);
-    assert_eq!(denied["error"]["code"], "identity_mismatch");
-    let (ok, marked) = f.run(
-        exe,
+    assert_eq!(err["error"]["code"], "session_access_required");
+    let mut old_send = send.to_vec();
+    old_send.extend(["--from-session", "sender"]);
+    let (ok, rejected) = f.run_as(&exe, &old_send, Some("sender"));
+    assert!(!ok);
+    assert_eq!(rejected["error"]["code"], "invalid_arguments");
+    let (_, self_mail) = f.run_as(
+        &exe,
         &[
             "mailbox",
-            "mark",
+            "send",
             "--session",
-            "target",
-            "--message-id",
-            mid,
-            "--revision",
-            "1",
-            "--state",
-            "read",
-            "--from-session",
-            "target",
+            "sender",
+            "--message",
+            "self mail",
         ],
+        Some("sender"),
     );
+    assert_eq!(self_mail["error"]["message"], "不能给自己发送信箱消息");
+    assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 0);
+
+    let (ok, sent) = f.run_as(&exe, &send, Some("sender"));
+    assert!(ok, "{sent}");
+    let (ok, replay) = f.run_as(&exe, &send, Some("sender"));
+    assert!(ok, "{replay}");
+    assert_eq!(sent["data"], replay["data"]);
+    let mid = sent["data"]["message_id"].as_str().unwrap();
+    let read_args = [
+        "mailbox",
+        "read",
+        "--session",
+        "target",
+        "--message-id",
+        mid,
+    ];
+    let (_, denied) = f.run_as(&exe, &read_args, Some("sender"));
+    assert_eq!(denied["error"]["code"], "identity_mismatch");
+    let (ok, read) = f.run_as(&exe, &read_args, Some("target"));
+    assert!(ok, "{read}");
+    assert_eq!(read["data"]["sender_session_id"], "sender");
+    assert_eq!(read["data"]["body"], "中文 body");
+    assert!(read["data"]["read_at"].is_null());
+
+    let mark = [
+        "mailbox",
+        "mark",
+        "--session",
+        "target",
+        "--message-id",
+        mid,
+        "--revision",
+        "1",
+        "--state",
+        "read",
+    ];
+    let mut old_mark = mark.to_vec();
+    old_mark.extend(["--from-session", "target"]);
+    let (ok, rejected) = f.run_as(&exe, &old_mark, Some("target"));
+    assert!(!ok);
+    assert_eq!(rejected["error"]["code"], "invalid_arguments");
+    let (ok, marked) = f.run_as(&exe, &mark, Some("target"));
     assert!(ok, "{marked}");
-    let (ok, page) = f.run(exe, &["mailbox", "list", "--session", "target"]);
+    let (ok, page) = f.run_as(
+        &exe,
+        &["mailbox", "list", "--session", "target"],
+        Some("target"),
+    );
     assert!(ok, "{page}");
     assert_eq!(page["data"]["unread"], 0);
-    assert_eq!(page["data"]["total"], 2);
-    assert_eq!(
-        db.mailbox_list("target", "all", None, 50)
-            .unwrap()
-            .items
-            .len(),
-        2
-    );
+    assert_eq!(page["data"]["total"], 1);
 }
 
-fn mailbox_wait_fixture() -> (Fixture, PathBuf) {
+fn mailbox_wait_fixture() -> (Fixture, PathBuf, noending::session_control::DesktopHost) {
     let f = Fixture::new();
     f.db
         .as_ref()
@@ -1370,16 +1315,18 @@ fn mailbox_wait_fixture() -> (Fixture, PathBuf) {
         .write()
         .execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')")
         .unwrap();
-    (f, PathBuf::from(env!("CARGO_BIN_EXE_ne")))
+    let host = support::session_desktop(&f.home, &["sender", "target"]);
+    (f, PathBuf::from(env!("CARGO_BIN_EXE_ne")), host)
 }
 
 fn spawn_mailbox_wait(exe: &Path, f: &Fixture, timeout: Option<&str>) -> std::process::Child {
     let mut args = vec!["mailbox", "wait", "--session", "target"];
     args.extend(timeout.iter().flat_map(|t| ["--timeout", t]));
-    Command::new(exe)
+    let mut command = Command::new(exe);
+    support::session_credentials(&mut command, "target");
+    command
         .args(&args)
         .env("NOENDING_HOME", &f.home.root)
-        .env_remove("NOENDING_TERMINAL_ID")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -1417,14 +1364,15 @@ fn child_stdout(child: &mut std::process::Child) -> String {
 
 #[test]
 fn mailbox_wait_returns_existing_unread_immediately_and_leaves_them_unread() {
-    let (f, exe) = mailbox_wait_fixture();
+    let (f, exe, _host) = mailbox_wait_fixture();
     let db = f.db.as_ref().unwrap();
     db.mailbox_send("target", Some("sender"), "第一封").unwrap();
     db.mailbox_send("target", Some("sender"), "second").unwrap();
     let started = std::time::Instant::now();
-    let (ok, waited) = f.run(
+    let (ok, waited) = f.run_as(
         &exe,
         &["mailbox", "wait", "--session", "target", "--timeout", "30"],
+        Some("target"),
     );
     assert!(ok, "{waited}");
     assert!(
@@ -1447,7 +1395,7 @@ fn mailbox_wait_returns_existing_unread_immediately_and_leaves_them_unread() {
 
 #[test]
 fn mailbox_wait_sleeps_until_another_process_delivers_and_prints_only_the_final_batch() {
-    let (f, exe) = mailbox_wait_fixture();
+    let (f, exe, _host) = mailbox_wait_fixture();
     let mut child = spawn_mailbox_wait(&exe, &f, None);
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert!(
@@ -1455,18 +1403,17 @@ fn mailbox_wait_sleeps_until_another_process_delivers_and_prints_only_the_final_
         "an empty mailbox must keep waiting instead of returning an empty result"
     );
     let sent_at = std::time::Instant::now();
-    let (ok, sent) = f.run(
+    let (ok, sent) = f.run_as(
         &exe,
         &[
             "mailbox",
             "send",
             "--session",
             "target",
-            "--from-session",
-            "sender",
             "--message",
             "跨进程投递",
         ],
+        Some("sender"),
     );
     assert!(ok, "{sent}");
     let status = wait_for_exit(&mut child, std::time::Duration::from_secs(10));
@@ -1490,9 +1437,9 @@ fn mailbox_wait_sleeps_until_another_process_delivers_and_prints_only_the_final_
 
 #[test]
 fn mailbox_wait_validates_limit_and_timeout_at_entry_instead_of_waiting() {
-    let (f, exe) = mailbox_wait_fixture();
+    let (f, exe, _host) = mailbox_wait_fixture();
     for limit in ["0", "101"] {
-        let (ok, rejected) = f.run(
+        let (ok, rejected) = f.run_as(
             &exe,
             &[
                 "mailbox",
@@ -1504,11 +1451,12 @@ fn mailbox_wait_validates_limit_and_timeout_at_entry_instead_of_waiting() {
                 "--limit",
                 limit,
             ],
+            Some("target"),
         );
         assert!(!ok, "limit {limit}: {rejected}");
         assert_eq!(rejected["error"]["code"], "invalid_arguments");
     }
-    let (ok, rejected) = f.run(
+    let (ok, rejected) = f.run_as(
         &exe,
         &[
             "mailbox",
@@ -1518,6 +1466,7 @@ fn mailbox_wait_validates_limit_and_timeout_at_entry_instead_of_waiting() {
             "--timeout",
             "18446744073709551615",
         ],
+        Some("target"),
     );
     assert!(!ok, "{rejected}");
     assert_eq!(rejected["error"]["code"], "invalid_arguments");
@@ -1525,11 +1474,12 @@ fn mailbox_wait_validates_limit_and_timeout_at_entry_instead_of_waiting() {
 
 #[test]
 fn mailbox_wait_reports_timeout_after_the_server_bound_without_empty_progress() {
-    let (f, exe) = mailbox_wait_fixture();
+    let (f, exe, _host) = mailbox_wait_fixture();
     let started = std::time::Instant::now();
-    let (ok, waited) = f.run(
+    let (ok, waited) = f.run_as(
         &exe,
         &["mailbox", "wait", "--session", "target", "--timeout", "1"],
+        Some("target"),
     );
     assert!(ok, "{waited}");
     assert!(
@@ -1544,7 +1494,7 @@ fn mailbox_wait_reports_timeout_after_the_server_bound_without_empty_progress() 
 #[test]
 #[cfg(unix)]
 fn mailbox_wait_ends_as_cancelled_on_interrupt_and_keeps_unread_for_later_requests() {
-    let (f, exe) = mailbox_wait_fixture();
+    let (f, exe, _host) = mailbox_wait_fixture();
     let db = f.db.as_ref().unwrap();
     let mut child = spawn_mailbox_wait(&exe, &f, Some("60"));
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -1568,9 +1518,10 @@ fn mailbox_wait_ends_as_cancelled_on_interrupt_and_keeps_unread_for_later_reques
             .unread,
         1
     );
-    let (ok, waited) = f.run(
+    let (ok, waited) = f.run_as(
         &exe,
         &["mailbox", "wait", "--session", "target", "--timeout", "30"],
+        Some("target"),
     );
     assert!(ok, "{waited}");
     assert_eq!(waited["data"]["status"], "messages");
@@ -1579,7 +1530,7 @@ fn mailbox_wait_ends_as_cancelled_on_interrupt_and_keeps_unread_for_later_reques
 
 #[test]
 fn mailbox_wait_fails_clearly_when_the_recipient_session_is_deleted_mid_wait() {
-    let (f, exe) = mailbox_wait_fixture();
+    let (f, exe, _host) = mailbox_wait_fixture();
     let db = f.db.as_ref().unwrap();
     let mut child = spawn_mailbox_wait(&exe, &f, Some("60"));
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -1653,7 +1604,7 @@ fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() 
     incomplete.extend(["--from-session", "missing-session"]);
     let (ok, rejected) = f.run(exe, &incomplete);
     assert!(!ok);
-    assert_eq!(rejected["error"]["code"], "sender_unavailable");
+    assert_eq!(rejected["error"]["code"], "session_access_required");
     let (ok, out) = f.run(exe, &args);
     assert!(ok, "{out}");
     assert_eq!(out["data"]["status"], "updated");
@@ -1770,9 +1721,11 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     assert_eq!(view["data"]["members"].as_array().unwrap().len(), 2);
     assert_eq!(view["data"]["members"][0]["session_id"], "coord");
     assert_eq!(view["data"]["members"][0]["wake_method"], "desktop");
-    let (ok, inbox) = f.run(
+    let _host = support::session_desktop(&f.home, &["coord", "peer", "outsider"]);
+    let (ok, inbox) = f.run_as(
         exe,
         &["mailbox", "list", "--session", "coord", "--state", "unread"],
+        Some("coord"),
     );
     assert!(ok, "{inbox}");
     let prompt = inbox["data"]["items"][0]["body"]
@@ -1790,18 +1743,16 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     assert_eq!(items[0]["kind"], "start");
 
     // Speaking requires a live participation: join first, then report.
-    let (ok, joined) = f.run(
-        exe,
-        &[
-            "room",
-            "join",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-        ],
-    );
+    let join = ["room", "join", &room, "--run", &run];
+    let (ok, denied) = f.run(exe, &join);
+    assert!(!ok);
+    assert_eq!(denied["error"]["code"], "session_access_required");
+    let mut old = join.to_vec();
+    old.extend(["--from-session", "coord"]);
+    let (ok, denied) = f.run_as(exe, &old, Some("peer"));
+    assert!(!ok);
+    assert_eq!(denied["error"]["code"], "invalid_arguments");
+    let (ok, joined) = f.run_as(exe, &["room", "join", &room, "--run", &run], Some("peer"));
     assert!(ok, "{joined}");
     assert!(
         joined["data"]["notice"]
@@ -1810,7 +1761,7 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
         "the join answer names the next action: {joined}"
     );
 
-    let (ok, sent) = f.run(
+    let (ok, sent) = f.run_as(
         exe,
         &[
             "room",
@@ -1818,15 +1769,15 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
             &room,
             "--run",
             &run,
-            "--from-session",
-            "peer",
             "--message",
             "成员汇报",
         ],
+        Some("peer"),
     );
     assert!(ok, "{sent}");
+    assert_eq!(sent["data"]["sender_session_id"], "peer");
 
-    let (ok, rejected) = f.run(
+    let (ok, rejected) = f.run_as(
         exe,
         &[
             "room",
@@ -1834,41 +1785,18 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
             &room,
             "--run",
             &run,
-            "--from-session",
-            "outsider",
             "--message",
             "外人发言",
         ],
+        Some("outsider"),
     );
     assert!(!ok, "{rejected}");
 
-    let (ok, denied) = f.run(
-        exe,
-        &[
-            "room",
-            "stop",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-        ],
-    );
+    let (ok, denied) = f.run_as(exe, &["room", "stop", &room, "--run", &run], Some("peer"));
     assert!(!ok, "{denied}");
     assert_eq!(denied["error"]["code"], "operation_rejected");
 
-    let (ok, stopped) = f.run(
-        exe,
-        &[
-            "room",
-            "stop",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "coord",
-        ],
-    );
+    let (ok, stopped) = f.run_as(exe, &["room", "stop", &room, "--run", &run], Some("coord"));
     assert!(ok, "{stopped}");
     assert_eq!(stopped["data"]["run"]["status"], "stopped");
     let (ok, page) = f.run(exe, &["room", "messages", &room]);
@@ -1877,7 +1805,7 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     assert_eq!(last["kind"], "stop");
     assert_eq!(last["sender_session_id"], "coord");
 
-    let (ok, closed) = f.run(
+    let (ok, closed) = f.run_as(
         exe,
         &[
             "room",
@@ -1885,11 +1813,10 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
             &room,
             "--run",
             &run,
-            "--from-session",
-            "peer",
             "--message",
             "停后发言",
         ],
+        Some("peer"),
     );
     assert!(!ok, "{closed}");
     assert_eq!(closed["error"]["code"], "run_inactive");
@@ -1934,35 +1861,22 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     let room = started.room.id.clone();
     let run = started.run.id.clone();
 
+    let _host = support::session_desktop(&f.home, &["coord", "peer"]);
+
     // Join in one process: the claim persists and the resident listener starts.
-    let (ok, joined) = f.run(
-        exe,
-        &[
-            "room",
-            "join",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-        ],
-    );
+    let (ok, joined) = f.run_as(exe, &["room", "join", &room, "--run", &run], Some("peer"));
     assert!(ok, "{joined}");
-    assert!(joined["data"]["connection_id"].as_str().is_some());
+    let lease = joined["data"]["connection_id"].as_str().unwrap();
+    let listen = ["room", "listen", &room, "--run", &run, "--lease-id", lease];
+    let (ok, denied) = f.run(exe, &listen);
+    assert!(!ok);
+    assert_eq!(denied["error"]["code"], "session_access_required");
+    let (ok, denied) = f.run_as(exe, &listen, Some("coord"));
+    assert!(!ok);
+    assert_eq!(denied["error"]["code"], "identity_mismatch");
 
     // A second join reuses the resident lease across processes.
-    let (ok, rejoined) = f.run(
-        exe,
-        &[
-            "room",
-            "join",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-        ],
-    );
+    let (ok, rejoined) = f.run_as(exe, &["room", "join", &room, "--run", &run], Some("peer"));
     assert!(ok, "{rejoined}");
     // A fresh lease is reused across processes: same connection id, and the
     // reusing joiner reports it so no second resident listener spawns.
@@ -2027,34 +1941,16 @@ fn collaboration_participation_survives_across_real_cli_processes() {
 
     // Ack the start notice so nothing is pending, then wait with nothing
     // pending honours the server bound distinguishably.
-    let (ok, acked) = f.run(
+    let (ok, acked) = f.run_as(
         exe,
-        &[
-            "room",
-            "ack",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-            "--through-seq",
-            "1",
-        ],
+        &["room", "ack", &room, "--run", &run, "--through-seq", "1"],
+        Some("peer"),
     );
     assert!(ok, "{acked}");
-    let (ok, waited) = f.run(
+    let (ok, waited) = f.run_as(
         exe,
-        &[
-            "room",
-            "wait",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-            "--timeout",
-            "1",
-        ],
+        &["room", "wait", &room, "--run", &run, "--timeout", "1"],
+        Some("peer"),
     );
     assert!(ok, "{waited}");
     assert_eq!(waited["data"]["status"], "timeout");
@@ -2072,26 +1968,17 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     let sent = db
         .collaboration_send(&room, &run, Some("coord"), "来自负责人", "m1")
         .unwrap();
-    let (ok, waited) = f.run(
+    let (ok, waited) = f.run_as(
         exe,
-        &[
-            "room",
-            "wait",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-            "--timeout",
-            "10",
-        ],
+        &["room", "wait", &room, "--run", &run, "--timeout", "10"],
+        Some("peer"),
     );
     assert!(ok, "{waited}");
     assert_eq!(waited["data"]["status"], "messages");
     assert_eq!(waited["data"]["items"][0]["id"], sent.id);
 
     // Ack the handled position, then leave; the lease reports left.
-    let (ok, acked) = f.run(
+    let (ok, acked) = f.run_as(
         exe,
         &[
             "room",
@@ -2099,25 +1986,13 @@ fn collaboration_participation_survives_across_real_cli_processes() {
             &room,
             "--run",
             &run,
-            "--from-session",
-            "peer",
             "--through-seq",
             &sent.seq.to_string(),
         ],
+        Some("peer"),
     );
     assert!(ok, "{acked}");
-    let (ok, left) = f.run(
-        exe,
-        &[
-            "room",
-            "leave",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "peer",
-        ],
-    );
+    let (ok, left) = f.run_as(exe, &["room", "leave", &room, "--run", &run], Some("peer"));
     assert!(ok, "{left}");
     let (ok, view) = f.run(exe, &["room", "show", &room]);
     assert!(ok, "{view}");
@@ -2141,19 +2016,10 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     )
     .unwrap();
     db.collaboration_stop(&room, &run, None, "stop-1").unwrap();
-    let (ok, waited) = f.run(
+    let (ok, waited) = f.run_as(
         exe,
-        &[
-            "room",
-            "wait",
-            &room,
-            "--run",
-            &run,
-            "--from-session",
-            "coord",
-            "--timeout",
-            "5",
-        ],
+        &["room", "wait", &room, "--run", &run, "--timeout", "5"],
+        Some("coord"),
     );
     assert!(ok, "{waited}");
     assert_eq!(waited["data"]["status"], "stopped");

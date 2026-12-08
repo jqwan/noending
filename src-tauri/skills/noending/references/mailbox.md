@@ -10,7 +10,7 @@
 
 用户来信在本次对话中回复。会话来信按原信的 `sender_session_id` 回信，发信人用本次会话 ID。接收者和行动以用户授权或现有分工为准。附上对方需要的任务 ID、证据或接续条件。
 
-发信显式提供 `--from-session SELF` 或 `from_session: SELF`，内嵌终端以实际绑定为准。发送回执表示已保存，查阅状态见 `read_at`。超时重试见[接入规则](access.md)。
+发信只指定收件会话。NoEnding 用已验证的身份填写发件人。发送回执表示已保存，查阅状态见 `read_at`。超时重试见[接入规则](access.md)。
 
 ## 等待新信
 
@@ -23,11 +23,11 @@
 | 查未读 | `ne mailbox list --session SELF --state unread` | `mailbox_list {session:SELF,state:"unread"}` |
 | 查询全部记录 | `ne mailbox list --session SELF --state all` | `mailbox_list {session:SELF,state:"all"}` |
 | 单条读取 | `ne mailbox read --session SELF --message-id ID` | `mailbox_read {session:SELF,message_id:ID}` |
-| 标记已读 | `ne mailbox mark --session SELF --message-id ID --revision N --state read --from-session SELF` | `mailbox_mark {session:SELF,message_id:ID,revision:N,state:"read",from_session:SELF}` |
+| 标记已读 | `ne mailbox mark --session SELF --message-id ID --revision N --state read` | `mailbox_mark {session:SELF,message_id:ID,revision:N,state:"read"}` |
 | 改回未读 | 同上，`--state unread` | 同上，`state:"unread"` |
 | 等待新信 | `ne mailbox wait --session SELF [--timeout SECONDS]` | `mailbox_wait {session:SELF,timeout_seconds?,limit?}` |
-| 发信／回复 | `ne mailbox send --session TARGET --from-session SELF --message TEXT` | `mailbox_send {session:TARGET,from_session:SELF,message:TEXT}` |
+| 发信／回复 | `ne mailbox send --session TARGET --message TEXT` | `mailbox_send {session:TARGET,message:TEXT}` |
 
 `total` 和 `unread` 是整个信箱的数量。`wait` 有未读时立即返回 `status=messages` 和未读分页，到期返回 `status=timeout`，会话删除返回 `not_found`。取消或断开连接会结束等待。
 
-读取和等待不会自动标记。标记只作用于本次会话的信箱。智能体档案会话的信箱查询和等待也由后端验证收件会话身份。CLI 发信可用 `--file UTF8_FILE` 传长正文。
+读取和等待不会自动标记。标记只作用于本次会话的信箱。普通会话与智能体档案会话都需经桌面端验证才可使用信箱。外部 Codex 会话通过已配对的 NoEnding MCP 查阅或发信。CLI 发信可用 `--file UTF8_FILE` 传长正文。

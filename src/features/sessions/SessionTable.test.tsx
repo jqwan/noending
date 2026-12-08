@@ -64,7 +64,7 @@ it("uses terminal for CLI-capable formats and desktop for desktop-only formats",
   const desktopSession = { ...session, id: "desktop", agent: "workbuddy" } as unknown as Session;
   await act(async () => rerender(<SessionCards sessions={[desktopSession]} projectNameById={new Map()}
     onOpen={() => {}} onResume={onResume} onArchive={() => {}} onTerminalResume={onTerminalResume} />));
-  fireEvent.click(screen.getByRole("button", { name: "在桌面应用中继续修复布局" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "在桌面应用中继续修复布局" })); });
   expect(onResume).toHaveBeenCalledWith("desktop");
   expect(screen.queryByRole("button", { name: "在终端中继续修复布局" })).toBeNull();
 });

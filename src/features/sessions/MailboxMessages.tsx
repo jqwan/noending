@@ -12,6 +12,7 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
+import ExternalMailboxAccess from "./ExternalMailboxAccess";
 
 export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
   const resource = mailboxes[filter];
@@ -93,8 +94,10 @@ export function MailboxMessageDetail({ message, navigate }: { message: MailboxMe
   </div>;
 }
 
-export function MailboxHistory({ sessionId, navigate }: { sessionId: string; navigate: (route: Route) => void }) {
-  return <MailboxHistoryContent key={sessionId} sessionId={sessionId} navigate={navigate} />;
+interface MailboxHistoryProps { sessionId: string; navigate: (route: Route) => void; externalSupported?: boolean }
+
+export function MailboxHistory(props: MailboxHistoryProps) {
+  return <MailboxHistoryContent key={props.sessionId} {...props} />;
 }
 
 function MailboxComposer({ sessionId, onClose, onSent }: { sessionId: string; onClose: () => void; onSent: () => void }) {
@@ -126,10 +129,13 @@ function MailboxComposer({ sessionId, onClose, onSent }: { sessionId: string; on
   </Modal>;
 }
 
-function MailboxHistoryContent({ sessionId, navigate }: { sessionId: string; navigate: (route: Route) => void }) {
+function MailboxHistoryContent({ sessionId, navigate, externalSupported }: MailboxHistoryProps) {
   const { page, error, more, refresh } = useMailboxMessages(sessionId, "all");
   const [composing, setComposing] = useState(false);
-  return <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={<button type="button" className="btn small ghost icon-button" title="写信" aria-label="写信" onClick={() => setComposing(true)}><Icon name="chatPlus" /></button>} status={<>
+  return <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={<>
+    {externalSupported && <ExternalMailboxAccess sessionId={sessionId} />}
+    <button type="button" className="btn small ghost icon-button" title="写信" aria-label="写信" onClick={() => setComposing(true)}><Icon name="chatPlus" /></button>
+  </>} status={<>
       {error && <div role="alert" className="badge warn mailbox-history-error">{error}</div>}
     </>}>
 

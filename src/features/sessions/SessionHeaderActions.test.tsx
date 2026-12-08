@@ -6,6 +6,7 @@ import SessionHeaderActions, { DesktopContinueButton } from "./SessionHeaderActi
 import { clearReadResources } from "../../hooks/readResource";
 vi.mock("../../api", () => ({ api: {
   getOperationStatus: vi.fn(), refreshSession: vi.fn(), getToolStatus: vi.fn().mockResolvedValue({}),
+  continueSessionDesktop: vi.fn(),
 } }));
 afterEach(() => { cleanup(); clearReadResources(); vi.clearAllMocks(); });
 const View = () => <SessionHeaderActions sessionId="one" agent="pi" sourceKind="jsonl" title="测试" archived={false} onChanged={vi.fn()} />;
@@ -20,6 +21,35 @@ it("retains desktop availability across pages until a fresh AgentTool status arr
   expect(screen.getByRole("button")).toHaveProperty("disabled", true);
   await act(async () => { finish({ codex: { desktop_app_present: true } } as never); });
   expect(screen.getByRole("button")).toHaveProperty("disabled", false);
+});
+
+it("disables both desktop entry points while ChatGPT is opening and lets the user retry a failed open", async () => {
+  let fail!: (error: Error) => void;
+  let finish!: (value: Awaited<ReturnType<typeof api.continueSessionDesktop>>) => void;
+  vi.mocked(api.continueSessionDesktop)
+    .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<>
+    <DesktopContinueButton sessionId="one" agent="codex" archived={false} toolStatus={null} />
+    <DesktopContinueButton sessionId="other" agent="codex" archived={false} toolStatus={null} label="打开另一条会话" />
+  </>);
+  const first = screen.getByRole("button", { name: "在桌面应用中继续" });
+  const second = screen.getByRole("button", { name: "打开另一条会话" });
+  fireEvent.click(first);
+  expect(first.getAttribute("aria-busy")).toBe("true");
+  expect(second).toHaveProperty("disabled", true);
+  fireEvent.click(first);
+  fireEvent.click(second);
+  expect(api.continueSessionDesktop).toHaveBeenCalledTimes(1);
+  expect(api.continueSessionDesktop).toHaveBeenCalledWith("one");
+  await act(async () => { fail(new Error("Launch Services failed")); });
+  expect(first).toHaveProperty("disabled", false);
+  expect(second).toHaveProperty("disabled", false);
+  fireEvent.click(second);
+  expect(api.continueSessionDesktop).toHaveBeenLastCalledWith("other");
+  await act(async () => { finish({ uri: "codex://fixture", note: "已打开" }); });
+  expect(first).toHaveProperty("disabled", false);
+  expect(second).toHaveProperty("disabled", false);
 });
 it("keeps a queued synchronization disabled after acceptance and remount, then restores it when the worker finishes", async () => {
   let operations: OperationStatus[] = [];

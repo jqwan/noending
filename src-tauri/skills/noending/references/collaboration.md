@@ -2,7 +2,7 @@
 
 ## 加入协作
 
-用邀请里的任务、房间和运行 ID 核对当前运行及成员，再用[自己的会话 ID](identity.md)加入。以用户开启的运行和确认的分工为准。
+用邀请里的任务、房间和运行 ID 核对当前运行及成员。内嵌终端通过已验证的会话身份加入。以用户开启的运行和确认的分工为准。
 
 ## 保持参与
 
@@ -18,19 +18,19 @@
 
 ## 操作参考
 
-SELF 是你自己的 NoEnding 会话 ID，参与和写入时显式提供，内嵌终端以实际绑定为准。CLI/MCP 的这些操作针对已经开启的运行，成员配置和开启协作在任务页面。写入重试见[接入规则](access.md)。
+NoEnding 根据内嵌终端凭证填写会话身份。CLI/MCP 的这些操作针对已经开启的运行，成员配置和开启协作在任务页面。写入重试见[接入规则](access.md)。
 
 | 目的 | CLI | MCP |
 | --- | --- | --- |
 | 按任务定位 | `ne room resolve --task TASK` | `room_resolve {task:TASK}` |
 | 核对运行和成员 | `ne room show ROOM` | `room_show {room:ROOM}` |
-| 加入本次运行 | `ne room join ROOM --run RUN --from-session SELF` | `room_join {room:ROOM,run:RUN,from_session:SELF}` |
-| 等待未读 | `ne room wait ROOM --run RUN --from-session SELF [--timeout SECONDS]` | `room_wait {room:ROOM,run:RUN,from_session:SELF,timeout_seconds?}` |
+| 加入本次运行 | `ne room join ROOM --run RUN` | `room_join {room:ROOM,run:RUN}` |
+| 等待未读 | `ne room wait ROOM --run RUN [--timeout SECONDS]` | `room_wait {room:ROOM,run:RUN,timeout_seconds?}` |
 | 查询历史或续页 | `ne room messages ROOM [--run RUN] [--cursor CURSOR]` | `room_messages {room:ROOM,run:RUN,cursor?}` |
-| 确认查阅位置 | `ne room ack ROOM --run RUN --from-session SELF --through-seq N` | `room_ack {room:ROOM,run:RUN,from_session:SELF,through_seq:N}` |
-| 简要发言 | `ne room send ROOM --run RUN --from-session SELF --message TEXT` | `room_send {room:ROOM,run:RUN,from_session:SELF,message:TEXT}` |
-| 退出本人参与 | `ne room leave ROOM --run RUN --from-session SELF` | `room_leave {room:ROOM,run:RUN,from_session:SELF}` |
-| 负责人停止 | `ne room stop ROOM --run RUN --from-session SELF` | `room_stop {room:ROOM,run:RUN,from_session:SELF}` |
+| 确认查阅位置 | `ne room ack ROOM --run RUN --through-seq N` | `room_ack {room:ROOM,run:RUN,through_seq:N}` |
+| 简要发言 | `ne room send ROOM --run RUN --message TEXT` | `room_send {room:ROOM,run:RUN,message:TEXT}` |
+| 退出本人参与 | `ne room leave ROOM --run RUN` | `room_leave {room:ROOM,run:RUN}` |
+| 负责人停止 | `ne room stop ROOM --run RUN` | `room_stop {room:ROOM,run:RUN}` |
 
 ## 协作摘要
 

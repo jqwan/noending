@@ -1082,6 +1082,6 @@ describe("Sidebar 事件读取", () => {
     expect(api.listSessions).toHaveBeenCalledTimes(1);
     act(() => window.dispatchEvent(new Event(EVT_SYNCED)));
     expect(await screen.findByText("更新后的会话")).toBeTruthy();
-    expect(api.listProjectCards).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(api.listProjectCards).toHaveBeenCalledTimes(3));
   });
 });

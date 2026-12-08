@@ -41,6 +41,16 @@ pub(crate) fn private_write(path: &Path, content: &str) -> CliResult<()> {
     Ok(())
 }
 impl Connection {
+    pub(crate) fn read(path: &Path) -> CliResult<Self> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|_| CliError::new("connection_unavailable", "提取连接不可用或已结束"))?;
+        let connection: Self = serde_json::from_str(&text)?;
+        if connection.version != 1 {
+            return Err(CliError::new("protocol_mismatch", "CLI 连接协议版本不匹配"));
+        }
+        Ok(connection)
+    }
+
     pub fn create(directory: PathBuf) -> CliResult<Self> {
         private_dir(&directory)?;
         let connection = Self {
@@ -110,12 +120,7 @@ pub(crate) fn request_with_timeout(
     command: Value,
     timeout: Duration,
 ) -> CliResult<Value> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|_| CliError::new("connection_unavailable", "提取连接不可用或已结束"))?;
-    let connection: Connection = serde_json::from_str(&text)?;
-    if connection.version != 1 {
-        return Err(CliError::new("protocol_mismatch", "CLI 连接协议版本不匹配"));
-    }
+    let connection = Connection::read(path)?;
     let active = connection.directory.join("active");
     if std::fs::read_to_string(&active).ok().as_deref() != Some(connection.token.as_str()) {
         return Err(CliError::new("connection_expired", "连接已结束"));

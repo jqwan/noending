@@ -116,7 +116,7 @@ ne summary config set --tool none
 
 Antigravity 后台提取使用已登录的 `agy`，通过其终端沙箱调用 NoEnding CLI。平台要求见 [Antigravity CLI 沙箱说明](https://antigravity.google/docs/sandbox?tab=cli)。
 
-`session resolve --tool TOOL --native-id NATIVE_ID` 按运行工具与原生主会话／线程 ID 精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding 会话 ID）、`native_id`、`tool`、标题、项目 `project_id` 及会话时间等元数据；后续查询、写入及 `--from-session` 使用返回的 `id`。运行工具名称与 `runtime list` 一致，接受已有别名，例如 `claude`。
+`session resolve --tool TOOL --native-id NATIVE_ID` 按运行工具与原生主会话／线程 ID 精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding 会话 ID）、`native_id`、`tool`、标题、项目 `project_id` 及会话时间等元数据。后续操作指定会话时使用返回的 `id`。运行工具名称与 `runtime list` 一致，接受已有别名，例如 `claude`。
 
 此查询无需桌面在线，不扫描、不启动终端，也不自动同步；尚未摄入或 Home 不匹配时返回 `not_found`。应由调用方明确传入自己的原生身份，不读取 MCP 服务进程的会话环境来猜测调用者，也不按目录、标题或最新活动推断。Codex 使用线程 ID，文件名中回退版本的后缀 ID 不是独立会话身份；内部子智能体 的 ID 不自动映射为主会话。
 
@@ -170,22 +170,22 @@ ne session terminals --session SESSION_ID
 
 ## 会话信箱
 
-所有会话都能收信，包括来自无终端入口的工具的会话。信箱持久化，数据命令无需桌面运行：
+所有会话都能收信，包括来自无终端入口的工具的会话。使用信箱命令需要同一 Home 的桌面端在线，以验证当前会话身份。
 
 ```sh
 ne session resolve --tool codex --native-id NATIVE_ID
-ne mailbox send --session RECIPIENT --from-session SELF --file message.txt --request-id unique-id
+ne mailbox send --session RECIPIENT --file message.txt --request-id unique-id
 ne mailbox list --session SELF --state unread --limit 50
 ne mailbox read --session SELF --message-id MESSAGE_ID
-ne mailbox mark --session SELF --message-id MESSAGE_ID --revision N --state read --from-session SELF
+ne mailbox mark --session SELF --message-id MESSAGE_ID --revision N --state read
 ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 ```
 
 `list` 可用 `unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 
-`wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待跨进程可用、无需桌面运行，也不阻塞其他进程写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
+`wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待期间桌面端保持运行，返回消息前会重新验证身份。其他进程仍可写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
 
-发件人只有用户和会话 ID。用户消息由界面发送；CLI/MCP 发信必须显式提供有效来源会话，内嵌终端也不能省略 `--from-session` / `from_session`，不能使用 user、external 或匿名来源。内嵌终端先用 `session identity` 查询自身会话，外部运行工具用宿主原生 ID 解析；内嵌终端发信时，后端以实际绑定覆盖传入的来源，外部调用则使用并校验传入 ID。标记消息时，内嵌终端仍可省略来源，由绑定确定，显式来源与绑定冲突则拒绝；共享 MCP 调用显式提供已确认的来源。不按目录猜测身份，会话 ID 用于本地关联，不是认证凭证。
+桌面和移动端界面以用户身份发信。普通会话和智能体档案会话都凭经验证的会话身份使用信箱，发件 ID 由 NoEnding 填写。内嵌终端可用 `session identity` 查找自己的会话 ID。外部 Codex 会话通过[配对后的 MCP](mcp.md#外部-codex-会话发信)使用信箱。
 
 会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。消息含 `sender_session_id`（为空表示用户）、`body`、`created_at`、`read_at` 和 `revision`。向来源会话回复使用它的 sender_session_id，不解析正文前缀。
 
@@ -224,21 +224,21 @@ ne agent self
 
 ## 协作室
 
-每个任务至多一个协作室，消息单份存储、成员各自维护阅读位置。查询不需要桌面：
+每个任务至多一个协作室，消息单份存储、成员各自维护阅读位置。查询可以独立使用。加入、等消息、发言、标记已读、退出和停止由桌面端验证当前内嵌会话，NoEnding 自动填写操作者。
 
 ```sh
 ne room resolve --task TASK
 ne room show ROOM
 ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]
-ne room join ROOM --run RUN --from-session SELF
-ne room wait ROOM --run RUN --from-session SELF [--timeout SECONDS] [--limit 50]
-ne room ack ROOM --run RUN --from-session SELF --through-seq N
-ne room send ROOM --run RUN --from-session SELF --message TEXT (or --file FILE)
-ne room leave ROOM --run RUN --from-session SELF
-ne room stop ROOM --run RUN --from-session SELF
+ne room join ROOM --run RUN
+ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]
+ne room ack ROOM --run RUN --through-seq N
+ne room send ROOM --run RUN --message TEXT (or --file FILE)
+ne room leave ROOM --run RUN
+ne room stop ROOM --run RUN
 ```
 
-开启、成员选择、负责人更换和单独重试唤醒是桌面用户入口，模型没有开启或配置协作室的接口。成员模型在收到加入提示后用 `join` 建立参与连接（CLI 自动拉起驻留监听进程，每 10 秒续租；30 秒无续租显示连接中断），随后循环 `wait` → 完整查阅批次 → 按需发言 → `ack` 已读部分 → 继续 `wait`；空闲或超时不得提交宿主最终回复。`join` 与 `wait` 回包附带 `notice` 操作提示；`wait` 进入时标记 listening，交付批次标记 processing；不自动已读，`ack` 回执返回实际生效位置且仅向前。`send` 要求成员有效参与，已退场成员发言被拒（用户入口除外）。自己的发言不计入自己的未读。停止后的 run 返回 `status=stopped`，旧 run 报 `run_inactive`；`stop` 仅当前负责人可用。`leave` 是本人参与的清理，可重复调用。
+开启、成员选择、负责人更换和单独重试唤醒是桌面用户入口，模型没有开启或配置协作室的接口。内嵌终端中的成员在收到加入提示后用 `join` 建立参与连接（CLI 自动拉起驻留监听进程，每 10 秒续租；30 秒无续租显示连接中断），随后循环 `wait` → 完整查阅批次 → 按需发言 → `ack` 已读部分 → 继续 `wait`；空闲或超时不得提交宿主最终回复。`join` 与 `wait` 回包附带 `notice` 操作提示；`wait` 进入时标记 listening，交付批次标记 processing；不自动已读，`ack` 回执返回实际生效位置且仅向前。`send` 要求成员有效参与，已退场成员发言被拒（用户入口除外）。自己的发言不计入自己的未读。停止后的 run 返回 `status=stopped`，旧 run 报 `run_inactive`；`stop` 仅当前负责人可用。`leave` 是本人参与的清理，可重复调用。
 
 ## 摘要
 

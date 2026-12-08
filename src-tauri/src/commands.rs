@@ -349,12 +349,12 @@ pub fn preview_new_session(
 /// is the backstop. Trash is the hard gate; source availability does not
 /// matter (the desktop app reads its own store, not our transcript).
 #[tauri::command]
-pub fn continue_session_desktop(
+pub async fn continue_session_desktop(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     session_id: String,
 ) -> Result<crate::adapters::DesktopResume> {
-    let route = with_db(&state, |db| {
+    let (agent, route) = with_db(&state, |db| {
         let session = db
             .get_session(&session_id)?
             .ok_or_else(|| other("Session 不存在"))?;
@@ -368,17 +368,84 @@ pub fn continue_session_desktop(
                 )));
             }
         }
-        Ok(crate::adapters::adapter_for(session.agent).desktop_resume_route(&session))
+        Ok((
+            session.agent,
+            crate::adapters::adapter_for(session.agent).desktop_resume_route(&session),
+        ))
     })?;
     match route {
-        crate::adapters::ResumeRoute::Desktop(open) => {
-            crate::platform::launcher::open_uri(&open.uri)?;
+        crate::adapters::ResumeRoute::Desktop(mut open) => {
+            open.note = open_desktop_session(&app, agent, &open.uri)
+                .await?
+                .unwrap_or(open.note);
             ingestion::enqueue(&app, ingestion::IngestScope::RefreshSession(session_id));
             Ok(open)
         }
         crate::adapters::ResumeRoute::Terminal => Err(other("该会话格式没有桌面端打开方式")),
         crate::adapters::ResumeRoute::Refused(reason) => Err(other(reason)),
     }
+}
+
+async fn open_desktop_session(
+    app: &AppHandle,
+    agent: AgentTool,
+    uri: &str,
+) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    if agent == AgentTool::Codex {
+        use crate::{platform::codex_desktop, session_control::DesktopHost};
+
+        let _opening = codex_desktop::begin_open()?;
+        let handle = app.clone();
+        let uri = uri.to_owned();
+        let (key, result) = run_on_blocking_worker(move || {
+            let host = handle.state::<DesktopHost>();
+            let launch = host
+                .codex_launch_status()
+                .map_err(|error| other(error.message))?;
+            objc2::rc::autoreleasepool(|_| {
+                codex_desktop::open(
+                    &uri,
+                    launch.enabled.then_some(|| {
+                        host.issue_codex_launch_key()
+                            .map_err(|error| other(error.message))
+                    }),
+                )
+            })
+        })
+        .await??;
+        let host = app.state::<DesktopHost>();
+        let opened = result
+            .await
+            .unwrap_or_else(|_| Err(other("未收到 macOS 的打开结果")));
+        if let Err(error) = opened {
+            if let Some(key) = &key {
+                host.discard_codex_launch_key(key).map_err(|cleanup| {
+                    other(format!("{error}。清理启动凭证失败：{}", cleanup.message))
+                })?;
+            }
+            return Err(error);
+        }
+        let note = host
+            .codex_launch_status()
+            .ok()
+            .filter(|launch| launch.enabled)
+            .map(|launch| {
+                if launch.connected {
+                    "已在 ChatGPT 中继续，发信连接器已就绪"
+                } else if key.is_some() {
+                    "已在 ChatGPT 中打开，连接器将在首次发信时自动登记"
+                } else {
+                    "已在 ChatGPT 中继续。正在运行的 Codex 尚未登记自动发信"
+                }
+                .into()
+            });
+        return Ok(note);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, agent);
+    crate::platform::launcher::open_uri(uri)?;
+    Ok(None)
 }
 
 /// Resume this session in the embedded terminal if it has no live terminal.
@@ -1069,9 +1136,7 @@ pub(crate) async fn send_summary_delegation(
         crate::context::delegation::send(&db, &kind, &target, mode, &recipient)
     })
     .await??;
-    let _ = app.emit("mailbox-changed", ());
-    app.state::<crate::terminal::TerminalRegistry>()
-        .kick_notifications("");
+    notify_mailbox_changed(&app);
     Ok(())
 }
 
@@ -1088,6 +1153,12 @@ pub(crate) async fn latest_summary_delegation(
         .await?
 }
 
+pub(crate) fn notify_mailbox_changed(app: &AppHandle) {
+    let _ = app.emit("mailbox-changed", ());
+    app.state::<crate::terminal::TerminalRegistry>()
+        .kick_notifications("");
+}
+
 #[tauri::command]
 pub fn mailbox_send(
     app: AppHandle,
@@ -1096,9 +1167,7 @@ pub fn mailbox_send(
     body: String,
 ) -> Result<crate::storage::mailbox::MailboxMessage> {
     let m = state.db.mailbox_send(&session, None, &body)?;
-    let _ = app.emit("mailbox-changed", ());
-    app.state::<crate::terminal::TerminalRegistry>()
-        .kick_notifications("");
+    notify_mailbox_changed(&app);
     Ok(m)
 }
 #[tauri::command]

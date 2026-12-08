@@ -40,6 +40,7 @@ pub struct SessionDetail {
     pub source_status: SourceAvailability,
     /// Resume eligibility: active session + a present source.
     pub can_resume: bool,
+    pub external_mailbox_supported: bool,
     /// when this session is a fork, its source Session summary.
     pub forked_from: Option<Session>,
 }
@@ -148,6 +149,8 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
             .map_or(true, crate::launcher::is_usable_directory);
         let can_resume =
             !session.is_archived() && source_status == SourceAvailability::Present && cwd_usable;
+        let external_mailbox_supported =
+            !session.is_archived() && session.agent == AgentTool::Codex;
         let workspace_path = match session.workspace_path_id.as_deref() {
             Some(id) => db.get_workspace_path(id)?.map(|wp| {
                 Ok::<_, crate::error::AppError>(SessionWorkspacePath {
@@ -178,6 +181,7 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
             processed_message_sequence,
             source_status,
             can_resume,
+            external_mailbox_supported,
             forked_from,
         })
     })

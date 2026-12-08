@@ -10,6 +10,7 @@ pub mod commands;
 pub mod context;
 pub mod domain;
 pub mod error;
+mod external_session;
 pub mod ingestion;
 pub mod launcher;
 pub mod lifecycle;
@@ -104,9 +105,13 @@ pub fn run() {
                 app.state::<terminal::TerminalRegistry>()
                     .initialize_mailboxes(&state.db)?;
                 let handle = app.handle().clone();
-                let host = session_control::DesktopHost::start(&home, move |command, sender| {
-                    session_control::dispatch(&handle, command, sender.as_deref())
-                })?;
+                let mailbox_handle = handle.clone();
+                let host = session_control::DesktopHost::start_with_external_sessions(
+                    &home,
+                    state.db.clone(),
+                    move |command, sender| session_control::dispatch(&handle, command, sender.as_deref()),
+                    move || commands::notify_mailbox_changed(&mailbox_handle),
+                )?;
                 app.manage(host);
             }
 
@@ -285,6 +290,13 @@ pub fn run() {
             // Session Lifecycle: Trash / Restore and the
             // stateless permanent LOCAL deletion. The UI submits ids only.
             commands::session_lifecycle::archive_session,
+            commands::session_lifecycle::approve_external_session,
+            commands::session_lifecycle::revoke_external_session,
+            commands::session_lifecycle::approve_external_connector,
+            commands::session_lifecycle::revoke_external_connector,
+            commands::session_lifecycle::codex_launch_status,
+            commands::session_lifecycle::set_codex_launch_enabled,
+            commands::session_lifecycle::external_session_mcp_config,
             commands::session_lifecycle::restore_session,
             commands::session_lifecycle::get_session_local_delete_preview,
             commands::session_lifecycle::permanently_delete_session,

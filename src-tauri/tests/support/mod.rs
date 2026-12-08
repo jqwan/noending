@@ -8,6 +8,35 @@
 use noending::domain::{AgentTool, Id, Project, Session, Workstream};
 use noending_lib as noending;
 
+pub fn session_desktop(
+    home: &noending::workspace::home::NoEndingHome,
+    sessions: &[&str],
+) -> noending::session_control::DesktopHost {
+    use noending::session_control::{ControlCommand, DesktopHost};
+    let sessions: Vec<_> = sessions.iter().map(|id| (*id).to_owned()).collect();
+    DesktopHost::start(home, move |command, terminal| {
+        if let (ControlCommand::VerifyAgentSession { access }, Some(id)) = (command, terminal) {
+            if sessions.contains(&id) && access == format!("test-access-{id}") {
+                return Ok(
+                    serde_json::json!({"session_id":id,"identity_revision":0,"agent_id":null}),
+                );
+            }
+        }
+        Err(noending::cli::CliError {
+            code: "session_access_denied".into(),
+            message: "fixture refused invalid session credentials".into(),
+            details: None,
+        })
+    })
+    .unwrap()
+}
+
+pub fn session_credentials(command: &mut std::process::Command, session: &str) {
+    command
+        .env("NOENDING_TERMINAL_ID", session)
+        .env("NOENDING_SESSION_ACCESS", format!("test-access-{session}"));
+}
+
 /// A path-backed, app-named Project.
 pub fn project(id: Id, name: impl Into<String>) -> Project {
     let ts = noending::storage::now();

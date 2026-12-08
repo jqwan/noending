@@ -58,7 +58,7 @@ fn save(file: &mut File, receipt: &Receipt) -> CliResult<()> {
 pub(super) fn show(home: &NoEndingHome, id: &str) -> CliResult<Value> {
     show_for(home, id, None)
 }
-pub(super) fn show_for(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<Value> {
+pub(crate) fn show_for(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<Value> {
     show_at(id, &path(home, id, session)?)
 }
 pub(crate) fn show_at(id: &str, path: &std::path::Path) -> CliResult<Value> {
@@ -93,7 +93,7 @@ pub(crate) fn execute(
 ) -> CliResult<Value> {
     execute_for(home, id, None, command, run)
 }
-pub(super) fn execute_for(
+pub(crate) fn execute_for(
     home: &NoEndingHome,
     id: &str,
     session: Option<&str>,

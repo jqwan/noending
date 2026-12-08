@@ -60,6 +60,9 @@ pub(crate) enum Command {
     MailboxSend(crate::mailbox::Send),
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
+    ExternalSessionPair {
+        connector: bool,
+    },
     AgentCreate(crate::agent::AgentProfileInput),
     AgentList {
         name: Option<String>,
@@ -85,26 +88,22 @@ pub(crate) enum Command {
     RoomJoin {
         room: String,
         run: String,
-        from_session: String,
         holder: String,
     },
     RoomWait {
         room: String,
         run: String,
-        from_session: String,
         timeout_seconds: Option<u64>,
         limit: usize,
     },
     RoomAck {
         room: String,
         run: String,
-        from_session: String,
         through_seq: i64,
     },
     RoomLeave {
         room: String,
         run: String,
-        from_session: String,
     },
     /// Internal: the resident participation listener spawned by `room join`.
     RoomListen {
@@ -328,39 +327,12 @@ impl Service {
         }))
     }
 
-    fn agent_session(&self, claimed: Option<&str>) -> CliResult<String> {
+    fn verified_session(&self, claimed: Option<&str>) -> CliResult<String> {
         let session = self.agent_caller.verify(&self.home)?;
-        if claimed.is_some_and(|claimed| claimed != session) {
-            return Err(CliError::new(
-                "identity_mismatch",
-                "来源会话与已验证身份不一致",
-            ));
+        if let Some(claimed) = claimed {
+            crate::mailbox::require_session(&session, claimed)?;
         }
         Ok(session)
-    }
-
-    fn authorize_session_mailbox(&self, recipient: &str) -> CliResult<()> {
-        if crate::agent::session_agent_id(&self.db, recipient)?.is_some() {
-            self.agent_session(Some(recipient))?;
-        }
-        Ok(())
-    }
-
-    fn session_mail_sender(&self, claimed: &str, recipient: &str) -> CliResult<(String, bool)> {
-        let sender = if self.agent_caller.has_credentials() {
-            self.agent_session(None)?
-        } else {
-            crate::mailbox::actor(&self.db, &self.home, Some(claimed))?
-        };
-        let protected = crate::agent::session_agent_id(&self.db, &sender)?.is_some()
-            || crate::agent::session_agent_id(&self.db, recipient)?.is_some();
-        if protected && !self.agent_caller.has_credentials() {
-            return Err(CliError::new(
-                "session_access_required",
-                "智能体对话的收发信需要会话凭证",
-            ));
-        }
-        Ok((sender, protected))
     }
 
     fn update_ordinary_project(
@@ -405,7 +377,7 @@ impl Service {
             } => self.execute_once(&request_id, *command),
             Command::Receipt { id } => {
                 if self.agent_caller.has_credentials() {
-                    let session = self.agent_session(None)?;
+                    let session = self.verified_session(None)?;
                     match super::receipts::show_for(&self.home, &id, Some(&session)) {
                         Err(error) if error.code == "not_found" => {}
                         result => return result,
@@ -423,30 +395,36 @@ impl Service {
                 crate::session_control::request(&self.home, command, None)
             }
             Command::MailboxList(p) => {
-                self.authorize_session_mailbox(&p.session)?;
+                let session = self.verified_session(Some(&p.session))?;
                 Ok(serde_json::to_value(
                     self.db
-                        .mailbox_list(&p.session, &p.state, p.cursor, p.limit)?,
+                        .mailbox_list(&session, &p.state, p.cursor, p.limit)?,
                 )?)
             }
             Command::MailboxRead(p) => {
-                self.authorize_session_mailbox(&p.session)?;
+                let session = self.verified_session(Some(&p.session))?;
                 Ok(serde_json::to_value(
-                    self.db.mailbox_read(&p.session, &p.message_id)?,
+                    self.db.mailbox_read(&session, &p.message_id)?,
                 )?)
             }
             Command::MailboxSend(p) => {
-                let (sender, _) = self.session_mail_sender(&p.from_session, &p.session)?;
-                crate::mailbox::send(&self.db, &sender, p)
+                let session = self.verified_session(None)?;
+                crate::mailbox::send_as(&self.db, &self.home, &session, p, None, || {})
             }
             Command::MailboxMark(p) => {
-                self.authorize_session_mailbox(&p.session)?;
-                crate::mailbox::mark(&self.db, &self.home, p)
+                let session = self.verified_session(None)?;
+                crate::mailbox::mark_as(&self.db, &self.home, &session, p, None)
             }
             Command::MailboxWait(p) => {
-                self.authorize_session_mailbox(&p.session)?;
-                crate::mailbox::wait(&self.db, p)
+                let session = p.session.clone();
+                crate::mailbox::wait(&self.db, p, || {
+                    self.verified_session(Some(&session)).map(|_| ())
+                })
             }
+            Command::ExternalSessionPair { .. } => Err(CliError::new(
+                "session_access_required",
+                "外部会话须通过受支持的 MCP 连接器配对",
+            )),
             Command::AgentCreate(input) => {
                 let (id, project) = crate::agent::create_user_profile(
                     &self.db,
@@ -488,17 +466,16 @@ impl Service {
             } => crate::collaboration::messages(&self.db, &room, run.as_deref(), cursor, limit),
             Command::RoomSend(p) => crate::collaboration::send(
                 &self.db,
-                &self.home,
                 &p.room,
                 &p.run,
                 &p.message,
-                Some(&p.from_session),
+                &self.verified_session(None)?,
                 // CLI retries with the same --request-id replay the receipt
                 // before reaching this point; the column dedupes desktop calls.
                 &crate::storage::new_id(),
             ),
             Command::RoomStop(p) => {
-                let initiator = crate::mailbox::actor(&self.db, &self.home, Some(&p.from_session))?;
+                let initiator = self.verified_session(None)?;
                 crate::collaboration::stop(
                     &self.db,
                     crate::collaboration::StopParams {
@@ -513,16 +490,15 @@ impl Service {
             Command::RoomJoin {
                 room,
                 run,
-                from_session,
                 holder: p_holder,
             } => {
+                let session = self.verified_session(None)?;
                 let joined = crate::collaboration::join(
                     &self.db,
-                    &self.home,
+                    &session,
                     crate::collaboration::RoomJoin {
                         room: room.clone(),
                         run: run.clone(),
-                        from_session,
                         holder: p_holder.clone(),
                         holder_instance: self.instance_id.clone(),
                     },
@@ -539,11 +515,13 @@ impl Service {
                 } else if p_holder == "cli" {
                     spawn_room_listener(&self.db, &self.home.root, &room, &run, &connection)
                 } else {
+                    let service = self.clone();
                     crate::collaboration::spawn_mcp_heartbeat(
                         self.db.clone(),
                         room.clone(),
                         run.clone(),
                         connection.clone(),
+                        move || service.verified_session(Some(&session)).is_ok(),
                     )
                 };
                 if !spawned {
@@ -558,56 +536,68 @@ impl Service {
             Command::RoomWait {
                 room,
                 run,
-                from_session,
                 timeout_seconds,
                 limit,
-            } => crate::collaboration::room_wait(
-                &self.db,
-                &self.home,
-                crate::collaboration::RoomWait {
-                    room,
-                    run,
-                    from_session,
-                    timeout_seconds,
-                    limit,
-                },
-            ),
+            } => {
+                let session = self.verified_session(None)?;
+                crate::collaboration::room_wait(
+                    &self.db,
+                    &session,
+                    crate::collaboration::RoomWait {
+                        room,
+                        run,
+                        timeout_seconds,
+                        limit,
+                    },
+                    || self.verified_session(Some(&session)).map(|_| ()),
+                )
+            }
             Command::RoomAck {
                 room,
                 run,
-                from_session,
                 through_seq,
             } => crate::collaboration::ack(
                 &self.db,
-                &self.home,
+                &self.verified_session(None)?,
                 crate::collaboration::RoomAck {
                     room,
                     run,
-                    from_session,
                     through_seq,
                 },
             ),
-            Command::RoomLeave {
-                room,
-                run,
-                from_session,
-            } => crate::collaboration::leave(
+            Command::RoomLeave { room, run } => crate::collaboration::leave(
                 &self.db,
-                &self.home,
-                crate::collaboration::RoomLeave {
-                    room,
-                    run,
-                    from_session,
-                },
+                &self.verified_session(None)?,
+                crate::collaboration::RoomLeave { room, run },
             ),
             Command::RoomListen {
                 room,
                 run,
                 connection,
             } => {
+                let session = self.verified_session(None)?;
+                let owns_lease = self
+                    .db
+                    .collaboration_participations_for_run(&run)?
+                    .iter()
+                    .any(|part| {
+                        part.id == connection
+                            && part.room_id == room
+                            && part.session_id == session
+                            && part.holder == "cli"
+                            && part.left_at.is_none()
+                    });
+                if !owns_lease {
+                    return Err(CliError::new(
+                        "identity_mismatch",
+                        "参与连接不属于当前已验证会话",
+                    ));
+                }
                 // The resident listener is internal; its exit code never
                 // reaches a caller, so keep the JSON contract trivial.
-                let code = crate::collaboration::listen(&self.db, &room, &run, &connection);
+                let code = crate::collaboration::listen(&self.db, &room, &run, &connection, || {
+                    self.verified_session(Some(&session)).is_ok()
+                });
                 Ok(json!({"listening":false,"exit":code}))
             }
             Command::Status => Ok(
@@ -992,19 +982,27 @@ impl Service {
         .path)
     }
     fn verify_delegated_sender(&self, mail: &str, claimed: &str) -> CliResult<()> {
-        let (actor, _) = self.session_mail_sender(claimed, claimed)?;
-        if actor != claimed {
-            return Err(CliError::new("identity_mismatch", "当前会话与收件会话不符"));
-        }
+        let actor = self.verified_session(Some(claimed))?;
         context::delegation::verify_recipient(&self.db, mail, &actor)
     }
     fn execute_once(self: &Arc<Self>, id: &str, command: Command) -> CliResult<Value> {
         if !command.is_write() {
             return Err(CliError::new("invalid_arguments", "请求编号只支持写操作"));
         }
-        if let Command::SessionControl { command } = command {
-            return crate::session_control::request(&self.home, command, Some(id.to_string()));
-        }
+        let command = match command {
+            Command::SessionControl { command } => {
+                return crate::session_control::request(&self.home, command, Some(id.to_string()));
+            }
+            Command::MailboxSend(p) => {
+                let session = self.verified_session(None)?;
+                return crate::mailbox::send_as(&self.db, &self.home, &session, p, Some(id), || {});
+            }
+            Command::MailboxMark(p) => {
+                let session = self.verified_session(None)?;
+                return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
+            }
+            other => other,
+        };
         // A request for "self" identifies a durable agent, even across its sessions.
         let payload = match &command {
             Command::CreateTask {
@@ -1016,29 +1014,19 @@ impl Service {
             }
             _ => serde_json::to_vec(&command)?,
         };
-        if let Command::MailboxSend(p) = command {
-            let (sender, protected) = self.session_mail_sender(&p.from_session, &p.session)?;
-            return super::receipts::execute_for(
-                &self.home,
-                id,
-                protected.then_some(sender.as_str()),
-                &payload,
-                || crate::mailbox::send(&self.db, &sender, p),
-            );
-        }
         let session = match &command {
+            Command::RoomSend(_)
+            | Command::RoomStop(_)
+            | Command::RoomJoin { .. }
+            | Command::RoomAck { .. }
+            | Command::RoomLeave { .. } => Some(self.verified_session(None)?),
             Command::SubmitExtraction {
                 delegation: Some(mail),
                 from_session: Some(sender),
                 ..
             } => {
                 self.verify_delegated_sender(mail, sender)?;
-                self.agent_caller.has_credentials().then(|| sender.clone())
-            }
-            Command::MailboxMark(p)
-                if crate::agent::session_agent_id(&self.db, &p.session)?.is_some() =>
-            {
-                Some(self.agent_session(Some(&p.session))?)
+                Some(sender.clone())
             }
             _ => None,
         };

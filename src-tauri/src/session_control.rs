@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::Manager;
 
@@ -33,10 +33,27 @@ pub struct StartSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlCommand {
-    List { session: Option<String> },
-    Identity { claimed: Option<String> },
-    VerifyAgentSession { access: String },
-    VerifyAgentProfile { access: String },
+    List {
+        session: Option<String>,
+    },
+    Identity {
+        claimed: Option<String>,
+    },
+    VerifyAgentSession {
+        access: String,
+    },
+    VerifyAgentProfile {
+        access: String,
+    },
+    PairExternalSession {
+        pair: crate::external_session::Pair,
+    },
+    RegisterCodexLaunch {
+        registration: crate::external_session::trusted_launch::Registration,
+    },
+    CallExternalSession {
+        call: crate::external_session::Call,
+    },
     Start(StartSession),
 }
 impl ControlCommand {
@@ -47,6 +64,9 @@ impl ControlCommand {
                 | Self::Identity { .. }
                 | Self::VerifyAgentSession { .. }
                 | Self::VerifyAgentProfile { .. }
+                | Self::PairExternalSession { .. }
+                | Self::RegisterCodexLaunch { .. }
+                | Self::CallExternalSession { .. }
         )
     }
 }
@@ -65,6 +85,11 @@ fn endpoint(home: &NoEndingHome) -> PathBuf {
 }
 fn lease_path(home: &NoEndingHome) -> PathBuf {
     home.runtime_dir.join("desktop-control.lock")
+}
+pub(crate) fn external_connector_connection(
+    home: &NoEndingHome,
+) -> CliResult<transport::Connection> {
+    transport::Connection::read(&endpoint(home)).map_err(|_| unavailable())
 }
 fn unavailable() -> CliError {
     CliError::new(
@@ -291,11 +316,38 @@ pub struct DesktopHost {
     _lease: File,
     _access: crate::workspace::home::HomeAccess,
     worker: Option<std::thread::JoinHandle<()>>,
+    external_sessions: Option<Arc<crate::external_session::ExternalSessions>>,
 }
 impl DesktopHost {
     pub fn start(
         home: &NoEndingHome,
         dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + 'static,
+    ) -> CliResult<Self> {
+        Self::start_inner(home, None, dispatch, || {})
+    }
+
+    pub fn start_with_external_sessions(
+        home: &NoEndingHome,
+        db: Arc<crate::storage::Db>,
+        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + 'static,
+        on_mailbox_sent: impl Fn() + Send + 'static,
+    ) -> CliResult<Self> {
+        Self::start_inner(
+            home,
+            Some(Arc::new(crate::external_session::ExternalSessions::new(
+                db,
+                home.clone(),
+            ))),
+            dispatch,
+            on_mailbox_sent,
+        )
+    }
+
+    fn start_inner(
+        home: &NoEndingHome,
+        external_sessions: Option<Arc<crate::external_session::ExternalSessions>>,
+        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + 'static,
+        on_mailbox_sent: impl Fn() + Send + 'static,
     ) -> CliResult<Self> {
         let access = home.acquire_access()?;
         let lease = crate::platform::file_lock::exclusive(&lease_path(home)).map_err(|_| {
@@ -311,6 +363,7 @@ impl DesktopHost {
         let worker_stop = stopped.clone();
         let worker_connection = connection.clone();
         let worker_home = home.clone();
+        let worker_external = external_sessions.clone();
         let mut host = Self {
             connection,
             endpoint,
@@ -318,11 +371,13 @@ impl DesktopHost {
             _lease: lease,
             _access: access,
             worker: None,
+            external_sessions,
         };
         host.worker = Some(
             std::thread::Builder::new()
                 .name("desktop-session-control".into())
                 .spawn(move || {
+                    let mut last_external_cleanup = Instant::now();
                     while !worker_stop.load(Ordering::Acquire) {
                         transport::serve_pending(&worker_connection, |value| {
                             if worker_stop.load(Ordering::Acquire) {
@@ -347,14 +402,97 @@ impl DesktopHost {
                             } else if request.request_id.is_some() {
                                 Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"))
                             } else {
-                                dispatch(request.command, request.sender_terminal)
+                                match request.command {
+                                    ControlCommand::PairExternalSession { pair } => worker_external
+                                        .as_ref()
+                                        .ok_or_else(unavailable)?
+                                        .begin(&worker_connection.directory, pair),
+                                    ControlCommand::RegisterCodexLaunch { registration } => {
+                                        worker_external
+                                            .as_ref()
+                                            .ok_or_else(unavailable)?
+                                            .register_launch(&worker_connection.token, registration)
+                                    }
+                                    ControlCommand::CallExternalSession { call } => {
+                                        worker_external.as_ref().ok_or_else(unavailable)?.call(
+                                            &worker_home,
+                                            &worker_connection.token,
+                                            call,
+                                            &on_mailbox_sent,
+                                        )
+                                    }
+                                    command => dispatch(command, request.sender_terminal),
+                                }
                             }
                         });
+                        if let Some(external) = &worker_external {
+                            if last_external_cleanup.elapsed() >= Duration::from_secs(1) {
+                                external.prune_disconnected();
+                                last_external_cleanup = Instant::now();
+                            }
+                        }
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 })?,
         );
         Ok(host)
+    }
+
+    pub fn approve_external_session(&self, session: &str, code: &str) -> CliResult<()> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .approve(session, code)
+    }
+
+    pub fn revoke_external_session(&self, session: &str) {
+        if let Some(external) = &self.external_sessions {
+            external.revoke(session);
+        }
+    }
+
+    pub fn approve_external_connector(&self, code: &str) -> CliResult<()> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .approve_connector(code)
+    }
+
+    pub fn revoke_external_connector(&self) {
+        if let Some(external) = &self.external_sessions {
+            external.revoke_connector();
+        }
+    }
+
+    pub fn codex_launch_status(
+        &self,
+    ) -> CliResult<crate::external_session::trusted_launch::LaunchStatus> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .launch_status()
+    }
+
+    pub fn set_codex_launch_enabled(&self, enabled: bool) -> CliResult<()> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .set_launch_enabled(enabled)
+    }
+
+    pub fn issue_codex_launch_key(&self) -> CliResult<Option<String>> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .issue_launch_key()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn discard_codex_launch_key(&self, key: &str) -> CliResult<()> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .discard_launch_key(key)
     }
 }
 impl Drop for DesktopHost {
@@ -457,6 +595,12 @@ pub(crate) fn dispatch(
                 &state.db, current,
             )?)?)
         }
+        ControlCommand::PairExternalSession { .. }
+        | ControlCommand::RegisterCodexLaunch { .. }
+        | ControlCommand::CallExternalSession { .. } => Err(CliError::new(
+            "invalid_request",
+            "外部会话请求须由桌面授权服务处理",
+        )),
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
             require_ordinary_launch(&home, options.cwd.as_deref())?;

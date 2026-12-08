@@ -337,7 +337,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             "mailbox" if action == "send" && words.len() == 2 => {
                 Command::MailboxSend(crate::mailbox::Send {
                     session: options.required("session")?,
-                    from_session: options.required("from-session")?,
                     message: options
                         .message()?
                         .ok_or_else(|| invalid("缺少 --message 或 --file"))?,
@@ -349,7 +348,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     message_id: options.required("message-id")?,
                     revision: options.number("revision", -1)?,
                     state: options.required("state")?,
-                    from_session: options.take("from-session"),
                 })
             }
             "room" if action == "resolve" && words.len() == 2 => Command::RoomResolve {
@@ -371,7 +369,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 Command::RoomSend(crate::collaboration::RoomSend {
                     room: id(&words)?,
                     run: options.required("run")?,
-                    from_session: options.required("from-session")?,
                     message: options
                         .message()?
                         .ok_or_else(|| invalid("缺少 --message 或 --file"))?,
@@ -381,19 +378,16 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 Command::RoomStop(crate::collaboration::RoomStop {
                     room: id(&words)?,
                     run: options.required("run")?,
-                    from_session: options.required("from-session")?,
                 })
             }
             "room" if action == "join" && words.len() == 3 => Command::RoomJoin {
                 room: id(&words)?,
                 run: options.required("run")?,
-                from_session: options.required("from-session")?,
                 holder: "cli".to_string(),
             },
             "room" if action == "wait" && words.len() == 3 => Command::RoomWait {
                 room: id(&words)?,
                 run: options.required("run")?,
-                from_session: options.required("from-session")?,
                 timeout_seconds: options
                     .take("timeout")
                     .map(|s| s.parse().map_err(|_| invalid("--timeout 无效")))
@@ -403,13 +397,11 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             "room" if action == "ack" && words.len() == 3 => Command::RoomAck {
                 room: id(&words)?,
                 run: options.required("run")?,
-                from_session: options.required("from-session")?,
                 through_seq: options.number("through-seq", -1)?,
             },
             "room" if action == "leave" && words.len() == 3 => Command::RoomLeave {
                 room: id(&words)?,
                 run: options.required("run")?,
-                from_session: options.required("from-session")?,
             },
             "room" if action == "listen" && words.len() == 3 => Command::RoomListen {
                 room: id(&words)?,
@@ -674,9 +666,9 @@ fn help_for(resource: Option<&str>) -> CliResult<Value> {
     let usage = match resource {
         None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
-        Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN --from-session ID", "ne room wait ROOM --run RUN --from-session ID [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --from-session ID --through-seq N", "ne room send ROOM --run RUN --from-session ID --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN --from-session ID", "ne room stop ROOM --run RUN --from-session ID"],
+        Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
         Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self"],
-        Some("mailbox") => vec!["ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID --from-session ID --message TEXT (or --file FILE)", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread [--from-session ID]", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
+        Some("mailbox") => vec!["ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID --message TEXT (or --file FILE)", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
         Some("session") => vec!["ne session identity", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL [--cwd ABSOLUTE_PATH] [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session archive ID", "ne session unarchive ID", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec!["ne task follow ID", "ne task unfollow ID", "ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task item delete ID --item-id ID --revision N", "ne task list [--project ID] [--follow-up] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--follow-up] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--follow-up] [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project archive ID", "ne project unarchive ID", "ne project rename ID --name TEXT", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],

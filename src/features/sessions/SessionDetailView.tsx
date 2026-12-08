@@ -241,7 +241,7 @@ export default function SessionDetailView({
       />
 
       {/* 右栏承载只读事实（运行工具、条数、会话信息），左栏是内容本身（摘要）。 */}
-      <DetailLayout panel={<SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />}><MailboxHistory sessionId={sessionId} navigate={navigate} />
+      <DetailLayout panel={<SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />}><MailboxHistory sessionId={sessionId} navigate={navigate} externalSupported={detail.external_mailbox_supported} />
 {!archived && capsOf(session.agent, session.source_kind).terminal && <SessionSchedules key={sessionId} sessionId={sessionId} />}
 <DetailSection sectionId="summary" label="会话摘要" title={<>
                 <Icon name="spark" />
