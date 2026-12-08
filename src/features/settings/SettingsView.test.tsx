@@ -38,8 +38,6 @@ vi.mock("../../api", () => ({
     setExtractionSettings: vi.fn(),
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
-    approveExternalConnector: vi.fn().mockResolvedValue(undefined),
-    revokeExternalConnector: vi.fn().mockResolvedValue(undefined),
     codexLaunchStatus: vi.fn(),
     setCodexLaunchEnabled: vi.fn(),
   },
@@ -78,19 +76,6 @@ it("opens modal to change data storage directory and can submit new path", async
   expect(api.setNoendingHome).toHaveBeenCalledWith("/custom/storage/dir");
 });
 
-it("authorizes a Codex connector from Settings and revokes the same scope", async () => {
-  render(<SettingsView />);
-  fireEvent.click(screen.getByRole("button", { name: "手动授权" }));
-  expect(screen.getByRole("dialog", { name: "Codex 连接器发信授权" })).toBeTruthy();
-  fireEvent.change(screen.getByRole("textbox", { name: "配对码" }), { target: { value: " connector-code " } });
-  fireEvent.click(screen.getByRole("button", { name: "确认授权" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Codex 连接器发信授权" })).toBeNull());
-  expect(api.approveExternalConnector).toHaveBeenCalledWith("connector-code");
-  fireEvent.click(screen.getByRole("button", { name: "手动授权" }));
-  fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
-  await waitFor(() => expect(api.revokeExternalConnector).toHaveBeenCalled());
-});
-
 beforeEach(() => {
   clearReadResources();
   viewState.clear(); localStorage.clear(); clearRuntimeCatalog();
@@ -102,14 +87,14 @@ beforeEach(() => {
   vi.mocked(api.setCodexLaunchEnabled).mockReset().mockImplementation(async enabled => ({ supported: true, enabled, connected: false }));
 });
 
-it("enables the trusted Codex launch without requesting a pairing code", async () => {
+it("provides a single setting for trusted Codex mailbox access", async () => {
   render(<SettingsView />);
-  const toggle = screen.getByRole("checkbox", { name: "启用 Codex 桌面自动发信" });
+  const toggle = screen.getByRole("checkbox", { name: "启用 Codex 桌面信箱" });
   await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle).toHaveProperty("checked", true));
   expect(api.setCodexLaunchEnabled).toHaveBeenCalledWith(true);
-  expect(screen.queryByRole("textbox", { name: "配对码" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "手动授权" })).toBeNull();
 });
 
 it("saves extraction settings immediately on selection and handles disable extraction", async () => {

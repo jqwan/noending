@@ -1051,7 +1051,6 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }
         }
         ControlCommand::VerifyAgentProfile { .. }
-        | ControlCommand::PairExternalSession { .. }
         | ControlCommand::RegisterCodexLaunch { .. }
         | ControlCommand::CallExternalSession { .. } => {
             unreachable!()

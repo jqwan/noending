@@ -682,7 +682,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     let _host=DesktopHost::start(&f.home,move|command,sender_terminal|match command {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
         ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}
-        |ControlCommand::PairExternalSession{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        |ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
             Ok(json!({"session_id":"sender"}))
@@ -1634,54 +1634,13 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
 }
 
 #[test]
-fn external_mailbox_pairs_one_connection_and_one_session_before_attributing_writes() {
-    use noending_lib::{
-        agent, session_control::DesktopHost, skills::Roots, workspace::wiring::WorkspaceLayer,
-    };
-    use std::sync::Arc;
-
+fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     let f = Fixture::new();
-    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-    let native_home = f.root.join("native");
-    std::fs::create_dir(&native_home).unwrap();
-    let project = agent::create_profile_with_roots(
-        &db,
-        &f.home,
-        &WorkspaceLayer::new(&f.home),
-        agent::AgentCreate {
-            name: "测试智能体".into(),
-            soul_md: None,
-            template: None,
-        },
-        &Roots {
-            codex: native_home.join(".codex"),
-            claude: native_home.join(".claude"),
-            pi: native_home.join(".pi/agent"),
-            dsh: native_home.join(".dsh"),
-            home: native_home,
-        },
-    )
-    .unwrap();
-    let path = &db.list_workspace_paths_for_project(&project.id).unwrap()[0];
-    let session = |native| {
-        db.upsert_logical_session_unchecked(
-            AgentTool::Codex,
-            native,
-            None,
-            Some(&path.canonical_path),
-            Some(&path.id),
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .0
-    };
-    let sender = session("thread-one");
-    let recipient = db
+    let db = std::sync::Arc::new(Db::open(&f.home.db_path).unwrap());
+    let session = db
         .upsert_logical_session_unchecked(
             AgentTool::Codex,
-            "thread-two",
+            "untrusted-thread",
             None,
             None,
             None,
@@ -1691,316 +1650,61 @@ fn external_mailbox_pairs_one_connection_and_one_session_before_attributing_writ
         )
         .unwrap()
         .0;
-    let host = DesktopHost::start_with_external_sessions(
+    let _host = noending_lib::session_control::DesktopHost::start_with_external_sessions(
         &f.home,
-        db.clone(),
-        |_, _| unreachable!("external mailbox operations use the desktop grant registry"),
+        db,
+        |_, _| unreachable!(),
         || {},
     )
     .unwrap();
-    let connector = || {
-        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
-        command.env("NOENDING_EXTERNAL_HOST", "codex");
-        Client::start(command)
-    };
-    let call = |client: &mut Client, thread: &str, tool, arguments| {
-        client.call_with_meta(tool, arguments, Some(json!({"threadId":thread})))
-    };
-    let mut client = connector();
-    let from_sender =
-        json!({"session":recipient,"message":"fixture letter","request_id":"external-one"});
-    assert_eq!(
-        client.call("external_session_pair", json!({}))["error"]["code"],
-        "session_context_missing"
-    );
-    assert_eq!(
-        call(
-            &mut client,
-            "thread-one",
-            "mailbox_send",
-            from_sender.clone()
-        )["error"]["code"],
-        "session_access_required"
-    );
-    let pairing = call(
-        &mut client,
-        "thread-one",
-        "external_session_pair",
-        json!({}),
-    );
-    assert_eq!(pairing["data"]["session_id"], sender);
-    let code = pairing["data"]["code"].as_str().unwrap();
-    assert_eq!(
-        host.approve_external_session(&recipient, code)
-            .unwrap_err()
-            .code,
-        "invalid_pairing"
-    );
-    host.approve_external_session(&sender, code).unwrap();
-    assert_eq!(
-        host.approve_external_session(&sender, code)
-            .unwrap_err()
-            .code,
-        "invalid_pairing"
-    );
-    assert_eq!(
-        call(&mut client, "thread-one", "agent_self", json!({}))["data"]["name"],
-        "测试智能体"
-    );
-
-    let mut second = connector();
-    assert_eq!(
-        call(
-            &mut second,
-            "thread-one",
-            "mailbox_send",
-            from_sender.clone()
-        )["error"]["code"],
-        "invalid_session_proof"
-    );
-    assert_eq!(
-        call(
-            &mut client,
-            "thread-two",
-            "mailbox_send",
-            from_sender.clone()
-        )["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
-        call(
-            &mut client,
-            "thread-one",
-            "mailbox_list",
-            json!({"session":recipient})
-        )["error"]["code"],
-        "identity_mismatch"
-    );
-    let false_sender = json!({"session":sender,"from_session":recipient,"message":"wrong sender","request_id":"external-one"});
-    assert_eq!(
-        call(&mut client, "thread-one", "mailbox_send", false_sender)["error"]["code"],
-        "invalid_arguments"
-    );
-    assert_eq!(
-        db.mailbox_list(&recipient, "all", None, 10).unwrap().total,
-        0
-    );
-
-    let sent = call(
-        &mut client,
-        "thread-one",
-        "mailbox_send",
-        from_sender.clone(),
-    );
-    assert_eq!(sent["ok"], true, "{sent}");
-    assert_eq!(
-        call(
-            &mut client,
-            "thread-one",
-            "mailbox_send",
-            from_sender.clone()
-        ),
-        sent
-    );
-    assert_eq!(
-        call(
-            &mut client,
-            "thread-one",
-            "request_get",
-            json!({"id":"external-one"})
-        )["data"]["status"],
-        "completed"
-    );
-    let mailbox = db.mailbox_list(&recipient, "all", None, 10).unwrap();
-    assert_eq!(mailbox.total, 1);
-    assert_eq!(
-        mailbox.items[0].sender_session_id.as_deref(),
-        Some(sender.as_str())
-    );
-    assert_eq!(mailbox.items[0].body, "fixture letter");
-
-    let pairing = call(
-        &mut second,
-        "thread-two",
-        "external_session_pair",
-        json!({}),
-    );
-    host.approve_external_session(&recipient, pairing["data"]["code"].as_str().unwrap())
-        .unwrap();
-    let reply = call(
-        &mut second,
-        "thread-two",
-        "mailbox_send",
-        json!({"session":sender,"message":"ordinary session reply","request_id":"external-two"}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    let reply = db
-        .mailbox_read(&sender, reply["data"]["message_id"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(reply.sender_session_id.as_deref(), Some(recipient.as_str()));
-
-    host.revoke_external_session(&sender);
-    assert_eq!(
-        call(&mut client, "thread-one", "mailbox_send", from_sender)["error"]["code"],
-        "session_access_required"
-    );
-
-    let pending = call(
-        &mut client,
-        "thread-one",
-        "external_session_pair",
-        json!({}),
-    );
-    let code = pending["data"]["code"].as_str().unwrap();
-    client.finish();
-    assert_eq!(
-        host.approve_external_session(&sender, code)
-            .unwrap_err()
-            .code,
-        "invalid_pairing"
-    );
-
-    let desktop_endpoint: Value = serde_json::from_slice(
-        &std::fs::read(f.home.runtime_dir.join("desktop-control.json")).unwrap(),
-    )
-    .unwrap();
-    let directory = desktop_endpoint["directory"].as_str().unwrap();
-    let lock = std::fs::read_dir(directory)
+    let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+    command
+        .env("NOENDING_EXTERNAL_HOST", "codex")
+        .env_remove("NOENDING_CODEX_LAUNCH_KEY");
+    let mut client = Client::start(command);
+    let catalog = client.request("tools/list", json!({}));
+    let names: std::collections::BTreeSet<_> = catalog["result"]["tools"]
+        .as_array()
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "lock"))
-        .expect("the live connector holds a file lock");
-    // Killing the approved child skips graceful shutdown. The desktop
-    // detects the release and prunes the grant without another request.
-    second.child.kill().unwrap();
-    second.child.wait().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while lock.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the desktop did not clean up the disconnected connector"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut replacement = connector();
-    let own_mailbox = json!({"session":recipient});
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        call(
-            &mut replacement,
-            "thread-two",
+        names,
+        [
+            "agent_self",
             "mailbox_list",
-            own_mailbox.clone()
-        )["error"]["code"],
-        "session_access_required"
+            "mailbox_mark",
+            "mailbox_read",
+            "mailbox_send",
+            "request_get",
+            "session_identity"
+        ]
+        .into_iter()
+        .collect()
     );
-    let fresh = call(
-        &mut replacement,
-        "thread-two",
-        "external_session_pair",
-        json!({}),
-    );
-    assert_eq!(fresh["data"]["status"], "pending");
-    host.approve_external_session(&recipient, fresh["data"]["code"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(
-        call(&mut replacement, "thread-two", "mailbox_list", own_mailbox)["data"]["total"],
-        1
-    );
-
-    let mut shared = connector();
-    let pairing = call(
-        &mut shared,
-        "thread-one",
-        "external_connector_pair",
-        json!({}),
-    );
-    let code = pairing["data"]["code"].as_str().unwrap();
-    assert_eq!(
-        host.approve_external_session(&sender, code)
-            .unwrap_err()
-            .code,
-        "invalid_pairing"
-    );
-    host.approve_external_connector(code).unwrap();
-    assert_eq!(
-        call(
-            &mut shared,
-            "thread-two",
-            "external_connector_pair",
-            json!({})
-        )["data"]["status"],
-        "paired"
-    );
-
-    for (thread, from, to) in [
-        ("thread-one", &sender, &recipient),
-        ("thread-two", &recipient, &sender),
+    for (tool, arguments) in [
+        ("session_identity", json!({})),
+        ("mailbox_list", json!({"session":session})),
+        (
+            "mailbox_send",
+            json!({"session":session,"message":"untrusted"}),
+        ),
     ] {
-        let sent = call(
-            &mut shared,
-            thread,
-            "mailbox_send",
-            json!({"session":to,"message":"sent under connector approval"}),
+        assert_eq!(
+            client.call_with_meta(
+                tool,
+                arguments,
+                Some(json!({"threadId":"untrusted-thread"}))
+            )["error"]["code"],
+            "session_access_required"
         );
-        assert_eq!(sent["ok"], true, "{sent}");
-        let saved = db
-            .mailbox_read(to, sent["data"]["message_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(saved.sender_session_id.as_deref(), Some(from.as_str()));
     }
-    assert_eq!(
-        call(
-            &mut shared,
-            "thread-one",
-            "mailbox_list",
-            json!({"session":sender})
-        )["error"]["code"],
-        "session_access_required"
-    );
-    let letter = json!({"session":recipient,"message":"explicit scope check"});
-    assert_eq!(
-        call(
-            &mut replacement,
-            "thread-one",
-            "mailbox_send",
-            letter.clone()
-        )["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
-        call(
-            &mut shared,
-            "unknown-thread",
-            "mailbox_send",
-            letter.clone()
-        )["error"]["code"],
-        "not_found"
-    );
-    host.revoke_external_session(&sender);
-    assert_eq!(
-        call(&mut shared, "thread-one", "mailbox_send", letter)["error"]["code"],
-        "session_access_required"
-    );
-    let other_letter = json!({"session":sender,"message":"second thread still authorized"});
-    assert_eq!(
-        call(
-            &mut shared,
-            "thread-two",
-            "mailbox_send",
-            other_letter.clone()
-        )["ok"],
-        true
-    );
-    host.revoke_external_connector();
-    assert_eq!(
-        call(&mut shared, "thread-two", "mailbox_send", other_letter)["error"]["code"],
-        "invalid_session_proof"
-    );
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_parent() {
+fn trusted_codex_backend_verifies_each_threads_mailbox_access_across_connectors() {
     use noending_lib::session_control::DesktopHost;
     use std::sync::Arc;
 
@@ -2060,7 +1764,9 @@ fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_p
         } else {
             f.command(exe)
         };
-        command.env("NOENDING_EXTERNAL_HOST", "codex");
+        command
+            .env("NOENDING_EXTERNAL_HOST", "codex")
+            .env_remove("NOENDING_CODEX_LAUNCH_KEY");
         if let Some(key) = key {
             command.env("NOENDING_CODEX_LAUNCH_KEY", key);
         }
@@ -2081,9 +1787,8 @@ fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_p
         send(&mut existing, "native-one", &other, "untrusted reused host")["error"]["code"],
         "session_access_required"
     );
-    // A catalog-only connector may shut down before Codex starts the one
-    // that runs the turn. Neither discovering tools nor reading can consume
-    // the launch credential or register this backend.
+    // Catalog discovery may use a short-lived connector, which should leave
+    // the launch credential available for the first actual tool call.
     let mut discovery = connector(Some(&key), false);
     let catalog = discovery.request("tools/list", json!({}));
     assert!(catalog["result"]["tools"]
@@ -2091,17 +1796,17 @@ fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_p
         .unwrap()
         .iter()
         .any(|tool| tool["name"] == "mailbox_send"));
-    assert_eq!(
-        discovery.call_with_meta(
-            "mailbox_list",
-            json!({"session":owner}),
-            Some(json!({"threadId":"native-one"})),
-        )["error"]["code"],
-        "session_access_required"
-    );
     assert!(!host.codex_launch_status().unwrap().connected);
     discovery.finish();
     let mut trusted = connector(Some(&key), false);
+    let call = |client: &mut Client, thread: &str, tool, args| {
+        client.call_with_meta(tool, args, Some(json!({"threadId":thread})))
+    };
+    assert_eq!(
+        call(&mut trusted, "native-one", "session_identity", json!({}))["data"]["session_id"],
+        owner
+    );
+    assert!(host.codex_launch_status().unwrap().connected);
     let first_request =
         json!({"session":other,"message":"first trusted letter","request_id":"trusted-wake"});
     let first = trusted.call_with_meta(
@@ -2121,6 +1826,68 @@ fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_p
     );
     assert!(wake_rx.try_recv().is_err());
     assert!(host.codex_launch_status().unwrap().connected);
+
+    let message_id = first["data"]["message_id"].as_str().unwrap();
+    let read = json!({"session":other,"message_id":message_id});
+    let letter = call(&mut trusted, "native-two", "mailbox_read", read.clone());
+    assert_eq!(letter["data"]["body"], "first trusted letter");
+    assert!(letter["data"]["read_at"].is_null());
+    let mark = json!({"session":other,"message_id":message_id,"revision":letter["data"]["revision"],"state":"read"});
+    for (tool, args) in [
+        ("mailbox_list", json!({"session":other})),
+        ("mailbox_read", read),
+        ("mailbox_mark", mark.clone()),
+    ] {
+        assert_eq!(
+            call(&mut trusted, "native-one", tool, args)["error"]["code"],
+            "identity_mismatch"
+        );
+    }
+    assert_eq!(
+        call(
+            &mut trusted,
+            "native-two",
+            "mailbox_list",
+            json!({"session":other})
+        )["data"]["unread"],
+        1
+    );
+    let marked = call(&mut trusted, "native-two", "mailbox_mark", mark);
+    assert_eq!(marked["ok"], true, "{marked}");
+    assert_eq!(db.mailbox_unread(&other).unwrap(), 0);
+    assert_eq!(
+        call(
+            &mut trusted,
+            "native-one",
+            "request_get",
+            json!({"id":"trusted-wake"})
+        )["data"]["response"]["data"]["message_id"],
+        message_id
+    );
+    assert_eq!(
+        call(
+            &mut trusted,
+            "native-two",
+            "request_get",
+            json!({"id":"trusted-wake"})
+        )["error"]["code"],
+        "not_found"
+    );
+    noending_lib::lifecycle::archive_session(&db, &other).unwrap();
+    assert_eq!(
+        call(
+            &mut trusted,
+            "native-two",
+            "mailbox_list",
+            json!({"session":other})
+        )["error"]["code"],
+        "permission_denied"
+    );
+    noending_lib::lifecycle::restore_session(&db, &other).unwrap();
+    assert_eq!(
+        call(&mut trusted, "native-two", "session_identity", json!({}))["data"]["session_id"],
+        other
+    );
 
     let mut unrelated = connector(Some(&key), true);
     assert_eq!(
@@ -2167,6 +1934,15 @@ fn trusted_codex_backend_authorizes_replacement_connectors_only_under_the_same_p
     sibling.finish();
     assert!(!host.codex_launch_status().unwrap().connected);
     let mut replacement = connector(Some(&key), false);
+    assert_eq!(
+        call(
+            &mut replacement,
+            "native-two",
+            "mailbox_list",
+            json!({"session":other,"state":"all"})
+        )["data"]["total"],
+        1
+    );
     let third = send(
         &mut replacement,
         "native-two",

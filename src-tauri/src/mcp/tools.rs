@@ -437,23 +437,15 @@ struct NativeSession {
     native_id: String,
 }
 
-pub(super) fn external_pair() -> Spec {
+pub(super) fn external_identity() -> Spec {
     Spec::new(
-        "external_session_pair",
-        "Start NoEnding mailbox pairing for the current external session. Show the returned code to the user for approval in the matching NoEnding session. After approval, use the returned session_id as your own NoEnding session ID.",
+        "session_identity",
+        "Return the current trusted Codex thread's NoEnding session_id. Use it to read or mark your own mailbox.",
         false,
         false,
-        |_: Empty| Command::ExternalSessionPair { connector: false },
-    )
-}
-
-pub(super) fn external_connector_pair() -> Spec {
-    Spec::new(
-        "external_connector_pair",
-        "Request one-time approval in NoEnding Settings to send mail from verified Codex sessions handled by the current live connector. Show the returned code to the user. This approval is only for sending.",
-        false,
-        false,
-        |_: Empty| Command::ExternalSessionPair { connector: true },
+        |_: Empty| Command::SessionControl {
+            command: crate::session_control::ControlCommand::Identity { claimed: None },
+        },
     )
 }
 

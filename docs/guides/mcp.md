@@ -17,7 +17,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 }
 ```
 
-这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。Codex 桌面自动发信可在设置中启用，由 NoEnding 写入专用的连接配置，详见[外部 Codex 会话发信](#外部-codex-会话发信)。
+这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。Codex 桌面信箱可在设置中启用，由 NoEnding 写入专用的连接配置，详见[Codex 桌面信箱](#codex-桌面信箱)。
 
 Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.exe`；Home 例如 `C:\\Users\\name\\.noending`。JSON 路径中的反斜线需要写为 `\\`。路径和参数分别填写，不拼接为一条 shell 命令，也不依赖 `.cmd` 包装器。
 
@@ -129,23 +129,17 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。插队由用户在桌面上点击「提醒查信」触发。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
-### 外部 Codex 会话发信
+### Codex 桌面信箱
 
-macOS 可在「设置 → Codex 连接器发信授权」开启「启用 Codex 桌面自动发信」。NoEnding 配置本地 MCP 后，从会话的「在桌面应用中继续」启动原生 ChatGPT。首次发信时，NoEnding 将启动凭证绑定到实际的 Codex 后台进程。这个后台后续启动的连接器会自动登记各自的签名密钥。每次发信仍用 Codex 宿主提供的 `threadId` 识别发件会话。NoEnding 重启后可以恢复同一个仍在运行的后台的授权。
+在 macOS 的「设置」里开启「启用 Codex 桌面信箱」，再从 NoEnding 会话的「在桌面应用中继续」启动 ChatGPT。桌面应用和连接器使用同一个 NoEnding Home，操作的原生会话须已同步且处于活动状态。
 
-如果 ChatGPT 复用启用前已运行的后台，NoEnding 会照常打开会话，并等待下次可信启动。连接器退出只结束该连接器的登记；后台退出或关闭开关会撤销该后台的自动发信授权。查阅和标记仍使用会话授权。
+首次调用时，NoEnding 将启动凭证绑定到实际的 Codex 后台进程。这个后台启动的后续连接器会自动登记各自的签名密钥。每次操作仍用 Codex 宿主提供的 `threadId` 核验当前会话。NoEnding 重启后可恢复同一个仍在运行的后台的授权。后台退出或关闭开关会撤销信箱访问。
 
-打开 ChatGPT 期间，NoEnding 暂停其他 ChatGPT 桌面打开操作，直到 macOS 确认打开成功或报告失败。失败后可重试，NoEnding 会清理这次未使用的启动凭证。ChatGPT 已运行时，继续其他会话会复用它。
+- `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
+- `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的 NoEnding 会话 ID，发件人由 NoEnding 根据已核验会话填写。
+- `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
 
-同一 NoEnding Home 的桌面应用须保持运行。先把外部 Codex 会话的历史同步进 NoEnding。打开对应会话，在「信箱」里点「外部信箱授权」。复制 MCP 配置，添加到 Codex 的 `config.toml`，让 Codex 加载 `noending_mailbox`。此连接只提供外部信箱和身份工具，也可以与通用 `noending` MCP 并列配置。
-
-1. 在要授权的 Codex 会话里调用 `external_session_pair {}`。工具从宿主的调用元数据读取当前线程，返回 NoEnding 会话 ID 和配对码。
-2. 在 NoEnding 中打开同一条会话，把配对码填入「外部信箱授权」并确认。配对码有效期为 5 分钟。确认后，只要当前连接器和桌面应用持续运行，授权就一直有效。任一方退出后需重新配对，也可以在同一入口撤销授权。
-3. 发信用 `mailbox_send {session,message,request_id?}`，其中 `session` 是收件会话的 NoEnding ID。配对返回的会话 ID 用于查阅和标记自己的信箱。`agent_self` 可核对智能体档案的公开身份，`request_get` 可查本会话的写入回执。
-
-连接器在内存中生成签名密钥，并持有本机的文件锁。连接器退出或崩溃时，操作系统自动释放锁。桌面会定期清理已断开的授权，每次请求也会检查锁并校验会话、签名和请求序号。配对信任本机 Codex 宿主与它启动的 MCP 进程。普通 MCP 的 `session_resolve` 仍可用来查找会话 ID。外部配对暂只适配提供 `threadId` 元数据的 Codex 宿主。
-
-如果只需要发信，可以在一条已同步的 Codex 会话中调用 `external_connector_pair {}`，到「设置」的「Codex 连接器发信授权」输入配对码。此后，这个连接器服务的 Codex 会话都可以发信，NoEnding 每次仍用宿主提供的 `threadId` 查找实际发件会话。查阅和标记信箱仍走会话授权。可以在设置中撤销连接器发信权限，也可以从会话详情撤销某条会话的权限。连接器或 NoEnding 退出后，授权失效。
+打开 ChatGPT 期间，NoEnding 暂停其他 ChatGPT 桌面打开操作，直到 macOS 确认打开成功或报告失败。失败后可重试。已经运行的 ChatGPT 会被复用。若它尚未通过 NoEnding 可信启动，信箱从下次可信启动起可用。
 
 ### 智能体身份
 

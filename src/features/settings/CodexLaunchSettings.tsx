@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import Notice from "../../components/Notice";
-import ExternalMailboxAccess from "../sessions/ExternalMailboxAccess";
 
 type Status = Awaited<ReturnType<typeof api.codexLaunchStatus>>;
 
@@ -48,24 +47,21 @@ export default function CodexLaunchSettings() {
     }
   };
 
-  return <section className="ui-section" aria-labelledby="codex-connector-settings-title">
-    <div className="settings-section-header">
-      <div>
-        <h3 id="codex-connector-settings-title">Codex 连接器发信授权</h3>
-        <p className="muted small">从会话的「在桌面应用中继续」启动 ChatGPT，原生会话可以自动获得发信权限。</p>
-      </div>
-      <ExternalMailboxAccess />
+  if (status?.supported === false) return null;
+
+  return <section className="ui-section" aria-labelledby="codex-mailbox-settings-title">
+    <div>
+      <h3 id="codex-mailbox-settings-title">Codex 桌面信箱</h3>
+      <p className="muted small">通过 NoEnding 的「在桌面应用中继续」启动 ChatGPT，Codex 可发信、查阅和标记自己的信箱。</p>
     </div>
-    {status?.supported === false
-      ? <p className="muted small">当前系统使用手动授权。</p>
-      : <label className="remote-settings-line">
-        <input type="checkbox" checked={status?.enabled ?? false} disabled={!status || busy}
-          onChange={event => { void change(event.currentTarget.checked); }} />
-        启用 Codex 桌面自动发信
-      </label>}
+    <label className="remote-settings-line">
+      <input type="checkbox" checked={status?.enabled ?? false} disabled={!status || busy}
+        onChange={event => { void change(event.currentTarget.checked); }} />
+      启用 Codex 桌面信箱
+    </label>
     {status?.enabled && <p className="muted small">{status.connected
       ? "连接器已登记。"
-      : "从 NoEnding 启动 ChatGPT 后，连接器会在首次发信时登记。"}
+      : "连接器会在首次使用信箱时登记。"}
     </p>}
     {error && <Notice role="alert">{error}</Notice>}
   </section>;

@@ -60,9 +60,6 @@ pub(crate) enum Command {
     MailboxSend(crate::mailbox::Send),
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
-    ExternalSessionPair {
-        connector: bool,
-    },
     AgentCreate(crate::agent::AgentProfileInput),
     AgentList {
         name: Option<String>,
@@ -421,10 +418,6 @@ impl Service {
                     self.verified_session(Some(&session)).map(|_| ())
                 })
             }
-            Command::ExternalSessionPair { .. } => Err(CliError::new(
-                "session_access_required",
-                "外部会话须通过受支持的 MCP 连接器配对",
-            )),
             Command::AgentCreate(input) => {
                 let (id, project) = crate::agent::create_user_profile(
                     &self.db,

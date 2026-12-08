@@ -45,9 +45,6 @@ pub enum ControlCommand {
     VerifyAgentProfile {
         access: String,
     },
-    PairExternalSession {
-        pair: crate::external_session::Pair,
-    },
     RegisterCodexLaunch {
         registration: crate::external_session::trusted_launch::Registration,
     },
@@ -64,7 +61,6 @@ impl ControlCommand {
                 | Self::Identity { .. }
                 | Self::VerifyAgentSession { .. }
                 | Self::VerifyAgentProfile { .. }
-                | Self::PairExternalSession { .. }
                 | Self::RegisterCodexLaunch { .. }
                 | Self::CallExternalSession { .. }
         )
@@ -403,10 +399,6 @@ impl DesktopHost {
                                 Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"))
                             } else {
                                 match request.command {
-                                    ControlCommand::PairExternalSession { pair } => worker_external
-                                        .as_ref()
-                                        .ok_or_else(unavailable)?
-                                        .begin(&worker_connection.directory, pair),
                                     ControlCommand::RegisterCodexLaunch { registration } => {
                                         worker_external
                                             .as_ref()
@@ -436,32 +428,6 @@ impl DesktopHost {
                 })?,
         );
         Ok(host)
-    }
-
-    pub fn approve_external_session(&self, session: &str, code: &str) -> CliResult<()> {
-        self.external_sessions
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .approve(session, code)
-    }
-
-    pub fn revoke_external_session(&self, session: &str) {
-        if let Some(external) = &self.external_sessions {
-            external.revoke(session);
-        }
-    }
-
-    pub fn approve_external_connector(&self, code: &str) -> CliResult<()> {
-        self.external_sessions
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .approve_connector(code)
-    }
-
-    pub fn revoke_external_connector(&self) {
-        if let Some(external) = &self.external_sessions {
-            external.revoke_connector();
-        }
     }
 
     pub fn codex_launch_status(
@@ -595,12 +561,12 @@ pub(crate) fn dispatch(
                 &state.db, current,
             )?)?)
         }
-        ControlCommand::PairExternalSession { .. }
-        | ControlCommand::RegisterCodexLaunch { .. }
-        | ControlCommand::CallExternalSession { .. } => Err(CliError::new(
-            "invalid_request",
-            "外部会话请求须由桌面授权服务处理",
-        )),
+        ControlCommand::RegisterCodexLaunch { .. } | ControlCommand::CallExternalSession { .. } => {
+            Err(CliError::new(
+                "invalid_request",
+                "外部会话请求须由桌面授权服务处理",
+            ))
+        }
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
             require_ordinary_launch(&home, options.cwd.as_deref())?;

@@ -57,6 +57,7 @@ pub(super) struct LaunchAuthorization {
     active: Option<Approval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     backends: Vec<BackendApproval>,
+    // Honor per-session revocations saved by earlier desktop versions.
     pub excluded_sessions: HashSet<String>,
 }
 
@@ -220,10 +221,11 @@ impl LaunchAuthorization {
         Self::matches_backend(backend, &proof).then_some(proof)
     }
 
-    pub(super) fn allows_proof(&self, proof: &ConnectorProof) -> bool {
+    pub(super) fn allows_proof(&self, proof: &ConnectorProof, allow_legacy: bool) -> bool {
         self.enabled
             && self.approvals().any(|(approval, backend)| {
-                approval.connector_id == proof.connector_id
+                (backend.is_some() || allow_legacy)
+                    && approval.connector_id == proof.connector_id
                     && approval.public_key == proof.key.to_bytes()
                     && proof.presence.is_live()
                     && Self::matches_backend(backend, proof)

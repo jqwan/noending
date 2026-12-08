@@ -432,11 +432,11 @@ async fn open_desktop_session(
             .filter(|launch| launch.enabled)
             .map(|launch| {
                 if launch.connected {
-                    "已在 ChatGPT 中继续，发信连接器已就绪"
+                    "已在 ChatGPT 中继续，信箱连接器已就绪"
                 } else if key.is_some() {
-                    "已在 ChatGPT 中打开，连接器将在首次发信时自动登记"
+                    "已在 ChatGPT 中打开，连接器将在首次使用信箱时自动登记"
                 } else {
-                    "已在 ChatGPT 中继续。正在运行的 Codex 尚未登记自动发信"
+                    "已在 ChatGPT 中继续。正在运行的 Codex 尚未登记信箱连接器"
                 }
                 .into()
             });
