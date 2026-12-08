@@ -10,6 +10,11 @@ pub(crate) struct ProcessIdentity {
 }
 
 impl ProcessIdentity {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn current() -> Option<Self> {
+        imp::identity(std::process::id())
+    }
+
     pub(crate) fn is_live(&self) -> bool {
         imp::identity(self.pid).as_ref() == Some(self)
     }

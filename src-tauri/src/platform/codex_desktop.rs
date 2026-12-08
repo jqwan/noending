@@ -3,6 +3,7 @@
 //! activate a running instance, in which case its environment is unchanged.
 use crate::error::{other, Result};
 use block2::RcBlock;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSString, NSURL};
 use std::{
@@ -11,6 +12,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     sync::Mutex,
+    time::Duration,
 };
 use tokio::sync::{oneshot, MutexGuard};
 
@@ -31,6 +33,99 @@ fn is_running() -> bool {
         .any(|app| !app.isTerminated())
 }
 
+fn sole_running_application() -> Option<Retained<NSRunningApplication>> {
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        BUNDLE_ID,
+    ));
+    let mut running = apps.iter().filter(|app| !app.isTerminated());
+    let application = running.next()?;
+    running.next().is_none().then_some(application)
+}
+
+pub(crate) fn restart_candidate(uri: &str) -> Result<Option<Retained<NSRunningApplication>>> {
+    let Some(running) = sole_running_application() else {
+        return Ok(None);
+    };
+    let destination = NSURL::URLWithString(&NSString::from_str(uri))
+        .ok_or_else(|| other("Codex 会话地址无效"))?;
+    let application = application_for(&destination)?;
+    if running.bundleURL().as_ref() == Some(&application)
+        && verify_signature(&application).is_ok()
+        && !running.isTerminated()
+    {
+        return Ok(Some(running));
+    }
+    Ok(None)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RestartChoice {
+    Continue,
+    Restart,
+    Cancel,
+}
+
+const CONTINUE_CHATGPT: &str = "继续打开";
+const RESTART_CHATGPT: &str = "重启 ChatGPT 并授权";
+
+impl From<tauri_plugin_dialog::MessageDialogResult> for RestartChoice {
+    fn from(result: tauri_plugin_dialog::MessageDialogResult) -> Self {
+        use tauri_plugin_dialog::MessageDialogResult::Custom;
+        match result {
+            Custom(label) if label == CONTINUE_CHATGPT => Self::Continue,
+            Custom(label) if label == RESTART_CHATGPT => Self::Restart,
+            _ => Self::Cancel,
+        }
+    }
+}
+
+pub(crate) async fn confirm_restart(window: &tauri::WebviewWindow) -> RestartChoice {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    let (answer, choice) = tokio::sync::oneshot::channel();
+    window.dialog()
+        .message("正在运行的 ChatGPT 尚未获得 NoEnding 会话授权。你可以继续打开会话，或重启 ChatGPT 来建立授权。重启可能中断正在进行的对话。")
+        .title("ChatGPT 尚未获得会话授权")
+        .kind(MessageDialogKind::Warning)
+        .parent(window)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            CONTINUE_CHATGPT.into(),
+            RESTART_CHATGPT.into(),
+            "取消".into(),
+        ))
+        .show_with_result(move |result| {
+            let _ = answer.send(RestartChoice::from(result));
+        });
+    choice.await.unwrap_or(RestartChoice::Cancel)
+}
+
+/// Only quit the exact instance presented in the confirmation. If it has
+/// since exited or another instance appeared, leave the current apps alone.
+pub(crate) async fn quit_if_current(expected: &NSRunningApplication) -> Result<()> {
+    let Some(current) = sole_running_application() else {
+        return Ok(());
+    };
+    if expected.isTerminated() || expected != &*current {
+        return Ok(());
+    }
+    if !expected.terminate() && !expected.isTerminated() {
+        return Err(other("无法退出 ChatGPT，请检查它是否正在等待你的确认"));
+    }
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !expected.isTerminated() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| other("ChatGPT 尚未退出。请检查 ChatGPT 窗口后重试"))
+}
+
+fn application_for(destination: &NSURL) -> Result<Retained<NSURL>> {
+    NSWorkspace::sharedWorkspace()
+        .URLForApplicationToOpenURL(destination)
+        .ok_or_else(|| other("找不到 Codex 桌面应用"))
+}
+
 pub(crate) fn open(
     uri: &str,
     issue_if_cold: Option<impl FnOnce() -> Result<Option<String>>>,
@@ -38,9 +133,7 @@ pub(crate) fn open(
     let workspace = NSWorkspace::sharedWorkspace();
     let destination = NSURL::URLWithString(&NSString::from_str(uri))
         .ok_or_else(|| other("Codex 会话地址无效"))?;
-    let application = workspace
-        .URLForApplicationToOpenURL(&destination)
-        .ok_or_else(|| other("找不到 Codex 桌面应用"))?;
+    let application = application_for(&destination)?;
     let mut key = None;
     if let Some(issue) = issue_if_cold.filter(|_| !is_running()) {
         verify_signature(&application)?;
@@ -109,6 +202,28 @@ fn verify_signature(application: &NSURL) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_explicit_restart_button_allows_quitting_chatgpt() {
+        use tauri_plugin_dialog::MessageDialogResult;
+
+        assert_eq!(
+            RestartChoice::from(MessageDialogResult::Custom(CONTINUE_CHATGPT.into())),
+            RestartChoice::Continue
+        );
+        assert_eq!(
+            RestartChoice::from(MessageDialogResult::Custom(RESTART_CHATGPT.into())),
+            RestartChoice::Restart
+        );
+        for dismissed in [
+            MessageDialogResult::Cancel,
+            MessageDialogResult::Yes,
+            MessageDialogResult::No,
+            MessageDialogResult::Custom("取消".into()),
+        ] {
+            assert_eq!(RestartChoice::from(dismissed), RestartChoice::Cancel);
+        }
+    }
 
     #[tokio::test]
     async fn rejects_concurrent_desktop_opens_until_the_system_reports_a_result() {

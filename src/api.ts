@@ -234,10 +234,9 @@ export const api = {
       cwd: cwd ?? null,
     }),
 
-  /** AgentTool 图标「继续」按钮：直接在会话格式对应的桌面应用里打开，无预览。
-   *  没有桌面路由的格式（后端 desktop_resume_route 拒绝）在此报错。 */
+  /** AgentTool 图标「继续」按钮：在会话对应的桌面应用里打开。取消确认时返回 null。 */
   continueSessionDesktop: (sessionId: string) =>
-    invoke<{ uri: string; note: string }>("continue_session_desktop", { sessionId }),
+    invoke<{ uri: string; note: string } | null>("continue_session_desktop", { sessionId }),
 
   /** 新建会话的内嵌直启：prepare + 起一个未绑定会话的内嵌终端（会话身份由
    *  AgentTool 通知或预设原生 ID 与摄入记录精确匹配后绑定）。返回携带 terminal_id。 */

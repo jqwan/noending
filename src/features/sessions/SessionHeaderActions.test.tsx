@@ -4,6 +4,7 @@ import { api } from "../../api";
 import type { OperationStatus } from "../../types";
 import SessionHeaderActions, { DesktopContinueButton } from "./SessionHeaderActions";
 import { clearReadResources } from "../../hooks/readResource";
+import ToastHost from "../../components/Toast";
 vi.mock("../../api", () => ({ api: {
   getOperationStatus: vi.fn(), refreshSession: vi.fn(), getToolStatus: vi.fn().mockResolvedValue({}),
   continueSessionDesktop: vi.fn(),
@@ -50,6 +51,22 @@ it("disables both desktop entry points while ChatGPT is opening and lets the use
   await act(async () => { finish({ uri: "codex://fixture", note: "已打开" }); });
   expect(first).toHaveProperty("disabled", false);
   expect(second).toHaveProperty("disabled", false);
+});
+
+it("restores the desktop continue button quietly when the user cancels the restart prompt", async () => {
+  vi.mocked(api.continueSessionDesktop).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ uri: "codex://fixture", note: "已打开" });
+  const { container } = render(<>
+    <DesktopContinueButton sessionId="one" agent="codex" archived={false} toolStatus={null} />
+    <ToastHost />
+  </>);
+  const button = screen.getByRole("button", { name: "在桌面应用中继续" });
+  await act(async () => { fireEvent.click(button); });
+  expect(button).toHaveProperty("disabled", false);
+  expect(container.querySelector(".toast-host")).toBeNull();
+
+  await act(async () => { fireEvent.click(button); });
+  expect(screen.getByText("已打开")).toBeTruthy();
 });
 it("keeps a queued synchronization disabled after acceptance and remount, then restores it when the worker finishes", async () => {
   let operations: OperationStatus[] = [];

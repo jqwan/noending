@@ -66,6 +66,9 @@ pub struct LaunchStatus {
     pub supported: bool,
     pub enabled: bool,
     pub connected: bool,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    pub(crate) restart_needed: bool,
 }
 
 pub(super) fn connector_directory(home: &NoEndingHome) -> PathBuf {
@@ -208,6 +211,19 @@ impl LaunchAuthorization {
                 Self::open_proof(home, approval)
                     .is_some_and(|proof| Self::matches_backend(backend, &proof))
             })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn restart_needed(&self) -> bool {
+        // Launch Services does not identify which Codex backend a URL will use.
+        // Only infer lack of authorization when none of the backends could have it.
+        self.enabled
+            && self.tickets.is_empty()
+            && self.active.is_none()
+            && !self
+                .backends
+                .iter()
+                .any(|backend| backend.process.is_live())
     }
 
     pub(super) fn restore_proof(&self, home: &NoEndingHome, id: Uuid) -> Option<ConnectorProof> {
@@ -420,6 +436,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_is_suggested_only_when_existing_authorization_can_be_ruled_out() {
+        let mut launch = LaunchAuthorization::default();
+        assert!(!launch.restart_needed());
+        launch.enabled = true;
+        assert!(launch.restart_needed());
+
+        let key = super::super::new_signing_key().verifying_key().to_bytes();
+        launch.tickets.push(key);
+        assert!(!launch.restart_needed());
+        launch.tickets.clear();
+
+        launch.backends.push(BackendApproval {
+            launch_key: key,
+            process: ProcessIdentity::current().unwrap(),
+            connectors: Vec::new(),
+        });
+        assert!(
+            !launch.restart_needed(),
+            "a live backend can register a connector later"
+        );
+        launch.backends.clear();
+
+        launch.active = Some(Approval {
+            connector_id: Uuid::new_v4(),
+            public_key: key,
+        });
+        assert!(!launch.restart_needed());
+        launch.active = None;
+        assert!(launch.restart_needed());
     }
 
     #[cfg(target_os = "macos")]

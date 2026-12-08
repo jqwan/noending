@@ -351,9 +351,10 @@ pub fn preview_new_session(
 #[tauri::command]
 pub async fn continue_session_desktop(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     session_id: String,
-) -> Result<crate::adapters::DesktopResume> {
+) -> Result<Option<crate::adapters::DesktopResume>> {
     let (agent, route) = with_db(&state, |db| {
         let session = db
             .get_session(&session_id)?
@@ -374,12 +375,12 @@ pub async fn continue_session_desktop(
         ))
     })?;
     match route {
-        crate::adapters::ResumeRoute::Desktop(mut open) => {
-            open.note = open_desktop_session(&app, agent, &open.uri)
-                .await?
-                .unwrap_or(open.note);
-            ingestion::enqueue(&app, ingestion::IngestScope::RefreshSession(session_id));
-            Ok(open)
+        crate::adapters::ResumeRoute::Desktop(open) => {
+            let opened = open_desktop_session(&app, &window, agent, open).await?;
+            if opened.is_some() {
+                ingestion::enqueue(&app, ingestion::IngestScope::RefreshSession(session_id));
+            }
+            Ok(opened)
         }
         crate::adapters::ResumeRoute::Terminal => Err(other("该会话格式没有桌面端打开方式")),
         crate::adapters::ResumeRoute::Refused(reason) => Err(other(reason)),
@@ -388,16 +389,51 @@ pub async fn continue_session_desktop(
 
 async fn open_desktop_session(
     app: &AppHandle,
+    window: &tauri::WebviewWindow,
     agent: AgentTool,
-    uri: &str,
-) -> Result<Option<String>> {
+    open: crate::adapters::DesktopResume,
+) -> Result<Option<crate::adapters::DesktopResume>> {
     #[cfg(target_os = "macos")]
     if agent == AgentTool::Codex {
-        use crate::{platform::codex_desktop, session_control::DesktopHost};
+        use crate::{
+            platform::codex_desktop::{self, RestartChoice},
+            session_control::DesktopHost,
+        };
 
         let _opening = codex_desktop::begin_open()?;
+        let host = app.state::<DesktopHost>();
+        let status = host
+            .codex_launch_status()
+            .map_err(|error| other(error.message))?;
+        if status.restart_needed {
+            let target_uri = open.uri.clone();
+            let candidate = run_on_blocking_worker(move || {
+                objc2::rc::autoreleasepool(|_| codex_desktop::restart_candidate(&target_uri))
+            })
+            .await??;
+            if let Some(candidate) = candidate.filter(|app| {
+                !app.isTerminated()
+                    && host
+                        .codex_launch_status()
+                        .is_ok_and(|status| status.restart_needed)
+            }) {
+                match codex_desktop::confirm_restart(window).await {
+                    RestartChoice::Cancel => return Ok(None),
+                    RestartChoice::Continue => {}
+                    RestartChoice::Restart => {
+                        if host
+                            .codex_launch_status()
+                            .map_err(|error| other(error.message))?
+                            .restart_needed
+                        {
+                            codex_desktop::quit_if_current(&candidate).await?;
+                        }
+                    }
+                }
+            }
+        }
         let handle = app.clone();
-        let uri = uri.to_owned();
+        let uri = open.uri.clone();
         let (key, result) = run_on_blocking_worker(move || {
             let host = handle.state::<DesktopHost>();
             let launch = host
@@ -414,7 +450,6 @@ async fn open_desktop_session(
             })
         })
         .await??;
-        let host = app.state::<DesktopHost>();
         let opened = result
             .await
             .unwrap_or_else(|_| Err(other("未收到 macOS 的打开结果")));
@@ -432,20 +467,23 @@ async fn open_desktop_session(
             .filter(|launch| launch.enabled)
             .map(|launch| {
                 if launch.connected {
-                    "已在 ChatGPT 中继续，信箱连接器已就绪"
+                    "已在 ChatGPT 中继续，已有 Codex 连接器完成登记"
                 } else if key.is_some() {
-                    "已在 ChatGPT 中打开，连接器将在首次使用信箱时自动登记"
+                    "已在 ChatGPT 中打开，连接器将在首次使用 NoEnding 功能时登记会话授权"
                 } else {
-                    "已在 ChatGPT 中继续。正在运行的 Codex 尚未登记信箱连接器"
+                    "已在 ChatGPT 中继续"
                 }
                 .into()
             });
-        return Ok(note);
+        return Ok(Some(crate::adapters::DesktopResume {
+            note: note.unwrap_or(open.note),
+            ..open
+        }));
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, agent);
-    crate::platform::launcher::open_uri(uri)?;
-    Ok(None)
+    let _ = (app, window, agent);
+    crate::platform::launcher::open_uri(&open.uri)?;
+    Ok(Some(open))
 }
 
 /// Resume this session in the embedded terminal if it has no live terminal.

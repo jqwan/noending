@@ -17,7 +17,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 }
 ```
 
-这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。Codex 桌面信箱可在设置中启用，由 NoEnding 写入专用的连接配置，详见[Codex 桌面信箱](#codex-桌面信箱)。
+这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。Codex 桌面会话授权可在设置中启用，由 NoEnding 写入专用的连接配置，详见[Codex 桌面会话授权](#codex-桌面会话授权)。
 
 Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.exe`；Home 例如 `C:\\Users\\name\\.noending`。JSON 路径中的反斜线需要写为 `\\`。路径和参数分别填写，不拼接为一条 shell 命令，也不依赖 `.cmd` 包装器。
 
@@ -129,9 +129,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。插队由用户在桌面上点击「提醒查信」触发。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
-### Codex 桌面信箱
+### Codex 桌面会话授权
 
-在 macOS 的「设置」里开启「启用 Codex 桌面信箱」，再从 NoEnding 会话的「在桌面应用中继续」启动 ChatGPT。桌面应用和连接器使用同一个 NoEnding Home，操作的原生会话须已同步且处于活动状态。
+在 macOS 的「设置」里开启「启用 Codex 桌面会话授权」，再从 NoEnding 会话的「在桌面应用中继续」启动 ChatGPT。桌面应用和连接器使用同一个 NoEnding Home，操作的原生会话须已同步且处于活动状态。会话身份核验目前用于信箱和会话身份查询。
 
 首次调用时，NoEnding 将启动凭证绑定到实际的 Codex 后台进程。这个后台启动的后续连接器会自动登记各自的签名密钥。每次操作仍用 Codex 宿主提供的 `threadId` 核验当前会话。NoEnding 重启后可恢复同一个仍在运行的后台的授权。后台退出或关闭开关会撤销信箱访问。
 
@@ -139,7 +139,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 - `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的 NoEnding 会话 ID，发件人由 NoEnding 根据已核验会话填写。
 - `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
 
-打开 ChatGPT 期间，NoEnding 暂停其他 ChatGPT 桌面打开操作，直到 macOS 确认打开成功或报告失败。失败后可重试。已经运行的 ChatGPT 会被复用。若它尚未通过 NoEnding 可信启动，信箱从下次可信启动起可用。
+打开 ChatGPT 期间，NoEnding 暂停其他 ChatGPT 桌面打开操作，直到 macOS 确认打开成功或报告失败。失败后可重试。已授权的后台可以直接复用。当 NoEnding 确认正在运行的 ChatGPT 缺少会话授权时，会询问「继续打开」或「重启 ChatGPT 并授权」。选择重启后，NoEnding 等待 ChatGPT 正常退出，再通过可信启动打开目标会话。启动凭证尚待登记或后台状态无法确认时，NoEnding 会继续打开会话。
 
 ### 智能体身份
 

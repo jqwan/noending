@@ -43,7 +43,7 @@ export function desktopContinueState(
 /** 直接在桌面应用里打开会话；结果与失败都走 toast。 */
 export function continueSessionDesktopWithToast(sessionId: string): Promise<void> {
   return api.continueSessionDesktop(sessionId)
-    .then((open) => showToast(open.note || "已在桌面应用中打开"))
+    .then((open) => { if (open) showToast(open.note || "已在桌面应用中打开"); })
     .catch((e) => showToast(`打开失败：${String(e)}`));
 }
 

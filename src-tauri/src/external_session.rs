@@ -326,7 +326,7 @@ pub(crate) struct ExternalSessions {
 fn access_required() -> CliError {
     CliError::new(
         "session_access_required",
-        "请在 NoEnding 设置中启用 Codex 桌面信箱，再从会话的「在桌面应用中继续」启动 ChatGPT",
+        "请在 NoEnding 设置中启用 Codex 桌面会话授权，再从会话的「在桌面应用中继续」启动 ChatGPT",
     )
 }
 
@@ -345,6 +345,8 @@ impl ExternalSessions {
             supported: cfg!(target_os = "macos"),
             enabled: saved.enabled,
             connected: saved.connected(&self.home),
+            #[cfg(target_os = "macos")]
+            restart_needed: saved.restart_needed(),
         })
     }
 

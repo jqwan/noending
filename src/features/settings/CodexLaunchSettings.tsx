@@ -49,19 +49,19 @@ export default function CodexLaunchSettings() {
 
   if (status?.supported === false) return null;
 
-  return <section className="ui-section" aria-labelledby="codex-mailbox-settings-title">
+  return <section className="ui-section" aria-labelledby="codex-session-access-title">
     <div>
-      <h3 id="codex-mailbox-settings-title">Codex 桌面信箱</h3>
-      <p className="muted small">通过 NoEnding 的「在桌面应用中继续」启动 ChatGPT，Codex 可发信、查阅和标记自己的信箱。</p>
+      <h3 id="codex-session-access-title">Codex 桌面会话授权</h3>
+      <p className="muted small">通过 NoEnding 的「在桌面应用中继续」启动 ChatGPT。授权后，NoEnding 会核验每次调用来自哪条 Codex 会话，目前用于信箱和会话身份查询。</p>
     </div>
     <label className="remote-settings-line">
       <input type="checkbox" checked={status?.enabled ?? false} disabled={!status || busy}
         onChange={event => { void change(event.currentTarget.checked); }} />
-      启用 Codex 桌面信箱
+      启用 Codex 桌面会话授权
     </label>
     {status?.enabled && <p className="muted small">{status.connected
-      ? "连接器已登记。"
-      : "连接器会在首次使用信箱时登记。"}
+      ? "已有 Codex 连接器登记。"
+      : "连接器会在首次使用 NoEnding 功能时登记。"}
     </p>}
     {error && <Notice role="alert">{error}</Notice>}
   </section>;

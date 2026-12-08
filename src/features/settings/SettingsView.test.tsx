@@ -89,7 +89,7 @@ beforeEach(() => {
 
 it("provides a single setting for trusted Codex mailbox access", async () => {
   render(<SettingsView />);
-  const toggle = screen.getByRole("checkbox", { name: "启用 Codex 桌面信箱" });
+  const toggle = screen.getByRole("checkbox", { name: "启用 Codex 桌面会话授权" });
   await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle).toHaveProperty("checked", true));
