@@ -350,7 +350,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
 
             <DetailFields>
             <Field label="类型与状态">
-            <div className="row">
+            <div className="row detail-field-badges">
               <span className={`badge ${detail.kind === "git" ? "accent" : ""}`}>
                 {projectKindLabels[detail.kind]}
               </span>

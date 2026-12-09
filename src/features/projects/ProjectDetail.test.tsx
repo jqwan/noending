@@ -379,12 +379,15 @@ describe("ProjectDetail", () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
     const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
     await screen.findByRole("button", { name: "智能体详情" });
-    const filenames = ["AGENTS.md", "SOUL.md", "HEARTBEAT.md", "USER.md"];
+    const filenames = ["SOUL.md", "HEARTBEAT.md", "USER.md", "AGENTS.md"];
     for (const filename of filenames) {
       expect(screen.queryByRole("region", { name: filename })).toBeNull();
     }
 
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
+    const archiveCards = screen.getAllByRole("region").map(region => region.getAttribute("aria-label") ?? "")
+      .filter(label => filenames.includes(label));
+    expect(archiveCards).toEqual(filenames);
     for (const filename of filenames) {
       const card = within(screen.getByRole("region", { name: filename }));
       expect(card.getByRole("button", { name: filename, expanded: false })).toBeTruthy();

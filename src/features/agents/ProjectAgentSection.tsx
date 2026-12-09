@@ -15,10 +15,10 @@ import { agentTemplateCatalog, introLimit } from "./agentTemplates";
 import "./agents.css";
 
 const documents = [
-  { file: "agents", filename: "AGENTS.md", empty: "尚未填写运行指南。" },
   { file: "soul", filename: "SOUL.md", empty: "尚未设定性格与交流方式。" },
   { file: "heartbeat", filename: "HEARTBEAT.md", empty: "尚未设定心跳事项。" },
   { file: "user", filename: "USER.md", empty: "智能体还没有记录对用户的印象。" },
+  { file: "agents", filename: "AGENTS.md", empty: "尚未填写运行指南。" },
 ] as const;
 
 export function AgentMarkdown({ content, label }: { content: string; label: string }) {

@@ -677,6 +677,8 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
 .detail-field-value .link { display: inline-block; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .detail-field-value button.link .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); color: var(--text-muted); }
 .detail-field-value .mono { font-size: var(--font-size-sm); }
+.detail-field-badges { flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); }
+.detail-field-badges > * { flex: none; white-space: nowrap; }
 .detail-field-copy { color: var(--text-muted); }
 .detail-field-copy.copied { color: var(--accent); }
 .detail-description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); line-height: var(--line-height-body); }
