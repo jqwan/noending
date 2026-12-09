@@ -1,5 +1,9 @@
-//! Trusted Codex mailbox access. The connector holds its signing
+//! Trusted external session access. The connector holds its signing
 //! key and an OS lock that the desktop checks before accepting its proof.
+#[cfg(target_os = "macos")]
+pub(crate) mod dsh_desktop;
+#[cfg(target_os = "macos")]
+pub(crate) mod native_desktop;
 pub(crate) mod trusted_launch;
 
 use crate::{
@@ -25,6 +29,158 @@ use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
 const PROOF_WINDOW_SECONDS: u64 = 30;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ExternalHost {
+    #[default]
+    Codex,
+    Dsh,
+    ZCode,
+    QoderCn,
+    Antigravity,
+    WorkBuddy,
+}
+
+impl ExternalHost {
+    pub(crate) const ALL: [Self; 2] = [Self::Codex, Self::Dsh];
+    #[cfg(target_os = "macos")]
+    const NATIVE: [Self; 4] = [
+        Self::ZCode,
+        Self::QoderCn,
+        Self::Antigravity,
+        Self::WorkBuddy,
+    ];
+
+    pub(crate) fn for_tool(tool: AgentTool) -> CliResult<Self> {
+        match tool {
+            AgentTool::Codex => Ok(Self::Codex),
+            AgentTool::Dsh => Ok(Self::Dsh),
+            AgentTool::ZCode => Ok(Self::ZCode),
+            AgentTool::Qoder => Ok(Self::QoderCn),
+            AgentTool::Antigravity => Ok(Self::Antigravity),
+            AgentTool::WorkBuddy => Ok(Self::WorkBuddy),
+            _ => Err(CliError::new("invalid_arguments", "未支持此 MCP 会话宿主")),
+        }
+    }
+
+    pub(crate) fn tool(self) -> AgentTool {
+        match self {
+            Self::Codex => AgentTool::Codex,
+            Self::Dsh => AgentTool::Dsh,
+            Self::ZCode => AgentTool::ZCode,
+            Self::QoderCn => AgentTool::Qoder,
+            Self::Antigravity => AgentTool::Antigravity,
+            Self::WorkBuddy => AgentTool::WorkBuddy,
+        }
+    }
+
+    pub(crate) fn metadata_key(self) -> &'static str {
+        match self {
+            Self::Codex => "threadId",
+            Self::Dsh => "sessionId",
+            Self::ZCode => "session_id",
+            Self::QoderCn => "com.qoder/turnContext",
+            Self::Antigravity => "antigravity.google/root_conversation_id",
+            Self::WorkBuddy => "workbuddy.ai/conversationId",
+        }
+    }
+
+    fn launch_env(self) -> Option<&'static str> {
+        match self {
+            Self::Codex => Some(trusted_launch::LAUNCH_KEY_ENV),
+            Self::Dsh => Some("NOENDING_DSH_LAUNCH_KEY"),
+            _ => None,
+        }
+    }
+
+    fn storage_name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex-desktop-mailbox",
+            Self::Dsh => "dsh-desktop-session",
+            Self::ZCode => "zcode-native-session",
+            Self::QoderCn => "qoder-cn-native-session",
+            Self::Antigravity => "antigravity-native-session",
+            Self::WorkBuddy => "workbuddy-native-session",
+        }
+    }
+
+    fn is_codex(&self) -> bool {
+        *self == Self::Codex
+    }
+
+    pub(crate) fn uses_native_launch(self) -> bool {
+        matches!(
+            self,
+            Self::ZCode | Self::QoderCn | Self::Antigravity | Self::WorkBuddy
+        )
+    }
+
+    pub(crate) fn connector_name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Dsh => "dsh",
+            Self::ZCode => "zcode",
+            Self::QoderCn => "qoder_cn",
+            Self::Antigravity => "antigravity",
+            Self::WorkBuddy => "workbuddy",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn accepts_native_uri(self, uri: &str) -> bool {
+        let scheme = match self {
+            Self::ZCode => "zcode",
+            Self::QoderCn => "qoder-cn",
+            Self::Antigravity => "antigravity",
+            Self::WorkBuddy => "workbuddy",
+            _ => return false,
+        };
+        url::Url::parse(uri).is_ok_and(|destination| destination.scheme() == scheme)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn owns_native_session(self, session: &Session) -> bool {
+        match self {
+            Self::ZCode => session.agent == AgentTool::ZCode,
+            Self::QoderCn => {
+                session.agent == AgentTool::Qoder
+                    && std::path::Path::new(&session.source_path)
+                        .components()
+                        .any(|part| part.as_os_str() == ".qoder-cn")
+            }
+            Self::Antigravity => {
+                session.agent == AgentTool::Antigravity
+                    && (session.source_kind == "antigravity_ide_conversation"
+                        || (session.source_kind == "antigravity_conversation"
+                            && !session.source_path.contains("antigravity-cli")))
+            }
+            Self::WorkBuddy => {
+                session.agent == AgentTool::WorkBuddy
+                    && session.source_kind == "workbuddy_transcript"
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn access_required(self) -> CliError {
+        match self {
+            Self::Codex => access_required(),
+            Self::Dsh => CliError::new(
+                "session_access_required",
+                "请启用 DeepSeek Harness 桌面会话授权，再从 NoEnding 启动 DeepSeek Harness",
+            ),
+            Self::ZCode => CliError::new(
+                "session_access_required",
+                "需要从 NoEnding 启动并核验 ZCode 的正式桌面会话",
+            ),
+            Self::QoderCn | Self::Antigravity | Self::WorkBuddy => CliError::new(
+                "session_access_required",
+                "请通过 NoEnding 冷启动已启用授权的正式桌面应用。",
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +217,7 @@ pub struct Call {
 }
 
 pub(crate) struct Connector {
-    host: AgentTool,
+    host: ExternalHost,
     key: SigningKey,
     state: Mutex<ConnectorState>,
 }
@@ -159,7 +315,7 @@ fn new_signing_key() -> SigningKey {
 }
 
 impl Connector {
-    pub(crate) fn new(host: AgentTool) -> Self {
+    fn new(host: ExternalHost) -> Self {
         Self {
             host,
             key: new_signing_key(),
@@ -167,10 +323,11 @@ impl Connector {
         }
     }
 
-    pub(crate) fn from_launch(host: AgentTool) -> Self {
+    pub(crate) fn from_launch(host: ExternalHost) -> Self {
         let connector = Self::new(host);
-        let key = std::env::var(trusted_launch::LAUNCH_KEY_ENV)
-            .ok()
+        let key = host
+            .launch_env()
+            .and_then(|name| std::env::var(name).ok())
             .and_then(|value| {
                 base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, value)
                     .ok()
@@ -194,7 +351,7 @@ impl Connector {
         let Some(launch_key) = &state.launch_key else {
             return Ok(());
         };
-        let directory = trusted_launch::connector_directory(home);
+        let directory = trusted_launch::connector_directory(home, self.host);
         if state.trusted_presence.is_none() {
             crate::cli::transport::private_dir(&directory)?;
             let presence = ConnectorPresence::new(
@@ -205,6 +362,7 @@ impl Connector {
         }
         let presence = state.trusted_presence.as_ref().unwrap();
         let mut registration = Registration {
+            host: self.host,
             epoch: epoch.to_owned(),
             connector_id: presence.id,
             connector_key: self.key.verifying_key().to_bytes(),
@@ -218,8 +376,8 @@ impl Connector {
             None,
         )
         .map_err(|error| {
-            if error.code == "untrusted_codex_launch" {
-                access_required()
+            if error.code == "untrusted_codex_launch" || error.code == "untrusted_external_launch" {
+                self.host.access_required()
             } else {
                 error
             }
@@ -228,13 +386,13 @@ impl Connector {
         Ok(())
     }
 
-    pub(crate) fn host(&self) -> AgentTool {
+    pub(crate) fn host(&self) -> ExternalHost {
         self.host
     }
 
     fn origin(&self, native_id: String) -> Origin {
         Origin {
-            host: self.host,
+            host: self.host.tool(),
             native_id,
         }
     }
@@ -250,8 +408,14 @@ impl Connector {
         // delivery order even if the MCP client dispatches tools concurrently.
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         crate::platform::cancellation::check()?;
+        if self.host.uses_native_launch() {
+            #[cfg(target_os = "macos")]
+            return native_desktop::call(home, self.host, native_id, command, request_id);
+            #[cfg(not(target_os = "macos"))]
+            return Err(self.host.access_required());
+        }
         if state.trusted_presence.is_none() && state.launch_key.is_none() {
-            return Err(access_required());
+            return Err(self.host.access_required());
         }
         let desktop_epoch = crate::session_control::external_connector_connection(home)?.token;
         // Catalog discovery never reaches this path or consumes the launch key.
@@ -259,9 +423,12 @@ impl Connector {
         let connector_id = state
             .trusted_presence
             .as_ref()
-            .ok_or_else(access_required)?
+            .ok_or_else(|| self.host.access_required())?
             .id;
-        state.sequence = state.sequence.checked_add(1).ok_or_else(access_required)?;
+        state.sequence = state
+            .sequence
+            .checked_add(1)
+            .ok_or_else(|| self.host.access_required())?;
         let payload = Payload {
             origin: self.origin(native_id),
             desktop_epoch,
@@ -320,13 +487,15 @@ impl ConnectorProof {
 pub(crate) struct ExternalSessions {
     db: Arc<Db>,
     home: NoEndingHome,
-    proofs: Mutex<HashMap<Uuid, ConnectorProof>>,
+    proofs: Mutex<HashMap<(ExternalHost, Uuid), ConnectorProof>>,
+    #[cfg(target_os = "macos")]
+    native_desktop: native_desktop::Desktop,
 }
 
 fn access_required() -> CliError {
     CliError::new(
         "session_access_required",
-        "请在 NoEnding 设置中启用 Codex 桌面会话授权，再从会话的「在桌面应用中继续」启动 ChatGPT",
+        "请在 NoEnding 的 Codex 运行工具详情页检查桌面会话授权，再从会话的「在桌面应用中继续」启动 ChatGPT",
     )
 }
 
@@ -336,11 +505,28 @@ impl ExternalSessions {
             db,
             home,
             proofs: Default::default(),
+            #[cfg(target_os = "macos")]
+            native_desktop: Default::default(),
         }
     }
 
-    pub(super) fn launch_status(&self) -> CliResult<LaunchStatus> {
-        let saved = LaunchAuthorization::load(&self.home)?;
+    pub(super) fn launch_status(&self, host: ExternalHost) -> CliResult<LaunchStatus> {
+        let saved = LaunchAuthorization::load(&self.home, host)?;
+        if host.uses_native_launch() {
+            #[cfg(target_os = "macos")]
+            return Ok(LaunchStatus {
+                supported: native_desktop::available(host),
+                enabled: saved.enabled,
+                connected: saved.enabled && self.native_desktop.connected(host),
+                restart_needed: false,
+            });
+            #[cfg(not(target_os = "macos"))]
+            return Ok(LaunchStatus {
+                supported: false,
+                enabled: false,
+                connected: false,
+            });
+        }
         Ok(LaunchStatus {
             supported: cfg!(target_os = "macos"),
             enabled: saved.enabled,
@@ -350,31 +536,38 @@ impl ExternalSessions {
         })
     }
 
-    pub(super) fn set_launch_enabled(&self, enabled: bool) -> CliResult<()> {
+    pub(super) fn set_launch_enabled(&self, host: ExternalHost, enabled: bool) -> CliResult<()> {
         let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
         let mut saved = if enabled {
-            LaunchAuthorization::load(&self.home)?
+            LaunchAuthorization::load(&self.home, host)?
         } else {
-            LaunchAuthorization::default()
+            LaunchAuthorization::disabled(host)
         };
         saved.enabled = enabled;
         saved.save(&self.home)?;
         if !enabled {
-            proofs.clear();
+            proofs.retain(|(proof_host, _), _| *proof_host != host);
+            #[cfg(target_os = "macos")]
+            if host.uses_native_launch() {
+                self.native_desktop.revoke(&self.home, host);
+            }
         }
         Ok(())
     }
 
-    pub(super) fn issue_launch_key(&self) -> CliResult<Option<String>> {
+    pub(super) fn issue_launch_key(&self, host: ExternalHost) -> CliResult<Option<String>> {
+        if host.uses_native_launch() {
+            return Ok(None);
+        }
         let _proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
-        let mut saved = LaunchAuthorization::load(&self.home)?;
+        let mut saved = LaunchAuthorization::load(&self.home, host)?;
         saved.enabled.then(|| saved.issue(&self.home)).transpose()
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn discard_launch_key(&self, key: &str) -> CliResult<()> {
+    pub(super) fn discard_launch_key(&self, host: ExternalHost, key: &str) -> CliResult<()> {
         let _proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
-        LaunchAuthorization::load(&self.home)?.discard(&self.home, key)
+        LaunchAuthorization::load(&self.home, host)?.discard(&self.home, key)
     }
 
     pub(super) fn register_launch(
@@ -383,9 +576,13 @@ impl ExternalSessions {
         registration: Registration,
     ) -> CliResult<Value> {
         let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
-        let mut saved = LaunchAuthorization::load(&self.home)?;
+        let host = registration.host;
+        if host.uses_native_launch() {
+            return Err(host.access_required());
+        }
+        let mut saved = LaunchAuthorization::load(&self.home, host)?;
         if let Some(proof) = saved.register(&self.home, epoch, registration)? {
-            proofs.insert(proof.connector_id, proof);
+            proofs.insert((host, proof.connector_id), proof);
         }
         Ok(json!({"status":"registered"}))
     }
@@ -399,21 +596,28 @@ impl ExternalSessions {
     pub(crate) fn prune_disconnected(&self) {
         let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
         proofs.retain(|_, proof| proof.presence.is_live());
-        if let Ok(mut saved) = LaunchAuthorization::load(&self.home) {
-            let _ = saved.clear_disconnected(&self.home);
+        for host in ExternalHost::ALL {
+            if let Ok(mut saved) = LaunchAuthorization::load(&self.home, host) {
+                let _ = saved.clear_disconnected(&self.home);
+            }
         }
     }
 
     fn authorize(&self, call: &Call, command: &Command) -> CliResult<Session> {
         use std::collections::hash_map::Entry;
 
+        let host = ExternalHost::for_tool(call.payload.origin.host)?;
+        if host.uses_native_launch() {
+            return Err(host.access_required());
+        }
+        let access_required = || host.access_required();
         let id = call
             .payload
             .trusted_connector_id
             .ok_or_else(access_required)?;
         let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
-        let saved = LaunchAuthorization::load(&self.home)?;
-        let proof = match proofs.entry(id) {
+        let saved = LaunchAuthorization::load(&self.home, host)?;
+        let proof = match proofs.entry((host, id)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(
                 saved
@@ -423,7 +627,10 @@ impl ExternalSessions {
         };
         // Older trusted launches recorded only the connector's signing key and
         // lifetime lock. Preserve their send access without granting mailbox reads.
-        if !saved.allows_proof(proof, matches!(command, Command::MailboxSend(_))) {
+        if !saved.allows_proof(
+            proof,
+            host.is_codex() && matches!(command, Command::MailboxSend(_)),
+        ) {
             return Err(access_required());
         }
         proof.verify_proof(call, Some(id), chrono::Utc::now().timestamp())?;
@@ -452,11 +659,85 @@ impl ExternalSessions {
         }
         let command: Command = serde_json::from_value(call.payload.command.clone())?;
         let session = self.authorize(&call, &command)?.id;
+        self.dispatch(
+            home,
+            session,
+            command,
+            call.payload.request_id.as_deref(),
+            on_mailbox_sent,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_native_desktop(
+        &self,
+        host: ExternalHost,
+        uri: &str,
+    ) -> CliResult<Option<bool>> {
+        self.native_desktop.open(&self.home, host, uri)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn restore_native_desktops(&self) {
+        for host in ExternalHost::NATIVE {
+            if let Err(error) = self.native_desktop.restore(&self.home, host) {
+                eprintln!(
+                    "[noending] Could not restore the {host:?} desktop authorization: {error:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn detach_native_desktops(&self) {
+        self.native_desktop.detach(&self.home);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn serve_native_desktops(&self, on_mailbox_sent: impl Fn()) {
+        for host in ExternalHost::NATIVE {
+            self.native_desktop.serve_pending(
+                &self.home,
+                host,
+                |native_id, command, request_id| {
+                    let saved = LaunchAuthorization::load(&self.home, host)?;
+                    let denied = || host.access_required();
+                    if !saved.enabled || native_id.is_empty() || native_id.len() > 256 {
+                        return Err(denied());
+                    }
+                    let session = self.resolve(&Origin {
+                        host: host.tool(),
+                        native_id,
+                    })?;
+                    if !host.owns_native_session(&session)
+                        || session.is_archived()
+                        || saved.excluded_sessions.contains(&session.id)
+                    {
+                        return Err(denied());
+                    }
+                    self.dispatch(
+                        &self.home,
+                        session.id,
+                        command,
+                        request_id.as_deref(),
+                        &on_mailbox_sent,
+                    )
+                },
+            );
+        }
+    }
+
+    fn dispatch(
+        &self,
+        home: &NoEndingHome,
+        session: String,
+        command: Command,
+        request_id: Option<&str>,
+        on_mailbox_sent: impl FnOnce(),
+    ) -> CliResult<Value> {
         let db = &self.db;
         let request_id = || {
-            call.payload
-                .request_id
-                .as_deref()
+            request_id
                 .map(Some)
                 .ok_or_else(|| CliError::new("invalid_arguments", "会话信箱写操作需要请求编号"))
         };
@@ -509,7 +790,7 @@ mod tests {
 
     #[test]
     fn proof_binds_origin_command_and_receipt_and_is_single_use() {
-        let connector = Connector::new(AgentTool::Codex);
+        let connector = Connector::new(ExternalHost::Codex);
         let directory = std::env::temp_dir();
         let presence = ConnectorPresence::new(&directory, file_lock::try_lock).unwrap();
         let payload = Payload {

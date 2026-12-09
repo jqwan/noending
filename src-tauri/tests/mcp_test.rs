@@ -49,6 +49,111 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
+    command.env("NOENDING_EXTERNAL_HOST", "zcode");
+    let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+    let args = json!({});
+    let metadata = |session, scoped| {
+        Some(json!({
+            "session_id": session,
+            "com.zcode/request-context": {"session_id": scoped},
+        }))
+    };
+    assert_eq!(
+        client.call_with_meta("session_identity", args.clone(), metadata("one", "two"))["error"]
+            ["code"],
+        "session_context_missing",
+    );
+    assert_eq!(
+        client.call_with_meta("session_identity", args, metadata("one", "one"))["error"]["code"],
+        "session_access_required",
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
+    let fixture = Fixture::new();
+    let root = "68d7c14c-66b6-4b26-bb23-80faeb059c16";
+    let other = "1a661450-4447-40f0-b0d0-02ac0ae2fcaf";
+    let qoder = |scoped| {
+        json!({
+            "com.qoder/turnContext": {"sessionId": root},
+            "com.qoder/sessionResourceContext": {"sessionId": scoped},
+        })
+    };
+    let cases = [
+        ("qoder_cn", qoder(other), qoder(root)),
+        (
+            "antigravity",
+            json!({"antigravity.google/conversation_id": root}),
+            json!({
+                "antigravity.google/root_conversation_id": root,
+                "antigravity.google/conversation_id": other,
+            }),
+        ),
+        (
+            "workbuddy",
+            json!({"workbuddy.ai/conversationId": root}),
+            json!({
+                "workbuddy.ai/conversationId": root,
+                "workbuddy.ai/requestId": "request",
+                "workbuddy.ai/messageId": "message",
+            }),
+        ),
+    ];
+    for (host, invalid, valid) in cases {
+        let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
+        command.env("NOENDING_EXTERNAL_HOST", host);
+        let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+        assert_eq!(
+            client.call_with_meta("session_identity", json!({}), Some(invalid))["error"]["code"],
+            "session_context_missing",
+            "{host}",
+        );
+        for (tool, parameters) in [
+            ("session_identity", json!({})),
+            ("mailbox_list", json!({"session": root, "state": "all"})),
+            (
+                "mailbox_send",
+                json!({"session": other, "message": "fixture"}),
+            ),
+        ] {
+            assert_eq!(
+                client.call_with_meta(tool, parameters, Some(valid.clone()))["error"]["code"],
+                "session_access_required",
+                "{host} {tool}",
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn unsupported_zcode_desktop_connector_cannot_start_mcp() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(env!("CARGO_BIN_EXE_ne"))
+        .env("NOENDING_EXTERNAL_HOST", "zcode")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "disabled connector must not serve a catalog"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("需要从 NoEnding 启动并核验 ZCode 的正式桌面会话"),
+        "{output:?}"
+    );
+}
+
 struct Client {
     child: Child,
     input: Option<ChildStdin>,
@@ -57,7 +162,11 @@ struct Client {
     serial: u32,
 }
 impl Client {
-    fn start(mut command: Command) -> Self {
+    fn start(command: Command) -> Self {
+        Self::start_with_guidance(command, &["mailbox_read", "mailbox_send"])
+    }
+
+    fn start_with_guidance(mut command: Command, expected: &[&str]) -> Self {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -97,8 +206,9 @@ impl Client {
         );
         assert_eq!(initialized["result"]["serverInfo"]["name"], "noending");
         let guidance = initialized["result"]["instructions"].as_str().unwrap();
-        assert!(guidance.contains("mailbox_read"));
-        assert!(guidance.contains("mailbox_send"));
+        for phrase in expected {
+            assert!(guidance.contains(phrase));
+        }
         client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         client
     }
@@ -1704,6 +1814,157 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_their_own_namespace() {
+    use noending_lib::session_control::DesktopHost;
+    use std::sync::Arc;
+
+    let f = Fixture::new();
+    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
+    let native_id = "same-native-id";
+    let session = |tool| {
+        db.upsert_logical_session_unchecked(tool, native_id, None, None, None, None, None, None)
+            .unwrap()
+            .0
+    };
+    let codex_session = session(AgentTool::Codex);
+    let dsh_session = session(AgentTool::Dsh);
+    let host = DesktopHost::start_with_external_sessions(&f.home, db, |_, _| unreachable!(), || {})
+        .unwrap();
+    for agent in [AgentTool::Codex, AgentTool::Dsh] {
+        let status = host.desktop_launch_status(agent).unwrap();
+        assert!(status.enabled);
+        assert!(!status.connected);
+    }
+    let codex_key = host.issue_codex_launch_key().unwrap().unwrap();
+    let dsh_key = host
+        .issue_desktop_launch_key(AgentTool::Dsh)
+        .unwrap()
+        .unwrap();
+
+    let connector = |tool: AgentTool, key: &str| {
+        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+        command
+            .env("NOENDING_EXTERNAL_HOST", tool.as_str())
+            .env_remove("NOENDING_DSH_LAUNCH_KEY")
+            .env(
+                match tool {
+                    AgentTool::Codex => "NOENDING_CODEX_LAUNCH_KEY",
+                    AgentTool::Dsh => "NOENDING_DSH_LAUNCH_KEY",
+                    _ => unreachable!(),
+                },
+                key,
+            );
+        Client::start_with_guidance(command, &["NoEnding"])
+    };
+    let identity = |client: &mut Client, key: &str| {
+        let mut meta = serde_json::Map::new();
+        meta.insert(key.into(), json!(native_id));
+        client.call_with_meta("session_identity", json!({}), Some(Value::Object(meta)))
+    };
+    let mut cross_codex = connector(AgentTool::Codex, &dsh_key);
+    let mut cross_dsh = connector(AgentTool::Dsh, &codex_key);
+    assert_eq!(
+        identity(&mut cross_codex, "threadId")["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        identity(&mut cross_dsh, "sessionId")["error"]["code"],
+        "session_access_required"
+    );
+
+    let mut codex = connector(AgentTool::Codex, &codex_key);
+    let mut dsh = connector(AgentTool::Dsh, &dsh_key);
+    assert_eq!(
+        dsh.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(
+        identity(&mut dsh, "threadId")["error"]["code"],
+        "session_context_missing"
+    );
+    assert_eq!(
+        identity(&mut dsh, "sessionId")["data"]["session_id"],
+        dsh_session
+    );
+    assert_eq!(
+        identity(&mut codex, "threadId")["data"]["session_id"],
+        codex_session
+    );
+    let dsh_call = |client: &mut Client, tool, args| {
+        client.call_with_meta(tool, args, Some(json!({"sessionId":native_id})))
+    };
+    let inbound = codex.call_with_meta(
+        "mailbox_send",
+        json!({"session":dsh_session,"message":"From Codex"}),
+        Some(json!({"threadId":native_id})),
+    );
+    assert_eq!(inbound["ok"], true, "{inbound}");
+    assert_eq!(
+        dsh_call(&mut dsh, "mailbox_list", json!({"session":dsh_session}))["data"]["unread"],
+        1
+    );
+    assert_eq!(
+        dsh_call(&mut dsh, "mailbox_list", json!({"session":codex_session}))["error"]["code"],
+        "identity_mismatch"
+    );
+    let message_id = &inbound["data"]["message_id"];
+    let letter = dsh_call(
+        &mut dsh,
+        "mailbox_read",
+        json!({"session":dsh_session,"message_id":message_id}),
+    );
+    assert_eq!(letter["data"]["body"], "From Codex");
+    assert_eq!(
+        dsh_call(
+            &mut dsh,
+            "mailbox_mark",
+            json!({"session":dsh_session,"message_id":message_id,"revision":letter["data"]["revision"],"state":"read"}),
+        )["ok"],
+        true
+    );
+    let reply = dsh_call(
+        &mut dsh,
+        "mailbox_send",
+        json!({"session":codex_session,"message":"From DeepSeek Harness","request_id":"dsh-reply"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let received = codex.call_with_meta(
+        "mailbox_read",
+        json!({"session":codex_session,"message_id":reply["data"]["message_id"]}),
+        Some(json!({"threadId":native_id})),
+    );
+    assert_eq!(received["data"]["sender_session_id"], dsh_session);
+    assert_eq!(received["data"]["body"], "From DeepSeek Harness");
+    dsh.finish();
+    assert!(
+        host.desktop_launch_status(AgentTool::Dsh)
+            .unwrap()
+            .connected
+    );
+    let mut dsh = connector(AgentTool::Dsh, &dsh_key);
+
+    host.set_desktop_launch_enabled(AgentTool::Dsh, false)
+        .unwrap();
+    assert!(!host.desktop_launch_status(AgentTool::Dsh).unwrap().enabled);
+    assert!(host
+        .issue_desktop_launch_key(AgentTool::Dsh)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        identity(&mut dsh, "sessionId")["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        identity(&mut codex, "threadId")["data"]["session_id"],
+        codex_session
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn trusted_codex_backend_verifies_each_threads_mailbox_access_across_connectors() {
     use noending_lib::session_control::DesktopHost;
     use std::sync::Arc;
@@ -1779,6 +2040,7 @@ fn trusted_codex_backend_verifies_each_threads_mailbox_access_across_connectors(
             Some(json!({"threadId":thread})),
         )
     };
+    host.set_codex_launch_enabled(false).unwrap();
     let mut existing = connector(None, false);
     assert!(!host.codex_launch_status().unwrap().enabled);
     host.set_codex_launch_enabled(true).unwrap();

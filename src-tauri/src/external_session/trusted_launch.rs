@@ -1,6 +1,6 @@
-//! The desktop binds a launch key to the actual Codex backend process.
+//! The desktop binds a launch key to the actual backend process.
 //! Its connectors register their own signing keys and lifetime locks.
-use super::{ConnectorProof, PresenceProbe};
+use super::{ConnectorProof, ExternalHost, PresenceProbe};
 use crate::{
     cli::{transport, CliError, CliResult},
     platform::connector_process::{self, ProcessIdentity},
@@ -16,6 +16,8 @@ pub(crate) const LAUNCH_KEY_ENV: &str = "NOENDING_CODEX_LAUNCH_KEY";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
+    #[serde(default, skip_serializing_if = "ExternalHost::is_codex")]
+    pub(super) host: ExternalHost,
     pub epoch: String,
     pub connector_id: Uuid,
     pub connector_key: [u8; 32],
@@ -26,7 +28,12 @@ pub struct Registration {
 impl Registration {
     pub(super) fn signed_bytes(&self) -> CliResult<Vec<u8>> {
         Ok(serde_json::to_vec(&(
-            "noending.codex-launch/v1",
+            match self.host {
+                // Keep the installed Codex connector's v1 signing domain.
+                ExternalHost::Codex => "noending.codex-launch/v1",
+                ExternalHost::Dsh => "noending.dsh-launch/v1",
+                _ => return Err(self.host.access_required()),
+            },
             &self.epoch,
             self.connector_id,
             self.connector_key,
@@ -51,6 +58,8 @@ struct BackendApproval {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LaunchAuthorization {
+    #[serde(skip)]
+    host: ExternalHost,
     pub enabled: bool,
     tickets: Vec<[u8; 32]>,
     /// Older desktop versions only recorded the approved connector.
@@ -71,25 +80,37 @@ pub struct LaunchStatus {
     pub(crate) restart_needed: bool,
 }
 
-pub(super) fn connector_directory(home: &NoEndingHome) -> PathBuf {
-    home.runtime_dir.join("codex-desktop-mailbox")
+pub(super) fn connector_directory(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
+    home.runtime_dir.join(host.storage_name())
 }
 
 impl LaunchAuthorization {
-    fn path(home: &NoEndingHome) -> PathBuf {
-        home.data_dir.join("codex-desktop-mailbox.json")
+    fn path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
+        home.data_dir.join(format!("{}.json", host.storage_name()))
     }
 
-    pub(super) fn load(home: &NoEndingHome) -> CliResult<Self> {
-        match fs::read(Self::path(home)) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error.into()),
+    pub(super) fn disabled(host: ExternalHost) -> Self {
+        Self {
+            host,
+            ..Self::default()
         }
     }
 
+    pub(super) fn load(home: &NoEndingHome, host: ExternalHost) -> CliResult<Self> {
+        let mut saved: Self = match fs::read(Self::path(home, host)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => Self {
+                enabled: cfg!(target_os = "macos"),
+                ..Self::default()
+            },
+            Err(error) => return Err(error.into()),
+        };
+        saved.host = host;
+        Ok(saved)
+    }
+
     pub(super) fn save(&self, home: &NoEndingHome) -> CliResult<()> {
-        write_private_atomic(&Self::path(home), &serde_json::to_string(self)?)
+        write_private_atomic(&Self::path(home, self.host), &serde_json::to_string(self)?)
     }
 
     pub(super) fn issue(&mut self, home: &NoEndingHome) -> CliResult<String> {
@@ -106,16 +127,21 @@ impl LaunchAuthorization {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn discard(&mut self, home: &NoEndingHome, key: &str) -> CliResult<()> {
+    fn public_key(key: &str) -> CliResult<[u8; 32]> {
         use base64::Engine;
         let bytes: [u8; 32] = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(key)
             .ok()
             .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| CliError::new("invalid_launch_key", "无效的 Codex 启动凭证"))?;
-        let public_key = ed25519_dalek::SigningKey::from_bytes(&bytes)
+            .ok_or_else(|| CliError::new("invalid_launch_key", "无效的桌面启动凭证"))?;
+        Ok(ed25519_dalek::SigningKey::from_bytes(&bytes)
             .verifying_key()
-            .to_bytes();
+            .to_bytes())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn discard(&mut self, home: &NoEndingHome, key: &str) -> CliResult<()> {
+        let public_key = Self::public_key(key)?;
         if let Some(index) = self.tickets.iter().position(|ticket| *ticket == public_key) {
             self.tickets.remove(index);
             self.save(home)?;
@@ -131,11 +157,15 @@ impl LaunchAuthorization {
     ) -> CliResult<Option<ConnectorProof>> {
         let denied = || {
             CliError::new(
-                "untrusted_codex_launch",
-                "Codex 启动凭证无效或属于另一个后台",
+                if self.host.is_codex() {
+                    "untrusted_codex_launch"
+                } else {
+                    "untrusted_external_launch"
+                },
+                "启动凭证无效或属于另一个宿主或后台",
             )
         };
-        if !self.enabled || request.epoch != epoch {
+        if !self.enabled || request.host != self.host || request.epoch != epoch {
             return Err(denied());
         }
         if self.active.as_ref().is_some_and(|active| {
@@ -164,7 +194,7 @@ impl LaunchAuthorization {
             connector_id: request.connector_id,
             public_key: request.connector_key,
         };
-        let proof = Self::open_proof(home, &approval).ok_or_else(denied)?;
+        let proof = Self::open_proof(home, self.host, &approval).ok_or_else(denied)?;
         let parent =
             connector_process::connector_parent(&proof.presence.file).ok_or_else(denied)?;
         if let Some(backend) = backend {
@@ -207,23 +237,28 @@ impl LaunchAuthorization {
 
     pub(super) fn connected(&self, home: &NoEndingHome) -> bool {
         self.enabled
-            && self.approvals().any(|(approval, backend)| {
-                Self::open_proof(home, approval)
-                    .is_some_and(|proof| Self::matches_backend(backend, &proof))
-            })
+            && if self.host == ExternalHost::Dsh {
+                // The Cordis bridge starts a connector for each tool invocation.
+                self.has_live_backend()
+            } else {
+                self.approvals().any(|(approval, backend)| {
+                    Self::open_proof(home, self.host, approval)
+                        .is_some_and(|proof| self.matches_backend(backend, &proof))
+                })
+            }
+    }
+
+    fn has_live_backend(&self) -> bool {
+        self.backends
+            .iter()
+            .any(|backend| backend.process.is_live())
     }
 
     #[cfg(target_os = "macos")]
     pub(super) fn restart_needed(&self) -> bool {
         // Launch Services does not identify which Codex backend a URL will use.
         // Only infer lack of authorization when none of the backends could have it.
-        self.enabled
-            && self.tickets.is_empty()
-            && self.active.is_none()
-            && !self
-                .backends
-                .iter()
-                .any(|backend| backend.process.is_live())
+        self.enabled && self.tickets.is_empty() && self.active.is_none() && !self.has_live_backend()
     }
 
     pub(super) fn restore_proof(&self, home: &NoEndingHome, id: Uuid) -> Option<ConnectorProof> {
@@ -233,8 +268,8 @@ impl LaunchAuthorization {
         let (approval, backend) = self
             .approvals()
             .find(|(approval, _)| approval.connector_id == id)?;
-        let proof = Self::open_proof(home, approval)?;
-        Self::matches_backend(backend, &proof).then_some(proof)
+        let proof = Self::open_proof(home, self.host, approval)?;
+        self.matches_backend(backend, &proof).then_some(proof)
     }
 
     pub(super) fn allows_proof(&self, proof: &ConnectorProof, allow_legacy: bool) -> bool {
@@ -244,35 +279,40 @@ impl LaunchAuthorization {
                     && approval.connector_id == proof.connector_id
                     && approval.public_key == proof.key.to_bytes()
                     && proof.presence.is_live()
-                    && Self::matches_backend(backend, proof)
+                    && self.matches_backend(backend, proof)
             })
     }
 
-    fn matches_backend(backend: Option<&ProcessIdentity>, proof: &ConnectorProof) -> bool {
+    fn matches_backend(&self, backend: Option<&ProcessIdentity>, proof: &ConnectorProof) -> bool {
         backend.is_none_or(|backend| {
             connector_process::connector_parent(&proof.presence.file).as_ref() == Some(backend)
         })
     }
 
-    fn open_proof(home: &NoEndingHome, approval: &Approval) -> Option<ConnectorProof> {
+    fn open_proof(
+        home: &NoEndingHome,
+        host: ExternalHost,
+        approval: &Approval,
+    ) -> Option<ConnectorProof> {
         let key = VerifyingKey::from_bytes(&approval.public_key)
             .ok()
             .filter(|key| !key.is_weak())?;
         Some(ConnectorProof {
             key,
             connector_id: approval.connector_id,
-            presence: PresenceProbe::open(&connector_directory(home), approval.connector_id)
+            presence: PresenceProbe::open(&connector_directory(home, host), approval.connector_id)
                 .ok()?,
             last_sequence: 0,
         })
     }
 
     pub(super) fn clear_disconnected(&mut self, home: &NoEndingHome) -> CliResult<()> {
+        let host = self.host;
         let mut changed = false;
         if self
             .active
             .as_ref()
-            .is_some_and(|active| Self::open_proof(home, active).is_none())
+            .is_some_and(|active| Self::open_proof(home, host, active).is_none())
         {
             self.active = None;
             changed = true;
@@ -282,8 +322,9 @@ impl LaunchAuthorization {
             let live = backend.process.is_live();
             let previous_connectors = backend.connectors.len();
             backend.connectors.retain(|approval| {
-                Self::open_proof(home, approval).is_some_and(|proof| {
-                    live && Self::matches_backend(Some(&backend.process), &proof)
+                Self::open_proof(home, host, approval).is_some_and(|proof| {
+                    live && connector_process::connector_parent(&proof.presence.file).as_ref()
+                        == Some(&backend.process)
                 })
             });
             changed |= previous_connectors != backend.connectors.len();
@@ -438,6 +479,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn existing_codex_registration_keeps_its_wire_shape_and_signature_domain() {
+        let mut registration = Registration {
+            host: ExternalHost::Codex,
+            epoch: "fixture-epoch".into(),
+            connector_id: Uuid::new_v4(),
+            connector_key: [1; 32],
+            launch_key: [2; 32],
+            signature: Vec::new(),
+        };
+        let legacy_request = serde_json::to_value(&registration).unwrap();
+        assert!(legacy_request.get("host").is_none());
+        let decoded: Registration = serde_json::from_value(legacy_request).unwrap();
+        assert_eq!(decoded.host, ExternalHost::Codex);
+        let codex_signature_payload = serde_json::to_vec(&(
+            "noending.codex-launch/v1",
+            &registration.epoch,
+            registration.connector_id,
+            registration.connector_key,
+            registration.launch_key,
+        ))
+        .unwrap();
+        assert_eq!(decoded.signed_bytes().unwrap(), codex_signature_payload);
+
+        registration.host = ExternalHost::Dsh;
+        assert_ne!(
+            registration.signed_bytes().unwrap(),
+            codex_signature_payload
+        );
+        assert_eq!(serde_json::to_value(&registration).unwrap()["host"], "dsh");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn restart_is_suggested_only_when_existing_authorization_can_be_ruled_out() {
@@ -483,9 +556,18 @@ mod tests {
         let latest = launch.issue(&home).unwrap();
         assert_ne!(earlier, latest);
         launch.discard(&home, &earlier).unwrap();
-        assert_eq!(LaunchAuthorization::load(&home).unwrap().tickets.len(), 1);
+        assert_eq!(
+            LaunchAuthorization::load(&home, ExternalHost::Codex)
+                .unwrap()
+                .tickets
+                .len(),
+            1
+        );
         launch.discard(&home, &latest).unwrap();
-        assert!(LaunchAuthorization::load(&home).unwrap().tickets.is_empty());
+        assert!(LaunchAuthorization::load(&home, ExternalHost::Codex)
+            .unwrap()
+            .tickets
+            .is_empty());
     }
 
     #[test]

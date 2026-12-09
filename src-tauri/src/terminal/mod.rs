@@ -1053,7 +1053,7 @@ impl TerminalRegistry {
     }
 
     /// Insert a freshly spawned terminal and start its reader/wait threads.
-    /// Called only by [`spawn_embedded`]; the threads get `Arc` clones so the
+    /// The reader and wait threads get `Arc` clones so the
     /// registry lock is never held across a thread's work.
     fn register(
         &self,
@@ -1064,6 +1064,7 @@ impl TerminalRegistry {
         session_access: String,
         launch_agent_id: Option<uuid::Uuid>,
         scrollback: Scrollback,
+        managed_on_start: bool,
         master: Box<dyn portable_pty::MasterPty + Send>,
         writer: Box<dyn std::io::Write + Send>,
         killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
@@ -1080,6 +1081,10 @@ impl TerminalRegistry {
                 .insert(terminal_id.clone(), flow.clone());
             flow
         };
+        // An automatic wake already brings the initial reminder in its
+        // startup prompt. Wait for the next arrival before queuing another.
+        let mut notification = notifications::NotificationState::default();
+        notification.managed = managed_on_start;
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
             summary: summary.clone(),
             session_access,
@@ -1090,7 +1095,7 @@ impl TerminalRegistry {
             cols: INITIAL_COLS,
             rows: INITIAL_ROWS,
             writer: Some(std::sync::Arc::new(Mutex::new(writer))),
-            notification: notifications::NotificationState::default(),
+            notification,
             observed_inputs: HashSet::new(),
             runtime_files: Vec::new(),
             started_turns: 0,
@@ -1261,6 +1266,21 @@ pub fn spawn_embedded(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
+    spawn_embedded_with_management(cmd, target, false)
+}
+
+pub(crate) fn spawn_managed_embedded(
+    cmd: &AgentToolCommand,
+    target: &EmbeddedTarget,
+) -> Result<crate::platform::launcher::LaunchOutcome> {
+    spawn_embedded_with_management(cmd, target, true)
+}
+
+fn spawn_embedded_with_management(
+    cmd: &AgentToolCommand,
+    target: &EmbeddedTarget,
+    managed_on_start: bool,
+) -> Result<crate::platform::launcher::LaunchOutcome> {
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
     let terminal_id = new_id();
@@ -1331,6 +1351,7 @@ pub fn spawn_embedded(
             session_access,
             target.launch_agent_id,
             Scrollback::default(),
+            managed_on_start,
             pty.into_master(),
             writer,
             killer,
@@ -2803,23 +2824,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn duplicate_spawn_is_refused_and_a_session_can_restart_after_its_owner_exits() {
+    fn a_managed_spawn_preserves_a_live_terminal_and_manages_its_replacement() {
         let registry = registry();
         let live = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
-        assert!(spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).is_err());
-        assert_eq!(
-            registry.for_session("s-two").unwrap().terminal_id,
-            live.terminal_id.clone().unwrap()
-        );
+        assert!(spawn_managed_embedded(&sh("sleep 30"), &target(&registry, "s-two")).is_err());
+        let live_id = live.terminal_id.as_deref().unwrap();
+        assert_eq!(registry.for_session("s-two").unwrap().terminal_id, live_id);
+        assert!(!registry.notification_state(live_id).unwrap().managed);
         assert_eq!(registry.list().len(), 1);
-        registry
-            .close(live.terminal_id.as_deref().unwrap())
-            .unwrap();
-        let replacement = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
+        registry.close(live_id).unwrap();
+        let replacement =
+            spawn_managed_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
+        let replacement_id = replacement.terminal_id.as_deref().unwrap();
         assert_eq!(
             registry.for_session("s-two").unwrap().terminal_id,
-            replacement.terminal_id.unwrap()
+            replacement_id
         );
+        assert!(registry.notification_state(replacement_id).unwrap().managed);
+        assert!(registry.write(replacement_id, "人工输入").is_err());
+        registry.close(replacement_id).unwrap();
     }
 
     #[cfg(unix)]

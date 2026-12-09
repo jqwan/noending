@@ -149,6 +149,8 @@ export const api = {
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   codexLaunchStatus: () => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("codex_launch_status"),
   setCodexLaunchEnabled: (enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_codex_launch_enabled", { enabled }),
+  desktopLaunchStatus: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy") => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
+  setDesktopLaunchEnabled: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy", enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_desktop_launch_enabled", { tool, enabled }),
   revealSessionSource: (sessionId: string) => invoke<void>("reveal_session_source", { sessionId }),
   /** 在系统默认浏览器打开 http(s) 链接（后端只放行 http/https）。 */
   openRemoteUrl: (url: string) => invoke<void>("open_remote_url", { url }),

@@ -292,6 +292,8 @@ pub fn run() {
             commands::session_lifecycle::archive_session,
             commands::session_lifecycle::codex_launch_status,
             commands::session_lifecycle::set_codex_launch_enabled,
+            commands::session_lifecycle::desktop_launch_status,
+            commands::session_lifecycle::set_desktop_launch_enabled,
             commands::session_lifecycle::restore_session,
             commands::session_lifecycle::get_session_local_delete_preview,
             commands::session_lifecycle::permanently_delete_session,

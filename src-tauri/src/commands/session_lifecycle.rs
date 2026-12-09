@@ -6,7 +6,7 @@
 
 use tauri::State;
 
-use crate::domain::Session;
+use crate::domain::{AgentTool, Session};
 use crate::error::Result;
 use crate::lifecycle;
 
@@ -42,6 +42,50 @@ pub fn set_codex_launch_enabled(
     host.set_codex_launch_enabled(enabled)
         .map_err(|error| error.message)?;
     host.codex_launch_status().map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub fn desktop_launch_status(
+    host: State<'_, crate::session_control::DesktopHost>,
+    tool: AgentTool,
+) -> std::result::Result<crate::external_session::trusted_launch::LaunchStatus, String> {
+    let mut status = host
+        .desktop_launch_status(tool)
+        .map_err(|error| error.message)?;
+    status.supported &= crate::adapters::adapter_for(tool).desktop_app_present();
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn set_desktop_launch_enabled(
+    host: State<'_, crate::session_control::DesktopHost>,
+    tool: AgentTool,
+    enabled: bool,
+) -> std::result::Result<crate::external_session::trusted_launch::LaunchStatus, String> {
+    if !matches!(
+        tool,
+        AgentTool::Dsh
+            | AgentTool::ZCode
+            | AgentTool::Qoder
+            | AgentTool::Antigravity
+            | AgentTool::WorkBuddy
+    ) {
+        return Err("请使用应用专用的授权设置".into());
+    }
+    let status = desktop_launch_status(host.clone(), tool)?;
+    if enabled {
+        if !status.supported {
+            return Err("此应用在本机未提供桌面会话授权".into());
+        }
+        #[cfg(target_os = "macos")]
+        if tool == AgentTool::Dsh {
+            crate::external_session::dsh_desktop::prepare_config()
+                .map_err(|error| error.message)?;
+        }
+    }
+    host.set_desktop_launch_enabled(tool, enabled)
+        .map_err(|error| error.message)?;
+    desktop_launch_status(host, tool)
 }
 
 #[tauri::command]

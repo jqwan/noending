@@ -570,14 +570,14 @@ impl crate::adapters::AgentAdapter for DshAdapter {
         Some("DeepSeek Harness")
     }
 
-    /// The registered scheme `dsh://` has no known session route, so Continue
+    /// The registered `dsh://open` route activates the app, so Continue
     /// can only activate the app. App absent → refuse.
     fn continue_route(&self, _session: &Session) -> ResumeRoute {
         if !self.desktop_app_present() {
             return ResumeRoute::Refused("未找到 dsh 桌面应用，无法继续该会话".into());
         }
         ResumeRoute::Desktop(DesktopResume {
-            uri: "dsh://".into(),
+            uri: "dsh://open".into(),
             note: "将打开 dsh 桌面应用（应用内不定位到该会话）".into(),
         })
     }
@@ -1023,7 +1023,7 @@ mod tests {
         let route = DshAdapter.continue_route(&session);
         if DshAdapter.desktop_app_present() {
             match route {
-                ResumeRoute::Desktop(d) => assert_eq!(d.uri, "dsh://"),
+                ResumeRoute::Desktop(d) => assert_eq!(d.uri, "dsh://open"),
                 other => panic!("expected a desktop open, got {other:?}"),
             }
         } else {

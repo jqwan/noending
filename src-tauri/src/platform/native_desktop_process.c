@@ -1,0 +1,160 @@
+#include <Security/Security.h>
+#include <bsm/libbsm.h>
+#include <dlfcn.h>
+#include <libproc.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/proc_info.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+// Kernel credentials belong to the connecting process. The audit-token query
+// also checks the process incarnation instead of relying on a reusable PID.
+int noending_native_desktop_socket_peer(int fd) {
+    pid_t pid = 0;
+    audit_token_t token;
+    socklen_t pid_size = sizeof pid;
+    socklen_t token_size = sizeof token;
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &pid_size) != 0 ||
+        pid_size != sizeof pid || pid <= 1 ||
+        getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &token_size) != 0 ||
+        token_size != sizeof token || audit_token_to_pid(token) != pid) {
+        return 0;
+    }
+    // Resolve the macOS 11 API at runtime so older deployment targets can
+    // still link. A missing audit-token check must deny the connection.
+    typedef int (*audited_path_fn)(audit_token_t *, void *, uint32_t);
+    audited_path_fn audited_path =
+        (audited_path_fn)dlsym(RTLD_DEFAULT, "proc_pidpath_audittoken");
+    return audited_path && audited_path(&token, path, sizeof path) > 0 ? pid : 0;
+}
+
+static SecCodeRef copy_guest(int pid) {
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &pid);
+    if (!number) return NULL;
+    const void *keys[] = {kSecGuestAttributePid};
+    const void *values[] = {number};
+    CFDictionaryRef attributes = CFDictionaryCreate(NULL, keys, values, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    SecCodeRef guest = NULL;
+    if (attributes) {
+        SecCodeCopyGuestWithAttributes(NULL, attributes, kSecCSDefaultFlags, &guest);
+        CFRelease(attributes);
+    }
+    CFRelease(number);
+    return guest;
+}
+
+bool noending_native_desktop_verify_code(int pid, const char *expression) {
+    SecCodeRef guest = copy_guest(pid);
+    CFStringRef text = CFStringCreateWithCString(NULL, expression, kCFStringEncodingUTF8);
+    SecRequirementRef requirement = NULL;
+    bool valid = guest && text &&
+        SecRequirementCreateWithString(text, kSecCSDefaultFlags, &requirement) == errSecSuccess &&
+        SecCodeCheckValidity(guest, kSecCSDefaultFlags, requirement) == errSecSuccess;
+    if (guest) CFRelease(guest);
+    if (requirement) CFRelease(requirement);
+    if (text) CFRelease(text);
+    return valid;
+}
+
+static bool hardened_hash(SecCodeRef code, unsigned char hash[20]) {
+    CFDictionaryRef info = NULL;
+    if (SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) != errSecSuccess ||
+        !info) return false;
+    const CFStringRef exceptions[] = {
+        CFSTR("com.apple.security.get-task-allow"),
+        CFSTR("com.apple.security.cs.allow-dyld-environment-variables"),
+        CFSTR("com.apple.security.cs.disable-library-validation"),
+        CFSTR("com.apple.security.cs.allow-unsigned-executable-memory"),
+        CFSTR("com.apple.security.cs.disable-executable-page-protection"),
+        CFSTR("com.apple.security.cs.allow-jit"),
+    };
+    CFDictionaryRef entitlements = CFDictionaryGetValue(info, kSecCodeInfoEntitlementsDict);
+    bool restricted = true;
+    if (entitlements) {
+        for (size_t i = 0; i < sizeof exceptions / sizeof *exceptions; ++i) {
+            if (CFDictionaryContainsKey(entitlements, exceptions[i])) restricted = false;
+        }
+    }
+    CFNumberRef number = CFDictionaryGetValue(info, kSecCodeInfoFlags);
+    CFDataRef cdhash = CFDictionaryGetValue(info, kSecCodeInfoUnique);
+    int32_t flags = 0;
+    bool valid = restricted && number &&
+        CFNumberGetValue(number, kCFNumberSInt32Type, &flags) &&
+        (flags & kSecCodeSignatureRuntime) && cdhash && CFDataGetLength(cdhash) == 20;
+    if (valid) memcpy(hash, CFDataGetBytePtr(cdhash), 20);
+    CFRelease(info);
+    return valid;
+}
+
+bool noending_native_desktop_file_hash(const char *path, unsigned char hash[20]) {
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
+        (CFIndex)strlen(path), false);
+    if (!url) return false;
+    SecStaticCodeRef code = NULL;
+    bool valid = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code) == errSecSuccess &&
+        SecStaticCodeCheckValidity(code, kSecCSStrictValidate, NULL) == errSecSuccess &&
+        hardened_hash((SecCodeRef)code, hash);
+    if (code) CFRelease(code);
+    CFRelease(url);
+    return valid;
+}
+
+bool noending_native_desktop_live_hash(int pid, unsigned char hash[20]) {
+    SecCodeRef guest = copy_guest(pid);
+    bool valid = guest && SecCodeCheckValidity(guest, kSecCSDefaultFlags, NULL) == errSecSuccess &&
+        hardened_hash(guest, hash);
+    if (guest) CFRelease(guest);
+    return valid;
+}
+
+struct stdio_endpoint {
+    uint64_t own;
+    uint64_t peer;
+};
+
+static bool read_endpoint(int pid, int fd, bool pipes, struct stdio_endpoint *endpoint) {
+    if (pipes) {
+        struct pipe_fdinfo pipe;
+        if (proc_pidfdinfo(pid, fd, PROC_PIDFDPIPEINFO, &pipe, sizeof pipe) != sizeof pipe) return false;
+        *endpoint = (struct stdio_endpoint){pipe.pipeinfo.pipe_handle, pipe.pipeinfo.pipe_peerhandle};
+    } else {
+        struct socket_fdinfo socket;
+        if (proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, &socket, sizeof socket) != sizeof socket ||
+            socket.psi.soi_family != AF_UNIX || socket.psi.soi_kind != SOCKINFO_UN) return false;
+        *endpoint = (struct stdio_endpoint){socket.psi.soi_so, socket.psi.soi_proto.pri_un.unsi_conn_so};
+    }
+    return endpoint->own && endpoint->peer && endpoint->own != endpoint->peer;
+}
+
+static bool counterparts(const struct stdio_endpoint *left, const struct stdio_endpoint *right) {
+    return left->own == right->peer && right->own == left->peer;
+}
+
+bool noending_native_desktop_match_stdio(int child, int parent, bool pipes) {
+    struct stdio_endpoint input;
+    struct stdio_endpoint output;
+    if (!read_endpoint(child, 0, pipes, &input) || !read_endpoint(child, 1, pipes, &output) ||
+        input.own == output.own) return false;
+    int capacity = proc_pidinfo(parent, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (capacity <= 0 || capacity > 4 * 1024 * 1024) return false;
+    struct proc_fdinfo *fds = malloc((size_t)capacity);
+    if (!fds) return false;
+    int length = proc_pidinfo(parent, PROC_PIDLISTFDS, 0, fds, capacity);
+    bool matched_input = false;
+    bool matched_output = false;
+    uint32_t type = pipes ? PROX_FDTYPE_PIPE : PROX_FDTYPE_SOCKET;
+    for (int i = 0; i < length / (int)sizeof *fds && !(matched_input && matched_output); ++i) {
+        if (fds[i].proc_fdtype != type) continue;
+        struct stdio_endpoint candidate;
+        if (read_endpoint(parent, fds[i].proc_fd, pipes, &candidate)) {
+            matched_input |= counterparts(&input, &candidate);
+            matched_output |= counterparts(&output, &candidate);
+        }
+    }
+    free(fds);
+    return matched_input && matched_output;
+}

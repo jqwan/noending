@@ -22,6 +22,10 @@ vi.mock("../../api", () => ({
     listPackages: vi.fn(async () => ({ packages: [], warnings: [] })),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn(),
+    codexLaunchStatus: vi.fn(),
+    setCodexLaunchEnabled: vi.fn(),
+    desktopLaunchStatus: vi.fn(),
+    setDesktopLaunchEnabled: vi.fn(),
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
     redetectTool: vi.fn(),
@@ -128,6 +132,10 @@ beforeEach(() => {
   vi.mocked(api.addIngestSource).mockReset();
   vi.mocked(open).mockReset().mockResolvedValue(null);
   vi.mocked(api.getToolStatus).mockReset().mockResolvedValue(mockToolStatus);
+  vi.mocked(api.codexLaunchStatus).mockReset().mockResolvedValue({ supported: false, enabled: false, connected: false });
+  vi.mocked(api.setCodexLaunchEnabled).mockReset().mockImplementation(async enabled => ({ supported: true, enabled, connected: false }));
+  vi.mocked(api.desktopLaunchStatus).mockReset().mockResolvedValue({ supported: false, enabled: false, connected: false });
+  vi.mocked(api.setDesktopLaunchEnabled).mockReset().mockImplementation(async (_agent, enabled) => ({ supported: true, enabled, connected: false }));
   vi.mocked(api.getDefaultTool).mockReset().mockResolvedValue("codex");
   vi.mocked(api.listIngestSources).mockReset().mockResolvedValue(mockSources);
   vi.mocked(api.getIngestionStatus).mockReset().mockResolvedValue(mockIngestStatus);
@@ -144,6 +152,30 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AgentToolsView", () => {
+  it.each(["codex", "dsh", "zcode", "qoder", "antigravity", "workbuddy"] as const)("reads and changes desktop authorization only for the %s detail", async agent => {
+    const saved = { supported: true, enabled: true, connected: false };
+    if (agent === "codex") vi.mocked(api.codexLaunchStatus).mockResolvedValue(saved);
+    else vi.mocked(api.desktopLaunchStatus).mockImplementation(async tool => ({ ...saved, supported: tool === agent }));
+
+    render(<AgentToolsView initialTool={agent} navigate={vi.fn()} />);
+    const authorization = await screen.findByRole("button", { name: "桌面会话授权" });
+    expect(authorization.getAttribute("aria-pressed")).toBe("true");
+    expect(authorization.getAttribute("title")).toContain("关闭桌面会话授权");
+    if (agent === "workbuddy") expect(authorization.getAttribute("title")).toContain("信任 noending_session_mailbox");
+    fireEvent.click(authorization);
+    await waitFor(() => expect(authorization.getAttribute("aria-pressed")).toBe("false"));
+    expect(authorization.getAttribute("title")).toBe("开启桌面会话授权");
+
+    if (agent === "codex") {
+      expect(api.setCodexLaunchEnabled).toHaveBeenCalledWith(false);
+      expect(api.desktopLaunchStatus).not.toHaveBeenCalled();
+    } else {
+      expect(api.setDesktopLaunchEnabled).toHaveBeenCalledWith(agent, false);
+      expect(api.desktopLaunchStatus).toHaveBeenCalledWith(agent);
+      expect(api.codexLaunchStatus).not.toHaveBeenCalled();
+    }
+  });
+
   it("renders synchronization counts, configured source counts and both Antigravity formats", async () => {
     render(<AgentToolsView navigate={vi.fn()} />);
 

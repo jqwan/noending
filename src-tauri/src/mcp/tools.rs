@@ -440,7 +440,7 @@ struct NativeSession {
 pub(super) fn external_identity() -> Spec {
     Spec::new(
         "session_identity",
-        "Return the current trusted Codex thread's NoEnding session_id. Use it to read or mark your own mailbox.",
+        "Return the current trusted desktop session's NoEnding session_id. Use it to read or mark your own mailbox.",
         false,
         false,
         |_: Empty| Command::SessionControl {

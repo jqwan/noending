@@ -72,7 +72,7 @@ fn dispatch(
             return Ok("已跳过：会话忙碌或终端未托管");
         }
     } else {
-        let terminal = resume_in_background(app, session, Some(&prompt))?;
+        let terminal = resume_in_background(app, session, Some(&prompt), false)?;
         // The initial prompt travels with the launch. Ownership changes apply
         // to the new terminal only while it is still bound to this session.
         if let Ok(snapshot) = registry.notification_state(&terminal) {

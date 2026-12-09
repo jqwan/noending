@@ -2173,6 +2173,7 @@ dependencies = [
  "arboard",
  "base64 0.23.1",
  "block2",
+ "cc",
  "chrono",
  "dirs 5.0.1",
  "ed25519-dalek",
@@ -2260,6 +2261,7 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
+ "libc",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",

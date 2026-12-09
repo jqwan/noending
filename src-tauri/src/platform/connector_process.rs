@@ -18,6 +18,21 @@ impl ProcessIdentity {
     pub(crate) fn is_live(&self) -> bool {
         imp::identity(self.pid).as_ref() == Some(self)
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn for_pid(pid: u32) -> Option<Self> {
+        imp::identity(pid)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn parent(&self) -> Option<Self> {
+        imp::parent(self)
+    }
 }
 
 /// The connector records the holder of a byte-range lock with the kernel.
@@ -28,6 +43,13 @@ pub(crate) fn track_connector(file: &File) -> io::Result<()> {
 
 pub(crate) fn connector_parent(file: &File) -> Option<ProcessIdentity> {
     imp::connector_parent(file)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn connector_owner(file: &File) -> Option<ProcessIdentity> {
+    let pid = imp::lock_owner(file)?;
+    let owner = imp::identity(pid)?;
+    (imp::lock_owner(file) == Some(pid) && owner.is_live()).then_some(owner)
 }
 
 #[cfg(target_os = "macos")]
@@ -56,7 +78,7 @@ mod imp {
         Ok(())
     }
 
-    fn lock_owner(file: &File) -> Option<u32> {
+    pub(super) fn lock_owner(file: &File) -> Option<u32> {
         let mut record = lock_record();
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut record) } == -1
             || record.l_type != libc::F_WRLCK as i16
@@ -100,6 +122,11 @@ mod imp {
         let parent = identity(child.pbi_ppid)?;
         // Recheck the owner in case the child exited during the lookup.
         (parent.pid > 1 && lock_owner(file) == Some(owner_pid)).then_some(parent)
+    }
+
+    pub(super) fn parent(child: &ProcessIdentity) -> Option<ProcessIdentity> {
+        let parent = identity(process(child.pid)?.pbi_ppid)?;
+        child.is_live().then_some(parent)
     }
 }
 

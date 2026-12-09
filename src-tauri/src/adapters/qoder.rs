@@ -339,6 +339,24 @@ impl QoderSurface {
             Self::International => QODER_INTL_SCHEME,
         }
     }
+
+    fn desktop_resume(self, native_id: &str, is_macos: bool) -> DesktopResume {
+        if is_macos && self == Self::Cn && uuid::Uuid::parse_str(native_id).is_ok() {
+            let mut uri = url::Url::parse("qoder-cn://chat/open").expect("valid Qoder CN URI");
+            uri.query_pairs_mut().append_pair("sessionId", native_id);
+            return DesktopResume {
+                uri: uri.into(),
+                note: "将请求 Qoder CN 打开该会话".into(),
+            };
+        }
+        DesktopResume {
+            uri: format!("{}://", self.scheme()),
+            note: format!(
+                "将打开 {} 桌面应用（应用内不定位到该会话）",
+                self.app_name()
+            ),
+        }
+    }
 }
 
 fn cn_app_present() -> bool {
@@ -489,10 +507,7 @@ impl crate::adapters::AgentAdapter for QoderAdapter {
         Err(other("Qoder 没有可启动的 CLI，无法一次性执行"))
     }
 
-    /// Neither registered scheme (`qoder://`, `qoder-cn://`) carries a session
-    /// route — their deep links only cover reference/issue, settings, invite —
-    /// so Continue can only activate the matching app. App absent → refuse
-    /// (there is no CLI).
+    /// Use the installed edition matching the native history.
     fn desktop_app_name(&self) -> Option<&'static str> {
         Some(if intl_app_present() {
             QODER_INTL_APP
@@ -513,13 +528,9 @@ impl crate::adapters::AgentAdapter for QoderAdapter {
                 "未找到与来源匹配的 Qoder 桌面应用，无法继续该会话".into(),
             );
         };
-        ResumeRoute::Desktop(DesktopResume {
-            uri: format!("{}://", surface.scheme()),
-            note: format!(
-                "将打开 {} 桌面应用（应用内不定位到该会话）",
-                surface.app_name()
-            ),
-        })
+        ResumeRoute::Desktop(
+            surface.desktop_resume(&session.root_native_session_id, cfg!(target_os = "macos")),
+        )
     }
 }
 
@@ -831,5 +842,28 @@ mod tests {
         assert_eq!(desktop_surface(custom, false, false), None);
         assert_eq!(QoderSurface::Cn.scheme(), "qoder-cn");
         assert_eq!(QoderSurface::International.scheme(), "qoder");
+    }
+
+    #[test]
+    fn qoder_cn_on_macos_resumes_a_native_uuid_and_keeps_other_routes() {
+        let id = "cf5001e3-ef85-4210-92df-529bdf437ba1";
+        assert_eq!(
+            QoderSurface::Cn.desktop_resume(id, true).uri,
+            format!("qoder-cn://chat/open?sessionId={id}")
+        );
+        assert_eq!(
+            QoderSurface::Cn
+                .desktop_resume("unexpected?scope=other", true)
+                .uri,
+            "qoder-cn://"
+        );
+        assert_eq!(
+            QoderSurface::Cn.desktop_resume(id, false).uri,
+            "qoder-cn://"
+        );
+        assert_eq!(
+            QoderSurface::International.desktop_resume(id, true).uri,
+            "qoder://"
+        );
     }
 }

@@ -15,6 +15,7 @@ import { onEvent, EVT_SYNCED, type Route } from "../../app/routes";
 import { agentToolsCache, clearAgentToolsCache, toolStatusResource } from "./agentToolsCache";
 
 import AgentToolConfiguration from "./AgentToolConfiguration";
+import DesktopAuthorizationButton from "./DesktopAuthorizationButton";
 import AgentToolPackagesSection from "../packages/AgentToolPackagesSection";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import Icon from "../../components/Icon";
@@ -415,6 +416,7 @@ export default function AgentToolsView({
             >
               <Icon name="refresh" className={running ? "spinning" : ""} />
             </button>
+            <DesktopAuthorizationButton agent={initialTool} />
             </>
           }
         />

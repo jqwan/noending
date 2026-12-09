@@ -116,6 +116,10 @@ pub(crate) fn resolve_home(
     Ok(home)
 }
 pub fn run(args: Vec<String>) -> i32 {
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && args[0] == crate::external_session::native_desktop::supervisor::ENTRY {
+        return crate::external_session::native_desktop::supervisor::run();
+    }
     // A stdio server owns stdout for the lifetime of its connection; never
     // print the one-shot CLI envelope after it closes, including on errors.
     let invocation = crate::platform::cancellation::install()

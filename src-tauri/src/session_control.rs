@@ -2,6 +2,7 @@
 use crate::{
     agent_runtime::AgentRuntimeOverrides,
     cli::{receipts, service::Command, transport, CliError, CliResult},
+    domain::AgentTool,
     workspace::home::NoEndingHome,
 };
 use rmcp::schemars::{self, JsonSchema};
@@ -355,6 +356,10 @@ impl DesktopHost {
         )?;
         let endpoint = endpoint(home);
         connection.publish(&endpoint)?;
+        #[cfg(target_os = "macos")]
+        if let Some(external) = &external_sessions {
+            external.restore_native_desktops();
+        }
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stop = stopped.clone();
         let worker_connection = connection.clone();
@@ -418,6 +423,8 @@ impl DesktopHost {
                             }
                         });
                         if let Some(external) = &worker_external {
+                            #[cfg(target_os = "macos")]
+                            external.serve_native_desktops(&on_mailbox_sent);
                             if last_external_cleanup.elapsed() >= Duration::from_secs(1) {
                                 external.prune_disconnected();
                                 last_external_cleanup = Instant::now();
@@ -433,32 +440,63 @@ impl DesktopHost {
     pub fn codex_launch_status(
         &self,
     ) -> CliResult<crate::external_session::trusted_launch::LaunchStatus> {
-        self.external_sessions
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .launch_status()
+        self.desktop_launch_status(AgentTool::Codex)
     }
 
-    pub fn set_codex_launch_enabled(&self, enabled: bool) -> CliResult<()> {
+    pub fn desktop_launch_status(
+        &self,
+        tool: AgentTool,
+    ) -> CliResult<crate::external_session::trusted_launch::LaunchStatus> {
+        let host = crate::external_session::ExternalHost::for_tool(tool)?;
         self.external_sessions
             .as_ref()
             .ok_or_else(unavailable)?
-            .set_launch_enabled(enabled)
-    }
-
-    pub fn issue_codex_launch_key(&self) -> CliResult<Option<String>> {
-        self.external_sessions
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .issue_launch_key()
+            .launch_status(host)
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn discard_codex_launch_key(&self, key: &str) -> CliResult<()> {
+    pub(crate) fn open_native_desktop(
+        &self,
+        host: crate::external_session::ExternalHost,
+        uri: &str,
+    ) -> CliResult<Option<bool>> {
         self.external_sessions
             .as_ref()
             .ok_or_else(unavailable)?
-            .discard_launch_key(key)
+            .open_native_desktop(host, uri)
+    }
+
+    pub fn set_codex_launch_enabled(&self, enabled: bool) -> CliResult<()> {
+        self.set_desktop_launch_enabled(AgentTool::Codex, enabled)
+    }
+
+    pub fn set_desktop_launch_enabled(&self, tool: AgentTool, enabled: bool) -> CliResult<()> {
+        let host = crate::external_session::ExternalHost::for_tool(tool)?;
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .set_launch_enabled(host, enabled)
+    }
+
+    pub fn issue_codex_launch_key(&self) -> CliResult<Option<String>> {
+        self.issue_desktop_launch_key(AgentTool::Codex)
+    }
+
+    pub fn issue_desktop_launch_key(&self, tool: AgentTool) -> CliResult<Option<String>> {
+        let host = crate::external_session::ExternalHost::for_tool(tool)?;
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .issue_launch_key(host)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn discard_desktop_launch_key(&self, tool: AgentTool, key: &str) -> CliResult<()> {
+        let host = crate::external_session::ExternalHost::for_tool(tool)?;
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .discard_launch_key(host, key)
     }
 }
 impl Drop for DesktopHost {
@@ -467,6 +505,10 @@ impl Drop for DesktopHost {
         self.connection.deactivate();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(external) = &self.external_sessions {
+            external.detach_native_desktops();
         }
         if std::fs::read_to_string(&self.endpoint)
             .ok()

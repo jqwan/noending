@@ -39,7 +39,7 @@ vi.mock("../../api", () => ({
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
     codexLaunchStatus: vi.fn(),
-    setCodexLaunchEnabled: vi.fn(),
+    desktopLaunchStatus: vi.fn(),
   },
 }));
 
@@ -83,18 +83,17 @@ beforeEach(() => {
   vi.mocked(api.setExtractionSettings).mockReset();
   vi.mocked(api.getToolRuntimeSettings).mockReset().mockImplementation(async agent => runtimeFixture(agent));
   vi.mocked(api.refreshToolRuntimeOptions).mockReset().mockRejectedValue(new Error("catalog unavailable"));
-  vi.mocked(api.codexLaunchStatus).mockReset().mockResolvedValue({ supported: true, enabled: false, connected: false });
-  vi.mocked(api.setCodexLaunchEnabled).mockReset().mockImplementation(async enabled => ({ supported: true, enabled, connected: false }));
+  vi.mocked(api.codexLaunchStatus).mockReset().mockResolvedValue({ supported: true, enabled: true, connected: false });
+  vi.mocked(api.desktopLaunchStatus).mockReset().mockResolvedValue({ supported: true, enabled: true, connected: false });
 });
 
-it("provides a single setting for trusted Codex mailbox access", async () => {
+it("keeps desktop session authorization off the global settings page", async () => {
   render(<SettingsView />);
-  const toggle = screen.getByRole("checkbox", { name: "启用 Codex 桌面会话授权" });
-  await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
-  fireEvent.click(toggle);
-  await waitFor(() => expect(toggle).toHaveProperty("checked", true));
-  expect(api.setCodexLaunchEnabled).toHaveBeenCalledWith(true);
-  expect(screen.queryByRole("button", { name: "手动授权" })).toBeNull();
+  await screen.findByText("/tmp/noending/data/noending.db");
+  expect(screen.queryByRole("checkbox", { name: /桌面会话授权/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /桌面会话授权/ })).toBeNull();
+  expect(api.codexLaunchStatus).not.toHaveBeenCalled();
+  expect(api.desktopLaunchStatus).not.toHaveBeenCalled();
 });
 
 it("saves extraction settings immediately on selection and handles disable extraction", async () => {

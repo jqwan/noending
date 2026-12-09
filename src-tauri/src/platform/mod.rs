@@ -1,6 +1,4 @@
 pub mod cancellation;
-#[cfg(target_os = "macos")]
-pub(crate) mod codex_desktop;
 pub(crate) mod connector_process;
 #[cfg(windows)]
 pub mod conpty;
@@ -12,6 +10,8 @@ pub mod file_lock;
 mod finder;
 pub mod launcher;
 pub mod paths;
+#[cfg(target_os = "macos")]
+pub(crate) mod trusted_desktop;
 #[cfg(target_os = "macos")]
 pub mod webview;
 

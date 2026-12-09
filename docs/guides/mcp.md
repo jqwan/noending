@@ -17,7 +17,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 }
 ```
 
-这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。Codex 桌面会话授权可在设置中启用，由 NoEnding 写入专用的连接配置，详见[Codex 桌面会话授权](#codex-桌面会话授权)。
+这是通用配置示例。各运行工具的配置文件位置、外层结构和启用方式由其原生 MCP 支持决定。NoEnding 可以为支持的桌面应用配置[桌面会话授权](#桌面会话授权)。
 
 Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.exe`；Home 例如 `C:\\Users\\name\\.noending`。JSON 路径中的反斜线需要写为 `\\`。路径和参数分别填写，不拼接为一条 shell 命令，也不依赖 `.cmd` 包装器。
 
@@ -129,17 +129,28 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。插队由用户在桌面上点击「提醒查信」触发。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
-### Codex 桌面会话授权
+### 桌面会话授权
 
-在 macOS 的「设置」里开启「启用 Codex 桌面会话授权」，再从 NoEnding 会话的「在桌面应用中继续」启动 ChatGPT。桌面应用和连接器使用同一个 NoEnding Home，操作的原生会话须已同步且处于活动状态。会话身份核验目前用于信箱和会话身份查询。
+在 macOS 的「运行工具」中打开对应工具的详情页，点击右上角的锁形按钮可以开关桌面会话授权。首次使用默认开启，手动关闭后会保留这一选择。请从 NoEnding 会话的「在桌面应用中继续」打开应用。桌面应用和连接器使用同一个 NoEnding Home，使用信箱的会话须已同步且处于活动状态。会话身份核验目前用于信箱和会话身份查询。
 
-首次调用时，NoEnding 将启动凭证绑定到实际的 Codex 后台进程。这个后台启动的后续连接器会自动登记各自的签名密钥。每次操作仍用 Codex 宿主提供的 `threadId` 核验当前会话。NoEnding 重启后可恢复同一个仍在运行的后台的授权。后台退出或关闭开关会撤销信箱访问。
+首次调用时，NoEnding 将 Codex 和 DeepSeek Harness 的启动凭证绑定到实际后台进程。这个后台启动的后续连接器会自动登记各自的签名密钥。NoEnding 重启后可恢复仍在运行的后台的授权。后台退出或关闭开关会撤销该后台的信箱访问。NoEnding 每次操作都校验宿主提供的会话 ID。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
 - `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的 NoEnding 会话 ID，发件人由 NoEnding 根据已核验会话填写。
 - `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
 
-打开 ChatGPT 期间，NoEnding 暂停其他 ChatGPT 桌面打开操作，直到 macOS 确认打开成功或报告失败。失败后可重试。已授权的后台可以直接复用。当 NoEnding 确认正在运行的 ChatGPT 缺少会话授权时，会询问「继续打开」或「重启 ChatGPT 并授权」。选择重启后，NoEnding 等待 ChatGPT 正常退出，再通过可信启动打开目标会话。启动凭证尚待登记或后台状态无法确认时，NoEnding 会继续打开会话。
+| 应用 | 宿主提供的会话标识 | 打开后 |
+| --- | --- | --- |
+| ChatGPT 中的 Codex | `threadId` | 定位目标会话 |
+| DeepSeek Harness | Cordis 工具执行上下文中的会话 ID | 在应用内选择会话，使用带 `noending_` 前缀的原生工具 |
+| ZCode 桌面 3.17.2、4.2.0（Apple 芯片，指定签名构建） | MCP 请求上下文中的 `session_id` | 在 ZCode 中选择已同步的旧会话，首次调用时核验启动的 GUI 与原生 Agent |
+| Qoder CN 0.6.6（Apple 芯片，指定签名构建） | 请求中的 `com.qoder/turnContext.sessionId` | 定位已同步的 Qoder CN 会话 |
+| Antigravity 桌面 2.39.0（Apple 芯片，指定签名构建） | 请求中的 `antigravity.google/root_conversation_id` | 在 Antigravity 中选择已同步的桌面会话 |
+| WorkBuddy 5.12.3（Apple 芯片，指定签名构建） | 请求中的 `workbuddy.ai/conversationId` | 定位已同步的 WorkBuddy 会话，首次使用时在自定义连接器中信任 `noending_session_mailbox` |
+
+ZCode、Qoder CN、Antigravity 和 WorkBuddy 已打开且未经授权时，请正常退出再从 NoEnding 启动。只重启 NoEnding 时，同一 Home 会重新验证仍在运行的应用并恢复授权。关闭授权开关或退出对应应用会撤销本次授权。升级 NoEnding 并替换了连接器后，需要从 NoEnding 重新启动对应应用来建立授权。对应应用升级后仍可按原方式打开会话，新构建的桌面信箱授权须经核验才会启用。
+
+打开 Codex 或 DeepSeek Harness 期间，NoEnding 等待 macOS 报告结果，同一应用的后续打开操作可以在结果返回后重试。已授权的后台可以直接复用。确认当前后台缺少授权时，NoEnding 会提示「继续打开」或「重启并授权」。选择重启后，NoEnding 等待指定应用正常退出，再通过可信入口启动。启动凭证尚待登记或后台状态无法确认时，NoEnding 会继续打开应用。
 
 ### 智能体身份
 
