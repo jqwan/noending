@@ -12,7 +12,7 @@ use std::{
     io::{Read, Write},
     os::{
         fd::{FromRawFd, OwnedFd},
-        unix::net::UnixStream,
+        unix::{net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -51,6 +51,18 @@ fn read_record(path: &Path) -> Option<Runtime> {
 fn same_executable(identity: &ProcessIdentity, expected: &Path) -> bool {
     process_path(identity).as_deref() == Some(expected)
         && hardened_file(expected).is_some_and(|hash| hardened_process(identity) == Some(hash))
+}
+
+fn supervisor_command(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    // macOS can reap processes left in the desktop's group after it exits.
+    // The supervised app and its own helpers inherit this separate group.
+    command
+        .process_group(0)
+        .current_dir("/")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
 
 impl Runtime {
@@ -112,12 +124,9 @@ impl Runtime {
         let (mut channel, inherited) = UnixStream::pair()?;
         channel.set_read_timeout(Some(STARTUP_TIMEOUT))?;
         channel.set_write_timeout(Some(SERVER_TIMEOUT))?;
-        let mut helper = Command::new(connector)
+        let mut helper = supervisor_command(connector)
             .arg(ENTRY)
-            .current_dir("/")
             .stdin(Stdio::from(OwnedFd::from(inherited)))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .spawn()?;
         let started = (|| {
             let supervisor = ProcessIdentity::for_pid(helper.id()).ok_or_else(denied)?;
@@ -276,6 +285,22 @@ fn answer(stream: &mut UnixStream, desktop: &Path, serialized: &[u8]) -> CliResu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervisor_starts_in_a_process_group_separate_from_the_desktop() {
+        let mut supervisor = supervisor_command(Path::new("/bin/sleep"))
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = supervisor.id() as libc::pid_t;
+        let group = unsafe { libc::getpgid(pid) };
+        let desktop_group = unsafe { libc::getpgrp() };
+        supervisor.kill().unwrap();
+        supervisor.wait().unwrap();
+
+        assert_eq!(group, pid);
+        assert_ne!(group, desktop_group);
+    }
 
     #[test]
     fn inherited_socket_pair_preserves_the_creators_kernel_identity() {
