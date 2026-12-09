@@ -1431,26 +1431,46 @@ mod tests {
             .unwrap()
             .terminal_id
             .unwrap();
-        let read = || {
-            let s = registry.attach(&id).unwrap();
-            registry.acknowledge_output(&id, "test", s.output_offset);
-            String::from_utf8(
-                base64::engine::general_purpose::STANDARD
-                    .decode(s.scrollback)
-                    .unwrap(),
-            )
-            .unwrap()
-        };
-        let mut answered = false;
-        let output = until("mouse mode before raw initialization", || {
-            let text = read();
-            if !answered && text.contains("\x1b[6n") {
-                registry.write(&id, "\x1b[1;1R").unwrap();
-                registry.write(&id, "\x1b[I").unwrap();
-                answered = true;
+        let mut replied_through = 0;
+        let mut focus_reported = false;
+        let mut wait_for = |marker: &str, timeout: Duration| {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let snapshot = registry.attach(&id).unwrap();
+                registry.acknowledge_output(&id, "test", snapshot.output_offset);
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(snapshot.scrollback)
+                    .unwrap();
+                let text = String::from_utf8_lossy(&bytes);
+                if snapshot.summary.live {
+                    const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+                    let start = snapshot.output_offset - bytes.len() as u64;
+                    for (index, query) in bytes.windows(CURSOR_QUERY.len()).enumerate() {
+                        let end = start + (index + query.len()) as u64;
+                        if query == CURSOR_QUERY && end > replied_through {
+                            registry.write(&id, "\x1b[1;1R").unwrap();
+                            replied_through = end;
+                            if !focus_reported {
+                                registry.write(&id, "\x1b[I").unwrap();
+                                focus_reported = true;
+                            }
+                        }
+                    }
+                }
+                if text.contains(marker) {
+                    return text.into_owned();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "waiting for {marker}: live={}, exit={:?}, output={text:?}",
+                    snapshot.summary.live,
+                    snapshot.summary.exit_code,
+                );
+                std::thread::sleep(Duration::from_millis(25));
             }
-            text.contains("MOUSE-READY").then_some(text)
-        });
+        };
+        // A cold PowerShell and Node can take longer under the Windows CI load.
+        let output = wait_for("MOUSE-READY", Duration::from_secs(30));
         assert!(
             output.contains("\x1b[?1000h"),
             "ConPTY dropped mouse tracking: {output:?}"
@@ -1460,9 +1480,7 @@ mod tests {
             "ConPTY dropped SGR encoding: {output:?}"
         );
         registry.write(&id, "\x1b[<64;3;4M").unwrap();
-        until("SGR wheel delivered to AgentTool", || {
-            read().contains("1b5b3c36343b333b344d").then_some(())
-        });
+        wait_for("1b5b3c36343b333b344d", Duration::from_secs(10));
     }
 
     #[test]
