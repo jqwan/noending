@@ -364,6 +364,18 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
         .iter()
         .find(|path| path.id == profile.workspace_path_id)
         .unwrap();
+    let default_targets = || {
+        noending::commands::project::project_cards(f.db(), f.layer.projection().policy())
+            .unwrap()
+            .into_iter()
+            .filter(|card| card.visibility == "normal")
+            .filter_map(|card| Some((card.id, card.default_session_directory?)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        default_targets(),
+        vec![(preset.id.clone(), archive.canonical_path.clone())]
+    );
     let archive = std::path::Path::new(&archive.canonical_path);
     assert!(noending::skills::list(&roots, Some(archive))
         .resources
@@ -449,6 +461,7 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     )
     .unwrap();
     prepare();
+    assert!(default_targets().is_empty());
     let remaining = f.db().list_projects().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, same_name.project.id);

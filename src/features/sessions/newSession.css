@@ -98,13 +98,11 @@
   box-shadow: var(--shadow-sm);
   transition: border-color var(--duration-normal) ease, box-shadow var(--duration-normal) ease;
 }
-.new-session-form:focus-within .new-session-context {
-  border-color: var(--border-default);
+.new-session-form:has(.new-session-composer > textarea:focus) .new-session-context {
+  border-color: var(--focus-color);
+  border-bottom-color: var(--border-subtle);
 }
-.new-session-form:focus-within .new-session-composer {
-  border-color: var(--border-default);
-  box-shadow: var(--shadow-md);
-}
+.new-session-composer:has(> textarea:focus) { border-color: var(--focus-color); }
 .new-session-composer textarea {
   display: block;
   min-height: 60px;

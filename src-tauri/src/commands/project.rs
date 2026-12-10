@@ -4,7 +4,7 @@
 //! actions are explicit; task/session lifecycle remains independent.
 
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
@@ -35,6 +35,8 @@ pub struct ProjectCardData {
     pub kind: ProjectKind,
     pub purpose: Option<ProjectPurpose>,
     pub is_agent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_session_directory: Option<String>,
     pub path_count: i64,
     /// Paths last observed as gone from disk; the card's "有目录缺失" signal.
     pub missing_path_count: i64,
@@ -118,9 +120,15 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
     }
 
     let agent_projects = {
-        let mut st = conn.prepare("SELECT project_id FROM project_agents")?;
-        let rows = st.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<std::result::Result<BTreeSet<_>, _>>()?
+        let mut st = conn.prepare(
+            "SELECT a.project_id, CASE WHEN a.agent_id = (SELECT value FROM settings WHERE key=?1)
+                 AND wp.exists_on_disk = 1 THEN wp.canonical_path END
+             FROM project_agents a JOIN workspace_paths wp ON wp.id=a.workspace_path_id",
+        )?;
+        let rows = st.query_map([crate::agent::MORA_PRESET_ID], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        rows.collect::<std::result::Result<BTreeMap<_, _>, _>>()?
     };
 
     // Session reach and activity, including archived sessions.
@@ -172,7 +180,8 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),
                     policy,
                 ),
-                is_agent: agent_projects.contains(&p.id),
+                is_agent: agent_projects.contains_key(&p.id),
+                default_session_directory: agent_projects.get(&p.id).cloned().flatten(),
                 kind: project_kind(
                     &p,
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),
@@ -262,7 +271,7 @@ pub async fn refresh_project_paths(
 /// rename, and nothing else. A Project's only user-editable fact.
 ///
 /// This sets `name_customized`, which is the durable statement that automatic
-/// naming (basename, `NoEnding Chat`, a merge's survivor rule) may never
+/// naming (basename, a chat directory group, a merge's survivor rule) may never
 /// overwrite this row's name again. No other column is touched: `git_id` in
 /// particular has exactly one writer, `workspace::project`.
 #[tauri::command]

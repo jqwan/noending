@@ -283,15 +283,13 @@ impl WorkspaceObserving for Scripted {
 struct Home {
     root: String,
     reserved: Vec<String>,
-    default_workspace: Option<String>,
 }
 
 impl Home {
-    fn new(root: &str, reserved: &[&str], default_workspace: Option<&str>) -> Self {
+    fn new(root: &str, reserved: &[&str]) -> Self {
         Self {
             root: canon(root),
             reserved: reserved.iter().map(|r| canon(r)).collect(),
-            default_workspace: default_workspace.map(canon),
         }
     }
 }
@@ -302,10 +300,6 @@ impl WorkspacePolicy for Home {
         // both sides are `\`-separated, so a hand-rolled `{r}/` prefix test would
         // silently admit every reserved path there.
         canonical_path == self.root || self.reserved.iter().any(|r| is_within(canonical_path, r))
-    }
-
-    fn default_workspace(&self) -> Option<String> {
-        self.default_workspace.clone()
     }
 
     fn exists_on_disk(&self, canonical_path: &str) -> bool {
@@ -1029,9 +1023,9 @@ fn permanent_project_deletion_unlinks_tasks_preserving_other_paths_and_disk() {
 #[test]
 fn chat_projects_cannot_be_deleted_even_after_git_conversion() {
     let (_d, db) = temp_db();
-    let home = Home::new("/app/noending", &[], Some("/app/noending/workspace"));
+    let home = Home::new("/app/noending", &[]);
     for raw in [
-        "/app/noending/workspace",
+        &home_path("Documents/Qoder"),
         &home_path("Documents/Codex/protected"),
     ] {
         let path = ensure_workspace_path(&db, &plain(raw, true), &home).unwrap();
@@ -1111,7 +1105,6 @@ fn workspace_attaching_returns_none_for_unresolvable_and_reserved_paths() {
             "/Users/tester/.noending/runtime",
             "/Users/tester/.noending/logs",
         ],
-        Some("/Users/tester/.noending/workspace"),
     );
     let projection = ProjectProjection::with_policy(&observer, &home);
 
@@ -1150,7 +1143,7 @@ fn workspace_attaching_returns_none_for_unresolvable_and_reserved_paths() {
         .expect("the default workspace is a normal path");
     assert_eq!(
         project_of(&db, &db.get_workspace_path(&workspace).unwrap().unwrap()).name,
-        "NoEnding Chat",
+        "Workspace",
         "through the same door that created the row"
     );
 
@@ -1290,7 +1283,7 @@ fn reconcile_sweep_preserves_unreferenced_registered_paths() {
     let (_d, db) = temp_db_locked();
     let default = "/app/noending/workspace";
     let agent = home_path("Documents/Codex/chat-gc");
-    let home = Home::new("/app/noending", &[], Some(default));
+    let home = Home::new("/app/noending", &[]);
     let observer = Scripted::new();
     let projection = ProjectProjection::with_policy(&observer, &home);
     let raws = ["/aaa/ordinary", default, agent.as_str()];
@@ -1336,88 +1329,26 @@ fn reconcile_sweep_preserves_unreferenced_registered_paths() {
 // naming, rename, detail
 
 #[test]
-fn default_workspace_project_is_named_noending_chat() {
+fn former_noending_chat_keeps_its_sessions_as_an_ordinary_project() {
     let (_d, db) = temp_db();
-    let home = Home::new(
-        "/Users/me/.noending",
-        &["/Users/me/.noending/data"],
-        Some("/Users/me/.noending/workspace"),
-    );
-    let dw =
-        ensure_workspace_path(&db, &plain("/Users/me/.noending/workspace", true), &home).unwrap();
-    assert_eq!(project_of(&db, &dw).name, "NoEnding Chat");
-    let git = ensure_workspace_path(
-        &db,
-        &repo(
-            "/Users/me/.noending/workspace",
-            "/Users/me/.noending/workspace/.git",
-            GitWorktreeKind::Main,
-            &[],
-        ),
-        &home,
-    )
-    .unwrap();
-    assert_eq!(git.project_id, dw.project_id);
-    let plain_again =
-        ensure_workspace_path(&db, &plain("/Users/me/.noending/workspace", true), &home).unwrap();
-    assert_eq!(plain_again.project_id, dw.project_id);
-    assert!(project_of(&db, &plain_again).git_id.is_none());
-
-    // After a Home move the OLD workspace is an ordinary directory and must not
-    // keep the special name.
-    let old = ensure_workspace_path(&db, &plain("/Users/other/.noending/workspace", true), &home)
-        .unwrap();
+    let home = Home::new("/app/noending", &[]);
+    let root = "/app/noending/workspace";
+    let old = ensure_workspace_path(&db, &plain(root, true), &home).unwrap();
     assert_eq!(project_of(&db, &old).name, "Workspace");
-    assert_eq!(db.list_projects().unwrap().len(), 2);
-}
+    db.tx(|tx| rename_project_conn(tx, &old.project_id, "NoEnding Chat"))
+        .unwrap();
+    let observed = session(&db, "old-chat", root, &old.id);
 
-#[test]
-fn default_workspace_chat_directories_share_a_project_and_derive_kind_after_rename() {
-    let (_d, db) = temp_db();
-    let home = Home::new(
-        "/app/noending",
-        &["/app/noending/data"],
-        Some("/app/noending/workspace"),
-    );
-    // The first observed path may be a conversation subdirectory, not the root.
-    let a =
-        ensure_workspace_path(&db, &plain("/app/noending/workspace/chat-a", true), &home).unwrap();
-    let b =
-        ensure_workspace_path(&db, &plain("/app/noending/workspace/chat-b", true), &home).unwrap();
-    let root = ensure_workspace_path(&db, &plain("/app/noending/workspace", true), &home).unwrap();
-    assert_eq!(a.project_id, b.project_id);
-    assert_eq!(a.project_id, root.project_id);
-    assert_eq!(project_of(&db, &a).name, "NoEnding Chat");
-    let outside = ensure_workspace_path(
-        &db,
-        &plain("/app/noending/workspace-backup/chat-a", true),
-        &home,
-    )
-    .unwrap();
-    assert_ne!(a.project_id, outside.project_id);
-    let ordinary = project_detail(&db, &outside.project_id, &home)
+    let child =
+        ensure_workspace_path(&db, &plain("/app/noending/workspace/new", true), &home).unwrap();
+    assert_ne!(child.project_id, old.project_id);
+    let detail = project_detail(&db, &old.project_id, &home)
         .unwrap()
         .unwrap();
-    assert_eq!(ordinary.kind, ProjectKind::SingleDirectory);
-
-    db.tx(|tx| rename_project_conn(tx, &a.project_id, "我的默认聊天"))
-        .unwrap();
-    let detail = project_detail(&db, &a.project_id, &home).unwrap().unwrap();
-    assert_eq!(detail.project.name, "我的默认聊天");
-    assert_eq!(detail.kind, ProjectKind::DirectoryGroup);
-    assert_eq!(detail.purpose, Some(ProjectPurpose::Chat));
-    let c =
-        ensure_workspace_path(&db, &plain("/app/noending/workspace/chat-c", true), &home).unwrap();
-    assert_eq!(
-        c.project_id, a.project_id,
-        "renaming does not create a second directory group"
-    );
-    let cards = noending::commands::project::project_cards(&db, &home).unwrap();
-    assert_eq!(
-        cards.iter().find(|c| c.id == a.project_id).unwrap().kind,
-        detail.kind
-    );
-    assert_eq!(detail.workspace_paths.len(), 3);
+    assert_eq!(detail.project.name, "NoEnding Chat");
+    assert_eq!(detail.kind, ProjectKind::SingleDirectory);
+    assert_eq!(detail.purpose, None);
+    assert_eq!(detail.sessions[0].id, observed.id);
 }
 
 #[test]
@@ -1425,18 +1356,19 @@ fn git_in_one_chat_directory_does_not_absorb_other_chats() {
     for (existing_family, root_path) in [(false, false), (true, false), (false, true), (true, true)]
     {
         let (_d, db) = temp_db();
-        let home = Home::new("/app/noending", &[], Some("/app/noending/workspace"));
-        let path = if root_path {
-            "/app/noending/workspace"
+        let home = Home::new("/app/noending", &[]);
+        let raw = home_path(if root_path {
+            "Documents/Codex"
         } else {
-            "/app/noending/workspace/a"
-        };
+            "Documents/Codex/a"
+        });
+        let path = raw.as_str();
         let a = ensure_workspace_path(&db, &plain(path, true), &home).unwrap();
         let observed_session = session(&db, "roundtrip", path, &a.id);
         workstream(&db, "roundtrip-task", "目录转换任务");
         add_ws_path(&db, "roundtrip-task", &a.id);
-        let b =
-            ensure_workspace_path(&db, &plain("/app/noending/workspace/b", true), &home).unwrap();
+        let b = ensure_workspace_path(&db, &plain(&home_path("Documents/Codex/b"), true), &home)
+            .unwrap();
         assert_eq!(a.project_id, b.project_id);
         set_project_archived(&db, &a.project_id, true).unwrap();
         let existing = existing_family.then(|| {

@@ -22,7 +22,7 @@ use crate::storage::workspace::{
 use crate::storage::Db;
 use crate::workspace::identity::auto_project_name;
 use crate::workspace::project::{
-    directory_group_label, find_directory_group_project_conn, resolve_common_dir, WorkspacePolicy,
+    find_directory_group_project_conn, resolve_common_dir, WorkspacePolicy,
 };
 use crate::workspace::resolver::{
     exists_on_disk, is_observable, ProbeRejection, WorkspaceObserving,
@@ -128,7 +128,7 @@ pub fn probe_workspace_path(
                 let bucket_label = if matches!(observation.git, GitDetection::Detected { .. }) {
                     None
                 } else {
-                    directory_group_label(&observation.canonical_path, policy)
+                    policy.chat_bucket(&observation.canonical_path)
                 };
                 let family_project = match &observation.git {
                     GitDetection::Detected { common_dir, .. } => {

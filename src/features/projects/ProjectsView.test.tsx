@@ -355,7 +355,7 @@ describe("Projects Board", () => {
   it("does not render new-session actions for any chat-directory project in card and list view", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
       card({ id: "p-agent", name: "Codex Chat", kind: "directory_group" }),
-      card({ id: "p-noending", name: "NoEnding Chat", kind: "directory_group" }),
+      card({ id: "p-qoder", name: "Qoder Chat", kind: "directory_group" }),
     ]);
     render(<ProjectsView navigate={navigate} />);
     await screen.findByText("Codex Chat");

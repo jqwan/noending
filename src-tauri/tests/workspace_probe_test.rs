@@ -166,7 +166,7 @@ fn probe_of_a_registered_path_predicts_its_existing_project() {
 }
 
 #[test]
-fn default_chat_path_probe_predicts_the_same_bucket_as_attachment_without_writing() {
+fn workspace_children_probe_as_independent_projects_without_writing() {
     use noending::workspace::project::ProjectProjection;
     use noending::workspace::WorkspaceAttaching;
 
@@ -188,7 +188,7 @@ fn default_chat_path_probe_predicts_the_same_bucket_as_attachment_without_writin
         .unwrap()
         .project
         .unwrap();
-    assert_eq!(hint.name.as_deref(), Some("NoEnding Chat"));
+    assert_eq!(hint.name.as_deref(), Some("Chat-a"));
     assert!(!hint.known);
     assert!(
         db.list_projects().unwrap().is_empty(),
@@ -205,13 +205,13 @@ fn default_chat_path_probe_predicts_the_same_bucket_as_attachment_without_writin
         .unwrap()
         .project
         .unwrap();
-    assert!(hint.known);
-    assert_eq!(hint.id.as_deref(), Some(project_id.as_str()));
+    assert!(!hint.known);
+    assert_eq!(hint.name.as_deref(), Some("Chat-b"));
     let second_id = db
         .tx(|tx| projection.ensure_path(tx, &second))
         .unwrap()
         .unwrap();
-    assert_eq!(
+    assert_ne!(
         db.get_workspace_path(&second_id)
             .unwrap()
             .unwrap()

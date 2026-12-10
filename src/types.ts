@@ -107,6 +107,7 @@ export interface ProjectCardData {
   kind: ProjectKind;
   purpose?: ProjectPurpose | null;
   is_agent?: boolean;
+  default_session_directory?: string;
   path_count: number;
   missing_path_count: number;
   workstream_count: number;

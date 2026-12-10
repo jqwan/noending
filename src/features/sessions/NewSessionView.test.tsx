@@ -10,7 +10,7 @@ import { api } from "../../api";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { PathProbe, ProjectCardData, ProjectDetailData } from "../../types";
 
-const probeFixture: PathProbe = {raw: "/tmp/workspace", status: "ok", canonical_path: "/tmp/workspace", exists: true, git_state: "none", git_kind: null, project: null};
+const probeFixture: PathProbe = {raw: "/tmp/agents/mora", status: "ok", canonical_path: "/tmp/agents/mora", exists: true, git_state: "none", git_kind: null, project: null};
 
 const mockToolStatus = {
   codex: {
@@ -114,7 +114,6 @@ vi.mock("../../api", () => ({
     getDefaultTool: vi.fn(),
     previewNewSession: vi.fn(),
     launchEmbeddedNew: vi.fn(),
-    getWorkspaceSettings: vi.fn(),
     listRecentWorkspacePaths: vi.fn(),
 
     addProjectPath: vi.fn(),
@@ -126,18 +125,18 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn().mockResolvedValue(null),
 }));
 
-const chatProject: ProjectCardData = {
-  id: "chat", name: "NoEnding Chat", name_customized: false, visibility: "normal",
-  kind: "directory_group", purpose: "chat", path_count: 1, missing_path_count: 0,
-  workstream_count: 0, session_count: 0, representative_paths: ["/tmp/workspace"],
-  search_paths: ["/tmp/workspace"], last_activity_at: null, created_at: "", updated_at: "",
+const moraProject: ProjectCardData = {
+  id: "mora-project", name: "Mora", name_customized: false, visibility: "normal",
+  kind: "single_directory", is_agent: true, default_session_directory: "/tmp/agents/mora", path_count: 1, missing_path_count: 0,
+  workstream_count: 0, session_count: 0, representative_paths: ["/tmp/agents/mora"],
+  search_paths: ["/tmp/agents/mora"], last_activity_at: null, created_at: "", updated_at: "",
 };
 
 const launchPreview: import("../../types").CwdResolution = {
-  source: "default_workspace",
-  cwd: "/tmp/workspace",
+  source: "explicit",
+  cwd: "/tmp/agents/mora",
   fallback: false,
-  note: "使用默认工作路径",
+  note: null,
 };
 
 beforeEach(() => {
@@ -153,17 +152,9 @@ beforeEach(() => {
   vi.mocked(api.addProjectPath).mockReset();
   vi.mocked(api.launchEmbeddedNew).mockReset();
   vi.mocked(api.probeWorkspacePath).mockReset().mockResolvedValue(probeFixture);
-  vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([chatProject]);
+  vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([moraProject]);
   vi.mocked(api.getToolStatus).mockReset().mockResolvedValue(mockToolStatus);
   vi.mocked(api.getDefaultTool).mockReset().mockResolvedValue("codex");
-  vi.mocked(api.getWorkspaceSettings).mockReset().mockResolvedValue({
-    noending_home: "/tmp",
-    default_workspace: "/tmp/workspace",
-    pending_home: null,
-    restart_required: false,
-    db_path: "/tmp/db.sqlite",
-    home_source: "bootstrap",
-  });
   vi.mocked(api.listRecentWorkspacePaths).mockReset().mockResolvedValue([
     {
       path: "/repo/existing-1",
@@ -178,7 +169,7 @@ beforeEach(() => {
 
   vi.mocked(api.previewNewSession).mockReset().mockImplementation(async (_agent, cwd) => ({
     ...launchPreview,
-    cwd: cwd ?? "/tmp/workspace",
+    cwd: cwd ?? "/tmp/agents/mora",
   }));
 });
 
@@ -208,12 +199,12 @@ describe("New session optional first message", () => {
     const navigate = vi.fn();
     render(<NewSessionView navigate={navigate} />);
     // 默认目录预备可能先于项目初始化完成；等待目标项目就绪后再提交。
-    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", chatProject.id));
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", moraProject.id));
     fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "  \n\t" } });
     const openTerminal = screen.getByRole("button", { name: "打开终端" });
     await waitFor(() => expect(openTerminal).toHaveProperty("disabled", false));
     fireEvent.click(openTerminal);
-    await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/workspace", undefined, NATIVE_RUNTIME));
+    await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", undefined, NATIVE_RUNTIME));
     expect(navigate).toHaveBeenCalledWith({ view: "terminal", terminalId: "empty-terminal" });
   });
 
@@ -226,7 +217,7 @@ describe("New session optional first message", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", false));
     expect(input).toHaveProperty("value", message);
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/workspace", message, NATIVE_RUNTIME));
+    await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", message, NATIVE_RUNTIME));
   });
 });
 
@@ -234,7 +225,7 @@ describe("NewSessionView explicit agent resolution", () => {
   it("resolves explicitly specified agent over default agent and falls back when no agent is specified", async () => {
     const { unmount } = render(<NewSessionView navigate={vi.fn()} agent="claude_code" />);
     await waitFor(() => {
-      expect(api.previewNewSession).toHaveBeenCalledWith("claude_code", "/tmp/workspace", NATIVE_RUNTIME);
+      expect(api.previewNewSession).toHaveBeenCalledWith("claude_code", "/tmp/agents/mora", NATIVE_RUNTIME);
     });
     expect((screen.getByLabelText("运行工具") as HTMLSelectElement).value).toBe("claude_code");
     unmount();
@@ -244,7 +235,7 @@ describe("NewSessionView explicit agent resolution", () => {
     viewState.clear();
     render(<NewSessionView navigate={vi.fn()} />);
     await waitFor(() => {
-      expect(api.previewNewSession).toHaveBeenCalledWith("codex", "/tmp/workspace", NATIVE_RUNTIME);
+      expect(api.previewNewSession).toHaveBeenCalledWith("codex", "/tmp/agents/mora", NATIVE_RUNTIME);
     });
     expect((screen.getByLabelText("运行工具") as HTMLSelectElement).value).toBe("codex");
   });
@@ -255,7 +246,7 @@ describe("NewSessionView explicit agent resolution", () => {
     render(<NewSessionView navigate={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("运行工具"), { target: { value: "claude_code" } });
     resolveDefault("codex");
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/workspace", NATIVE_RUNTIME));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/agents/mora", NATIVE_RUNTIME));
     expect((screen.getByLabelText("运行工具") as HTMLSelectElement).value).toBe("claude_code");
   });
 
@@ -267,7 +258,7 @@ it("probes the effective default directory once while directory selection initia
   vi.mocked(api.probeWorkspacePath).mockImplementation(() => new Promise((resolve) => { finishProbe = resolve; }));
   render(<NewSessionView navigate={vi.fn()} />);
   await waitFor(() => {
-    expect((screen.getByLabelText("项目目录") as HTMLSelectElement).value).toBe("/tmp/workspace");
+    expect((screen.getByLabelText("项目目录") as HTMLSelectElement).value).toBe("/tmp/agents/mora");
     expect(api.probeWorkspacePath).toHaveBeenCalledTimes(1);
   });
   await act(async () => { finishProbe(probeFixture); });
@@ -290,33 +281,37 @@ describe("NewSessionView task and project selection", () => {
       last_activity_at: null,
       updated_at: "2026-10-01T00:00:00Z",
     },
-    chatProject,
+    moraProject,
   ];
 
 
-  it("defaults by workspace identity even for a renamed project", async () => {
-    const renamed = { ...chatProject, name: "我的聊天空间", name_customized: true, kind: "directory_group" as const,
-      search_paths: ["/tmp/workspace/another", "/tmp/workspace"] };
+  it("defaults to the preset archive even after a rename or project merge", async () => {
+    const renamed = { ...moraProject, name: "我的聊天空间", name_customized: true, path_count: 2,
+      search_paths: ["/tmp/agents/mora/another", "/tmp/agents/mora"] };
     vi.mocked(api.listProjectCards).mockResolvedValue([mockProjects[0], renamed]);
     render(<NewSessionView navigate={vi.fn()} />);
     const project = screen.getByLabelText("所属项目") as HTMLSelectElement;
-    await waitFor(() => expect(project.value).toBe("chat"));
+    await waitFor(() => expect(project.value).toBe("mora-project"));
     expect(screen.queryByRole("option", { name: "无项目" })).toBeNull();
-    expect((screen.getByLabelText("项目目录") as HTMLSelectElement).value).toBe("/tmp/workspace");
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", NATIVE_RUNTIME));
+    expect((screen.getByLabelText("项目目录") as HTMLSelectElement).value).toBe("/tmp/agents/mora");
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", NATIVE_RUNTIME));
     expect(api.addProjectPath).not.toHaveBeenCalled();
-    // 项目是默认工作目录推出来的，标签要认这层「默认」——直接写项目名会像是自己挑的。
     fireEvent.click(screen.getByRole("button", { name: "所属项目：默认 · 我的聊天空间" }));
     expect(screen.queryByRole("button", { name: "无项目" })).toBeNull();
   });
 
-  it("registers the default directory when it has no project yet", async () => {
-    vi.mocked(api.listProjectCards).mockResolvedValueOnce([mockProjects[0]]).mockResolvedValue(mockProjects);
-    vi.mocked(api.addProjectPath).mockResolvedValue({project_id: "chat", path: {canonical_path: "/tmp/workspace"}} as never);
+  it("requires a project choice when the preset has been removed, even with a namesake", async () => {
+    const namesake = { ...mockProjects[0], name: "Mora" };
+    vi.mocked(api.listProjectCards).mockResolvedValue([namesake]);
     render(<NewSessionView navigate={vi.fn()} />);
-    await waitFor(() => expect(api.addProjectPath).toHaveBeenCalledWith("/tmp/workspace"));
-    await waitFor(() => expect((screen.getByLabelText("所属项目") as HTMLSelectElement).value).toBe("chat"));
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", NATIVE_RUNTIME));
+    await screen.findByRole("option", { name: "Mora" });
+    expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "");
+    expect(screen.getByRole("button", { name: "打开终端" })).toHaveProperty("disabled", true);
+    expect(api.addProjectPath).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "保留这条草稿" } });
+    fireEvent.change(screen.getByLabelText("所属项目"), { target: { value: namesake.id } });
+    expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "保留这条草稿");
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenCalledWith("codex", namesake.search_paths[0], NATIVE_RUNTIME));
   });
 
   it("defaults to the first project path and keeps the latest preview after switching paths", async () => {
@@ -325,14 +320,14 @@ describe("NewSessionView task and project selection", () => {
     vi.mocked(api.previewNewSession).mockImplementation(async (_agent, cwd) => {
       if (cwd === "/repo/main") return firstPreview;
       return {
-        cwd: cwd ?? "/tmp/workspace",
+        cwd: cwd ?? "/tmp/agents/mora",
         source: cwd ? "explicit" : "default_workspace",
         note: cwd === "/repo/worktree-1" ? "使用第二个工作目录" : null,
         fallback: false,
       };
     });
     vi.mocked(api.listProjectCards).mockResolvedValue([
-      chatProject,
+      moraProject,
       {
         id: "p-multi",
         name: "Multi Project",
@@ -402,6 +397,7 @@ describe("NewSessionView task and project selection", () => {
 
   it("when created with projectId, defaults to that project even if named NoEnding Chat", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
+      moraProject,
       { ...mockProjects[0], name: "NoEnding Chat", search_paths: ["/tmp/workspace"] },
     ]);
     render(<NewSessionView projectId="p-1" navigate={vi.fn()} />);
@@ -426,37 +422,9 @@ describe("NewSessionView task and project selection", () => {
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
   await waitFor(() =>
-    expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/workspace", "请检查这段代码\n并修复问题", NATIVE_RUNTIME),
+    expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", "请检查这段代码\n并修复问题", NATIVE_RUNTIME),
   );
   expect(navigate).toHaveBeenCalledWith({ view: "terminal", terminalId: "t-new-1" });
-});
-
-it("starts a project without paths by falling back to the default workspace, and says so", async () => {
-  const navigate = vi.fn();
-  const pathless: ProjectCardData = {
-    ...chatProject, id: "pathless", name: "空目录项目", representative_paths: [], search_paths: [],
-  };
-  vi.mocked(api.listProjectCards).mockResolvedValue([pathless]);
-  vi.mocked(api.previewNewSession).mockResolvedValue({
-    ...launchPreview,
-    note: null,
-  });
-  vi.mocked(api.launchEmbeddedNew).mockResolvedValue({
-    launched_via: "内嵌终端", command_line: "codex", note: "已启动", terminal_id: "t-default",
-  });
-  render(<NewSessionView navigate={navigate} projectId="pathless" />);
-
-  expect(await screen.findByText("你想在 空目录项目 中构建什么？")).toBeTruthy();
-  await waitFor(() => expect(screen.getByRole("status").textContent)
-    .toBe("未选择项目目录，将从默认工作目录启动：/tmp/workspace"));
-
-  fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "先跑起来" } });
-  const send = screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
-  await waitFor(() => expect(send.disabled).toBe(false));
-  fireEvent.click(send);
-
-  await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", undefined, "先跑起来", NATIVE_RUNTIME));
-  expect(navigate).toHaveBeenCalledWith({ view: "terminal", terminalId: "t-default" });
 });
 
 it("does not prepare another launch if the user leaves while startup fails", async () => {
@@ -501,28 +469,28 @@ it("does not prepare another launch if the user leaves while startup fails", asy
     expect(runtimeBtn.textContent).toContain("high");
 
     const expected = { model: "one-time-model", provider: null, effort: "high" };
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenCalledWith("codex", "/tmp/workspace", expected));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenCalledWith("codex", "/tmp/agents/mora", expected));
 
     // The choice survives a restart even though nothing was launched yet.
     cleanup();
     viewState.clear();
     render(<NewSessionView navigate={vi.fn()} />);
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", expected));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", expected));
     expect(screen.getByRole("button", { name: "模型与推理设置" }).textContent).toContain("high");
 
     fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "开始工作" } });
     await waitFor(() => expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/workspace", "开始工作", expected));
+    await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", "开始工作", expected));
     cleanup();
     viewState.clear();
     render(<NewSessionView navigate={vi.fn()} />);
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", expected));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", expected));
     expect(screen.getByRole("button", { name: "模型与推理设置" }).textContent).toContain("high");
     fireEvent.change(screen.getByLabelText("运行工具"), { target: { value: "pi" } });
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("pi", "/tmp/workspace", NATIVE_RUNTIME));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("pi", "/tmp/agents/mora", NATIVE_RUNTIME));
     fireEvent.change(screen.getByLabelText("运行工具"), { target: { value: "codex" } });
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", expected));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", expected));
 
     // The latest choice stays remembered even when its launch fails.
     fireEvent.click(screen.getByRole("button", { name: "模型与推理设置" }));
@@ -536,7 +504,7 @@ it("does not prepare another launch if the user leaves while startup fails", asy
     cleanup();
     viewState.clear();
     render(<NewSessionView navigate={vi.fn()} />);
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", NATIVE_RUNTIME));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", NATIVE_RUNTIME));
   });
 
   it("offers only supported, detected, launch-enabled Agents", async () => {
@@ -564,10 +532,10 @@ it("does not prepare another launch if the user leaves while startup fails", asy
     fireEvent.click(screen.getByText("模型"));
     fireEvent.click(await screen.findByRole("button", { name: "Codex Only" }));
 
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenCalledWith("codex", "/tmp/workspace", { model: "codex-only", provider: null, effort: null }));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenCalledWith("codex", "/tmp/agents/mora", { model: "codex-only", provider: null, effort: null }));
 
     fireEvent.change(screen.getByLabelText("运行工具"), { target: { value: "pi" } });
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("pi", "/tmp/workspace", NATIVE_RUNTIME));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("pi", "/tmp/agents/mora", NATIVE_RUNTIME));
   });
 
   /** 提示长在输入区里，并且被输入框的 aria-describedby 引用——否则读屏用户只遇到一个
@@ -599,8 +567,8 @@ it("does not prepare another launch if the user leaves while startup fails", asy
 it("preselects the registered archive and keeps the shared project and directory controls", async () => {
   const directory = "/tmp/noending/agents/example";
   const archive = { id: "archive-project", name: "协调员", visibility: "normal" as const };
-  vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, {
-    ...chatProject, ...archive, kind: "single_directory", is_agent: true,
+  vi.mocked(api.listProjectCards).mockResolvedValue([moraProject, {
+    ...moraProject, default_session_directory: undefined, ...archive, kind: "single_directory", is_agent: true,
     representative_paths: ["/other"], search_paths: ["/other", directory],
   }]);
   const detail = {
@@ -637,14 +605,14 @@ it("preselects the registered archive and keeps the shared project and directory
   render(<NewSessionView projectId={archive.id} preferArchive navigate={vi.fn()} />);
   await screen.findByText(/档案目录不可用/);
   expect(screen.getByLabelText("项目目录")).toHaveProperty("value", "/other");
-  fireEvent.change(screen.getByLabelText("所属项目"), { target: { value: chatProject.id } });
+  fireEvent.change(screen.getByLabelText("所属项目"), { target: { value: moraProject.id } });
   expect(screen.queryByText(/档案目录不可用/)).toBeNull();
-  await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/workspace", NATIVE_RUNTIME));
+  await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", NATIVE_RUNTIME));
 });
 
 describe("NewSessionView saved choices and drafts", () => {
   const project: ProjectCardData = {
-    ...chatProject, id: "repo", name: "代码项目", kind: "git",
+    ...moraProject, default_session_directory: undefined, is_agent: false, id: "repo", name: "代码项目", kind: "git",
     search_paths: ["/repo/main", "/repo/worktree"], representative_paths: ["/repo/main"],
   };
 
@@ -662,7 +630,7 @@ describe("NewSessionView saved choices and drafts", () => {
   }
 
   it("restores manual choices and project drafts, and remembers entry presets", async () => {
-    vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, project]);
+    vi.mocked(api.listProjectCards).mockResolvedValue([moraProject, project]);
     render(<NewSessionView navigate={vi.fn()} />);
     await chooseProjectAndDirectory();
     fireEvent.change(screen.getByLabelText("运行工具"), { target: { value: "pi" } });
@@ -673,15 +641,15 @@ describe("NewSessionView saved choices and drafts", () => {
     await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("pi", "/repo/worktree", NATIVE_RUNTIME));
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "代码草稿\n保留换行");
 
-    restart({ projectId: "chat", agent: "claude_code" });
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/workspace", NATIVE_RUNTIME));
+    restart({ projectId: "mora-project", agent: "claude_code" });
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/agents/mora", NATIVE_RUNTIME));
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "");
     fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "聊天草稿" } });
 
     // Project and agent tool presets become the choices remembered without a preset.
     restart();
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/workspace", NATIVE_RUNTIME));
-    expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "chat");
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/agents/mora", NATIVE_RUNTIME));
+    expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "mora-project");
     expect(screen.getByLabelText("运行工具")).toHaveProperty("value", "claude_code");
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "聊天草稿");
 
@@ -691,20 +659,20 @@ describe("NewSessionView saved choices and drafts", () => {
   });
 
   it("falls back when saved choices become unavailable", async () => {
-    vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, project]);
+    vi.mocked(api.listProjectCards).mockResolvedValue([moraProject, project]);
     render(<NewSessionView navigate={vi.fn()} />);
     await chooseProjectAndDirectory();
     fireEvent.change(screen.getByLabelText("运行工具"), { target: { value: "pi" } });
 
-    vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, { ...project, search_paths: ["/repo/main"] }]);
+    vi.mocked(api.listProjectCards).mockResolvedValue([moraProject, { ...project, search_paths: ["/repo/main"] }]);
     vi.mocked(api.getToolStatus).mockResolvedValue({ ...mockToolStatus, pi: { ...mockToolStatus.pi, launch_enabled: false } });
     vi.mocked(api.getDefaultTool).mockResolvedValue("claude_code");
     restart();
     await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/repo/main", NATIVE_RUNTIME));
 
-    vi.mocked(api.listProjectCards).mockResolvedValue([chatProject, { ...project, visibility: "archived" }]);
+    vi.mocked(api.listProjectCards).mockResolvedValue([moraProject, { ...project, visibility: "archived" }]);
     restart();
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/workspace", NATIVE_RUNTIME));
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("claude_code", "/tmp/agents/mora", NATIVE_RUNTIME));
     expect(screen.queryByRole("option", { name: "代码项目" })).toBeNull();
   });
 
@@ -726,7 +694,7 @@ describe("NewSessionView saved choices and drafts", () => {
     await act(async () => { finish({ terminal_id: "done", note: "", command_line: "", launched_via: "embedded" }); });
     viewState.clear();
     render(<NewSessionView navigate={vi.fn()} />);
-    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "chat"));
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "mora-project"));
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "");
   });
 
@@ -735,26 +703,24 @@ describe("NewSessionView saved choices and drafts", () => {
     vi.mocked(api.listProjectCards).mockReturnValueOnce(new Promise(resolve => { loadProjects = resolve; }));
     render(<NewSessionView navigate={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "加载期间的草稿" } });
-    await act(async () => { loadProjects([chatProject]); });
+    await act(async () => { loadProjects([moraProject]); });
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "加载期间的草稿");
     restart();
-    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "chat"));
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "mora-project"));
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "加载期间的草稿");
   });
 });
 
 
 it("falls back from an all-missing preset project and offers valid project choices", async () => {
-  const otherChatProj: ProjectCardData = { ...chatProject, id: "agent-chat", name: "WorkBuddy Chat", purpose: "chat" as const, search_paths: ["/tmp/workbuddy-chat"], representative_paths: ["/tmp/workbuddy-chat"] };
-  const missingProj: ProjectCardData = { ...chatProject, id: "missing", name: "丢失项目", path_count: 1, missing_path_count: 1, search_paths: ["/tmp/missing"], representative_paths: ["/tmp/missing"] };
-  const validProj: ProjectCardData = { ...chatProject, id: "valid", name: "有效项目", purpose: null as never, search_paths: ["/tmp/workspace"], representative_paths: ["/tmp/workspace"] };
-  const noEndingChatProj: ProjectCardData = { ...chatProject, id: "noending-chat", name: "NoEnding Chat", purpose: "chat" as const, search_paths: ["/tmp/noending"], representative_paths: ["/tmp/noending"] };
-  vi.mocked(api.listProjectCards).mockResolvedValue([otherChatProj, missingProj, validProj, noEndingChatProj]);
+  const otherChatProj: ProjectCardData = { ...moraProject, default_session_directory: undefined, is_agent: false, id: "agent-chat", kind: "directory_group", name: "WorkBuddy Chat", purpose: "chat", search_paths: ["/tmp/workbuddy-chat"], representative_paths: ["/tmp/workbuddy-chat"] };
+  const missingProj: ProjectCardData = { ...moraProject, default_session_directory: undefined, id: "missing", name: "丢失项目", missing_path_count: 1 };
+  const noEndingChatProj: ProjectCardData = { ...otherChatProj, id: "noending-chat", name: "NoEnding Chat", kind: "single_directory", purpose: null, search_paths: ["/tmp/workspace"], representative_paths: ["/tmp/workspace"] };
+  vi.mocked(api.listProjectCards).mockResolvedValue([otherChatProj, missingProj, moraProject, noEndingChatProj]);
   render(<NewSessionView navigate={vi.fn()} projectId={missingProj.id} />);
-  await screen.findByRole("option", { name: "有效项目" });
+  await screen.findByRole("option", { name: "Mora" });
   expect(screen.getByRole("option", { name: "NoEnding Chat" })).toBeTruthy();
   expect(screen.getByRole("option", { name: "WorkBuddy Chat" })).toBeTruthy();
   expect(screen.queryByRole("option", { name: "丢失项目" })).toBeNull();
-  expect(screen.getByLabelText<HTMLSelectElement>("所属项目").value).toBe(validProj.id);
+  expect(screen.getByLabelText<HTMLSelectElement>("所属项目").value).toBe(moraProject.id);
 });
-

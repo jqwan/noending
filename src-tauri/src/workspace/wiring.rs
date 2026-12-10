@@ -30,7 +30,6 @@ use std::path::{Path, PathBuf};
 /// the default.
 pub struct HomePolicy {
     reserved: ReservedPaths,
-    default_workspace: Option<String>,
     documents: Option<PathBuf>,
 }
 
@@ -38,7 +37,6 @@ impl HomePolicy {
     pub fn new(home: &NoEndingHome) -> Self {
         Self {
             reserved: home.reserved(),
-            default_workspace: Some(home.default_workspace_str()),
             documents: if cfg!(target_os = "macos") {
                 dirs::document_dir()
             } else {
@@ -51,10 +49,6 @@ impl HomePolicy {
 impl WorkspacePolicy for HomePolicy {
     fn is_reserved(&self, canonical_path: &str) -> bool {
         self.reserved.contains(canonical_path)
-    }
-
-    fn default_workspace(&self) -> Option<String> {
-        self.default_workspace.clone()
     }
 
     fn defer_background_probe(&self, canonical_path: &str) -> bool {

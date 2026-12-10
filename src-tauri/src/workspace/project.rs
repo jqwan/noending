@@ -64,9 +64,7 @@ use crate::storage::workspace::{
     set_project_name_conn, update_workspace_path_observation_conn,
 };
 use crate::storage::{new_id, now, upsert_project_conn, Db};
-use crate::workspace::identity::{
-    auto_project_name, is_within, normalize_path, path_identity, same_location,
-};
+use crate::workspace::identity::{auto_project_name, normalize_path, path_identity, same_location};
 use crate::workspace::resolver::WorkspaceObserving;
 use crate::workspace::WorkspaceAttaching;
 
@@ -82,10 +80,9 @@ pub trait WorkspacePolicy {
         let _ = canonical_path;
         false
     }
-    /// The current default workspace. Git-free paths in this tree share the
-    /// "NoEnding Chat" chat-directory Project.
-    fn default_workspace(&self) -> Option<String> {
-        None
+    /// Application-owned chat roots on this host (Codex, Qoder and WorkBuddy).
+    fn chat_bucket(&self, canonical_path: &str) -> Option<&'static str> {
+        crate::platform::paths::app_chat_bucket_of(canonical_path)
     }
     /// Paths requiring user-initiated access are kept out of background probes.
     fn defer_background_probe(&self, _canonical_path: &str) -> bool {
@@ -101,31 +98,11 @@ pub trait WorkspacePolicy {
 }
 
 /// The policy for a registry that has no NoEnding Home in play yet (tests, and
-/// any caller that has not resolved one): nothing is reserved and no path gets
-/// the special name.
+/// any caller that has not resolved one): nothing is reserved.
 pub struct UnrestrictedWorkspace;
 
-/// App-created chat directories share a Project per root. Git evidence always
-/// takes priority; callers apply this only after ruling out a Git identity.
-pub fn directory_group_label(
-    canonical: &str,
-    policy: &dyn WorkspacePolicy,
-) -> Option<&'static str> {
-    if policy
-        .default_workspace()
-        .is_some_and(|root| is_within(canonical, &root))
-    {
-        Some("NoEnding Chat")
-    } else {
-        crate::platform::paths::app_chat_bucket_of(canonical)
-    }
-}
-
 pub fn project_purpose(paths: &[String], policy: &dyn WorkspacePolicy) -> Option<ProjectPurpose> {
-    if paths
-        .iter()
-        .any(|p| directory_group_label(p, policy).is_some())
-    {
+    if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
         Some(ProjectPurpose::Chat)
     } else {
         None
@@ -139,10 +116,7 @@ pub fn project_kind(
 ) -> ProjectKind {
     if project.git_id.is_some() {
         ProjectKind::Git
-    } else if paths
-        .iter()
-        .any(|p| directory_group_label(p, policy).is_some())
-    {
+    } else if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
         ProjectKind::DirectoryGroup
     } else {
         ProjectKind::SingleDirectory
@@ -285,7 +259,7 @@ pub fn ensure_workspace_path_conn(
                 None => {
                     // A chat scratch directory joins its agent tool's ONE bucket;
                     // everything else becomes its own path-backed Project.
-                    match directory_group_label(&canonical, policy) {
+                    match policy.chat_bucket(&canonical) {
                         Some(label) => {
                             directory_group_project(conn, label, &canonical, policy, "normal")?.id
                         }
@@ -302,7 +276,7 @@ pub fn ensure_workspace_path_conn(
                 .ok_or_else(|| other(format!("WorkspacePath {} 指向了不存在的 Project", row.id)))?;
             match &family {
                 None => {
-                    let group = directory_group_label(&canonical, policy);
+                    let group = policy.chat_bucket(&canonical);
                     let confirmed_plain = observation.exists
                         && matches!(observation.git, GitDetection::None | GitDetection::Missing);
                     if let Some(label) = group.filter(|_| confirmed_plain && mine.git_id.is_some())
@@ -868,7 +842,7 @@ pub(crate) fn find_directory_group_project_conn(
     let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (id, path) = row?;
-        if directory_group_label(&path, policy) == Some(label) {
+        if policy.chat_bucket(&path) == Some(label) {
             return get_project_conn(conn, &id);
         }
     }

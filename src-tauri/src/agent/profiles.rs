@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MORA_PRESET_ID: &str = "agent.preset.mora.id";
+pub(crate) const MORA_PRESET_ID: &str = "agent.preset.mora.id";
 const PREVIOUS_MORA_PRESET_ID: &str = "agent.preset.mom.id";
 const MORA_SOUL: &str = include_str!("templates/mora/SOUL.md");
 const MORA_INTRO: &str = include_str!("templates/mora/INTRO.md");

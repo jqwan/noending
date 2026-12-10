@@ -30,7 +30,7 @@ import PageHeader from "../../layout/PageHeader";
 export type NewSessionViewProps = {
   /** 单次指定 运行工具，不修改全局默认设置。 */
   agent?: AgentTool | null;
-  /** 预置选中的项目 ID；省略时恢复手动选择，首次使用选择默认工作目录所属项目。 */
+  /** 预置选中的项目 ID；省略时恢复手动选择，首次使用选择预置智能体的档案目录。 */
   projectId?: string | null;
   /** 将入口项目的档案目录作为本次默认选择。 */
   preferArchive?: boolean;
@@ -56,8 +56,6 @@ export default function NewSessionView({
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     initialProjectId && initialProjectId !== "none" ? initialProjectId : ""
   );
-  /** 这个项目是从默认工作目录推出来的，不是用户挑的。标签要认这层"默认"，
-   *  否则用户会以为自己选过它。 */
   const [projectDefaulted, setProjectDefaulted] = useState(false);
   const toolStatus = toolStatusResource.useValue("agent-tools");
   const detectionFinished = startupToolDetection.useValue("startup");
@@ -130,16 +128,14 @@ export default function NewSessionView({
     setProjectLoading(true);
     void Promise.all([
       api.listProjectCards(),
-      api.getWorkspaceSettings(),
       preferArchive && initialProjectId ? api.getProjectDetail(initialProjectId).catch(() => null) : null,
     ])
-      .then(async ([cards, settings, archiveProject]) => {
+      .then(([cards, archiveProject]) => {
         if (cancelled) return;
         cards = cards.filter(p => p.visibility !== "archived");
         const preferences = readNewSessionPreferences();
         const entryProject = cards.find(p => p.id === initialProjectId && isSelectableProject(p));
         let projectId = entryProject?.id ?? "";
-        let defaultDir = "";
         const archiveDirectory = entryProject && archiveProject?.project.visibility === "normal"
           ? archiveProject.workspace_paths.find(path => path.id === archiveProject.agent?.workspace_path_id && path.exists)?.canonical_path
           : undefined;
@@ -150,28 +146,17 @@ export default function NewSessionView({
           && cards.some(p => p.id === preferences.projectId && isSelectableProject(p))) {
           projectId = preferences.projectId;
         }
-        if (!projectId && settings) {
-          defaultDir = settings.default_workspace;
-          // 使用目录身份而非名称；聊天项目可以改名或转为 Git 项目。
-          projectId = cards.find((p) => [...p.search_paths, ...p.representative_paths].includes(defaultDir))?.id ?? "";
-          if (!projectId) {
-            // 首次使用时默认目录可能尚未注册，由现有目录注册流程派生项目。
-            const result = await api.addProjectPath(defaultDir);
-            if (cancelled) return;
-            projectId = result.project_id;
-            defaultDir = result.path.canonical_path;
-            cards = (await api.listProjectCards()).filter(p => p.visibility !== "archived");
-          }
-          // 走到这里说明既没入口预置、也没记住上次选择：项目是默认工作目录推出来的。
-          if (projectId) setProjectDefaulted(true);
-        }
-        if (cancelled) return;
+        const defaultProject = !projectId
+          ? cards.find(p => p.default_session_directory && isSelectableProject(p))
+          : undefined;
+        projectId ||= defaultProject?.id ?? "";
         setProjects(cards);
         if (initialTool && allowedAgents.includes(initialTool) && !agentChanged.current) {
           updateNewSessionPreferences(current => ({ ...current, agent: initialTool }));
         }
         if (!projectChanged.current) {
           setSelectedProjectId(projectId);
+          setProjectDefaulted(Boolean(defaultProject));
           setArchiveNotice(preferArchive && !archiveDirectory ? "档案目录不可用。请核对当前工作目录，或选择其他目录。" : "");
           updateNewSessionPreferences(current => ({
             ...current,
@@ -180,11 +165,11 @@ export default function NewSessionView({
           const project = cards.find(p => p.id === projectId);
           const directories = project?.search_paths.length ? project.search_paths : (project?.representative_paths ?? []);
           const rememberedDir = preferences.directories[projectId];
-          setSelectedDirPath(archiveDirectory ?? (directories.includes(rememberedDir) ? rememberedDir
-            : directories.includes(defaultDir) ? defaultDir : (directories[0] ?? "")));
+          setSelectedDirPath(archiveDirectory ?? defaultProject?.default_session_directory
+            ?? (directories.includes(rememberedDir) ? rememberedDir : directories[0] ?? ""));
           if (!messageChanged.current) setMessage(preferences.drafts[projectId] ?? preferences.drafts[""] ?? "");
           // Text typed before the project query completed belongs to the resolved project.
-          if (preferences.drafts[""] !== undefined) {
+          if (projectId && preferences.drafts[""] !== undefined) {
             updateNewSessionPreferences(current => {
               const drafts = { ...current.drafts };
               drafts[projectId] = messageChanged.current ? drafts[""] : (drafts[projectId] ?? drafts[""]);
@@ -329,11 +314,8 @@ export default function NewSessionView({
     };
   }, [launchCwd, selectedProject?.kind, dirGitStates]);
 
-  // 没有目录不是错误：后端 `resolve_new_cwd` 会回落到 NoEnding 默认工作目录
-  // （`CwdSource::DefaultWorkspace`，不存在时还有 `Unresolved`），并且这个决定本来就
-  // 要向用户说明。前端再拦一道就等于否定了标签里那句「默认工作目录」——所以这里不拦。
   const loadLaunchPreview = useCallback(async () => {
-    if (!selectedTool || !agentAvailable || projectLoading) return null;
+    if (!selectedTool || !agentAvailable || projectLoading || !launchCwd) return null;
     return api.previewNewSession(selectedTool, launchCwd, runtimeOverride);
   }, [selectedTool, launchCwd, runtimeOverride, agentAvailable, projectLoading]);
 
@@ -351,9 +333,18 @@ export default function NewSessionView({
     setProjectDefaulted(false);
     const preferences = readNewSessionPreferences();
     setSelectedDirPath(preferences.directories[next] ?? "");
-    setMessage(preferences.drafts[next] ?? "");
+    const unassignedDraft = !selectedProjectId ? preferences.drafts[""] : undefined;
+    const draft = preferences.drafts[next] ?? unassignedDraft ?? "";
+    setMessage(draft);
     messageChanged.current = false;
-    updateNewSessionPreferences(current => ({ ...current, projectId: next }));
+    updateNewSessionPreferences(current => {
+      const drafts = { ...current.drafts };
+      if (unassignedDraft && !drafts[next]) {
+        drafts[next] = unassignedDraft;
+        delete drafts[""];
+      }
+      return { ...current, projectId: next, drafts };
+    });
   };
 
   const handleDirChange = (next: string) => {
@@ -415,22 +406,9 @@ export default function NewSessionView({
   const hasMessage = Boolean(message.trim());
   const messageUsesFile = message.length > INLINE_MESSAGE_LIMIT;
   const launchLabel = hasMessage ? "发送" : "打开终端";
-  const canSend = Boolean(selectedTool && agentAvailable && !projectLoading && preview && !preparing && !busy);
+  const canSend = Boolean(launchCwd && selectedTool && agentAvailable && !projectLoading && preview && !preparing && !busy);
 
-  /** 这一发落在哪个目录，必须说出来。后端 `CwdResolution` 分四档并备好 note，
-   *  但对 New 流程而言 `default_workspace` 那档 `fallback` 是 false、`note` 是空——
-   *  用户没挑目录时，前端得替它把那句话补上，否则会话开在哪儿无人知晓。 */
-  const cwdNote = (() => {
-    const resolution = preview;
-    if (!resolution) return "";
-    // 后端约定：只要发生了 fallback 就必须可见，不接受沉默降级。
-    if (resolution.fallback) return resolution.note ?? "未从默认工作目录启动";
-    if (launchCwd) return resolution.source === "explicit" ? resolution.note ?? "" : "";
-    if (resolution.note) return resolution.note;
-    return resolution.source === "default_workspace" && resolution.cwd
-      ? `未选择项目目录，将从默认工作目录启动：${resolution.cwd}`
-      : "";
-  })();
+  const cwdNote = preview?.note ?? "";
 
   const start = async () => {
     if (!canSend || launching.current) return;
@@ -465,14 +443,12 @@ export default function NewSessionView({
   };
 
 
-  // 没选项目时后端用默认工作目录推出一个，标签必须认这层"默认"：写「选择项目」会
-  // 让人以为还得自己定，直接写项目名又像是自己挑的。名字取自项目卡片，不写死。
   const projectLabel = !selectedProject ? "选择项目"
     : projectDefaulted ? `默认 · ${selectedProject.name}`
     : selectedProject.name;
 
   const currentDir = launchCwd || "";
-  const dirLabel = currentDir ? ellipsisPathMiddle(currentDir, 28) : "默认工作目录";
+  const dirLabel = currentDir ? ellipsisPathMiddle(currentDir, 28) : "尚未选择目录";
 
   const agentLabel = AGENT_TOOL_LABELS[selectedTool] ?? selectedTool;
 
@@ -482,8 +458,6 @@ export default function NewSessionView({
       <div className="new-session-content">
         <div className="new-session-heading">
           <BrandLockup cap={13} />
-          {/* 没选项目是合法起点（会话会落在默认工作目录），所以不能再拿「这里」填空——
-              那读起来像指代不明。无项目时就直接问要做什么。 */}
           <h1 id="new-session-title">
             {selectedProject ? `你想在 ${selectedProject.name} 中构建什么？` : "你想构建什么？"}
           </h1>
@@ -813,6 +787,9 @@ export default function NewSessionView({
             </div>
           </div>
 
+          {!projectLoading && !projectError && !launchCwd && (
+            <p className="new-session-note" role="status">请选择有可用目录的项目，或新增项目。</p>
+          )}
           {cwdNote && (
             <p className="new-session-note" role="status">{cwdNote}</p>
           )}
