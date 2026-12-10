@@ -3126,6 +3126,56 @@ mod tests {
         );
     }
     #[test]
+    fn direct_terminal_messages_respect_delivery_mode_and_reject_stale_identity() {
+        use messaging::MessageDelivery::{Queue, Steer};
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let identity = registry.attach(&id).unwrap().summary.identity_revision;
+        let body = "用户消息\n第二行";
+        assert!(registry
+            .send_terminal_message(&db, &id, identity + 1, body, Queue)
+            .is_err());
+        assert!(registry
+            .send_terminal_message(&db, &id, identity, "\x1b[201~", Steer)
+            .is_err());
+        assert!(bytes.lock().unwrap().is_empty());
+        registry
+            .send_terminal_message(&db, &id, identity, body, Steer)
+            .unwrap();
+        assert_eq!(
+            &*bytes.lock().unwrap(),
+            format!("\x1b[200~{body}\x1b[201~\r").as_bytes()
+        );
+        assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
+        let mut event = native_event("mailbox-native");
+        event.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            turn_id: Some("turn".into()),
+            starts_turn: true,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        assert!(!registry.notification_state(&id).unwrap().managed);
+        registry
+            .send_terminal_message(&db, &id, identity, body, Queue)
+            .unwrap();
+        assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
+        let expected = format!("\x1b[200~{body}\x1b[201~\r\x1b[200~{body}\x1b[201~\t");
+        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
+        event.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Waiting,
+            turn_id: Some("turn".into()),
+            starts_turn: false,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        assert!(registry
+            .send_terminal_message(&db, &id, identity, "不应提交", Queue)
+            .is_err());
+        assert!(registry
+            .send_terminal_message(&db, &id, identity, body, Steer)
+            .is_err());
+        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
+    }
+
+    #[test]
     fn manual_reminders_use_steering_in_working_or_unconfirmed_states_and_skip_read_mail() {
         use activity::ActivityState::*;
         for state in [Working, Unknown, Interrupted, Failed] {

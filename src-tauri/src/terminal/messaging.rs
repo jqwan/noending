@@ -1,8 +1,9 @@
 //! Message submission is separate from raw xterm input. Never infer readiness
 //! from terminal output. PTY writes confirm transport only, not agent tool acceptance.
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) enum MessageDelivery {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageDelivery {
     #[default]
     Queue,
     Steer,

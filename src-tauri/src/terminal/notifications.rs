@@ -1,4 +1,4 @@
-//! Best-effort mailbox reminders. No delivery receipts, retries or source reads.
+//! Best-effort mailbox reminders and explicit terminal message submission.
 use super::{activity::ActivityState, messaging, TerminalRegistry};
 use crate::{
     error::{other, Result},
@@ -50,16 +50,33 @@ pub(super) enum ReminderKind<'a> {
     Automatic,
     Manual,
     Scheduled(u64, &'a str),
+    Direct(u64, &'a str, messaging::MessageDelivery),
 }
 impl ReminderKind<'_> {
+    fn user_initiated(self) -> bool {
+        matches!(self, Self::Manual | Self::Direct(..))
+    }
+
+    fn delivery(self) -> messaging::MessageDelivery {
+        match self {
+            Self::Manual => messaging::MessageDelivery::Steer,
+            Self::Direct(_, _, delivery) => delivery,
+            _ => messaging::MessageDelivery::Queue,
+        }
+    }
+
+    fn mailbox(self) -> bool {
+        matches!(self, Self::Automatic | Self::Manual)
+    }
+
     fn eligible(self, state: ActivityState) -> bool {
         use ActivityState::*;
         matches!(state, Idle | Completed | Unknown)
-            || self == Self::Manual && matches!(state, Working | Interrupted | Failed)
+            || self.user_initiated() && matches!(state, Working | Interrupted | Failed)
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
-        self == Self::Manual || state.managed
+        self.user_initiated() || state.managed
     }
 }
 pub(crate) const INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
@@ -301,6 +318,30 @@ impl TerminalRegistry {
         )
     }
 
+    /// Submit user-authored text to the currently bound terminal, not its mailbox.
+    pub(crate) fn send_terminal_message(
+        &self,
+        db: &Db,
+        id: &str,
+        identity: u64,
+        body: &str,
+        delivery: messaging::MessageDelivery,
+    ) -> Result<()> {
+        if body.trim().is_empty()
+            || body.len() > 16_384
+            || body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(other("消息需非空且不超过 16 KiB，不可包含终端控制字符"));
+        }
+        if self.write_reminder(db, id, ReminderKind::Direct(identity, body, delivery))? {
+            Ok(())
+        } else {
+            Err(other("当前终端无法接收消息，请检查会话状态"))
+        }
+    }
+
     fn write_reminder(&self, db: &Db, id: &str, kind: ReminderKind<'_>) -> Result<bool> {
         // One local operation owns the writer; no lock is retained for a model response.
         let _action = self
@@ -314,13 +355,13 @@ impl TerminalRegistry {
             .get(id)
             .cloned()
             .ok_or_else(|| other("终端不存在"))?;
-        let scheduled = matches!(kind, ReminderKind::Scheduled(..));
+        let mailbox = kind.mailbox();
         let (summary, writer, input_revision) = {
             let r = record.lock().unwrap();
             if !r.summary.live
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
-                || matches!(kind, ReminderKind::Scheduled(revision, _) if r.summary.identity_revision != revision)
+                || matches!(kind, ReminderKind::Scheduled(revision, _) | ReminderKind::Direct(revision, _, _) if r.summary.identity_revision != revision)
             {
                 return if kind == ReminderKind::Manual {
                     Err(other("当前 运行工具 状态不允许提醒"))
@@ -339,7 +380,7 @@ impl TerminalRegistry {
             .as_deref()
             .ok_or_else(|| other("终端尚未绑定会话"))?;
         let mut input = writer.lock().map_err(|_| other("终端输入不可用"))?;
-        if !scheduled && db.mailbox_unread(session)? == 0 {
+        if mailbox && db.mailbox_unread(session)? == 0 {
             let mut r = record.lock().unwrap();
             if r.summary.identity_revision == summary.identity_revision
                 && r.notification.input_revision == input_revision
@@ -348,12 +389,8 @@ impl TerminalRegistry {
             }
             return Ok(false);
         }
-        let delivery = if kind == ReminderKind::Manual {
-            messaging::MessageDelivery::Steer
-        } else {
-            messaging::MessageDelivery::Queue
-        };
-        let key = messaging::submit_key(summary.agent, delivery).map_err(|e| other(e.message))?;
+        let key =
+            messaging::submit_key(summary.agent, kind.delivery()).map_err(|e| other(e.message))?;
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live
@@ -370,14 +407,14 @@ impl TerminalRegistry {
             }
             r.notification.writing = true;
             r.notification.input_revision += 1;
-            if !scheduled {
+            if mailbox {
                 r.notification.pending = false;
             }
         }
         self.emit_notifications();
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
-                ReminderKind::Scheduled(_, prompt) => prompt,
+                ReminderKind::Scheduled(_, prompt) | ReminderKind::Direct(_, prompt, _) => prompt,
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
@@ -411,13 +448,18 @@ impl TerminalRegistry {
             r.notification.input_revision += 1;
             if let Err(e) = &result {
                 r.notification.reset();
-                r.notification.error = Some(format!("提醒写入失败，请检查终端输入框：{e}"));
+                r.notification.error = Some(format!("消息写入失败，请检查终端输入框：{e}"));
             }
         }
         self.emit_notifications();
-        result
-            .map(|_| true)
-            .map_err(|e| other(format!("提醒写入失败：{e}")))
+        result.map(|_| true).map_err(|e| {
+            let message = format!("消息写入失败，请检查终端后再操作：{e}");
+            if matches!(kind, ReminderKind::Direct(..)) {
+                crate::error::AppError::Io(std::io::Error::other(message))
+            } else {
+                other(message)
+            }
+        })
     }
     pub fn edit_mailbox(
         &self,
