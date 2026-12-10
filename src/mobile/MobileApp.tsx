@@ -3,6 +3,8 @@ import BrandLockup from "../components/BrandLockup";
 import Icon, { type IconName } from "../components/Icon";
 import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
+import TerminalMessageActions from "../components/TerminalMessageActions";
+import type { TerminalMessageDelivery } from "../types";
 import { mobileApi } from "./api";
 import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status } from "./contracts";
 import History, { dateLabel } from "./History";
@@ -114,8 +116,9 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
   </div>;
 }
-function Composer({ disabled, onSend, completed }: { disabled: boolean; onSend: (text: string) => boolean; completed?: string }) {
+function Composer({ disabled, onSend, completed, mode }: { disabled: boolean; onSend: (text: string, delivery: TerminalMessageDelivery) => boolean; completed?: string; mode: "mail" | "message" }) {
   const [text, setText] = useState("");
+  const [delivery, setDelivery] = useState<TerminalMessageDelivery>("queue");
   const sent = useRef("");
   const priorCompletion = useRef(completed);
   useEffect(() => {
@@ -123,20 +126,28 @@ function Composer({ disabled, onSend, completed }: { disabled: boolean; onSend: 
     priorCompletion.current = completed;
   }, [completed, text]);
   const oversize = new TextEncoder().encode(text).length > 16384;
-  return <form className="mobile-composer" onSubmit={e => {
+  const mail = mode === "mail";
+  return <form className={mail ? "mobile-composer" : "terminal-message-composer"} onSubmit={e => {
     e.preventDefault();
-    if (text.trim() && !disabled && !oversize && onSend(text)) sent.current = text;
+    if (text.trim() && !disabled && !oversize && onSend(text, delivery)) sent.current = text;
   }}>
-    <label className="mobile-sr-only" htmlFor="mobile-composer-text">来信内容</label>
-    <textarea id="mobile-composer-text" rows={2} placeholder="给当前会话写信…" value={text} onChange={e => setText(e.target.value)} />
-    <button className="btn accent" type="submit" disabled={disabled || oversize || !text.trim()}><Icon name="send" />发送</button>
-    {oversize && <p className="danger small" role="alert">来信不得超过 16 KiB，请缩短正文。</p>}
+    <label className="mobile-sr-only" htmlFor={`mobile-composer-${mode}`}>{mail ? "信件正文" : "消息内容"}</label>
+    <textarea id={`mobile-composer-${mode}`} rows={2} placeholder={mail ? "给当前会话写信…" : "给终端发消息…"} value={text} onChange={e => setText(e.target.value)} />
+    {mail ? <button className="btn accent" type="submit" disabled={disabled || oversize || !text.trim()}><Icon name="send" />发信</button> :
+      <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
+        disableMode={disabled} disableSend={disabled || oversize || !text.trim()} manualInput />}
+    {oversize && <p className="danger small" role="alert">{mail ? "来信" : "消息"}不得超过 16 KiB，请缩短正文。</p>}
   </form>;
 }
 type Intents = ReturnType<typeof useIntent>;
 function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps & { id: string; intents: Intents }) {
   const { data: session, error } = useRead(() => api.session(id), epoch, onError);
   const [tab, setTab] = useState<"history" | "mailbox">("history");
+  const [writing, setWriting] = useState(false);
+  const mailCompleted = intents.completed?.target === id && intents.completed.action === "send" ? intents.completed.request_id : undefined;
+  const priorMail = useRef(mailCompleted);
+  useEffect(() => { if (mailCompleted && mailCompleted !== priorMail.current) setWriting(false); priorMail.current = mailCompleted; }, [mailCompleted]);
+  const locked = !online || !session || !!session.archived_at || !!intents.record;
   return <div className="mobile-session">
     <NoticeError error={error} />
     {session && <div className="mobile-activity">
@@ -149,12 +160,21 @@ function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps &
       <button className="btn" aria-pressed={tab === "history"} onClick={() => setTab("history")}>历史消息</button>
       <button className="btn" aria-pressed={tab === "mailbox"} onClick={() => setTab("mailbox")}>信箱</button>
     </div>
+    {tab === "mailbox" && <div className="mobile-mailbox-toolbar">
+      <span className="muted small">信箱</span>
+      <button className="btn small ghost" aria-label={writing ? "收起写信" : "写信"} aria-expanded={writing} disabled={!writing && locked} onClick={() => setWriting(value => !value)}><Icon name="chatPlus" />{writing ? "收起" : "写信"}</button>
+    </div>}
+    <div className="mobile-mail-composer" hidden={!writing || tab !== "mailbox"}>
+      <Composer mode="mail" completed={mailCompleted} disabled={locked} onSend={text => intents.start(id, "send", text)} />
+    </div>
     {tab === "history" ? <History api={api} id={id} epoch={epoch} onError={onError} online={online} />
       : <Mailbox api={api} id={id} epoch={epoch} onError={onError} online={online} />}
-    {session && <p className="mobile-composer-hint muted small">{session.archived_at ? "归档会话仅供查阅。" : "发送即写入信箱，按电脑端的托管与接续条件提醒智能体；接续后可查信，已读以信箱实际状态为准。"}</p>}
-    <Composer completed={intents.completed?.target === id && intents.completed.action === "send" ? intents.completed.request_id : undefined} disabled={!online || !session || !!session.archived_at || !!intents.record} onSend={text => {
-      const accepted = intents.start(id, "send", text);
-      if (accepted) setTab("mailbox");
+    {session && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
+      {session.archived_at ? "归档会话仅供查阅。" : session.can_resume ? "接续会话后即可发送消息。" : "终端未运行，可在信箱中写信。"}
+    </p>}
+    <Composer mode="message" completed={intents.completed?.target === id && intents.completed.action === "message" ? intents.completed.request_id : undefined} disabled={locked || !session?.live || session.activity?.state === "waiting"} onSend={(text, delivery) => {
+      const accepted = intents.start(id, "message", text, delivery);
+      if (accepted) setTab("history");
       return accepted;
     }} />
   </div>;

@@ -92,6 +92,6 @@ function DesktopLaunchOption({ host, workbuddy }: { host: Host; workbuddy: boole
     aria-label={status ? "桌面会话授权" : title} aria-pressed={status?.enabled}
     title={title + hint} disabled={busy}
     onClick={() => { if (status) void change(!enabled); else refresh(); }}>
-    <Icon name={enabled ? "unlock" : "lock"} />
+    <Icon name={enabled ? "shieldCheck" : "shield"} />
   </button>;
 }

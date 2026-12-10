@@ -46,12 +46,12 @@ export default function TerminalManagementControl({ notification, disabled, appl
     <button ref={button} type="button" className={`btn ghost icon-button${managed ? " is-on" : ""}`}
       title={title} aria-label={title} aria-pressed={managed} disabled={disabled || busy || writing}
       onClick={() => void toggle()}>
-      <Icon name={managed ? "unlock" : "lock"} />
+      <Icon name={managed ? "lock" : "unlock"} />
     </button>
     {confirm && createPortal(<ActionDialog title="开启自动托管" onClose={() => setConfirm(false)}>
       {({ busy, onCancel, run }) => <>
         <p>开启后，终端会自动提交到期指令和查信提醒。请先清空输入框的草稿并退出授权或设置菜单。</p>
-        <p>托管期间可通过信箱发信。点击「接管终端」即可恢复手动输入。</p>
+        <p>托管期间可通过右侧栏发送消息。点击「接管终端」即可恢复手动输入。</p>
         <label><input type="checkbox" checked={skipHint} disabled={busy} onChange={event => setSkipHint(event.target.checked)} /> 不再提示</label>
         <DialogActions>
           <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>

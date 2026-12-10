@@ -13,6 +13,21 @@ pub(super) fn config_conflict() -> CliError {
     )
 }
 
+pub(super) fn managed_server_matches(existing: &Value, expected: &Value) -> bool {
+    let mut candidate = existing.clone();
+    let Some(command) = candidate.get_mut("command") else {
+        return false;
+    };
+    if !command
+        .as_str()
+        .is_some_and(trusted_launch::managed_connector_path)
+    {
+        return false;
+    }
+    *command = expected["command"].clone();
+    candidate == *expected
+}
+
 pub(crate) fn update_servers(
     path: &Path,
     host: ExternalHost,
@@ -48,11 +63,12 @@ pub(crate) fn update_servers(
         expected["type"] = json!("stdio");
     }
     if let Some(existing) = servers.get(name) {
-        return if *existing == expected {
-            Ok(())
-        } else {
-            Err(config_conflict())
-        };
+        if *existing == expected {
+            return Ok(());
+        }
+        if !managed_server_matches(existing, &expected) {
+            return Err(config_conflict());
+        }
     }
     servers.insert(name.into(), expected);
     fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
@@ -76,7 +92,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let home = NoEndingHome::new(root.path().join("home").to_str().unwrap(), None).unwrap();
-        let executable = Path::new("/test/noending");
+        let executable = &root
+            .path()
+            .join(format!("noending{}", std::env::consts::EXE_SUFFIX));
         let previous = json!({"mcpServers": {"user_tool": {"command": "kept"}}, "theme": "dark"});
         fs::write(&path, previous.to_string()).unwrap();
         update_servers(&path, ExternalHost::QoderCn, &home, executable).unwrap();
@@ -93,6 +111,20 @@ mod tests {
         );
         update_servers(&path, ExternalHost::QoderCn, &home, executable).unwrap();
         assert!(update_servers(&path, ExternalHost::Antigravity, &home, executable).is_err());
-        assert_eq!(fs::read_to_string(path).unwrap(), after);
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+
+        let replacement = root
+            .path()
+            .join(format!("ne{}", std::env::consts::EXE_SUFFIX));
+        update_servers(&path, ExternalHost::QoderCn, &home, &replacement).unwrap();
+        let migrated: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            migrated["mcpServers"]["noending_session_mailbox"]["command"],
+            json!(replacement)
+        );
+        assert_eq!(
+            migrated["mcpServers"]["user_tool"],
+            previous["mcpServers"]["user_tool"]
+        );
     }
 }

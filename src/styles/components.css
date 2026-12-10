@@ -303,12 +303,8 @@ p.ws-card-body.muted { color: var(--text-muted); }
   background: var(--bg-hover);
   border-color: var(--border-default);
 }
-.custom-select-control:focus-visible,
 .custom-select-control.open {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-.custom-select-control.open {
+  border-color: var(--border-default);
   background: var(--bg-hover);
 }
 .custom-select-control:disabled {
@@ -502,6 +498,7 @@ button.panel-toggle:hover { color: var(--text-primary); background: var(--bg-hov
 .panel-resizer.is-dragging { background: var(--accent-wash); }
 .panel-resizer:hover::before { opacity: .65; }
 .panel-resizer:focus-visible { outline: none; }
+.panel-resizer:focus-visible::before { background: var(--focus-color); }
 .panel-resizer:focus-visible::before,
 .panel-resizer.is-dragging::before { opacity: 1; }
 .panel-resizer.is-dragging::before { width: var(--panel-resizer-active-width); }
@@ -1002,3 +999,53 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
 .board-toolbar .ws-control .custom-select-control { flex-shrink: 1; min-width: 0; }
 .board-toolbar .ws-controls-meta > span { display: inline-flex; align-items: center; min-height: var(--control-height-sm); white-space: nowrap; }
 .board-toolbar .ws-controls .btn.small { min-height: var(--control-height-sm); white-space: nowrap; }
+
+/* The terminal draft and its controls share one focus boundary on both clients. */
+.terminal-message-composer {
+  display: grid;
+  flex: none;
+  min-width: 0;
+  gap: var(--space-xs);
+  padding: var(--space-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+}
+/* The editor borrows the form border for focus. Toolbar buttons keep their own outline. */
+@supports selector(:has(> textarea:focus)) {
+  .terminal-message-composer:has(> textarea:focus) { border-color: var(--focus-color); }
+  .terminal-message-composer > textarea:focus-visible { outline: none; }
+}
+.terminal-message-composer textarea,
+.terminal-message-composer textarea:focus {
+  field-sizing: content;
+  min-height: 2lh;
+  max-height: min(9lh, 24vh);
+  padding: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+}
+@supports (field-sizing: content) {
+  .terminal-message-composer textarea { resize: none; }
+}
+.terminal-message-composer p { margin: 0; }
+.terminal-message-actions { display: flex; align-items: center; gap: var(--space-xs); }
+button.btn.terminal-message-submit {
+  margin-inline-start: auto;
+  border-radius: 50%;
+}
+button.btn.terminal-message-submit:disabled {
+  opacity: 1;
+  border-color: transparent;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+}
+button.btn.ghost.terminal-delivery-toggle.on { background: var(--accent-wash); color: var(--accent); }
+.terminal-message-help { padding: var(--space-xs); }
+.terminal-message-help p + p { margin-top: var(--space-xs); }
+
+.modal:has(> .desktop-restart-copy) { width: 440px; }
+.desktop-restart-copy { display: grid; gap: var(--space-sm); line-height: var(--line-height-body); }
+.desktop-restart-copy p { margin: 0; }

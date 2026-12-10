@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, cal
   const set = handlers.get(name) ?? new Set(); set.add(callback); handlers.set(name, set); return () => set.delete(callback);
 }) }));
 vi.mock("../../api", () => ({ api: {
-  mailboxList: vi.fn(), mailboxSend: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(),
+  mailboxList: vi.fn(), mailboxSend: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
   terminalCacheImage: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
@@ -31,6 +31,7 @@ beforeEach(() => {
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message }], total: 1, unread: 1, next_cursor: null });
   vi.mocked(api.mailboxEdit).mockResolvedValue({ ...message, body: "edited", revision: 2 });
   vi.mocked(api.mailboxRemind).mockResolvedValue(undefined);
+  vi.mocked(api.terminalSendMessage).mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 it.each(["history", "terminal"])("opens and copies a sender independently from previewing mail in the %s", async kind => {
@@ -85,28 +86,54 @@ it("restores mailbox history on return while a fresh read is pending", async () 
   expect(screen.getByRole("heading", { name: "信箱（1）" })).toBeTruthy();
   expect(screen.queryByText("正在读取信箱…")).toBeNull();
 });
-it("stores the complete long user message without submitting its body to a terminal", async () => {
-  mount(); const input = await screen.findByRole("textbox", { name: "写信" }); await waitFor(() => expect(input).toHaveProperty("disabled", false));
-  const text = "长消息".repeat(1000); fireEvent.change(input, { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发信" }));
-  await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("self", text)); expect(api.mailboxRemind).not.toHaveBeenCalled();
+it("submits the full user message directly to the bound terminal without writing mail", async () => {
+  mount(); const input = await screen.findByRole("textbox", { name: "发送消息" }); await waitFor(() => expect(input).toHaveProperty("disabled", false));
+  const text = "长消息".repeat(1000); fireEvent.change(input, { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, text, "queue")); expect(api.mailboxSend).not.toHaveBeenCalled();
 });
-it("sends the mailbox draft with Enter and leaves newlines and IME confirmation to the input", async () => {
+it("sends the direct message draft with Enter and leaves newlines and IME confirmation to the input", async () => {
   mount();
-  const input = await screen.findByRole("textbox", { name: "写信" });
+  const input = await screen.findByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "请查看报告" } });
 
   expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
   expect(fireEvent.keyDown(input, { key: "Enter", isComposing: true })).toBe(true);
   expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(true);
   expect(fireEvent.keyDown(input, { key: "Enter", repeat: true })).toBe(false);
-  expect(api.mailboxSend).not.toHaveBeenCalled();
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
 
   const body = "请查看报告\n文件在工作区";
   fireEvent.change(input, { target: { value: body } });
   expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
   await waitFor(() => expect(input).toHaveProperty("value", ""));
-  expect(api.mailboxSend).toHaveBeenCalledTimes(1);
-  expect(api.mailboxSend).toHaveBeenCalledWith("self", body);
+  expect(api.terminalSendMessage).toHaveBeenCalledTimes(1);
+  expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, body, "queue");
+});
+it("toggles the delivery icon without sending or changing the draft", async () => {
+  mount();
+  const input = screen.getByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "立即处理" } });
+  const toggle = screen.getByRole("button", { name: "发送模式：排队发送" });
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "发送模式：立即插队" }).getAttribute("aria-pressed")).toBe("true");
+  expect(input).toHaveProperty("value", "立即处理");
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, "立即处理", "steer"));
+  await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "发送模式：排队发送" })).toBe(toggle);
+});
+it("preserves a direct-message draft on submission failure", async () => {
+  vi.mocked(api.terminalSendMessage).mockRejectedValueOnce("终端尚未就绪");
+  mount();
+  const input = screen.getByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "待发送" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByText("终端尚未就绪");
+  expect(input).toHaveProperty("value", "待发送");
+  expect(api.mailboxSend).not.toHaveBeenCalled();
 });
 it("allows editing received unread content and requires a second inline delete action", async () => {
   mount(); await screen.findByText(message.body); fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
@@ -125,21 +152,25 @@ it("removes mail from the sidebar after an external read-state update", async ()
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
   act(() => handlers.get("cli-data-changed")?.forEach(fn => fn())); await screen.findByText("暂无未读来信");
   expect(screen.queryByText(message.body)).toBeNull(); expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("button", { name: "提醒查信" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", false);
 });
-it("offers manual reminders in either mode and hides editing during automatic management", async () => {
+it("offers the same write-mail dialog in either mode and hides editing during automatic management", async () => {
   const view = mount();
   await screen.findByText(message.body);
   expect(screen.getByRole("button", { name: "编辑消息" })).toBeTruthy();
-  const remind = screen.getByRole("button", { name: "提醒查信" });
-  expect(remind.title).toContain("立即插队");
-  fireEvent.click(remind);
-  await waitFor(() => expect(api.mailboxRemind).toHaveBeenCalledWith("t"));
+  expect(screen.queryByRole("button", { name: "提醒查信" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  const dialog = screen.getByRole("dialog", { name: "写信" });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "信件正文" }), { target: { value: "一封信" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "发信" }));
+  await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("self", "一封信"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
   view.rerender(<TerminalMailbox navigate={navigate} terminalId="t" sessionId="self"
     notification={{ ...notification, managed: true }} error="" refresh={vi.fn().mockResolvedValue(undefined)} />);
   expect(screen.queryByRole("button", { name: "编辑消息" })).toBeNull();
   expect(screen.queryByRole("button", { name: "删除消息" })).toBeNull();
-  await waitFor(() => expect(screen.getByRole("button", { name: "提醒查信" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", false));
 });
 it("previews read mail and opens its complete content in a read-only dialog without changing state", async () => {
   const body = "请核对技能配置与任务记录。".repeat(30) + "\n最后一段保留原始换行和路径 /workspace/report.md";

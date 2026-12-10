@@ -56,3 +56,9 @@
 .mobile-composer { flex-wrap: wrap; }
 .mobile-composer textarea { flex: 1; min-width: 0; }
 .mobile-composer > [role="alert"] { flex: 0 0 100%; margin: 0; }
+
+.mobile-mailbox-toolbar { display: flex; align-items: center; justify-content: space-between; flex: none; }
+.mobile-mail-composer { flex: none; }
+
+.mobile-shell .terminal-message-composer textarea { min-height: 2lh; resize: none; }
+.mobile-shell .terminal-message-actions .icon-button { min-width: 44px; }

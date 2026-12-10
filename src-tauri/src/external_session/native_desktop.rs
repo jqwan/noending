@@ -1,7 +1,7 @@
 //! Native desktop MCP connectors use macOS process evidence at the socket boundary.
 //! A launch is valid only for the lifetime of the app started by this desktop.
 mod apps;
-use super::mcp_config::config_conflict;
+use super::mcp_config::{config_conflict, managed_server_matches};
 pub(crate) mod supervisor;
 
 use super::{trusted_launch, ExternalHost};
@@ -13,7 +13,6 @@ use crate::{
 use apps::{spec, AppSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     ffi::CString,
@@ -47,6 +46,11 @@ unsafe extern "C" {
         pid: libc::pid_t,
         requirement: *const libc::c_char,
     ) -> bool;
+    fn noending_native_desktop_resource_sealed(
+        seal: *const u8,
+        length: usize,
+        resource: *const libc::c_char,
+    ) -> bool;
     fn noending_native_desktop_match_stdio(
         child: libc::pid_t,
         parent: libc::pid_t,
@@ -64,26 +68,14 @@ pub(super) fn available(host: ExternalHost) -> bool {
 fn verified_bundle(host: ExternalHost, profile: &AppSpec) -> CliResult<PathBuf> {
     let unsupported = || {
         CliError::new(
-            "unsupported_native_desktop_build",
-            "此桌面版本暂未核验信箱授权。",
+            "unverified_native_desktop_app",
+            "无法核验运行工具的官方签名和会话身份组件。",
         )
     };
     if !available(host) {
         return Err(unsupported());
     }
     let app = Path::new(profile.bundle).canonicalize()?;
-    let digests = profile
-        .resource_paths
-        .iter()
-        .map(|path| {
-            let mut hash = Sha256::new();
-            io::copy(&mut File::open(app.join(path))?, &mut hash)?;
-            Ok(format!("{:x}", hash.finalize()))
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    if !profile.is_reviewed(&digests) {
-        return Err(unsupported());
-    }
     let signature = ProcessCommand::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict", "-R"])
         .arg(format!("={}", profile.requirement(&profile.gui)))
@@ -92,10 +84,25 @@ fn verified_bundle(host: ExternalHost, profile: &AppSpec) -> CliResult<PathBuf> 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()?;
-    if !signature.success() {
+    if !signature.success() || !sealed_identity_resources(&app, profile.identity_resources) {
         return Err(unsupported());
     }
     Ok(app)
+}
+
+fn sealed_identity_resources(app: &Path, resources: &[&str]) -> bool {
+    let contents = app.join("Contents");
+    let Ok(seal) = fs::read(contents.join("_CodeSignature/CodeResources")) else {
+        return false;
+    };
+    resources.iter().all(|path| {
+        // The bundle verification checks the contents against the vendor's seal.
+        // Require an actual sealed file for the code that supplies session identity.
+        fs::symlink_metadata(contents.join(path)).is_ok_and(|metadata| metadata.is_file())
+            && CString::new(*path).is_ok_and(|path| unsafe {
+                noending_native_desktop_resource_sealed(seal.as_ptr(), seal.len(), path.as_ptr())
+            })
+    })
 }
 
 fn process_path(identity: &ProcessIdentity) -> Option<PathBuf> {
@@ -429,7 +436,8 @@ impl Desktop {
         let Ok((mut stream, _)) = launch.socket.listener.accept() else {
             return;
         };
-        if stream.set_read_timeout(Some(SERVER_TIMEOUT)).is_err()
+        if stream.set_nonblocking(false).is_err()
+            || stream.set_read_timeout(Some(SERVER_TIMEOUT)).is_err()
             || stream.set_write_timeout(Some(SERVER_TIMEOUT)).is_err()
         {
             return;
@@ -537,7 +545,10 @@ fn configure(path: &Path, plugin: &Path, executable: &Path, home: &str) -> CliRe
         .pointer_mut("/mcp/servers")
         .and_then(Value::as_object_mut)
     {
-        if servers.get(LEGACY_SERVER) == Some(&connector) {
+        if servers
+            .get(LEGACY_SERVER)
+            .is_some_and(|existing| managed_server_matches(existing, &connector))
+        {
             servers.remove(LEGACY_SERVER);
         }
     }
@@ -591,10 +602,28 @@ fn ensure_plugin_file(path: &Path, expected: &Value) -> CliResult<()> {
         return Err(config_conflict());
     }
     if let Some(text) = read_config(path)? {
-        if serde_json::from_str::<Value>(&text).ok().as_ref() == Some(expected) {
+        let current: Value = serde_json::from_str(&text).map_err(|_| config_conflict())?;
+        if current == *expected {
             return Ok(());
         }
-        return Err(config_conflict());
+        let mut migrated = current.clone();
+        let updated = migrated
+            .pointer_mut("/mcpServers/mailbox")
+            .zip(expected.pointer("/mcpServers/mailbox"))
+            .is_some_and(|(server, target)| {
+                if !managed_server_matches(server, target) {
+                    return false;
+                }
+                *server = target.clone();
+                true
+            });
+        if !updated || migrated != *expected || read_config(path)?.as_deref() != Some(&text) {
+            return Err(config_conflict());
+        }
+        return trusted_launch::write_private_atomic(
+            path,
+            &serde_json::to_string_pretty(expected)?,
+        );
     }
     fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
     trusted_launch::write_private_atomic(path, &serde_json::to_string_pretty(expected)?)
@@ -611,6 +640,57 @@ fn read_config(path: &Path) -> CliResult<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_resources_must_be_required_files_in_the_vendor_seal() {
+        let app = tempfile::tempdir().unwrap();
+        let contents = app.path().join("Contents");
+        fs::create_dir_all(contents.join("_CodeSignature")).unwrap();
+        fs::create_dir_all(contents.join("Resources")).unwrap();
+        let resources = ["Resources/app.asar", "Resources/agent.js"];
+        for resource in resources {
+            fs::write(contents.join(resource), b"code").unwrap();
+        }
+        let seal = contents.join("_CodeSignature/CodeResources");
+        let hash = "<key>hash2</key><data>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</data>";
+        let write_seal = |agent_entry: &str| {
+            fs::write(
+                &seal,
+                format!(
+                    r#"<?xml version="1.0"?><plist version="1.0"><dict>
+                    <key>files2</key><dict>
+                    <key>Resources/app.asar</key><dict>{hash}</dict>
+                    {agent_entry}
+                    </dict></dict></plist>"#,
+                ),
+            )
+            .unwrap();
+        };
+
+        let agent_entry = format!("<key>Resources/agent.js</key><dict>{hash}</dict>");
+        write_seal(&agent_entry);
+        assert!(sealed_identity_resources(app.path(), &resources));
+        write_seal("");
+        assert!(!sealed_identity_resources(app.path(), &resources));
+        write_seal(&format!(
+            "<key>Resources/agent.js</key><dict>{hash}<key>optional</key><true/></dict>"
+        ));
+        assert!(!sealed_identity_resources(app.path(), &resources));
+        write_seal(&agent_entry);
+        fs::remove_file(contents.join(resources[1])).unwrap();
+        assert!(!sealed_identity_resources(app.path(), &resources));
+    }
+
+    #[test]
+    #[ignore = "requires the four official Apple Silicon applications in /Applications"]
+    fn installed_native_hosts_pass_publisher_and_resource_verification() {
+        for host in ExternalHost::NATIVE {
+            let profile = spec(host).unwrap();
+            let verified = verified_bundle(host, profile)
+                .unwrap_or_else(|error| panic!("{}: {error}", profile.bundle));
+            assert_eq!(verified, Path::new(profile.bundle).canonicalize().unwrap());
+        }
+    }
 
     #[test]
     fn unix_connection_returns_kernel_identity_at_both_ends() {
@@ -658,6 +738,15 @@ mod tests {
             json!({"NOENDING_EXTERNAL_HOST": "zcode"})
         );
         configure(&config, &plugin, executable, home).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), after);
+        let replacement = Path::new("/installed/ne");
+        configure(&config, &plugin, replacement, home).unwrap();
+        let changed: Value =
+            serde_json::from_slice(&fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(
+            changed["mcpServers"]["mailbox"]["command"],
+            json!(replacement)
+        );
         assert_eq!(fs::read_to_string(&config).unwrap(), after);
     }
 }

@@ -1,3 +1,5 @@
+import type { TerminalMessageDelivery } from "../types";
+
 export type ObjectKind = "session" | "agent" | "project" | "task";
 export type Agent = { id: string; name: string; intro: string | null; project_id: string | null };
 export type Project = { id: string; name: string };
@@ -24,7 +26,9 @@ export type Status = {
   pairing_state: "none" | "pending" | "approved" | "expired" | "denied";
   device_name: string | null;
 };
-export type IntentRecord = { request_id: string; kind: "session"; target: string; action: "send" | "resume" };
+export type IntentRecord = { request_id: string; kind: "session"; target: string } & (
+  { action: "send" | "resume" } | { action: "message"; delivery: TerminalMessageDelivery }
+);
 export type Receipt = {
   status: "running" | "completed" | "interrupted";
   response?: { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null;
@@ -39,6 +43,7 @@ export interface MobileApi {
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
   mailbox(id: string, cursor?: number): Promise<LettersPage>;
   send(intent: IntentRecord, body: string): Promise<{ message_id: string; created_at: string }>;
+  sendMessage(intent: Extract<IntentRecord, { action: "message" }>, body: string): Promise<{ session_id: string }>;
   resume(intent: IntentRecord): Promise<{ session_id: string; already_live: boolean }>;
   receipt(requestId: string): Promise<Receipt>;
   projects(): Promise<Project[]>;

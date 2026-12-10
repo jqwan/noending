@@ -18,6 +18,7 @@ function mock(initial = authorized) {
     history: vi.fn(async (_id, params) => params?.after_ordinal == null ? page([message(1, "历史消息甲")]) : page([], 1, 1)),
     mailbox: vi.fn(async () => ({ items: [], unread: 0, next_cursor: null })),
     send: vi.fn(async () => ({ message_id: "mail", created_at: "2026-01-01" })),
+    sendMessage: vi.fn(async () => ({ session_id: "a" })),
     resume: vi.fn(async () => ({ session_id: "a", already_live: false })),
     receipt: vi.fn(async () => { throw new MobileError("未找到请求", 404); }),
     projects: vi.fn(async () => [{ id: "p", name: "测试项目" }]),
@@ -55,24 +56,25 @@ it("does not read business data before pairing; waits for desktop approval and c
 
 it("recovers a lost response using the original receipt, never resends automatically, persists no message body", async () => {
   const { api } = mock();
-  vi.mocked(api.send).mockRejectedValueOnce(new MobileError("断线", 0));
+  vi.mocked(api.sendMessage).mockRejectedValueOnce(new MobileError("断线", 0));
   vi.mocked(api.receipt).mockResolvedValueOnce({ status: "completed", response: { ok: true, data: { message_id: "mail" } } });
   render(<MobileApp api={api} />);
   await openSession();
-  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "私有中文正文" } });
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "私有中文正文" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
-  const [intent, body] = vi.mocked(api.send).mock.calls[0];
+  await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
+  const [intent, body] = vi.mocked(api.sendMessage).mock.calls[0];
   expect(body).toBe("私有中文正文");
   expect(intent.target).toBe("a");
+  expect(intent.delivery).toBe("queue");
   const serialized = localStorage.getItem("noending.mobile.pending.v1");
   if (serialized) expect(serialized).not.toContain("私有中文正文");
   online();
-  await screen.findByText("已保存至信箱；等待智能体查阅。");
+  await screen.findByText("已提交到终端；请查看会话运行情况。");
   expect(api.receipt).toHaveBeenCalledWith(intent.request_id);
-  expect(api.send).toHaveBeenCalledTimes(1);
+  expect(api.sendMessage).toHaveBeenCalledTimes(1);
   expect(localStorage.getItem("noending.mobile.pending.v1")).toBeNull();
-  expect((screen.getByLabelText("来信内容") as HTMLTextAreaElement).value).toBe("");
+  expect((screen.getByLabelText("消息内容") as HTMLTextAreaElement).value).toBe("");
 });
 
 it("catches up across multiple pages after reconnect, deduplicates overlap and replaces rewritten history generation", async () => {
@@ -115,22 +117,27 @@ it("navigates read-only projects/tasks and does not display old session response
 
 it("retries only the original intent after a missing receipt and manual confirmation; a second intentional send gets a distinct ID", async () => {
   const { api } = mock();
-  vi.mocked(api.send).mockRejectedValueOnce(new MobileError("响应丢失", 0));
+  vi.mocked(api.sendMessage).mockRejectedValueOnce(new MobileError("响应丢失", 0));
   render(<MobileApp api={api} />);
   await openSession();
-  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "相同正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送模式：排队发送" }));
+  expect(screen.getByRole("button", { name: "发送模式：立即插队" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "相同正文" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   online();
   const retry = await screen.findByRole("button", { name: "重试原请求" });
-  expect(api.send).toHaveBeenCalledTimes(1);
-  const original = vi.mocked(api.send).mock.calls[0];
+  expect(api.sendMessage).toHaveBeenCalledTimes(1);
+  const original = vi.mocked(api.sendMessage).mock.calls[0];
+  expect(original[0].delivery).toBe("steer");
   fireEvent.click(retry);
-  await screen.findByText("已保存至信箱；等待智能体查阅。");
-  expect(vi.mocked(api.send).mock.calls[1]).toEqual(original);
-  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "相同正文" } });
+  await screen.findByText("已提交到终端；请查看会话运行情况。");
+  expect(vi.mocked(api.sendMessage).mock.calls[1]).toEqual(original);
+  fireEvent.click(screen.getByRole("button", { name: "发送模式：立即插队" }));
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "相同正文" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  await waitFor(() => expect(api.send).toHaveBeenCalledTimes(3));
-  expect(vi.mocked(api.send).mock.calls[2][0].request_id).not.toBe(original[0].request_id);
+  await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(3));
+  expect(vi.mocked(api.sendMessage).mock.calls[2][0].request_id).not.toBe(original[0].request_id);
+  expect(vi.mocked(api.sendMessage).mock.calls[2][0].delivery).toBe("queue");
 });
 
 it("queries pending metadata on reload without persisting or reconstructing a private draft", async () => {
@@ -159,13 +166,18 @@ it("only resumes on explicit tap and routes contact from an agent profile to its
   fireEvent.click(screen.getByRole("button", { name: "智能体" }));
   fireEvent.click(await screen.findByRole("button", { name: "测试智能体" }));
   await screen.findByRole("heading", { name: "测试智能体" });
-  expect(screen.queryByLabelText("来信内容")).toBeNull();
+  expect(screen.queryByLabelText("消息内容")).toBeNull();
   expect(api.mailbox).not.toHaveBeenCalled();
   expect(api.sessions).toHaveBeenCalledWith("agent-project");
   await openSession();
-  fireEvent.change(screen.getByLabelText("来信内容"), { target: { value: "给当前会话的信" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "尚未运行" } });
+  expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "给当前会话的信" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
   await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
   expect(vi.mocked(api.send).mock.calls[0][0]).toMatchObject({ kind: "session", action: "send", target: "a" });
   await waitFor(() => expect(api.mailbox).toHaveBeenCalledWith("a"));
+  expect(api.sendMessage).not.toHaveBeenCalled();
 });

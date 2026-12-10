@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { TerminalMessageDelivery } from "../types";
 import { MobileError, type IntentRecord, type MobileApi } from "./contracts";
 
 const key = "noending.mobile.pending.v1";
 function load(): IntentRecord | null {
   try {
     const x = JSON.parse(localStorage.getItem(key) ?? "null");
-    return x && typeof x.request_id === "string" && typeof x.target === "string" &&
-      x.kind === "session" && ["send", "resume"].includes(x.action) ? x : null;
+    if (!x || typeof x.request_id !== "string" || typeof x.target !== "string" || x.kind !== "session") return null;
+    if (x.action === "message") {
+      // Older pending messages only had immediate delivery. No body is persisted,
+      // so a restored request only queries its existing receipt.
+      if (x.delivery === undefined) return { ...x, delivery: "steer" };
+      return x.delivery === "queue" || x.delivery === "steer" ? x : null;
+    }
+    return x.action === "send" || x.action === "resume" ? x : null;
   } catch { return null; }
 }
 function store(record: IntentRecord | null) {
   try { if (record) localStorage.setItem(key, JSON.stringify(record)); else localStorage.removeItem(key); } catch { /* storage may be disabled */ }
 }
 export function clearIntent() { store(null); }
+const successNotice = (action: IntentRecord["action"]) => action === "send" ? "已保存至信箱；等待智能体查阅。" : action === "message" ? "已提交到终端；请查看会话运行情况。" : "原会话接续请求已确认。";
 type Phase = "checking" | "unknown" | "running" | "missing" | "interrupted" | "sending";
 export function useIntent(api: MobileApi, epoch: number, online: boolean, onError: (e: unknown) => void, onSuccess: () => void) {
   const [record, setRecord] = useState<IntentRecord | null>(load);
@@ -38,7 +46,7 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
       const receipt = await api.receipt(current.request_id);
       if (!alive.current) return;
       if (receipt.status === "completed" && receipt.response?.ok) {
-        setCompleted(current); clear(); setNotice(current.action === "send" ? "已保存至信箱；等待智能体查阅。" : "原会话接续请求已确认。"); success.current();
+        setCompleted(current); clear(); setNotice(successNotice(current.action)); success.current();
       } else if (receipt.status === "completed" && receipt.response) {
         clear(); setNotice(receipt.response.error?.message ?? "提交未成功，请核对后重新操作。");
       } else {
@@ -62,10 +70,11 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
     busy.current = true; setPhase("sending"); setNotice("正在提交…");
     try {
       if (current.action === "send") await api.send(current, body.current!);
+      else if (current.action === "message") await api.sendMessage(current, body.current!);
       else await api.resume(current);
       if (!alive.current) return;
       setCompleted(current); clear();
-      setNotice(current.action === "send" ? "已保存至信箱；等待智能体查阅。" : "原会话接续请求已确认。");
+      setNotice(successNotice(current.action));
       success.current();
     } catch (e) {
       if (alive.current) {
@@ -75,10 +84,11 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
       }
     } finally { busy.current = false; }
   }
-  function start(target: string, action: IntentRecord["action"], text?: string) {
+  function start(target: string, action: IntentRecord["action"], text?: string, delivery: TerminalMessageDelivery = "queue") {
     if (latest.current || busy.current || !authorized.current) return false;
     if (!globalThis.crypto?.randomUUID) { setNotice("安全连接不可用，无法创建请求。请使用私有 HTTPS 地址。"); return false; }
-    const current: IntentRecord = { request_id: crypto.randomUUID(), kind: "session", target, action };
+    const base = { request_id: crypto.randomUUID(), kind: "session" as const, target };
+    const current: IntentRecord = action === "message" ? { ...base, action, delivery } : { ...base, action };
     body.current = text; setRetryable(action === "resume" || text !== undefined);
     latest.current = current; store(current); setRecord(current);
     void post(current);

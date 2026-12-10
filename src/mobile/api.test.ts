@@ -19,9 +19,12 @@ it("uses the independent same-origin API paths, no cache and cookie-only authent
     method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" }, body: '{"request_id":"req","body":"来信"}',
   });
+  await mobileApi.sendMessage({ request_id: "direct", kind: "session", target: "session/id", action: "message", delivery: "steer" }, "直接消息");
+  expect(fetcher.mock.calls[3][0]).toBe("/api/v1/sessions/session%2Fid/terminal-message");
+  expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({ request_id: "direct", body: "直接消息", delivery: "steer" });
   await mobileApi.pair("ABCD", "手机");
-  expect(fetcher.mock.calls[3][0]).toBe("/api/v1/pair");
-  expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({ code: "ABCD", name: "手机" });
+  expect(fetcher.mock.calls[4][0]).toBe("/api/v1/pair");
+  expect(JSON.parse(fetcher.mock.calls[4][1].body)).toEqual({ code: "ABCD", name: "手机" });
 });
 
 it("distinguishes a server rejection, a missing receipt and lost connection", async () => {

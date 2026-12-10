@@ -354,6 +354,7 @@ pub async fn continue_session_desktop(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     session_id: String,
+    on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<Option<crate::adapters::DesktopResume>> {
     let (agent, route) = with_db(&state, |db| {
         let session = db
@@ -376,7 +377,8 @@ pub async fn continue_session_desktop(
     })?;
     match route {
         crate::adapters::ResumeRoute::Desktop(open) => {
-            let opened = open_desktop_session(&app, &window, agent, open).await?;
+            let opened =
+                open_desktop_session(&app, &window, agent, open, on_restart_prompt).await?;
             if opened.is_some() {
                 ingestion::enqueue(&app, ingestion::IngestScope::RefreshSession(session_id));
             }
@@ -392,6 +394,7 @@ async fn open_desktop_session(
     window: &tauri::WebviewWindow,
     agent: AgentTool,
     open: crate::adapters::DesktopResume,
+    on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<Option<crate::adapters::DesktopResume>> {
     #[cfg(target_os = "macos")]
     if let Ok(runtime) = crate::external_session::ExternalHost::for_tool(agent) {
@@ -461,7 +464,7 @@ async fn open_desktop_session(
                         .desktop_launch_status(agent)
                         .is_ok_and(|status| status.restart_needed)
             }) {
-                match trusted_desktop::confirm_restart(runtime, window).await {
+                match trusted_desktop::confirm_restart(runtime, window, &on_restart_prompt).await {
                     RestartChoice::Cancel => return Ok(None),
                     RestartChoice::Continue => {}
                     RestartChoice::Restart => {
@@ -570,7 +573,7 @@ async fn open_desktop_session(
         }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, window, agent);
+    let _ = (app, window, agent, on_restart_prompt);
     crate::platform::launcher::open_uri(&open.uri)?;
     Ok(Some(open))
 }
@@ -1315,6 +1318,22 @@ pub fn terminal_set_managed(
     managed: bool,
 ) -> Result<crate::terminal::notifications::NotificationSnapshot> {
     terminal.set_managed(&state.db, &terminal_id, identity_revision, managed)
+}
+#[tauri::command]
+pub async fn terminal_send_message(
+    app: AppHandle,
+    terminal_id: String,
+    identity_revision: u64,
+    body: String,
+    delivery: crate::terminal::messaging::MessageDelivery,
+) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        app.state::<crate::terminal::TerminalRegistry>()
+            .send_terminal_message(&state.db, &terminal_id, identity_revision, &body, delivery)
+    })
+    .await
+    .map_err(|_| other("提交消息失败"))?
 }
 #[tauri::command]
 pub fn mailbox_remind(app: AppHandle, terminal_id: String) -> Result<()> {

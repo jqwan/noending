@@ -1,5 +1,6 @@
 import type { AgentHeartbeat, ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule, SessionScheduleDefinition } from "./types";
 import { invalidateTargets } from "./app/removedTargets";
+import { openDesktopSession } from "./app/desktopRestart";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentTool, AgentRuntimeDiscovery, AgentRuntimeOverrides, AgentRuntimeSettings,
@@ -237,8 +238,7 @@ export const api = {
     }),
 
   /** AgentTool 图标「继续」按钮：在会话对应的桌面应用里打开。取消确认时返回 null。 */
-  continueSessionDesktop: (sessionId: string) =>
-    invoke<{ uri: string; note: string } | null>("continue_session_desktop", { sessionId }),
+  continueSessionDesktop: openDesktopSession,
 
   /** 新建会话的内嵌直启：prepare + 起一个未绑定会话的内嵌终端（会话身份由
    *  AgentTool 通知或预设原生 ID 与摄入记录精确匹配后绑定）。返回携带 terminal_id。 */
@@ -282,6 +282,7 @@ export const api = {
     invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { kind, target }),
   mailboxSend: (session: string, body: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
+  terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
   terminalManagementHint: (skip?: boolean) => invoke<boolean>("terminal_management_hint", { skip }),
   // 协作室：读取不隐式创建房间；首次开启前 room=null。

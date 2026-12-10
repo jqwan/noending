@@ -795,7 +795,6 @@ button.sidebar-pinned-header,
   color: var(--text-primary);
 }
 .sidebar-group-expand-btn:focus-visible {
-  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 .sidebar-recent-item {
@@ -950,7 +949,6 @@ button.sidebar-pinned-header,
   transition: color var(--duration-fast) ease;
 }
 .sidebar-session-action:focus-visible {
-  outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
 .sidebar-session-action.active,

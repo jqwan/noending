@@ -43,6 +43,7 @@ export const mobileApi: MobileApi = {
   history: (id, params) => request(sessionPath(id) + "/messages" + query({ ...params, limit: 60 })),
   mailbox: (id, cursor) => request(mailboxPath(id) + query({ cursor, limit: 50 })),
   send: (intent, body) => request(mailboxPath(intent.target), { request_id: intent.request_id, body }),
+  sendMessage: (intent, body) => request(sessionPath(intent.target) + "/terminal-message", { request_id: intent.request_id, body, delivery: intent.delivery }),
   resume: intent => request(sessionPath(intent.target) + "/resume", { request_id: intent.request_id }),
   receipt: id => request("/requests/" + enc(id)),
   projects: () => request("/projects"),

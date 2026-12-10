@@ -411,7 +411,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   };
 
   return (
-    <DetailPanelProvider kind="terminal" hint={mailboxNotification?.managed ? "终端已自动托管，可通过信箱发信或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
+    <DetailPanelProvider kind="terminal" hint={mailboxNotification?.managed ? "终端已自动托管，可从右侧栏发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
       <PageHeader
         title={headerTitle} icon={headerAgent ? <AgentToolIcon agent={headerAgent} size={18} /> : <Icon name="terminal" />}
         navigation={<SessionSubpageTabs sessionId={boundSessionId} title={headerTitle} terminalId={terminalId} terminalLive={state.kind === "ready" ? !exited : undefined}
@@ -475,7 +475,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
           )}
           <DetailLayout mainClassName="detail-main-terminal" label="终端详情栏" panel={<>
               <TerminalMailbox key={`mailbox:${mailboxSessionId ?? terminalId}`} terminalId={terminalId} sessionId={mailboxSessionId} notification={mailboxNotification} error={mailboxError}
-                refresh={refreshMailbox} inputRef={notificationInputRef} navigate={navigate} />
+                refresh={refreshMailbox} inputRef={notificationInputRef} navigate={navigate} live={!exited && snapshot.live} />
               {identity.revision >= 0 && boundSessionId && !meta?.archived && (
                 <SessionSchedules key={boundSessionId} sessionId={boundSessionId} />
               )}

@@ -128,11 +128,21 @@ function MailboxComposer({ sessionId, onClose, onSent }: { sessionId: string; on
   </Modal>;
 }
 
+export function MailboxWriteButton({ sessionId, disabled, onSent }: { sessionId: string | null; disabled?: boolean; onSent: () => void }) {
+  return <MailboxWriteAction key={sessionId ?? ""} sessionId={sessionId} disabled={disabled} onSent={onSent} />;
+}
+function MailboxWriteAction({ sessionId, disabled, onSent }: { sessionId: string | null; disabled?: boolean; onSent: () => void }) {
+  const [composing, setComposing] = useState(false);
+  return <>
+    <button type="button" className="btn small ghost icon-button" title="写信" aria-label="写信" disabled={!sessionId || disabled} onClick={() => setComposing(true)}><Icon name="chatPlus" /></button>
+    {composing && sessionId && <MailboxComposer sessionId={sessionId} onClose={() => setComposing(false)} onSent={() => { setComposing(false); onSent(); }} />}
+  </>;
+}
+
 function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
   const { page, error, more, refresh } = useMailboxMessages(sessionId, "all");
-  const [composing, setComposing] = useState(false);
   return <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={<>
-    <button type="button" className="btn small ghost icon-button" title="写信" aria-label="写信" onClick={() => setComposing(true)}><Icon name="chatPlus" /></button>
+    <MailboxWriteButton sessionId={sessionId} onSent={() => void refresh()} />
   </>} status={<>
       {error && <div role="alert" className="badge warn mailbox-history-error">{error}</div>}
     </>}>
@@ -146,6 +156,5 @@ function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
       {page?.items.length === 0 && <div className="l1-none">暂无来信</div>}
       {page?.next_cursor != null && <div className="mailbox-history-footer"><button className="btn small ghost" onClick={() => void more()}>加载更多</button></div>}
     </div>
-    {composing && <MailboxComposer sessionId={sessionId} onClose={() => setComposing(false)} onSent={() => { setComposing(false); void refresh(); }} />}
   </DetailSection>;
 }

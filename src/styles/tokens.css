@@ -21,6 +21,7 @@
   /* borders */
   --border-subtle: #e3e3e8;
   --border-default: #c7c7ce;
+  --focus-color: #61748a;
 
   /* accents — used sparingly, interactive states only */
   --accent: #4c6fff;
@@ -81,7 +82,7 @@
   --duration-fast: 120ms;
   --duration-normal: 160ms;
   --disabled-opacity: .45;
-  --focus-ring: 0 0 0 2px var(--accent-wash);
+  --selection-ring: 0 0 0 2px var(--accent-wash);
 
   /* brand — 品牌签名不单独定色，直接跟随 --accent。
      改强调色时字标、锁定、导出物料一起变，避免两套色长期漂移。 */
@@ -129,6 +130,7 @@
 
   --border-subtle: #29292e;
   --border-default: #45454d;
+  --focus-color: #92a2b4;
 
   --accent: #7d92ff;
   --accent-wash: #242c4e;
@@ -167,6 +169,7 @@
 
     --border-subtle: #29292e;
     --border-default: #45454d;
+    --focus-color: #92a2b4;
 
     --accent: #7d92ff;
     --accent-wash: #242c4e;
@@ -188,4 +191,8 @@
 
     color-scheme: dark;
   }
+}
+
+@media (forced-colors: active) {
+  :root, [data-theme] { --focus-color: Highlight !important; }
 }

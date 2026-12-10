@@ -34,12 +34,11 @@ html, body, #root {
   -webkit-font-smoothing: antialiased;
 }
 
-/* keyboard focus — visible, brand accent */
+/* Keyboard focus follows the shape of the focused control. */
 :focus { outline: none; }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-color);
   outline-offset: 2px;
-  border-radius: var(--radius-sm);
 }
 
 ::selection { background: var(--accent-wash); }
@@ -117,9 +116,10 @@ input[type="text"], input[type="search"], input:where(.input):is([type="number"]
   transition: border-color var(--duration-normal) ease, box-shadow var(--duration-normal) ease;
 }
 input[type="text"], input[type="search"], input:where(.input):is([type="number"], [type="time"], [type="datetime-local"]), select { height: var(--control-height); }
-input:focus, textarea:where(:not(.terminal-host .xterm-helper-textarea)):focus, select:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
+input:where(:not([type]), [type="text"], [type="search"], [type="password"], [type="email"], [type="url"], [type="number"], [type="time"], [type="datetime-local"]):focus,
+textarea:where(:not(.terminal-host .xterm-helper-textarea)):focus, select:focus {
+  border-color: var(--focus-color);
+  outline: none;
 }
 textarea:where(:not(.terminal-host .xterm-helper-textarea)) { resize: vertical; min-height: 64px; }
 input:disabled, textarea:disabled, select:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
@@ -252,7 +252,12 @@ label.field span { display: block; font-size: var(--font-size-sm); color: var(--
 }
 .dialog-choice:hover { background: var(--bg-hover); }
 .dialog-choice:has(:checked) { background: var(--accent-wash); border-color: var(--border-subtle); }
-.dialog-choice:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
+/* These labelled choices put the keyboard indicator around the entire hit target. */
+:is(.dialog-choice, .summary-method, .member-selection-option):has(> input:focus-visible) {
+  outline: 2px solid var(--focus-color);
+  outline-offset: -2px;
+}
+:is(.dialog-choice, .summary-method, .member-selection-option):has(> input:focus-visible) > input { outline: none; }
 .dialog-choice:has(:disabled) { cursor: default; }
 .dialog-choice > .ui-icon { color: var(--text-muted); }
 .dialog-choice > .badge { max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }

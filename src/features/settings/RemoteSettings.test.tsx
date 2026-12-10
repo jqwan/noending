@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import RemoteSettings from "./RemoteSettings";
 import type { RemoteSettingsApi, RemoteSettingsState } from "./remoteSettingsTypes";
@@ -26,25 +26,54 @@ function mock(initial = off) {
   };
   return { client, set: (value: RemoteSettingsState) => { state = value; } };
 }
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-it("probes without enabling, shows private QR only after explicit start, approves device and requires confirmation to revoke/stop", async () => {
+function expand() {
+  fireEvent.click(screen.getByRole("button", { name: "远程联机" }));
+}
+function addDevice() {
+  fireEvent.click(screen.getByRole("button", { name: "添加设备" }));
+}
+
+it("reads local status on expansion and polls only while the open service is visible", async () => {
+  vi.useFakeTimers();
+  const { client } = mock();
+  render(<RemoteSettings client={client} />);
+  expect(client.state).not.toHaveBeenCalled();
+  await act(async () => expand());
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(client.state).toHaveBeenCalledTimes(1);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "启用联机" })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(client.state).toHaveBeenCalledTimes(2);
+  await act(async () => expand());
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(client.state).toHaveBeenCalledTimes(2);
+  expect(client.probe).not.toHaveBeenCalled();
+});
+
+it("opens pairing on demand, approves devices and confirms revocation and stopping", async () => {
   const { client, set } = mock();
   render(<RemoteSettings client={client} />);
+  expand();
   await screen.findByText("尚未登录 Tailscale");
   expect(client.start).not.toHaveBeenCalled();
   expect(screen.queryByRole("img", { name: "手机访问地址二维码" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "启用联机" }));
+  await screen.findByRole("button", { name: "关闭联机" });
+  addDevice();
   await screen.findByRole("img", { name: "手机访问地址二维码" });
   expect(screen.getByText("https://testing.ts.net/mobile/")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "生成配对码" }));
   await screen.findByText("84C71AB3");
   set({ ...ready, pairing: { id: "request-1", name: "iPhone", expires_at: "2099-01-01T00:00:00Z" } });
+  fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
   fireEvent.click(screen.getByRole("button", { name: "重新检测远程联机" }));
+  expect(client.probe).toHaveBeenCalledTimes(1);
   fireEvent.click(await screen.findByRole("button", { name: "确认设备" }));
-  await screen.findByRole("button", { name: "撤销" });
+  await screen.findByRole("button", { name: "撤销 iPhone 的授权" });
   expect(client.decidePair).toHaveBeenCalledWith("request-1", true);
-  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  fireEvent.click(screen.getByRole("button", { name: "撤销 iPhone 的授权" }));
   const dialog = screen.getByRole("dialog");
   expect(client.revoke).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "撤销授权" }));
@@ -61,6 +90,7 @@ it("saves startup recovery independently from manually starting and stopping thi
   const { client } = mock();
   const label = "启动 NoEnding 时自动恢复远程联机";
   const view = render(<RemoteSettings client={client} />);
+  expand();
   const option = await screen.findByRole<HTMLInputElement>("checkbox", { name: label });
   expect(option.checked).toBe(false);
   fireEvent.click(option);
@@ -68,6 +98,7 @@ it("saves startup recovery independently from manually starting and stopping thi
   expect(screen.getByRole("button", { name: "启用联机" })).toBeTruthy();
   view.unmount();
   render(<RemoteSettings client={client} />);
+  expand();
   await screen.findByRole("checkbox", { name: label, checked: true });
   fireEvent.click(screen.getByRole("button", { name: "启用联机" }));
   fireEvent.click(await screen.findByRole("button", { name: "关闭联机" }));
@@ -82,8 +113,11 @@ it("saves startup recovery independently from manually starting and stopping thi
 it("shows a configuration conflict without issuing a command or enabling pairing", async () => {
   const { client } = mock({ ...ready, access_url: null, tailscale: { state: "conflict", message: "现有服务占用", dns_name: null } });
   render(<RemoteSettings client={client} />);
+  expand();
   await screen.findByText("现有 Serve 配置冲突");
-  expect((screen.getByRole("button", { name: "生成配对码" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "添加设备" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "联机配置指南" }));
+  expect(screen.getByRole("dialog", { name: "联机配置指南" })).toBeTruthy();
   expect(screen.queryByText(/tailscale serve --bg/)).toBeNull();
   expect(client.start).not.toHaveBeenCalled();
 });
@@ -91,6 +125,9 @@ it("shows a configuration conflict without issuing a command or enabling pairing
 it("allows canceling an active pairing and shows failed commands", async () => {
   const { client } = mock(ready);
   render(<RemoteSettings client={client} />);
+  expand();
+  await screen.findByRole("button", { name: "关闭联机" });
+  addDevice();
   await screen.findByRole("img", { name: "手机访问地址二维码" });
   fireEvent.click(screen.getByRole("button", { name: "生成配对码" }));
   await screen.findByText("84C71AB3");

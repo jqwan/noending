@@ -346,6 +346,7 @@ pub fn run() {
             commands::latest_summary_delegation,
             commands::mailbox_edit,
             commands::mailbox_remind,
+            commands::terminal_send_message,
             commands::terminal_notifications,
             commands::terminal_set_managed,
             commands::terminal_input,

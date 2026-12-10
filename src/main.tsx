@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import DesktopRestartDialog from "./features/sessions/DesktopRestartDialog";
 import App from "./App";
 import "./styles/tokens.css";
 import "./styles/global.css";
@@ -15,5 +16,6 @@ if (theme === "light" || theme === "dark") {
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />
+    <DesktopRestartDialog />
   </React.StrictMode>
 );

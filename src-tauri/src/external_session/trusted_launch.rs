@@ -437,6 +437,19 @@ pub(crate) fn prepare_codex_config(home: &NoEndingHome) -> CliResult<()> {
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
+pub(super) fn managed_connector_path(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    let managed = name.eq_ignore_ascii_case("ne.exe") || name.eq_ignore_ascii_case("noending.exe");
+    #[cfg(not(windows))]
+    let managed = matches!(name, "ne" | "noending");
+    path.is_absolute() && managed
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
 fn configure_codex(
     path: &std::path::Path,
     cli: &std::path::Path,
@@ -478,8 +491,9 @@ fn configure_codex(
     if server.is_empty() {
         server.insert("command", value(cli_path.as_ref()));
         server.insert("args", value(expected_args.into_iter().collect::<Array>()));
-    } else if server.get("command").and_then(Item::as_str) != Some(cli_path.as_ref())
-        || !server
+    } else {
+        let old_command = server.get("command").and_then(Item::as_str);
+        if !server
             .get("args")
             .and_then(Item::as_array)
             .is_some_and(|args| {
@@ -487,8 +501,31 @@ fn configure_codex(
                     .map(toml_edit::Value::as_str)
                     .eq(expected_args.iter().copied().map(Some))
             })
-    {
-        return Err(invalid());
+        {
+            return Err(invalid());
+        }
+        if old_command != Some(cli_path.as_ref()) {
+            // Repair only the managed entry for this Home, not an unrelated server.
+            let managed = old_command.is_some_and(managed_connector_path)
+                && server
+                    .get("env")
+                    .and_then(Item::as_table_like)
+                    .and_then(|env| env.get("NOENDING_EXTERNAL_HOST"))
+                    .and_then(Item::as_str)
+                    == Some("codex")
+                && server
+                    .get("env_vars")
+                    .and_then(Item::as_array)
+                    .is_some_and(|names| {
+                        names
+                            .iter()
+                            .any(|name| name.as_str() == Some(LAUNCH_KEY_ENV))
+                    });
+            if !managed {
+                return Err(invalid());
+            }
+            server.insert("command", value(cli_path.as_ref()));
+        }
     }
     let env = server
         .entry("env")
@@ -657,7 +694,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let _cleanup = Cleanup(root.clone());
         let path = root.join("config.toml");
-        let cli = root.join("ne");
+        let cli = root.join(format!("ne{}", std::env::consts::EXE_SUFFIX));
         let home = NoEndingHome::new(&root.join("noending").to_string_lossy(), None).unwrap();
         fs::write(
             &path,
@@ -673,11 +710,30 @@ mod tests {
         configure_codex(&path, &cli, &home).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), once);
 
+        let replacement = root
+            .join("installed")
+            .join(format!("noending{}", std::env::consts::EXE_SUFFIX));
+        configure_codex(&path, &replacement, &home).unwrap();
+        let migrated = fs::read_to_string(&path).unwrap();
+        let mut document = migrated.parse::<toml_edit::Document>().unwrap();
+        let command = &mut document["mcp_servers"]["noending_mailbox"]["command"];
+        assert_eq!(command.as_str(), replacement.to_str());
+        assert!(migrated.contains("command = \"keep-me\""));
+        *command = toml_edit::value("/fixture/custom");
+        let unrelated = document.to_string();
+        fs::write(&path, &unrelated).unwrap();
+        assert_eq!(
+            configure_codex(&path, &cli, &home).unwrap_err().code,
+            "codex_config_conflict"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), unrelated);
+        fs::write(&path, &migrated).unwrap();
+
         let other = NoEndingHome::new(&root.join("other").to_string_lossy(), None).unwrap();
         assert_eq!(
             configure_codex(&path, &cli, &other).unwrap_err().code,
             "codex_config_conflict"
         );
-        assert_eq!(fs::read_to_string(&path).unwrap(), once);
+        assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
     }
 }

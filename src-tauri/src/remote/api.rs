@@ -4,7 +4,7 @@ use crate::{
     commands::{self, AppState},
     domain::{SessionListItem, SessionListScope},
     storage::{Db, SessionFilter},
-    terminal::TerminalRegistry,
+    terminal::{messaging::MessageDelivery, TerminalRegistry},
     workspace::home::NoEndingHome,
 };
 use serde::Deserialize;
@@ -32,6 +32,13 @@ fn rejected() -> CliError {
 struct Mail {
     request_id: String,
     body: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalMessage {
+    request_id: String,
+    body: String,
+    delivery: MessageDelivery,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,6 +268,50 @@ fn send_session_mail(
     )
 }
 
+fn send_terminal_message(
+    db: &Db,
+    registry: &TerminalRegistry,
+    home: &NoEndingHome,
+    device: &str,
+    id: &str,
+    message: &TerminalMessage,
+) -> CliResult<Value> {
+    write_once(
+        home,
+        device,
+        &message.request_id,
+        &json!(["terminal_message", id, message.body, message.delivery]),
+        || {
+            active_session(db, id)?;
+            let terminal = registry
+                .for_session(id)
+                .ok_or_else(|| err("operation_rejected", "终端未运行，请先接续原会话。"))?;
+            registry
+                .send_terminal_message(
+                    db,
+                    &terminal.terminal_id,
+                    terminal.identity_revision,
+                    &message.body,
+                    message.delivery,
+                )
+                .map_err(|e| {
+                    if matches!(e, crate::error::AppError::Io(_)) {
+                        err(
+                            "delivery_uncertain",
+                            "消息提交结果不确定，请核对终端输入和会话历史。",
+                        )
+                    } else {
+                        err(
+                            "operation_rejected",
+                            "当前终端不能接收消息，请检查桌面终端。",
+                        )
+                    }
+                })?;
+            Ok(json!({"session_id": id}))
+        },
+    )
+}
+
 pub(super) fn dispatch(
     app: &AppHandle,
     home: &NoEndingHome,
@@ -359,6 +410,12 @@ pub(super) fn dispatch(
                 let _ = app.emit("mailbox-changed", ());
                 registry.kick_notifications("");
             })
+        }
+        ("POST", ["sessions", id, "terminal-message"]) => {
+            query_allowed(q, &[])?;
+            let message: TerminalMessage = decode(body)?;
+            validate_mail(&message.body)?;
+            send_terminal_message(db, &registry, home, device, id, &message)
         }
         ("POST", ["sessions", id, "resume"]) => {
             query_allowed(q, &[])?;
@@ -598,6 +655,70 @@ mod tests {
         assert_eq!(
             db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
             1
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn remote_direct_message_does_not_create_mail_when_terminal_is_not_live() {
+        use crate::domain::AgentTool;
+        let root =
+            std::env::temp_dir().join(format!("noending-remote-direct-{}", uuid::Uuid::new_v4()));
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let (id, _) = db
+            .upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                "synthetic-direct",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let registry = TerminalRegistry::new(None);
+        let device = uuid::Uuid::new_v4().to_string();
+        let message = TerminalMessage {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            body: "直接消息".into(),
+            delivery: MessageDelivery::Queue,
+        };
+        let result = send_terminal_message(&db, &registry, &home, &device, &id, &message);
+        assert_eq!(result.unwrap_err().code, "operation_rejected");
+        assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
+        let receipt = safe_receipt(&home, &device, &message.request_id).unwrap();
+        assert_eq!(receipt["status"], "completed");
+        assert_eq!(receipt["response"]["ok"], false);
+        assert_eq!(
+            send_session_mail(
+                &db,
+                &home,
+                &device,
+                &id,
+                &Mail {
+                    request_id: message.request_id.clone(),
+                    body: message.body.clone()
+                },
+                || {}
+            )
+            .unwrap_err()
+            .code,
+            "request_conflict"
+        );
+        assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
+        let changed = TerminalMessage {
+            delivery: MessageDelivery::Steer,
+            ..message
+        };
+        assert_eq!(
+            send_terminal_message(&db, &registry, &home, &device, &id, &changed)
+                .unwrap_err()
+                .code,
+            "request_conflict"
         );
         drop(db);
         let _ = std::fs::remove_dir_all(root);

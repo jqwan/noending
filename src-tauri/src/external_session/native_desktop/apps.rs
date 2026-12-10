@@ -20,15 +20,11 @@ pub(super) struct AppSpec {
     /// From the immediate MCP parent out toward the GUI.
     pub workers: &'static [ProcessSpec],
     pub uses_pipes: bool,
-    pub resource_paths: &'static [&'static str],
-    pub reviewed_builds: &'static [&'static [&'static str]],
+    /// Identity-bearing code that must be covered by the vendor's resource seal.
+    pub identity_resources: &'static [&'static str],
 }
 
 impl AppSpec {
-    pub fn is_reviewed(&self, digests: &[String]) -> bool {
-        self.reviewed_builds.iter().any(|build| *build == digests)
-    }
-
     pub fn requirement(&self, process: &ProcessSpec) -> String {
         format!(
             "anchor apple generic and identifier \"{}\" and certificate leaf[subject.OU] = \"{}\"",
@@ -60,20 +56,7 @@ const ZCODE: AppSpec = AppSpec {
     team: "8A5X4JJ39T",
     workers: &[ZCODE_HELPER, ZCODE_HELPER],
     uses_pipes: false,
-    resource_paths: &[
-        "Contents/Resources/app.asar",
-        "Contents/Resources/glm/zcode.cjs",
-    ],
-    reviewed_builds: &[
-        &[
-            "12a2fc939df2fcb4188699772590f5151f1f2b90556bd34ecb6d44cf0d793cc6",
-            "d9afd58d694f98a5279bf548cdc7646413c125762e86730605a6071f9e0346d6",
-        ],
-        &[
-            "0768f37ce7b01365d59f2d63e74f849611dffaa1cd050997d438d75dd56bdd1b",
-            "cef22d5b7c8fd5dcc068a6638fe1c588b07c65a1e84b75565d5b221569357c9b",
-        ],
-    ],
+    identity_resources: &["Resources/app.asar", "Resources/glm/zcode.cjs"],
 };
 const QODER_PROCESS: ProcessSpec = ProcessSpec {
     executable: "Contents/MacOS/Qoder CN",
@@ -85,8 +68,7 @@ const QODER_CN: AppSpec = AppSpec {
     team: "9DFNGU9AK5",
     workers: &[QODER_PROCESS],
     uses_pipes: false,
-    resource_paths: &["Contents/Resources/app.asar"],
-    reviewed_builds: &[&["74f39d5ff856b11fe6ffe8a12c5298828b8c5f606f0f45c411b1a4e4f997f0e0"]],
+    identity_resources: &["Resources/app.asar"],
 };
 const ANTIGRAVITY: AppSpec = AppSpec {
     bundle: "/Applications/Antigravity.app",
@@ -100,14 +82,7 @@ const ANTIGRAVITY: AppSpec = AppSpec {
         identifier: "language_server",
     }],
     uses_pipes: true,
-    resource_paths: &[
-        "Contents/Resources/app.asar",
-        "Contents/Resources/bin/language_server",
-    ],
-    reviewed_builds: &[&[
-        "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677",
-        "7476206a145f1b9f18c5430a629ecec433f56b0f1bf31aee08ceba041bdb7397",
-    ]],
+    identity_resources: &["Resources/app.asar", "Resources/bin/language_server"],
 };
 
 const WORKBUDDY_PROCESS: ProcessSpec = ProcessSpec {
@@ -120,14 +95,10 @@ const WORKBUDDY: AppSpec = AppSpec {
     team: "FN2V63AD2J",
     workers: &[WORKBUDDY_PROCESS],
     uses_pipes: false,
-    resource_paths: &[
-        "Contents/Resources/app.asar",
-        "Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs",
+    identity_resources: &[
+        "Resources/app.asar",
+        "Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs",
     ],
-    reviewed_builds: &[&[
-        "62ba59abc9eb4a88b4fdd278fc01aadbd261c9f1ddcdb8fca5412dedd8181f14",
-        "c915193829c31c5ffeb55b5f6784d3e74398c7ae66c8733ba0ab8883631c0c04",
-    ]],
 };
 
 fn config_path(host: ExternalHost) -> Option<PathBuf> {
@@ -158,26 +129,4 @@ pub(super) fn prepare_config(
     let path = config_path(host)
         .ok_or_else(|| CliError::new("missing_mcp_profile", "找不到桌面应用的 MCP 配置目录"))?;
     update_servers(&path, host, home, executable)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepted_zcode_resource_hashes_must_come_from_the_same_release() {
-        let [old, new] = ZCODE.reviewed_builds else {
-            panic!("expected two reviewed builds")
-        };
-        for pair in [*old, *new] {
-            assert!(ZCODE.is_reviewed(
-                &pair
-                    .iter()
-                    .map(|digest| digest.to_string())
-                    .collect::<Vec<_>>()
-            ));
-        }
-        assert!(!ZCODE.is_reviewed(&[old[0].into(), new[1].into()]));
-        assert!(!ZCODE.is_reviewed(&[new[0].into(), old[1].into()]));
-    }
 }

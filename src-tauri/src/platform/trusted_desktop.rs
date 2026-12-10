@@ -150,49 +150,39 @@ pub(crate) fn restart_candidate(
     Ok(None)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum RestartChoice {
     Continue,
     Restart,
     Cancel,
 }
 
-const CONTINUE_OPEN: &str = "继续打开";
-
-impl RestartChoice {
-    fn from_result(result: tauri_plugin_dialog::MessageDialogResult, restart_label: &str) -> Self {
-        use tauri_plugin_dialog::MessageDialogResult::Custom;
-        match result {
-            Custom(label) if label == CONTINUE_OPEN => Self::Continue,
-            Custom(label) if label == restart_label => Self::Restart,
-            _ => Self::Cancel,
-        }
-    }
-}
-
 pub(crate) async fn confirm_restart(
     host: ExternalHost,
     window: &tauri::WebviewWindow,
+    prompts: &tauri::ipc::Channel<serde_json::Value>,
 ) -> RestartChoice {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    use tauri::Listener;
 
-    let (answer, choice) = tokio::sync::oneshot::channel();
-    let app_name = host.app_name();
-    let restart_label = format!("重启 {app_name} 并授权");
-    window.dialog()
-        .message(format!("正在运行的 {app_name} 尚未获得 NoEnding 会话授权。你可以继续打开，或重启应用来建立授权。重启可能中断正在进行的对话。"))
-        .title(format!("{app_name} 尚未获得会话授权"))
-        .kind(MessageDialogKind::Warning)
-        .parent(window)
-        .buttons(MessageDialogButtons::YesNoCancelCustom(
-            CONTINUE_OPEN.into(),
-            restart_label.clone(),
-            "取消".into(),
-        ))
-        .show_with_result(move |result| {
-            let _ = answer.send(RestartChoice::from_result(result, &restart_label));
-        });
-    choice.await.unwrap_or(RestartChoice::Cancel)
+    // Scope the reply to this invocation and webview while retaining the verified app instance.
+    let event = format!("desktop-restart-{}", uuid::Uuid::new_v4());
+    let (answer, choice) = oneshot::channel();
+    let listener = window.once(event.clone(), move |reply| {
+        let _ = answer.send(serde_json::from_str(reply.payload()).unwrap_or(RestartChoice::Cancel));
+    });
+    let prompt = serde_json::json!({ "event": event, "appName": host.app_name() });
+    let result = if prompts.send(prompt).is_ok() {
+        // A reloaded or closed webview may never answer. Release its pending open.
+        tokio::time::timeout(Duration::from_secs(600), choice)
+            .await
+            .ok()
+            .and_then(|reply| reply.ok())
+    } else {
+        None
+    };
+    window.unlisten(listener);
+    result.unwrap_or(RestartChoice::Cancel)
 }
 
 /// Only quit the exact instance presented in the confirmation. If it has
@@ -320,38 +310,6 @@ fn verify_signature(host: ExternalHost, application: &NSURL) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_explicit_restart_button_allows_quitting_chatgpt() {
-        use tauri_plugin_dialog::MessageDialogResult;
-        let restart_label = "重启 ChatGPT 并授权";
-
-        assert_eq!(
-            RestartChoice::from_result(
-                MessageDialogResult::Custom(CONTINUE_OPEN.into()),
-                restart_label
-            ),
-            RestartChoice::Continue
-        );
-        assert_eq!(
-            RestartChoice::from_result(
-                MessageDialogResult::Custom(restart_label.into()),
-                restart_label
-            ),
-            RestartChoice::Restart
-        );
-        for dismissed in [
-            MessageDialogResult::Cancel,
-            MessageDialogResult::Yes,
-            MessageDialogResult::No,
-            MessageDialogResult::Custom("取消".into()),
-        ] {
-            assert_eq!(
-                RestartChoice::from_result(dismissed, restart_label),
-                RestartChoice::Cancel
-            );
-        }
-    }
 
     #[tokio::test]
     async fn rejects_concurrent_desktop_opens_until_the_system_reports_a_result() {

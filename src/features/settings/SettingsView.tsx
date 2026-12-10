@@ -234,7 +234,7 @@ function WorkspaceStorageSettings() {
         </div>
 
         <div className="muted small" style={{ margin: 0 }}>
-          存放应用元数据、运行缓存与日志；未指定工作区的新建会话默认以其子目录 <span className="mono">workspace/</span> 作为工作空间。
+          存放应用数据、智能体档案、运行缓存与日志。
         </div>
       </div>
 
@@ -243,15 +243,15 @@ function WorkspaceStorageSettings() {
           <div className="settings-storage-subpath-header">
             <div className="settings-storage-subpath-title">
               <Icon name="folder" />
-              <span>默认工作目录</span>
+              <span>备用工作目录</span>
             </div>
-            <CopyButton value={settings.default_workspace} title="复制默认工作目录路径" />
+            <CopyButton value={settings.default_workspace} title="复制备用工作目录路径" />
           </div>
           <div className="settings-storage-subpath-path">
             <ClickablePath path={settings.default_workspace} />
           </div>
           <div className="muted small" style={{ margin: 0 }}>
-            未绑定任务或项目的独立会话默认在此目录下启动。
+            通过 CLI 或 MCP 新建普通会话时，省略工作目录会使用此处。
           </div>
         </div>
 
@@ -307,7 +307,7 @@ function WorkspaceStorageSettings() {
             搬迁仅移动应用专有的 <span className="mono">data/</span>、<span className="mono">runtime/</span>、<span className="mono">logs/</span>；跨磁盘时会完整复制并保留原件。
           </div>
           <div>
-            <strong>原目录中的 <span className="mono">workspace/</span> 文件不会被移动</strong>，保留在原处作为普通工作目录。新目录下的 <span className="mono">workspace/</span> 将成为新的默认工作目录。
+            <strong>原目录中的 <span className="mono">workspace/</span> 文件不会被移动</strong>，保留在原处作为普通工作目录。新目录下的 <span className="mono">workspace/</span> 将成为新的备用工作目录。
           </div>
         </WarnCallout>
       )}
@@ -430,7 +430,7 @@ function ChangeHomeModal({ current, onClose, onSaved }: {
           它们将完整保留在原处，后续仍作为普通工作目录识别。
         </div>
         <div>
-          新存储目录下的 <span className="mono">workspace/</span> 会自动成为新的默认工作目录。
+          新存储目录下的 <span className="mono">workspace/</span> 会自动成为新的备用工作目录。
         </div>
         {current.home_source === "explicit_env" && (
           <div>

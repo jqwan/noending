@@ -724,6 +724,8 @@ export interface MailboxMessage {
   revision: number;
 }
 export interface MailboxPage { items: MailboxMessage[]; total: number; unread: number; next_cursor: number | null }
+export type TerminalMessageDelivery = "queue" | "steer";
+
 export interface TerminalNotifications {
   terminal_id: string;
   session_id: string | null;

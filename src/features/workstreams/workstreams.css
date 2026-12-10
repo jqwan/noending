@@ -71,7 +71,7 @@
   line-height: 1.6;
   transition: border-color 120ms, background 120ms;
 }
-.task-item-editor input:focus, .task-item-editor textarea:focus { border-color: var(--accent); }
+.task-item-editor input:focus, .task-item-editor textarea:focus { border-color: var(--focus-color); }
 .task-item-editor textarea { display: block; resize: none; overflow: hidden; min-height: 29px; }
 .task-item-editor input.task-edit-title { min-height: 36px; padding: 6px 8px; font-weight: var(--weight-semibold); color: var(--text-primary); }
 .md-body .task-edit-details { list-style: none; padding: 0 0 0 16px; margin: 0; }

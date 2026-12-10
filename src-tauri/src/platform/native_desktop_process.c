@@ -60,6 +60,31 @@ bool noending_native_desktop_verify_code(int pid, const char *expression) {
     return valid;
 }
 
+bool noending_native_desktop_resource_sealed(const unsigned char *bytes, size_t length,
+    const char *path) {
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, bytes, (CFIndex)length, kCFAllocatorNull);
+    if (!data) return false;
+    CFPropertyListRef seal = CFPropertyListCreateWithData(NULL, data,
+        kCFPropertyListImmutable, NULL, NULL);
+    CFRelease(data);
+    if (!seal) return false;
+    CFStringRef name = CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+    CFDictionaryRef files = CFGetTypeID(seal) == CFDictionaryGetTypeID()
+        ? CFDictionaryGetValue(seal, CFSTR("files2")) : NULL;
+    CFDictionaryRef resource = name && files && CFGetTypeID(files) == CFDictionaryGetTypeID()
+        ? CFDictionaryGetValue(files, name) : NULL;
+    bool sealed = false;
+    if (resource && CFGetTypeID(resource) == CFDictionaryGetTypeID()) {
+        CFDataRef hash = CFDictionaryGetValue(resource, CFSTR("hash2"));
+        sealed = hash && CFGetTypeID(hash) == CFDataGetTypeID() &&
+            CFDataGetLength(hash) == 32 &&
+            !CFDictionaryContainsKey(resource, CFSTR("optional"));
+    }
+    if (name) CFRelease(name);
+    CFRelease(seal);
+    return sealed;
+}
+
 static bool hardened_hash(SecCodeRef code, unsigned char hash[20]) {
     CFDictionaryRef info = NULL;
     if (SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) != errSecSuccess ||

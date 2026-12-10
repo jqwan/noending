@@ -2,15 +2,16 @@ import { DetailPanelFooter } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
-import type { MailboxMessage, TerminalNotifications } from "../../types";
+import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
 import { submitsOnEnter } from "../../components/common";
 import Icon from "../../components/Icon";
+import TerminalMessageActions from "../../components/TerminalMessageActions";
 import { useViewState } from "../../hooks/useViewState";
-import { MailboxMessagePreview, useMailboxMessages } from "./MailboxMessages";
+import { MailboxMessagePreview, MailboxWriteButton, useMailboxMessages } from "./MailboxMessages";
 import type { Route } from "../../app/routes";
 
-export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, inputRef, navigate }: {
-  terminalId: string; sessionId: string | null; notification: TerminalNotifications | null; error: string;
+export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, inputRef, navigate, live = true }: {
+  live?: boolean; terminalId: string; sessionId: string | null; notification: TerminalNotifications | null; error: string;
   refresh: () => Promise<void>;
   inputRef?: RefObject<HTMLTextAreaElement>;
   navigate: (route: Route) => void;
@@ -18,6 +19,7 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
   const confirmedSession = notification?.session_id === session ? session : null;
   const { page, error: listError, refresh: refreshMessages, more } = useMailboxMessages(session, "unread");
   const [draft, setDraft] = useViewState(`mailbox.${session ?? terminalId}.draft`, "");
+  const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
   const [editing, setEditing] = useState<{ message: MailboxMessage; text: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -33,7 +35,7 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
     pending.current = true; setBusy(true); setError("");
     try { await fn(); }
     catch (e) { setError(String(e)); }
-    finally { await Promise.all([refresh(), refreshMessages()]); pending.current = false; setBusy(false); }
+    finally { await Promise.allSettled([refresh(), refreshMessages()]); pending.current = false; setBusy(false); }
   };
   const edit = (m: MailboxMessage, body: string | null) => run(async () => {
     if (!notification) return;
@@ -44,7 +46,7 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
     const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
     if (!files.length) return;
     event.preventDefault();
-    if (pending.current || !confirmedSession) return;
+    if (pending.current || !confirmedSession || !live) return;
     const input = event.currentTarget, start = input.selectionStart, end = input.selectionEnd;
     void run(async () => {
       const paths: string[] = [];
@@ -60,14 +62,15 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
   };
   const managed = notification?.managed ?? false;
   const mutable = !!confirmedSession && !managed && !notification?.writing;
+  const canEdit = live && !!confirmedSession && !busy;
+  const canSend = canEdit && !notification?.writing;
+  const oversize = new TextEncoder().encode(draft).length > 16384;
   return <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.unread}）` : ""}</span></>} actions={<>
-        <button className="btn ghost icon-button small" aria-label="提醒查信" title="提醒查信（立即插队）"
-          disabled={!confirmedSession || !page?.unread || busy} onClick={() => void run(() => api.mailboxRemind(terminalId))}><Icon name="send" /></button>
+        <MailboxWriteButton sessionId={confirmedSession} disabled={busy} onSent={() => { void refreshMessages(); void refresh(); }} />
       </>} status={<>
       {(error || loadError || listError || notification?.error) && <p role="alert" className="small warning">{error || loadError || listError || notification?.error}</p>}
     </>}>
 
-    {!managed && confirmedSession && Boolean(page?.unread) && <p className="small muted">提醒会插队，请先清空草稿并退出终端菜单。</p>}
     {!session && notification && <p className="small muted">对话就绪后可以使用信箱。</p>}
     {((!session && !notification && !loadError) || (session && !page && !listError)) && <DetailLoading>正在读取信箱…</DetailLoading>}
     <div className="mailbox-unread-list" role="region" aria-label="未读来信列表" tabIndex={0}>
@@ -85,18 +88,26 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
     {page?.items.length === 0 && <p className="small muted">暂无未读来信</p>}
     {page?.next_cursor != null && <button className="btn small" onClick={() => void more()}>加载更多</button>}
     </div>
-    <DetailPanelFooter><form className="mailbox-compose" onSubmit={e => { e.preventDefault(); if (!confirmedSession || !draft.trim()) return; const submitted = draft; void run(async () => { await api.mailboxSend(confirmedSession, submitted); setDraft(current => current === submitted ? "" : current); }); }}>
-      <label htmlFor={`mailbox-input-${terminalId}`} className="small">写信</label>
-      <textarea ref={inputRef} id={`mailbox-input-${terminalId}`} value={draft} disabled={!confirmedSession || busy} rows={4}
-        onPaste={pasteImage} onChange={e => setDraft(e.target.value)} placeholder="输入文字或粘贴图片路径"
+    <DetailPanelFooter><form className="terminal-message-composer" onSubmit={e => {
+      e.preventDefault();
+      if (!canSend || !notification || oversize || !draft.trim()) return;
+      const submitted = draft;
+      void run(async () => {
+        await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
+        setDraft(current => current === submitted ? "" : current);
+      });
+    }}>
+      <textarea ref={inputRef} aria-label="发送消息" value={draft} disabled={!canEdit} rows={2}
+        onPaste={pasteImage} onChange={e => setDraft(e.target.value)} placeholder="给终端发消息…"
         aria-description="Enter 发送，Shift+Enter 换行"
         onKeyDown={e => {
           if (e.defaultPrevented || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || !submitsOnEnter(e)) return;
           e.preventDefault();
           if (!e.repeat) e.currentTarget.form?.requestSubmit();
         }} />
-      <button className="btn small primary" type="submit" disabled={!confirmedSession || busy || !draft.trim()}
-        title="Enter 发送，Shift+Enter 换行" aria-keyshortcuts="Enter">发信</button>
+      {oversize && <p className="small warning" role="alert">消息不得超过 16 KiB。</p>}
+      <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
+        disableMode={!canEdit} disableSend={!canSend || oversize || !draft.trim()} desktop manualInput={!managed} />
     </form></DetailPanelFooter>
 
   </DetailSection>;

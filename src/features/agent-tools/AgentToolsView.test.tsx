@@ -7,6 +7,8 @@ import AgentToolsView, { clearAgentToolsCache } from "./AgentToolsView";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api";
 import type { AgentToolStatusEntry, IngestSource, IngestTaskStatus } from "../../types";
+import { renderToStaticMarkup } from "react-dom/server";
+import Icon from "../../components/Icon";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
@@ -160,10 +162,12 @@ describe("AgentToolsView", () => {
     render(<AgentToolsView initialTool={agent} navigate={vi.fn()} />);
     const authorization = await screen.findByRole("button", { name: "桌面会话授权" });
     expect(authorization.getAttribute("aria-pressed")).toBe("true");
+    expect(authorization.querySelector("svg")?.outerHTML).toBe(renderToStaticMarkup(<Icon name="shieldCheck" />));
     expect(authorization.getAttribute("title")).toContain("关闭桌面会话授权");
     if (agent === "workbuddy") expect(authorization.getAttribute("title")).toContain("信任 noending_session_mailbox");
     fireEvent.click(authorization);
     await waitFor(() => expect(authorization.getAttribute("aria-pressed")).toBe("false"));
+    expect(authorization.querySelector("svg")?.outerHTML).toBe(renderToStaticMarkup(<Icon name="shield" />));
     expect(authorization.getAttribute("title")).toBe("开启桌面会话授权");
 
     if (agent === "codex") {

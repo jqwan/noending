@@ -117,8 +117,10 @@ pub(crate) fn resolve_home(
 }
 pub fn run(args: Vec<String>) -> i32 {
     #[cfg(target_os = "macos")]
-    if args.len() == 1 && args[0] == crate::external_session::native_desktop::supervisor::ENTRY {
-        return crate::external_session::native_desktop::supervisor::run();
+    if args.first().map(String::as_str)
+        == Some(crate::external_session::native_desktop::supervisor::ENTRY)
+    {
+        return crate::external_session::native_desktop::supervisor::run(&args[1..]);
     }
     // A stdio server owns stdout for the lifetime of its connection; never
     // print the one-shot CLI envelope after it closes, including on errors.
