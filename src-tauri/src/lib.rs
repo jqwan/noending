@@ -334,6 +334,7 @@ pub fn run() {
             schedules::list_agent_heartbeats,
             schedules::save_session_schedule,
             schedules::set_session_schedule_enabled,
+            schedules::trigger_session_schedule,
             schedules::delete_session_schedule,
             schedules::apply_schedule_template,
             schedules::publish_session_schedule,

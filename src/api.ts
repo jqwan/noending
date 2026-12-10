@@ -372,6 +372,8 @@ export const api = {
   listAgentHeartbeats: (agentId: string) => invoke<AgentHeartbeat[]>("list_agent_heartbeats", { agentId }),
   saveSessionSchedule: (sessionId: string, id: string | null, definition: SessionScheduleDefinition, templateId: string | null) =>
     invoke<void>("save_session_schedule", { sessionId, id, definition, templateId }),
+  triggerSessionSchedule: (sessionId: string, id: string) =>
+    invoke<string>("trigger_session_schedule", { sessionId, id }),
   setSessionScheduleEnabled: (sessionId: string, id: string, enabled: boolean) =>
     invoke<void>("set_session_schedule_enabled", { sessionId, id, enabled }),
   deleteSessionSchedule: (sessionId: string, id: string) => invoke<void>("delete_session_schedule", { sessionId, id }),

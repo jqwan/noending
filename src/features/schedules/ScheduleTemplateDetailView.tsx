@@ -53,9 +53,9 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
         {template && <DetailLayout panel={
           <DetailSection sectionId="properties" label="模板属性" title={<><Icon name="info" />属性</>}>
             <DetailFields>
-              <Field label="触发方式">{frequencyOptions.find(option => option.value === template.definition.frequency.kind)?.label}</Field>
-              <Field label="触发规则">{frequencyLabel(template.definition.frequency)}</Field>
-              {template.definition.frequency.kind === "custom" && <Field label="开始时间">
+              <Field label="触发方式">{frequencyOptions.find(option => option.value === template.definition.frequency?.kind)?.label ?? "手动触发"}</Field>
+              {template.definition.frequency && <Field label="触发规则">{frequencyLabel(template.definition.frequency)}</Field>}
+              {template.definition.frequency?.kind === "custom" && <Field label="开始时间">
                 {new Date(template.definition.frequency.start * 1000).toLocaleString()}
               </Field>}
               <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>

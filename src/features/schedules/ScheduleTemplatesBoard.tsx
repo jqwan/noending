@@ -22,16 +22,16 @@ export default function ScheduleTemplatesBoard({ navigate, creating, onCloseCrea
   const { value, error, retry } = useResourceRead(scheduleTemplates, "catalog");
   const [query, setQuery] = useViewState("schedule-templates.query", "");
   const [frequency, setFrequency] = useViewPreference("schedule-templates.frequency", "all",
-    (value): value is string => value === "all" || frequencyOptions.some(option => option.value === value));
+    (value): value is string => value === "all" || value === "manual" || frequencyOptions.some(option => option.value === value));
   const [sort, setSort] = useViewPreference("schedule-templates.sort", "created", preferenceValues("created", "name"));
   const [mode, setMode] = useViewPreference<BoardMode>("schedule-templates.mode", "cards", preferenceValues("cards", "list"));
   const scroll = useViewScroll("schedule-templates.scroll", !!value);
   const term = query.trim().toLocaleLowerCase();
   const filtered = Boolean(term) || frequency !== "all";
   const rows = value?.filter(({ id, definition }) =>
-    (frequency === "all" || definition.frequency.kind === frequency) &&
+    (frequency === "all" || (definition.frequency?.kind ?? "manual") === frequency) &&
     (id.toLocaleLowerCase() === term || [definition.name, definition.description, frequencyLabel(definition.frequency),
-      definition.frequency.kind === "custom" ? definition.frequency.rule : ""]
+      definition.frequency?.kind === "custom" ? definition.frequency.rule : ""]
       .some(text => text.toLocaleLowerCase().includes(term))),
   );
   if (sort === "name") rows?.sort((a, b) => a.definition.name.localeCompare(b.definition.name, "zh-Hans"));
@@ -47,7 +47,7 @@ export default function ScheduleTemplatesBoard({ navigate, creating, onCloseCrea
               <div className="ws-control">
                 <span className="muted small">触发方式</span>
                 <CustomSelect ariaLabel="触发方式" value={frequency} onChange={setFrequency}
-                  options={[{ value: "all", label: "全部方式" }, ...frequencyOptions]} />
+                  options={[{ value: "all", label: "全部方式" }, { value: "manual", label: "手动触发" }, ...frequencyOptions]} />
               </div>
               <div className="ws-control">
                 <span className="muted small">排序</span>

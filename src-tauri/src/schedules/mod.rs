@@ -115,7 +115,7 @@ pub(crate) enum Definition {
 pub(crate) struct PromptDefinition {
     pub(crate) name: String,
     pub(crate) description: String,
-    frequency: Frequency,
+    frequency: Option<Frequency>,
 }
 
 impl PromptDefinition {
@@ -130,7 +130,9 @@ impl PromptDefinition {
         {
             return Err(other("提示词包含终端不支持的控制字符"));
         }
-        self.frequency.next(now)
+        self.frequency
+            .as_ref()
+            .map_or(Ok(None), |frequency| frequency.next(now))
     }
 }
 
@@ -147,6 +149,12 @@ enum HeartbeatKind {
     Heartbeat,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Manual,
+    Scheduled,
+}
+
 impl Definition {
     fn validate(&self, now: i64) -> Result<Option<i64>> {
         match self {
@@ -155,15 +163,18 @@ impl Definition {
         }
     }
 
-    fn frequency(&self) -> &Frequency {
+    fn frequency(&self) -> Option<&Frequency> {
         match self {
-            Self::Prompt(definition) => &definition.frequency,
-            Self::Heartbeat(definition) => &definition.frequency,
+            Self::Prompt(definition) => definition.frequency.as_ref(),
+            Self::Heartbeat(definition) => Some(&definition.frequency),
         }
     }
 
-    fn delivery_text(&self) -> String {
+    fn delivery_text(&self, trigger: Trigger) -> String {
         match self {
+            Self::Prompt(definition) if trigger == Trigger::Manual => {
+                definition.description.clone()
+            }
             Self::Prompt(definition) => {
                 format!("【定时指令】\n\n{}", definition.description)
             }
@@ -356,7 +367,7 @@ fn write_schedule(
         }
     }
     let candidate = definition.validate(now)?;
-    let next = if enabled {
+    let next = if enabled && definition.frequency().is_some() {
         Some(candidate.ok_or_else(|| other("该设置没有将来的触发时间"))?)
     } else {
         None
@@ -366,9 +377,9 @@ fn write_schedule(
         let changed = conn.execute(
             "UPDATE session_schedules SET
                next_at=CASE WHEN ?1 IS NOT NULL AND next_at IS NOT NULL
-                            AND json_extract(definition,'$.frequency')=json_extract(?2,'$.frequency')
+                            AND json_extract(definition,'$.frequency') IS json_extract(?2,'$.frequency')
                             THEN next_at ELSE ?1 END,
-               finished=finished AND ?1 IS NULL AND json_extract(definition,'$.frequency')=json_extract(?2,'$.frequency'),
+               finished=finished AND ?1 IS NULL AND json_extract(definition,'$.frequency') IS json_extract(?2,'$.frequency'),
                definition=?2, template_id=?3
              WHERE id=?4 AND session_id=?5
                AND json_extract(definition,'$.kind') IS json_extract(?2,'$.kind')",
@@ -396,16 +407,22 @@ pub(crate) async fn save_session_schedule(
         let state = app.state::<AppState>();
         let scheduler = app.state::<Scheduler>();
         let _guard = scheduler.lock()?;
-        let enabled =
-            if let Some(id) = id.as_deref() {
-                state.db.read().query_row(
-                "SELECT next_at IS NOT NULL FROM session_schedules WHERE id=? AND session_id=?",
-                params![id, session_id],
-                |row| row.get(0),
-            ).optional()?.ok_or_else(|| other("指令已删除"))?
-            } else {
-                true
-            };
+        let enabled = if let Some(id) = id.as_deref() {
+            state
+                .db
+                .read()
+                .query_row(
+                    "SELECT next_at IS NOT NULL OR
+                    json_extract(definition,'$.frequency') IS NULL
+                 FROM session_schedules WHERE id=? AND session_id=?",
+                    params![id, session_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| other("指令已删除"))?
+        } else {
+            true
+        };
         if enabled {
             require_terminal(&state.db, &session_id)?;
         }
@@ -461,6 +478,20 @@ fn set_schedule_enabled(
         "UPDATE session_schedules SET next_at=? WHERE id=? AND session_id=?",
         params![next_at, id, session_id],
     )?)
+}
+
+#[tauri::command]
+pub(crate) async fn trigger_session_schedule(
+    app: AppHandle,
+    session_id: String,
+    id: String,
+) -> Result<String> {
+    run_on_blocking_worker(move || {
+        let scheduler = app.state::<Scheduler>();
+        let _guard = scheduler.lock()?;
+        worker::trigger_prompt(&app, &session_id, &id)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -528,13 +559,16 @@ fn apply_template(conn: &Connection, id: &str, now: i64) -> Result<usize> {
         )
         .optional()?
         .ok_or_else(|| other("模板已删除"))?;
-    let next = serde_json::from_str::<PromptDefinition>(&raw)?
-        .validate(now)?
-        .ok_or_else(|| other("请先将模板设为有将来触发时间的规则"))?;
+    let definition = serde_json::from_str::<PromptDefinition>(&raw)?;
+    let next = definition.validate(now)?;
+    if next.is_none() && definition.frequency.is_some() {
+        return Err(other("请先将模板设为有将来触发时间的规则"));
+    }
     Ok(conn.execute(
         "UPDATE session_schedules SET
-           next_at=CASE WHEN next_at IS NULL OR json_extract(definition,'$.frequency')=json_extract(?1,'$.frequency') THEN next_at ELSE ?2 END,
-           finished=finished AND json_extract(definition,'$.frequency')=json_extract(?1,'$.frequency'),
+           next_at=CASE WHEN json_extract(definition,'$.frequency') IS NULL THEN ?2
+                        WHEN next_at IS NULL OR json_extract(definition,'$.frequency') IS json_extract(?1,'$.frequency') THEN next_at ELSE ?2 END,
+           finished=finished AND json_extract(definition,'$.frequency') IS json_extract(?1,'$.frequency'),
            definition=?1 WHERE template_id=?3",
         params![raw,next,id],
     )?)

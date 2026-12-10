@@ -6,6 +6,7 @@ const lockOutline = "M4.5 7.5h9A1.5 1.5 0 0 1 15 9v5A1.5 1.5 0 0 1 13.5 15.5h-9A
 
 const paths = {
   clock: "M9 16A7 7 0 1 0 9 2a7 7 0 0 0 0 14ZM9 5v4l3 2",
+  bolt: "M10.5 2 3.5 10h5L7.5 16l7-9h-5Z",
   pulse: "M2 9h3l2.5-4.5 3 9L13 9h3",
   close: "M3 3l12 12M15 3L3 15",
   refresh: "M14.5 5.5A6.5 6.5 0 1 0 15.5 10M14.5 2v3.5H11",

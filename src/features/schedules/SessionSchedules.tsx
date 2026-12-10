@@ -29,16 +29,16 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
     tasks.retry();
     return undefined;
   });
-  async function toggleSchedule(task: SessionSchedule) {
+  async function changeSchedule(task: SessionSchedule, action: "toggle" | "trigger") {
     const enable = task.next_at === null;
     setChanging(current => new Set(current).add(task.id));
     try {
-      await api.setSessionScheduleEnabled(sessionId, task.id, enable);
-      await refresh();
+      if (action === "trigger") showToast(await api.triggerSessionSchedule(sessionId, task.id));
+      else await api.setSessionScheduleEnabled(sessionId, task.id, enable);
     } catch (failure) {
-      showToast(`${enable ? "启用" : "暂停"}指令失败：${String(failure)}`);
-      await refresh();
+      showToast(`${action === "trigger" ? "触发" : enable ? "启用" : "暂停"}指令失败：${String(failure)}`);
     } finally {
+      await refresh();
       setChanging(current => {
         const remaining = new Set(current);
         remaining.delete(task.id);
@@ -82,6 +82,7 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
         <DetailList label="会话指令">
           {tasks.value.map((task) => {
             const enabled = task.next_at !== null;
+            const manualOnly = task.definition.frequency == null;
             const busy = changing.has(task.id);
             return (
               <DetailListRow
@@ -92,9 +93,11 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
                 description={<ScheduleTiming schedule={task} />}
                 actions={
                   <>
-                    <IconAction label={`${enabled ? "暂停" : "启用"}${task.definition.name}`}
+                    <IconAction label={`立即触发一次：${task.definition.name}`} icon="bolt" disabled={busy || !canAdd}
+                      onClick={() => void changeSchedule(task, "trigger")} />
+                    {!manualOnly && <IconAction label={`${enabled ? "暂停" : "启用"}${task.definition.name}`}
                       icon={enabled ? "pause" : "play"} disabled={busy || task.finished || (!enabled && !canAdd)}
-                      onClick={() => void toggleSchedule(task)} />
+                      onClick={() => void changeSchedule(task, "toggle")} />}
                     <IconAction label={`删除${task.definition.name}`} icon="trash" disabled={busy}
                       onClick={() => setEdit({ mode: "delete", task })} />
                   </>
@@ -194,7 +197,7 @@ function ScheduleEditor({
           key={restored}
           initial={restored ? original?.definition : (task?.definition ?? source?.definition)}
           saveLabel={source ? "添加到会话" : "保存"}
-          activeSchedule={task ? task.next_at !== null : true}
+          activeSchedule={!task || task.next_at !== null || task.definition.frequency == null}
           busy={busy}
           onCancel={onCancel}
           onSave={(definition) =>

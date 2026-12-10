@@ -1,4 +1,4 @@
-use super::{require_heartbeat_session, require_terminal, Definition};
+use super::{require_heartbeat_session, require_terminal, Definition, Trigger};
 use crate::{
     commands::{resume_in_background, AppState},
     error::{other, Result},
@@ -6,7 +6,7 @@ use crate::{
     terminal::TerminalRegistry,
 };
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use std::{
     collections::HashSet,
     sync::{
@@ -60,15 +60,24 @@ fn dispatch(
     db: &Db,
     session: &str,
     definition: &Definition,
+    trigger: Trigger,
 ) -> Result<&'static str> {
     let registry = app.state::<TerminalRegistry>();
     require_terminal(db, session)?;
     if matches!(definition, Definition::Heartbeat(_)) {
         require_heartbeat_session(&db.read(), session)?;
     }
-    let prompt = definition.delivery_text();
+    let prompt = definition.delivery_text(trigger);
     if let Some(terminal) = registry.for_session(session) {
-        if !registry.submit_scheduled_prompt(db, &terminal, &prompt)? {
+        if trigger == Trigger::Manual {
+            registry.send_terminal_message(
+                db,
+                &terminal.terminal_id,
+                terminal.identity_revision,
+                &prompt,
+                crate::terminal::messaging::MessageDelivery::Queue,
+            )?;
+        } else if !registry.submit_scheduled_prompt(db, &terminal, &prompt)? {
             return Ok("已跳过：会话忙碌或终端未托管");
         }
     } else {
@@ -98,7 +107,7 @@ fn reserve(db: &Db, id: &str, now: i64) -> Result<Option<(String, Definition)>> 
         let Some(row) = rows.next()? else {return Ok(None)};
         let session = row.get(0)?;
         let definition: Definition = serde_json::from_str(&row.get::<_,String>(1)?)?;
-        let next = definition.frequency().next(now)?;
+        let next = definition.frequency().ok_or_else(|| other("该指令未设置定时触发"))?.next(now)?;
         let finished = next.is_none();
         tx.execute(
             "UPDATE session_schedules SET next_at=?,finished=?,last_at=?,last_result='已开始投递，结果待确认' WHERE id=?",
@@ -106,6 +115,50 @@ fn reserve(db: &Db, id: &str, now: i64) -> Result<Option<(String, Definition)>> 
         )?;
         Ok(Some((session, definition)))
     })
+}
+
+fn reserve_manual(db: &Db, session: &str, id: &str, now: i64) -> Result<Definition> {
+    db.tx(|tx| {
+        let raw: String = tx.query_row(
+            "SELECT definition FROM session_schedules WHERE id=? AND session_id=? AND json_extract(definition,'$.kind') IS NULL",
+            params![id, session], |row| row.get(0),
+        ).optional()?.ok_or_else(|| other("会话指令不存在"))?;
+        let definition = serde_json::from_str(&raw)?;
+        tx.execute(
+            "UPDATE session_schedules SET last_at=?,last_result='已开始投递，结果待确认' WHERE id=?",
+            params![now,id],
+        )?;
+        Ok(definition)
+    })
+}
+
+fn record_result(
+    app: &AppHandle,
+    db: &Db,
+    session: &str,
+    id: &str,
+    now: i64,
+    result: &str,
+) -> Result<()> {
+    db.write().execute(
+        "UPDATE session_schedules SET last_result=? WHERE id=? AND last_at=?",
+        params![result, id, now],
+    )?;
+    let _ = app.emit("session-schedules-changed", session);
+    Ok(())
+}
+
+pub(super) fn trigger_prompt(app: &AppHandle, session: &str, id: &str) -> Result<String> {
+    let state = app.state::<AppState>();
+    let db = &state.db;
+    let now = Utc::now().timestamp();
+    let definition = reserve_manual(db, session, id, now)?;
+    let result = match dispatch(app, db, session, &definition, Trigger::Manual) {
+        Ok(status) => status.to_owned(),
+        Err(error) => format!("投递失败：{error}"),
+    };
+    record_result(app, db, session, id, now, &result)?;
+    Ok(result)
 }
 
 fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
@@ -139,18 +192,14 @@ fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
                 continue;
             }
         };
-        let result = match dispatch(app, db, &session, &definition) {
+        let result = match dispatch(app, db, &session, &definition, Trigger::Scheduled) {
             Ok(status) => {
                 delivered.insert(session.clone());
                 status.to_owned()
             }
             Err(e) => format!("投递失败：{e}"),
         };
-        db.write().execute(
-            "UPDATE session_schedules SET last_result=? WHERE id=? AND last_at=?",
-            params![result, id, now],
-        )?;
-        let _ = app.emit("session-schedules-changed", session);
+        record_result(app, db, &session, &id, now, &result)?;
     }
     Ok(())
 }
@@ -225,7 +274,7 @@ mod tests {
         let mut draft = PromptDefinition {
             name: "检查来信".into(),
             description: "【心跳】".into(),
-            frequency: Frequency::Interval { minutes: 30 },
+            frequency: Some(Frequency::Interval { minutes: 30 }),
         };
         let raw = serde_json::to_string(&draft).unwrap();
         db.write()
@@ -234,7 +283,7 @@ mod tests {
                 params![template, raw],
             )
             .unwrap();
-        draft.frequency = Frequency::Once { at: 180 };
+        draft.frequency = Some(Frequency::Once { at: 180 });
         write_schedule(
             &db.write(),
             "s",
@@ -253,7 +302,10 @@ mod tests {
         assert_eq!(
             reserve(&db, &id, 600)
                 .unwrap()
-                .map(|(session, definition)| (session, definition.delivery_text())),
+                .map(|(session, definition)| (
+                    session,
+                    definition.delivery_text(Trigger::Scheduled)
+                )),
             Some(("s".into(), "【定时指令】\n\n【心跳】".into()))
         );
         drop(db);
@@ -279,7 +331,7 @@ mod tests {
             720
         )
         .is_err());
-        draft.frequency = Frequency::Interval { minutes: 2 };
+        draft.frequency = Some(Frequency::Interval { minutes: 2 });
         draft.description = "核对昨日结果".into();
         write_schedule(
             &db.write(),
@@ -318,7 +370,10 @@ mod tests {
         assert_eq!(
             reserve(&db, &id, 1200)
                 .unwrap()
-                .map(|(session, definition)| (session, definition.delivery_text())),
+                .map(|(session, definition)| (
+                    session,
+                    definition.delivery_text(Trigger::Scheduled)
+                )),
             Some(("s".into(), "【定时指令】\n\n核对昨日结果".into()))
         );
         assert!(reserve(&db, &id, 1201).unwrap().is_none());
@@ -360,6 +415,81 @@ mod tests {
         assert_eq!(count, 0);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_triggers_preserve_timed_paused_and_finished_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("db.sqlite")).unwrap();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES ('s','codex','root','test','source')", []).unwrap();
+        let mut draft = PromptDefinition {
+            name: "核对".into(),
+            description: "核对进度".into(),
+            frequency: None,
+        };
+        let template = "audit";
+        db.write()
+            .execute(
+                "INSERT INTO schedule_templates(id,definition) VALUES (?,?)",
+                params![template, serde_json::to_string(&draft).unwrap()],
+            )
+            .unwrap();
+        write_schedule(
+            &db.write(),
+            "s",
+            None,
+            Some(template),
+            &Definition::Prompt(draft.clone()),
+            true,
+            100,
+        )
+        .unwrap();
+        let id = session_schedules(&db, "s").unwrap()[0].id.clone();
+        let state = || {
+            let row = session_schedules(&db, "s").unwrap().pop().unwrap();
+            (row.next_at, row.finished, row.last_at)
+        };
+        assert!(reserve(&db, &id, 150).unwrap().is_none());
+        assert!(reserve_manual(&db, "wrong", &id, 150).is_err());
+        assert_eq!(state(), (None, false, None));
+        assert_eq!(
+            reserve_manual(&db, "s", &id, 151)
+                .unwrap()
+                .delivery_text(Trigger::Manual),
+            "核对进度"
+        );
+        assert_eq!(state(), (None, false, Some(151)));
+        draft.frequency = Some(Frequency::Once { at: 300 });
+        db.write()
+            .execute(
+                "UPDATE schedule_templates SET definition=? WHERE id=?",
+                params![serde_json::to_string(&draft).unwrap(), template],
+            )
+            .unwrap();
+        db.tx(|tx| apply_template(tx, template, 155)).unwrap();
+        assert_eq!(
+            reserve_manual(&db, "s", &id, 160)
+                .unwrap()
+                .delivery_text(Trigger::Manual),
+            "核对进度"
+        );
+        assert_eq!(state(), (Some(300), false, Some(160)));
+        set_schedule_enabled(&db.write(), "s", &id, false, 161).unwrap();
+        reserve_manual(&db, "s", &id, 162).unwrap();
+        assert_eq!(state(), (None, false, Some(162)));
+        set_schedule_enabled(&db.write(), "s", &id, true, 163).unwrap();
+        reserve(&db, &id, 300).unwrap().unwrap();
+        reserve_manual(&db, "s", &id, 310).unwrap();
+        assert_eq!(state(), (None, true, Some(310)));
+        draft.frequency = None;
+        db.write()
+            .execute(
+                "UPDATE schedule_templates SET definition=? WHERE id=?",
+                params![serde_json::to_string(&draft).unwrap(), template],
+            )
+            .unwrap();
+        db.tx(|tx| apply_template(tx, template, 320)).unwrap();
+        assert_eq!(state(), (None, false, Some(310)));
     }
 
     #[test]
@@ -413,7 +543,7 @@ mod tests {
         let prompt = Definition::Prompt(PromptDefinition {
             name: "检查进度".into(),
             description: "核对发布进度".into(),
-            frequency: Frequency::Interval { minutes: 30 },
+            frequency: Some(Frequency::Interval { minutes: 30 }),
         });
         write_schedule(&db.write(), "s", None, None, &prompt, false, 100).unwrap();
         let commands = session_schedules(&db, "s").unwrap();
@@ -433,7 +563,7 @@ mod tests {
             .is_empty());
         let (session, reserved) = reserve(&db, &id, 400).unwrap().unwrap();
         assert_eq!(session, "s");
-        assert_eq!(reserved.delivery_text(), "【心跳】");
+        assert_eq!(reserved.delivery_text(Trigger::Scheduled), "【心跳】");
         assert!(reserve(&db, &id, 401).unwrap().is_none());
         set_schedule_enabled(&db.write(), "s", &id, false, 400).unwrap();
         db.write()

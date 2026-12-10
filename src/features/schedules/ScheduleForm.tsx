@@ -17,7 +17,8 @@ export const frequencyOptions = [
   { value: "weekly", label: "每周" },
   { value: "custom", label: "自定义重复" },
 ];
-export function frequencyLabel(frequency: ScheduleFrequency) {
+export function frequencyLabel(frequency: ScheduleFrequency | null) {
+  if (!frequency) return "手动触发";
   if (frequency.kind === "custom") return repeatRuleLabel(frequency.rule, frequency.start);
   if (frequency.kind === "once") return "单次 · " + new Date(frequency.at * 1000).toLocaleString();
   if (frequency.kind === "interval") return `每 ${frequency.minutes} 分钟`;
@@ -25,11 +26,11 @@ export function frequencyLabel(frequency: ScheduleFrequency) {
   return `${when} ${frequency.time}`;
 }
 
-export function ScheduleTiming({ schedule }: { schedule: SessionSchedule<{ frequency: ScheduleFrequency }> }) {
+export function ScheduleTiming({ schedule }: { schedule: SessionSchedule<{ frequency: ScheduleFrequency | null }> }) {
   const { definition, finished, next_at, last_at, last_result } = schedule;
   const status = finished ? "已结束" : next_at === null ? "已暂停" : `下次 ${new Date(next_at * 1000).toLocaleString()}`;
   return <>
-    {frequencyLabel(definition.frequency)} · {status}
+    {frequencyLabel(definition.frequency)}{definition.frequency && <> · {status}</>}
     {last_at && <><br />上次 {new Date(last_at * 1000).toLocaleString()} · {last_result}</>}
   </>;
 }
@@ -110,6 +111,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
   const [name, setName] = useState(prompt?.name ?? "");
   const [description, setDescription] = useState(prompt?.description ?? "");
   const initialFrequency = initial?.frequency;
+  const [scheduled, setScheduled] = useState(heartbeat || !!initialFrequency);
   const [kind, setKind] = useState<ScheduleFrequency["kind"]>(initialFrequency?.kind ?? "interval");
   const [minutes, setMinutes] = useState(
     String(initialFrequency?.kind === "interval" ? initialFrequency.minutes : 30),
@@ -139,7 +141,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
   const hasRule = Boolean(rule.trim());
   const hasStart = Number.isFinite(startAt);
   useEffect(() => {
-    if (kind !== "custom" || !hasRule || !hasStart) return;
+    if (!scheduled || kind !== "custom" || !hasRule || !hasStart) return;
     let active = true;
     const timer = window.setTimeout(() => {
       api
@@ -161,7 +163,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [kind, rule, startAt, previewKey, hasRule, hasStart, activeSchedule]);
+  }, [scheduled, kind, rule, startAt, previewKey, hasRule, hasStart, activeSchedule]);
   const [weekdays, setWeekdays] = useState(initialFrequency?.kind === "weekly" ? initialFrequency.weekdays : [1]);
   const frequency: ScheduleFrequency =
     kind === "custom"
@@ -175,20 +177,20 @@ export function ScheduleForm(props: ScheduleFormProps) {
             : { kind, time };
   const pastOnce = frequency.kind === "once" && hasStart && activeSchedule
     && frequency.at * 1000 <= Date.now();
-  const valid =
+  const validTiming =
     (kind !== "custom" || (hasRule && hasStart && previewReady && preview.valid)) &&
     (frequency.kind !== "once" || (hasStart && !pastOnce)) &&
     (frequency.kind !== "interval" || (Number.isInteger(frequency.minutes) && frequency.minutes >= 1 && frequency.minutes <= 4294967295)) &&
     (!("time" in frequency) || !!frequency.time) &&
-    (heartbeat || (name.trim() && description.trim())) &&
     (kind !== "weekly" || weekdays.length > 0);
+  const valid = (!scheduled || validTiming) && (heartbeat || (name.trim() && description.trim()));
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid || busy || submitDisabled) return;
         if (props.kind === "heartbeat") props.onSave({ kind: "heartbeat", frequency });
-        else props.onSave({ name: name.trim(), description, frequency });
+        else props.onSave({ name: name.trim(), description, frequency: scheduled ? frequency : null });
       }}
     >
       <div className="ui-form">
@@ -217,7 +219,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
               id={id + "-prompt"}
               className="input textarea"
               rows={4}
-              placeholder="输入到点时发送给会话的内容"
+              placeholder="输入触发时发送给会话的内容"
               required
               disabled={busy}
               value={description}
@@ -225,8 +227,12 @@ export function ScheduleForm(props: ScheduleFormProps) {
             />
           </div>
         </>}
-        <fieldset className="dialog-form-group inset-card compact ui-form">
-          <legend className="label bold">触发设置</legend>
+        {!heartbeat && <label className="schedule-timing-toggle">
+          <input type="checkbox" checked={scheduled} disabled={busy} onChange={event => setScheduled(event.target.checked)} />
+          定时触发
+        </label>}
+        {scheduled && <fieldset className="dialog-form-group inset-card compact ui-form" aria-label={heartbeat ? undefined : "定时触发"}>
+          {heartbeat && <legend className="label bold">触发设置</legend>}
           <div className="dialog-form-columns">
             <div className="dialog-field">
               <div className="schedule-frequency-label">
@@ -322,7 +328,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
           {kind === "weekly" && <WeekdayPicker disabled={busy}
             selected={repeatWeekdays.filter((_, index) => weekdays.includes(index + 1)).map(day => day.value)}
             onChange={selected => setWeekdays(repeatWeekdays.flatMap((day, index) => selected.includes(day.value) ? [index + 1] : []))} />}
-        </fieldset>
+        </fieldset>}
         {children}
       </div>
       <DialogActions>

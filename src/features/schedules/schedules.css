@@ -26,3 +26,5 @@
   overflow-wrap: anywhere;
 }
 .schedule-template-actions { flex-wrap: wrap; }
+
+.schedule-timing-toggle { display: flex; align-items: center; gap: var(--space-sm); }

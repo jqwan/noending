@@ -923,7 +923,7 @@ export type ScheduleFrequency =
 export interface ScheduleDefinition {
   name: string;
   description: string;
-  frequency: ScheduleFrequency;
+  frequency: ScheduleFrequency | null;
 }
 export interface ScheduleTemplate { id: string; definition: ScheduleDefinition }
 export interface HeartbeatScheduleDefinition {

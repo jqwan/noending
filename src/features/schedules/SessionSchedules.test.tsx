@@ -14,6 +14,7 @@ vi.mock("../../api", () => ({
     listSessionSchedules: vi.fn(),
     saveSessionSchedule: vi.fn(),
     setSessionScheduleEnabled: vi.fn(),
+    triggerSessionSchedule: vi.fn(),
     listScheduleTemplates: vi.fn(),
     previewSchedule: vi.fn(),
     saveScheduleTemplate: vi.fn(),
@@ -95,7 +96,8 @@ it("toggles an instruction before its delete button without opening the editor",
   };
   const finished = { ...row, id: "finished", definition: { ...draft, name: "已结束的指令" },
     next_at: null, finished: true };
-  vi.mocked(api.listSessionSchedules).mockImplementation(async () => [row, finished]);
+  const manual = { ...row, id: "manual", definition: { ...draft, name: "按需复核", frequency: null }, next_at: null };
+  vi.mocked(api.listSessionSchedules).mockImplementation(async () => [row, finished, manual]);
   vi.mocked(api.setSessionScheduleEnabled).mockImplementation(async (_session, _id, enabled) => {
     row = { ...row, next_at: enabled ? 2000000000 : null };
   });
@@ -104,6 +106,13 @@ it("toggles an instruction before its delete button without opening the editor",
   const remove = screen.getByRole("button", { name: `删除${draft.name}` });
   expect(pause.nextElementSibling).toBe(remove);
   expect(screen.getByRole("button", { name: "启用已结束的指令" })).toHaveProperty("disabled", true);
+  vi.mocked(api.triggerSessionSchedule).mockResolvedValue("已投递");
+  expect(screen.getByText("手动触发")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "启用按需复核" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "立即触发一次：按需复核" }));
+  await waitFor(() => expect(api.triggerSessionSchedule).toHaveBeenCalledWith("s", "manual"));
+  fireEvent.click(screen.getByRole("button", { name: "立即触发一次：已结束的指令" }));
+  await waitFor(() => expect(api.triggerSessionSchedule).toHaveBeenCalledWith("s", "finished"));
   fireEvent.click(pause);
   const enable = await screen.findByRole("button", { name: `启用${draft.name}` });
   expect(screen.getByText(/已暂停/)).toBeTruthy();
@@ -199,11 +208,20 @@ it("shows why scheduling is unavailable and enables creation after the terminal 
   vi.mocked(api.saveSessionSchedule).mockResolvedValue(undefined);
   fireEvent.click(add);
   const dialog = within(screen.getByRole("dialog", { name: "新建指令" }));
+  const timed = dialog.getByRole("checkbox", { name: "定时触发" });
+  expect(timed).toHaveProperty("checked", false);
+  expect(dialog.queryByRole("button", { name: /重复频率/ })).toBeNull();
+  fireEvent.click(timed);
+  fireEvent.click(dialog.getByRole("button", { name: /重复频率/ }));
+  fireEvent.click(screen.getByRole("option", { name: "单次触发" }));
+  fireEvent.change(dialog.getByLabelText(/开始时间/), { target: { value: "" } });
+  expect(dialog.getByLabelText(/开始时间/)).toHaveProperty("required", true);
+  fireEvent.click(timed);
   fireEvent.change(dialog.getByLabelText("名称"), { target: { value: "复核进度" } });
   fireEvent.change(dialog.getByLabelText("提示词"), { target: { value: "检查当前进度" } });
   fireEvent.click(dialog.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(api.saveSessionSchedule).toHaveBeenCalledWith(
-    "s", null, { name: "复核进度", description: "检查当前进度", frequency: { kind: "interval", minutes: 30 } }, null,
+    "s", null, { name: "复核进度", description: "检查当前进度", frequency: null }, null,
   ));
 });
 
