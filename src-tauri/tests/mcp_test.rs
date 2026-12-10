@@ -74,7 +74,7 @@ fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
     let fixture = Fixture::new();
@@ -87,7 +87,11 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
         })
     };
     let cases = [
+        #[cfg(windows)]
+        ("qoder_windows", qoder(other), qoder(root)),
+        #[cfg(target_os = "macos")]
         ("qoder_cn", qoder(other), qoder(root)),
+        #[cfg(target_os = "macos")]
         (
             "antigravity",
             json!({"antigravity.google/conversation_id": root}),
@@ -96,6 +100,7 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
                 "antigravity.google/conversation_id": other,
             }),
         ),
+        #[cfg(target_os = "macos")]
         (
             "workbuddy",
             json!({"workbuddy.ai/conversationId": root}),

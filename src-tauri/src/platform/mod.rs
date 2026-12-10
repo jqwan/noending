@@ -14,6 +14,8 @@ pub mod paths;
 pub(crate) mod trusted_desktop;
 #[cfg(target_os = "macos")]
 pub mod webview;
+#[cfg(windows)]
+pub(crate) mod windows_desktop;
 
 use serde::Serialize;
 

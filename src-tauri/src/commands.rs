@@ -548,6 +548,27 @@ async fn open_desktop_session(
             ..open
         }));
     }
+    #[cfg(windows)]
+    if agent == AgentTool::Codex || (agent == AgentTool::Qoder && open.uri == "qoder://") {
+        let handle = app.clone();
+        match run_on_blocking_worker(move || {
+            handle
+                .state::<crate::session_control::DesktopHost>()
+                .open_windows_desktop(agent)
+        })
+        .await?
+        {
+            Ok(Some(note)) => return Ok(Some(crate::adapters::DesktopResume { note, ..open })),
+            Ok(None) => {}
+            Err(error) => {
+                crate::platform::launcher::open_uri(&open.uri)?;
+                return Ok(Some(crate::adapters::DesktopResume {
+                    note: format!("{}。桌面会话授权未建立。{}", open.note, error.message),
+                    ..open
+                }));
+            }
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, window, agent);
     crate::platform::launcher::open_uri(&open.uri)?;

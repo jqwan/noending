@@ -1,9 +1,11 @@
 //! The desktop binds a launch key to the actual backend process.
 //! Its connectors register their own signing keys and lifetime locks.
 use super::{ConnectorProof, ExternalHost, PresenceProbe};
+#[cfg(not(windows))]
+use crate::platform::connector_process;
 use crate::{
     cli::{transport, CliError, CliResult},
-    platform::connector_process::{self, ProcessIdentity},
+    platform::connector_process::ProcessIdentity,
     workspace::home::NoEndingHome,
 };
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -31,6 +33,8 @@ impl Registration {
             match self.host {
                 // Keep the installed Codex connector's v1 signing domain.
                 ExternalHost::Codex => "noending.codex-launch/v1",
+                #[cfg(windows)]
+                ExternalHost::QoderWindows => "noending.qoder-windows-connector/v1",
                 ExternalHost::Dsh => "noending.dsh-launch/v1",
                 _ => return Err(self.host.access_required()),
             },
@@ -62,6 +66,9 @@ pub(super) struct LaunchAuthorization {
     host: ExternalHost,
     pub enabled: bool,
     tickets: Vec<[u8; 32]>,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) windows_gui: Option<ProcessIdentity>,
     /// Older desktop versions only recorded the approved connector.
     active: Option<Approval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,6 +93,11 @@ pub(super) fn connector_directory(home: &NoEndingHome, host: ExternalHost) -> Pa
 
 impl LaunchAuthorization {
     fn path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
+        #[cfg(windows)]
+        if host.is_codex() {
+            // Process approvals belong to the OS that issued them, including in a moved Home.
+            return home.data_dir.join("codex-windows-desktop-mailbox.json");
+        }
         home.data_dir.join(format!("{}.json", host.storage_name()))
     }
 
@@ -114,16 +126,41 @@ impl LaunchAuthorization {
     }
 
     pub(super) fn issue(&mut self, home: &NoEndingHome) -> CliResult<String> {
+        let key = self.new_ticket();
+        self.save(home)?;
+        Ok(key)
+    }
+
+    fn new_ticket(&mut self) -> String {
         // A confirmed cold launch supersedes any earlier unclaimed ticket.
         // Backends that have already registered keep their approvals.
         let key = super::new_signing_key();
         self.tickets.clear();
         self.tickets.push(key.verifying_key().to_bytes());
-        self.save(home)?;
-        Ok(base64::Engine::encode(
+        base64::Engine::encode(
             &base64::engine::general_purpose::URL_SAFE_NO_PAD,
             key.to_bytes(),
-        ))
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn launch_windows(
+        &mut self,
+        apps: &[std::path::PathBuf],
+        home: &NoEndingHome,
+    ) -> CliResult<()> {
+        self.windows_gui = Some(match self.host {
+            ExternalHost::QoderWindows => crate::platform::windows_desktop::qoder::launch(
+                apps.first().ok_or_else(|| self.host.access_required())?,
+            )?,
+            ExternalHost::Codex => {
+                crate::platform::windows_desktop::launch(apps, &self.new_ticket())?
+            }
+            _ => return Err(self.host.access_required()),
+        });
+        self.backends.clear();
+        self.active = None;
+        self.save(home)
     }
 
     #[cfg(target_os = "macos")]
@@ -182,7 +219,12 @@ impl LaunchAuthorization {
             .backends
             .iter_mut()
             .find(|backend| backend.launch_key == request.launch_key);
-        if pending.is_none() && backend.is_none() {
+        #[cfg(windows)]
+        let is_native_peer =
+            self.host == ExternalHost::QoderWindows && request.launch_key == request.connector_key;
+        #[cfg(not(windows))]
+        let is_native_peer = false;
+        if !is_native_peer && pending.is_none() && backend.is_none() {
             return Err(denied());
         }
         let launch_key = VerifyingKey::from_bytes(&request.launch_key).map_err(|_| denied())?;
@@ -195,8 +237,24 @@ impl LaunchAuthorization {
             public_key: request.connector_key,
         };
         let proof = Self::open_proof(home, self.host, &approval).ok_or_else(denied)?;
+        #[cfg(not(windows))]
         let parent =
             connector_process::connector_parent(&proof.presence.file).ok_or_else(denied)?;
+        #[cfg(windows)]
+        let parent = {
+            let gui = self.windows_gui.as_ref().ok_or_else(denied)?;
+            let bytes = request.signed_bytes()?;
+            match self.host {
+                ExternalHost::QoderWindows if is_native_peer => {
+                    crate::platform::windows_desktop::qoder::registered_gui(&bytes, gui)
+                }
+                ExternalHost::Codex => {
+                    crate::platform::windows_desktop::registered_backend(&bytes, gui)
+                }
+                _ => None,
+            }
+            .ok_or_else(denied)?
+        };
         if let Some(backend) = backend {
             if backend.process != parent {
                 return Err(denied());
@@ -212,7 +270,9 @@ impl LaunchAuthorization {
             }
             backend.connectors.push(approval);
         } else {
-            self.tickets.remove(pending.ok_or_else(denied)?);
+            if let Some(ticket) = pending {
+                self.tickets.remove(ticket);
+            }
             self.backends.push(BackendApproval {
                 launch_key: request.launch_key,
                 process: parent,
@@ -284,6 +344,16 @@ impl LaunchAuthorization {
     }
 
     fn matches_backend(&self, backend: Option<&ProcessIdentity>, proof: &ConnectorProof) -> bool {
+        #[cfg(windows)]
+        {
+            let _ = proof;
+            backend.is_some_and(ProcessIdentity::is_live)
+                && self
+                    .windows_gui
+                    .as_ref()
+                    .is_some_and(ProcessIdentity::is_live)
+        }
+        #[cfg(not(windows))]
         backend.is_none_or(|backend| {
             connector_process::connector_parent(&proof.presence.file).as_ref() == Some(backend)
         })
@@ -323,11 +393,22 @@ impl LaunchAuthorization {
             let previous_connectors = backend.connectors.len();
             backend.connectors.retain(|approval| {
                 Self::open_proof(home, host, approval).is_some_and(|proof| {
-                    live && connector_process::connector_parent(&proof.presence.file).as_ref()
-                        == Some(&backend.process)
+                    #[cfg(windows)]
+                    {
+                        live && proof.presence.is_live()
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        live && connector_process::connector_parent(&proof.presence.file).as_ref()
+                            == Some(&backend.process)
+                    }
                 })
             });
             changed |= previous_connectors != backend.connectors.len();
+            #[cfg(windows)]
+            if host == ExternalHost::QoderWindows && backend.connectors.is_empty() {
+                return false;
+            }
             live
         });
         if changed || previous_backends != self.backends.len() {
@@ -347,7 +428,7 @@ pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> Cli
     Ok(result?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn prepare_codex_config(home: &NoEndingHome) -> CliResult<()> {
     let root = crate::platform::paths::resolve_agent_data_dir(crate::domain::AgentTool::Codex)
         .ok_or_else(|| CliError::new("codex_config_missing", "找不到 Codex 配置目录"))?;
@@ -355,7 +436,7 @@ pub(crate) fn prepare_codex_config(home: &NoEndingHome) -> CliResult<()> {
     configure_codex(&root.join("config.toml"), &crate::cli::executable()?, home)
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "macos"))]
 fn configure_codex(
     path: &std::path::Path,
     cli: &std::path::Path,

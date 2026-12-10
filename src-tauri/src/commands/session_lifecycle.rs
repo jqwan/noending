@@ -31,13 +31,17 @@ pub fn set_codex_launch_enabled(
     enabled: bool,
 ) -> std::result::Result<crate::external_session::trusted_launch::LaunchStatus, String> {
     if enabled {
-        #[cfg(target_os = "macos")]
+        #[cfg(windows)]
+        if crate::platform::windows_desktop::app_paths().is_empty() {
+            return Err("未找到支持会话授权的 Windows 版 ChatGPT".into());
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         crate::external_session::trusted_launch::prepare_codex_config(&home)
             .map_err(|error| error.message)?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         return Err("此系统暂未接入 Codex 桌面可信启动".into());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = home;
     host.set_codex_launch_enabled(enabled)
         .map_err(|error| error.message)?;
@@ -58,6 +62,7 @@ pub fn desktop_launch_status(
 
 #[tauri::command]
 pub fn set_desktop_launch_enabled(
+    #[allow(unused_variables)] home: State<'_, crate::workspace::home::NoEndingHome>,
     host: State<'_, crate::session_control::DesktopHost>,
     tool: AgentTool,
     enabled: bool,
@@ -76,6 +81,11 @@ pub fn set_desktop_launch_enabled(
     if enabled {
         if !status.supported {
             return Err("此应用在本机未提供桌面会话授权".into());
+        }
+        #[cfg(windows)]
+        if tool == AgentTool::Qoder {
+            crate::platform::windows_desktop::qoder::prepare_config(&home)
+                .map_err(|e| e.message)?;
         }
         #[cfg(target_os = "macos")]
         if tool == AgentTool::Dsh {

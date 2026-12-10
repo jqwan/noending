@@ -2,6 +2,8 @@
 //! key and an OS lock that the desktop checks before accepting its proof.
 #[cfg(target_os = "macos")]
 pub(crate) mod dsh_desktop;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod mcp_config;
 #[cfg(target_os = "macos")]
 pub(crate) mod native_desktop;
 pub(crate) mod trusted_launch;
@@ -38,12 +40,19 @@ pub(crate) enum ExternalHost {
     Dsh,
     ZCode,
     QoderCn,
+    #[cfg(windows)]
+    QoderWindows,
     Antigravity,
     WorkBuddy,
 }
 
 impl ExternalHost {
-    pub(crate) const ALL: [Self; 2] = [Self::Codex, Self::Dsh];
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Codex,
+        Self::Dsh,
+        #[cfg(windows)]
+        Self::QoderWindows,
+    ];
     #[cfg(target_os = "macos")]
     const NATIVE: [Self; 4] = [
         Self::ZCode,
@@ -57,7 +66,10 @@ impl ExternalHost {
             AgentTool::Codex => Ok(Self::Codex),
             AgentTool::Dsh => Ok(Self::Dsh),
             AgentTool::ZCode => Ok(Self::ZCode),
+            #[cfg(not(windows))]
             AgentTool::Qoder => Ok(Self::QoderCn),
+            #[cfg(windows)]
+            AgentTool::Qoder => Ok(Self::QoderWindows),
             AgentTool::Antigravity => Ok(Self::Antigravity),
             AgentTool::WorkBuddy => Ok(Self::WorkBuddy),
             _ => Err(CliError::new("invalid_arguments", "未支持此 MCP 会话宿主")),
@@ -70,6 +82,8 @@ impl ExternalHost {
             Self::Dsh => AgentTool::Dsh,
             Self::ZCode => AgentTool::ZCode,
             Self::QoderCn => AgentTool::Qoder,
+            #[cfg(windows)]
+            Self::QoderWindows => AgentTool::Qoder,
             Self::Antigravity => AgentTool::Antigravity,
             Self::WorkBuddy => AgentTool::WorkBuddy,
         }
@@ -81,6 +95,8 @@ impl ExternalHost {
             Self::Dsh => "sessionId",
             Self::ZCode => "session_id",
             Self::QoderCn => "com.qoder/turnContext",
+            #[cfg(windows)]
+            Self::QoderWindows => "com.qoder/turnContext",
             Self::Antigravity => "antigravity.google/root_conversation_id",
             Self::WorkBuddy => "workbuddy.ai/conversationId",
         }
@@ -100,6 +116,8 @@ impl ExternalHost {
             Self::Dsh => "dsh-desktop-session",
             Self::ZCode => "zcode-native-session",
             Self::QoderCn => "qoder-cn-native-session",
+            #[cfg(windows)]
+            Self::QoderWindows => "qoder-windows-desktop-mailbox",
             Self::Antigravity => "antigravity-native-session",
             Self::WorkBuddy => "workbuddy-native-session",
         }
@@ -122,6 +140,8 @@ impl ExternalHost {
             Self::Dsh => "dsh",
             Self::ZCode => "zcode",
             Self::QoderCn => "qoder_cn",
+            #[cfg(windows)]
+            Self::QoderWindows => "qoder_windows",
             Self::Antigravity => "antigravity",
             Self::WorkBuddy => "workbuddy",
         }
@@ -166,6 +186,11 @@ impl ExternalHost {
     pub(crate) fn access_required(self) -> CliError {
         match self {
             Self::Codex => access_required(),
+            #[cfg(windows)]
+            Self::QoderWindows => CliError::new(
+                "session_access_required",
+                "请从 NoEnding 启动已开启桌面会话授权的 Qoder 国际版",
+            ),
             Self::Dsh => CliError::new(
                 "session_access_required",
                 "请启用 DeepSeek Harness 桌面会话授权，再从 NoEnding 启动 DeepSeek Harness",
@@ -334,6 +359,13 @@ impl Connector {
             })
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .map(|seed| SigningKey::from_bytes(&seed));
+        #[cfg(windows)]
+        let key = if host == ExternalHost::QoderWindows {
+            crate::platform::windows_desktop::qoder::parent_owns_stdio()
+                .then(|| connector.key.clone())
+        } else {
+            key
+        };
         connector
             .state
             .lock()
@@ -370,6 +402,9 @@ impl Connector {
             signature: Vec::new(),
         };
         registration.signature = launch_key.sign(&registration.signed_bytes()?).to_vec();
+        #[cfg(windows)]
+        let _registration_pipe =
+            crate::platform::windows_desktop::registration_pipe(&registration.signed_bytes()?)?;
         crate::session_control::request(
             home,
             ControlCommand::RegisterCodexLaunch { registration },
@@ -528,7 +563,24 @@ impl ExternalSessions {
             });
         }
         Ok(LaunchStatus {
-            supported: cfg!(target_os = "macos"),
+            supported: {
+                #[cfg(windows)]
+                {
+                    match host {
+                        ExternalHost::Codex => {
+                            !crate::platform::windows_desktop::app_paths().is_empty()
+                        }
+                        ExternalHost::QoderWindows => {
+                            crate::platform::windows_desktop::qoder::app_path().is_some()
+                        }
+                        _ => false,
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    cfg!(target_os = "macos")
+                }
+            },
             enabled: saved.enabled,
             connected: saved.connected(&self.home),
             #[cfg(target_os = "macos")]
@@ -553,6 +605,51 @@ impl ExternalSessions {
             }
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn open_windows_desktop(&self, host: ExternalHost) -> CliResult<Option<String>> {
+        use crate::platform::windows_desktop;
+        let _guard = self.proofs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = LaunchAuthorization::load(&self.home, host)?;
+        if !saved.enabled {
+            return Ok(None);
+        }
+        let (paths, name, uri) = match host {
+            ExternalHost::Codex => {
+                trusted_launch::prepare_codex_config(&self.home)?;
+                (windows_desktop::app_paths(), "ChatGPT", "codex://")
+            }
+            ExternalHost::QoderWindows => {
+                windows_desktop::qoder::prepare_config(&self.home)?;
+                (
+                    windows_desktop::qoder::app_path().into_iter().collect(),
+                    "Qoder",
+                    "qoder://",
+                )
+            }
+            _ => return Err(host.access_required()),
+        };
+        if paths.is_empty() {
+            return Err(host.access_required());
+        }
+        for path in &paths {
+            if !windows_desktop::running(path)? {
+                continue;
+            }
+            crate::platform::launcher::open_uri(uri)?;
+            let message = if saved.windows_gui.as_ref().is_some_and(|gui| gui.is_live()) {
+                format!("已打开 {name}，请选择要继续的会话")
+            } else {
+                format!("已打开 {name}。要启用会话信箱，请正常退出 {name} 后，再从 NoEnding 打开")
+            };
+            return Ok(Some(message));
+        }
+        // Publish the key and exact GUI instance together before accepting registrations.
+        saved.launch_windows(&paths, &self.home)?;
+        Ok(Some(format!(
+            "已启动 {name}。请选择会话，首次使用信箱时会核验身份"
+        )))
     }
 
     pub(super) fn issue_launch_key(&self, host: ExternalHost) -> CliResult<Option<String>> {
@@ -596,7 +693,7 @@ impl ExternalSessions {
     pub(crate) fn prune_disconnected(&self) {
         let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
         proofs.retain(|_, proof| proof.presence.is_live());
-        for host in ExternalHost::ALL {
+        for &host in ExternalHost::ALL {
             if let Ok(mut saved) = LaunchAuthorization::load(&self.home, host) {
                 let _ = saved.clear_disconnected(&self.home);
             }
@@ -635,6 +732,12 @@ impl ExternalSessions {
         }
         proof.verify_proof(call, Some(id), chrono::Utc::now().timestamp())?;
         let session = self.resolve(&call.payload.origin)?;
+        #[cfg(windows)]
+        if host == ExternalHost::QoderWindows
+            && !crate::platform::windows_desktop::qoder::owns_session(&session)
+        {
+            return Err(host.access_required());
+        }
         if saved.excluded_sessions.contains(&session.id) {
             return Err(access_required());
         }

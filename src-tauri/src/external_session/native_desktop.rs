@@ -1,6 +1,7 @@
 //! Native desktop MCP connectors use macOS process evidence at the socket boundary.
 //! A launch is valid only for the lifetime of the app started by this desktop.
 mod apps;
+use super::mcp_config::config_conflict;
 pub(crate) mod supervisor;
 
 use super::{trusted_launch, ExternalHost};
@@ -605,13 +606,6 @@ fn read_config(path: &Path) -> CliResult<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
-}
-
-fn config_conflict() -> CliError {
-    CliError::new(
-        "native_desktop_config_conflict",
-        "桌面 MCP 配置无法安全合并，请检查 NoEnding 同名连接器或应用用户配置",
-    )
 }
 
 #[cfg(test)]

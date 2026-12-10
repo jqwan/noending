@@ -131,6 +131,10 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 桌面会话授权
 
+Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex。在「运行工具 → Codex」详情右上角点击锁形按钮开启授权，再从会话选择「在桌面应用中继续」。如果 ChatGPT 已经打开且还未授权，请先正常退出，再从 NoEnding 打开。Windows 会通过 ChatGPT 的已注册应用入口启动，沿用当前用户的登录配置。打开后请在 ChatGPT 中选定会话，信箱跟随当前会话。Store 更新后，NoEnding 按同一应用包族识别 Windows 实际启动的版本，并使用该版本随附的后端核验连接。
+
+Windows 的 Qoder 国际版也支持桌面会话授权。在「运行工具 → Qoder」打开锁形按钮，正常退出已有的 Qoder，再从 NoEnding 会话选择「在桌面应用中继续」。进入 Qoder 后选定目标对话，使用 `noending_session_mailbox` 的 `session_identity` 或信箱工具。NoEnding 会核对启动的 Qoder 实例，并要求工具请求中的两个宿主会话标识一致。每次冷启动从发布者签名的更新清单校验当前安装的运行文件。保留该清单格式和会话协议的更新可以继续使用原有授权开关。
+
 在 macOS 的「运行工具」中打开对应工具的详情页，点击右上角的锁形按钮可以开关桌面会话授权。首次使用默认开启，手动关闭后会保留这一选择。请从 NoEnding 会话的「在桌面应用中继续」打开应用。桌面应用和连接器使用同一个 NoEnding Home，使用信箱的会话须已同步且处于活动状态。会话身份核验目前用于信箱和会话身份查询。
 
 首次调用时，NoEnding 将 Codex 和 DeepSeek Harness 的启动凭证绑定到实际后台进程。这个后台启动的后续连接器会自动登记各自的签名密钥。NoEnding 重启后可恢复仍在运行的后台的授权。后台退出或关闭开关会撤销该后台的信箱访问。NoEnding 每次操作都校验宿主提供的会话 ID。

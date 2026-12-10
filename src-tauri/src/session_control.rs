@@ -466,6 +466,14 @@ impl DesktopHost {
             .open_native_desktop(host, uri)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn open_windows_desktop(&self, tool: AgentTool) -> CliResult<Option<String>> {
+        self.external_sessions
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .open_windows_desktop(crate::external_session::ExternalHost::for_tool(tool)?)
+    }
+
     pub fn set_codex_launch_enabled(&self, enabled: bool) -> CliResult<()> {
         self.set_desktop_launch_enabled(AgentTool::Codex, enabled)
     }

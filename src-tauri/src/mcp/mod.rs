@@ -42,6 +42,8 @@ fn external_connector() -> CliResult<Option<Arc<Connector>>> {
         ExternalHost::Dsh,
         ExternalHost::ZCode,
         ExternalHost::QoderCn,
+        #[cfg(windows)]
+        ExternalHost::QoderWindows,
         ExternalHost::Antigravity,
         ExternalHost::WorkBuddy,
     ]
@@ -59,7 +61,7 @@ fn native_id(connector: &Connector, context: &RequestContext<RoleServer>) -> Cli
     let meta = &context.meta;
     let id = meta.get(host.metadata_key());
     let matched = match host {
-        ExternalHost::QoderCn => id
+        host if host.tool() == crate::domain::AgentTool::Qoder => id
             .and_then(|value| value.get("sessionId"))
             .and_then(Value::as_str)
             .filter(|id| {

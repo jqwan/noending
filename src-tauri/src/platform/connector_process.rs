@@ -5,8 +5,12 @@ use std::{fs::File, io};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProcessIdentity {
     pid: u32,
+    #[cfg(not(windows))]
     started_seconds: u64,
+    #[cfg(not(windows))]
     started_microseconds: u64,
+    #[cfg(windows)]
+    created_filetime: u64,
 }
 
 impl ProcessIdentity {
@@ -19,12 +23,12 @@ impl ProcessIdentity {
         imp::identity(self.pid).as_ref() == Some(self)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn for_pid(pid: u32) -> Option<Self> {
         imp::identity(pid)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn pid(&self) -> u32 {
         self.pid
     }
@@ -41,6 +45,7 @@ pub(crate) fn track_connector(file: &File) -> io::Result<()> {
     imp::track_connector(file)
 }
 
+#[cfg(not(windows))]
 pub(crate) fn connector_parent(file: &File) -> Option<ProcessIdentity> {
     imp::connector_parent(file)
 }
@@ -130,7 +135,23 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod imp {
+    use super::*;
+
+    pub(super) fn track_connector(file: &File) -> io::Result<()> {
+        crate::platform::file_lock::try_lock(file)
+    }
+
+    pub(super) fn identity(pid: u32) -> Option<ProcessIdentity> {
+        Some(ProcessIdentity {
+            pid,
+            created_filetime: crate::platform::windows_desktop::creation_time(pid)?,
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::*;
 
