@@ -467,11 +467,18 @@ impl DesktopHost {
     }
 
     #[cfg(windows)]
-    pub(crate) fn open_windows_desktop(&self, tool: AgentTool) -> CliResult<Option<String>> {
+    pub(crate) fn open_windows_desktop(
+        &self,
+        tool: AgentTool,
+        confirmed: Option<crate::platform::connector_process::ProcessIdentity>,
+    ) -> CliResult<crate::platform::windows_desktop::OpenResult> {
         self.external_sessions
             .as_ref()
             .ok_or_else(unavailable)?
-            .open_windows_desktop(crate::external_session::ExternalHost::for_tool(tool)?)
+            .open_windows_desktop(
+                crate::external_session::ExternalHost::for_tool(tool)?,
+                confirmed,
+            )
     }
 
     pub fn set_codex_launch_enabled(&self, enabled: bool) -> CliResult<()> {

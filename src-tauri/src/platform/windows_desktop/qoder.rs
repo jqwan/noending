@@ -203,12 +203,17 @@ fn verified_images(
     Ok(images)
 }
 
-pub(crate) fn launch(app: &Path) -> io::Result<ProcessIdentity> {
+pub(crate) fn verify_installation(app: &Path) -> io::Result<Vec<File>> {
     let directory = app.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let digest = signed_manifest_hash(directory)?;
     let manifest =
         fs::read(directory.join("resources/fast-update/qoder-fast-update-manifest.json"))?;
-    let _images = verified_images(directory, &manifest, &digest)?;
+    verified_images(directory, &manifest, &digest)
+}
+
+pub(crate) fn launch(app: &Path) -> io::Result<ProcessIdentity> {
+    let directory = app.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let _images = verify_installation(app)?;
     let mut cmd = Command::new(app);
     for (name, _) in std::env::vars_os() {
         if name

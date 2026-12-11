@@ -608,46 +608,77 @@ impl ExternalSessions {
     }
 
     #[cfg(windows)]
-    pub(crate) fn open_windows_desktop(&self, host: ExternalHost) -> CliResult<Option<String>> {
-        use crate::platform::windows_desktop;
-        let _guard = self.proofs.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn open_windows_desktop(
+        &self,
+        host: ExternalHost,
+        confirmed: Option<crate::platform::connector_process::ProcessIdentity>,
+    ) -> CliResult<crate::platform::windows_desktop::OpenResult> {
+        use crate::platform::windows_desktop::{self, OpenResult};
+        let guard = self.proofs.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = LaunchAuthorization::load(&self.home, host)?;
         if !saved.enabled {
-            return Ok(None);
+            return Ok(OpenResult::Direct);
         }
-        let (paths, name, uri) = match host {
-            ExternalHost::Codex => {
-                trusted_launch::prepare_codex_config(&self.home)?;
-                (windows_desktop::app_paths(), "ChatGPT", "codex://")
-            }
-            ExternalHost::QoderWindows => {
-                windows_desktop::qoder::prepare_config(&self.home)?;
-                (
-                    windows_desktop::qoder::app_path().into_iter().collect(),
-                    "Qoder",
-                    "qoder://",
-                )
-            }
+        let paths = match host {
+            ExternalHost::Codex => windows_desktop::app_paths(),
+            ExternalHost::QoderWindows => windows_desktop::qoder::app_path().into_iter().collect(),
             _ => return Err(host.access_required()),
         };
         if paths.is_empty() {
             return Err(host.access_required());
         }
-        for path in &paths {
-            if !windows_desktop::running(path)? {
-                continue;
-            }
-            crate::platform::launcher::open_uri(uri)?;
-            let message = if saved.windows_gui.as_ref().is_some_and(|gui| gui.is_live()) {
-                format!("已打开 {name}，请选择要继续的会话")
-            } else {
-                format!("已打开 {name}。要启用会话信箱，请正常退出 {name} 后，再从 NoEnding 打开")
-            };
-            return Ok(Some(message));
+        let mut instances = windows_desktop::running_instances(&paths)?;
+        // Opening a URI can briefly start a second Electron process which
+        // forwards the request to the existing GUI and exits.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while instances.len() > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            instances = windows_desktop::running_instances(&paths)?;
         }
-        // Publish the key and exact GUI instance together before accepting registrations.
+        let name = host.app_name();
+        let restart = match instances.as_slice() {
+            [] => None,
+            [gui] if saved.windows_gui.as_ref() == Some(gui) => return Ok(OpenResult::Direct),
+            [gui] if confirmed.as_ref() == Some(gui) => Some(gui),
+            [gui] => return Ok(OpenResult::Prompt(gui.clone())),
+            _ if confirmed.is_some() => {
+                return Err(CliError::new(
+                    "desktop_instance_changed",
+                    "无法确认唯一的应用实例，请重新打开会话",
+                ))
+            }
+            _ => return Ok(OpenResult::Direct),
+        };
+        match host {
+            ExternalHost::Codex => trusted_launch::prepare_codex_config(&self.home)?,
+            ExternalHost::QoderWindows => windows_desktop::qoder::prepare_config(&self.home)?,
+            _ => return Err(host.access_required()),
+        }
+        if let Some(gui) = restart {
+            if host == ExternalHost::QoderWindows {
+                windows_desktop::qoder::verify_installation(&paths[0])?;
+            }
+            let current = windows_desktop::running_instances(&paths)?;
+            if !current.is_empty() && current.as_slice() != std::slice::from_ref(gui) {
+                return Err(CliError::new(
+                    "desktop_instance_changed",
+                    "应用实例已更换，请重新打开会话",
+                ));
+            }
+            // Allow connector callbacks and changes to the switch during shutdown.
+            drop(guard);
+            windows_desktop::quit_instance(gui, name)?;
+            // Electron helpers can briefly outlive the browser process.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline
+                && !windows_desktop::running_instances(&paths)?.is_empty()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            return self.open_windows_desktop(host, None);
+        }
         saved.launch_windows(&paths, &self.home)?;
-        Ok(Some(format!(
+        Ok(OpenResult::Opened(format!(
             "已启动 {name}。请选择会话，首次使用信箱时会核验身份"
         )))
     }

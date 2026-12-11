@@ -112,7 +112,11 @@ impl LaunchAuthorization {
         let mut saved: Self = match fs::read(Self::path(home, host)) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == ErrorKind::NotFound => Self {
-                enabled: cfg!(target_os = "macos"),
+                enabled: match host {
+                    #[cfg(windows)]
+                    ExternalHost::Codex | ExternalHost::QoderWindows => true,
+                    _ => cfg!(target_os = "macos"),
+                },
                 ..Self::default()
             },
             Err(error) => return Err(error.into()),

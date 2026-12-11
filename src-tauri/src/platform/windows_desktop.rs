@@ -183,20 +183,110 @@ fn processes() -> io::Result<Vec<PROCESSENTRY32W>> {
     }
 }
 
-pub(crate) fn running(app: &Path) -> io::Result<bool> {
-    Ok(processes()?.iter().any(|entry| {
+pub(crate) enum OpenResult {
+    Direct,
+    Opened(String),
+    Prompt(ProcessIdentity),
+}
+
+// Electron runs helpers from the GUI executable too. Group by ancestry within
+// the interactive Windows session before deciding which instance to offer.
+pub(crate) fn running_instances(apps: &[PathBuf]) -> io::Result<Vec<ProcessIdentity>> {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut session = 0;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut matches = HashMap::new();
+    for entry in processes()? {
         let name = &entry.szExeFile[..entry
             .szExeFile
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len())];
-        app.file_name()
-            .is_some_and(|expected| expected.eq_ignore_ascii_case(&OsString::from_wide(name)))
-            && Process::open(entry.th32ProcessID)
-                .and_then(|p| p.image())
-                .as_deref()
-                == Some(app)
-    }))
+        let name = OsString::from_wide(name);
+        if !apps.iter().any(|app| {
+            app.file_name()
+                .is_some_and(|expected| expected.eq_ignore_ascii_case(&name))
+        }) {
+            continue;
+        }
+        let pid = entry.th32ProcessID;
+        let mut candidate_session = 0;
+        if unsafe { ProcessIdToSessionId(pid, &mut candidate_session) } == 0
+            || candidate_session != session
+        {
+            continue;
+        }
+        let Some(process) = Process::open(pid) else {
+            continue;
+        };
+        if process.image().is_some_and(|image| apps.contains(&image)) {
+            matches.insert(pid, (entry.th32ParentProcessID, process));
+        }
+    }
+    Ok(matches
+        .iter()
+        .filter(|(_, (parent, child))| {
+            !matches
+                .get(parent)
+                .is_some_and(|(_, process)| process.created <= child.created)
+        })
+        .filter_map(|(&pid, _)| ProcessIdentity::for_pid(pid))
+        .collect())
+}
+
+pub(crate) fn quit_instance(expected: &ProcessIdentity, name: &str) -> io::Result<()> {
+    use windows_sys::Win32::System::RestartManager::{
+        RmEndSession, RmRegisterResources, RmShutdown, RmStartSession, CCH_RM_SESSION_KEY,
+        RM_UNIQUE_PROCESS,
+    };
+    let Some(process) = Process::open(expected.pid()) else {
+        return Ok(());
+    };
+    if !expected.is_live() {
+        return Ok(());
+    }
+    let resource = RM_UNIQUE_PROCESS {
+        dwProcessId: expected.pid(),
+        ProcessStartTime: FILETIME {
+            dwLowDateTime: process.created as u32,
+            dwHighDateTime: (process.created >> 32) as u32,
+        },
+    };
+    let mut session = 0;
+    let mut key = [0; CCH_RM_SESSION_KEY as usize + 1];
+    unsafe {
+        let status = RmStartSession(&mut session, 0, key.as_mut_ptr());
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let status = RmRegisterResources(session, 0, null(), 1, &resource, 0, null());
+        // No files, services, force flag or system-managed relaunch: the chosen
+        // process receives a normal shutdown request; NoEnding owns the cold launch.
+        let status = if status == 0 {
+            RmShutdown(session, 0, None)
+        } else {
+            status
+        };
+        RmEndSession(session);
+        if status != 0 && expected.is_live() {
+            return Err(io::Error::other(format!(
+                "{name} 未能正常退出，请检查应用窗口后重试（{}）",
+                io::Error::from_raw_os_error(status as i32)
+            )));
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while expected.is_live() {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::other(format!(
+                "{name} 尚未退出，请检查应用窗口后重试"
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 pub(crate) fn launch(apps: &[PathBuf], key: &str) -> io::Result<ProcessIdentity> {
@@ -431,12 +521,65 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires Windows PowerShell and an interactive Windows session"]
+    fn restart_manager_quits_only_the_confirmed_gui_instance() {
+        use std::os::windows::process::CommandExt;
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("ready");
+        let executable = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        // A disposable hidden form pumps real session-end messages. The timer
+        // also closes it if the test runner exits unexpectedly.
+        let script = r#"
+            $ErrorActionPreference = 'Stop'
+            Add-Type -AssemblyName System.Windows.Forms
+            $form = New-Object Windows.Forms.Form
+            $form.ShowInTaskbar = $false
+            $form.Opacity = 0
+            $timer = New-Object Windows.Forms.Timer
+            $timer.Interval = 60000
+            $timer.Add_Tick({ $form.Close() })
+            $form.Add_Shown({ $timer.Start(); [IO.File]::WriteAllText($env:NOENDING_FIXTURE_READY, 'ready') })
+            [Windows.Forms.Application]::Run($form)
+        "#;
+        let mut child = Command::new(executable)
+            .creation_flags(CREATE_NO_WINDOW)
+            .env("NOENDING_FIXTURE_READY", &ready)
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let expected = ProcessIdentity::for_pid(child.id()).unwrap();
+        let mut previous = serde_json::to_value(&expected).unwrap();
+        previous["created_filetime"] = 0.into();
+        quit_instance(&serde_json::from_value(previous).unwrap(), "fixture").unwrap();
+        assert!(expected.is_live());
+        quit_instance(&expected, "fixture").unwrap();
+        assert!(!expected.is_live());
+        child.wait().unwrap();
+    }
+
+    #[test]
     #[ignore = "requires a running Microsoft Store ChatGPT desktop"]
     fn registered_store_package_includes_the_running_chatgpt_image() {
         let paths = app_paths();
         let running = paths
             .iter()
-            .find(|path| super::running(path).unwrap())
+            .find(|path| {
+                !running_instances(std::slice::from_ref(path))
+                    .unwrap()
+                    .is_empty()
+            })
             .unwrap();
         assert!(running
             .parent()

@@ -399,11 +399,14 @@ async fn open_desktop_session(
     #[cfg(target_os = "macos")]
     if let Ok(runtime) = crate::external_session::ExternalHost::for_tool(agent) {
         use crate::{
-            platform::trusted_desktop::{self, RestartChoice},
+            platform::{
+                desktop_restart::{self, RestartChoice},
+                trusted_desktop,
+            },
             session_control::DesktopHost,
         };
 
-        let _opening = trusted_desktop::begin_open(runtime)?;
+        let _opening = desktop_restart::begin_open(runtime)?;
         let host = app.state::<DesktopHost>();
         let status = host
             .desktop_launch_status(agent)
@@ -464,7 +467,7 @@ async fn open_desktop_session(
                         .desktop_launch_status(agent)
                         .is_ok_and(|status| status.restart_needed)
             }) {
-                match trusted_desktop::confirm_restart(runtime, window, &on_restart_prompt).await {
+                match desktop_restart::confirm_restart(runtime, window, &on_restart_prompt).await {
                     RestartChoice::Cancel => return Ok(None),
                     RestartChoice::Continue => {}
                     RestartChoice::Restart => {
@@ -553,16 +556,32 @@ async fn open_desktop_session(
     }
     #[cfg(windows)]
     if agent == AgentTool::Codex || (agent == AgentTool::Qoder && open.uri == "qoder://") {
-        let handle = app.clone();
-        match run_on_blocking_worker(move || {
-            handle
-                .state::<crate::session_control::DesktopHost>()
-                .open_windows_desktop(agent)
-        })
-        .await?
-        {
-            Ok(Some(note)) => return Ok(Some(crate::adapters::DesktopResume { note, ..open })),
-            Ok(None) => {}
+        use crate::platform::{
+            desktop_restart::{begin_open, confirm_restart, RestartChoice},
+            windows_desktop::OpenResult,
+        };
+        let runtime = crate::external_session::ExternalHost::for_tool(agent)
+            .map_err(|error| other(error.message))?;
+        let _opening = begin_open(runtime)?;
+        let attempt = |confirmed| {
+            let handle = app.clone();
+            run_on_blocking_worker(move || {
+                handle
+                    .state::<crate::session_control::DesktopHost>()
+                    .open_windows_desktop(agent, confirmed)
+            })
+        };
+        let result = match attempt(None).await? {
+            Ok(OpenResult::Prompt(candidate)) => {
+                match confirm_restart(runtime, window, &on_restart_prompt).await {
+                    RestartChoice::Cancel => return Ok(None),
+                    RestartChoice::Continue => OpenResult::Direct,
+                    RestartChoice::Restart => attempt(Some(candidate))
+                        .await?
+                        .map_err(|error| other(error.message))?,
+                }
+            }
+            Ok(result) => result,
             Err(error) => {
                 crate::platform::launcher::open_uri(&open.uri)?;
                 return Ok(Some(crate::adapters::DesktopResume {
@@ -570,9 +589,16 @@ async fn open_desktop_session(
                     ..open
                 }));
             }
+        };
+        match result {
+            OpenResult::Opened(note) => {
+                return Ok(Some(crate::adapters::DesktopResume { note, ..open }))
+            }
+            OpenResult::Direct => {}
+            OpenResult::Prompt(_) => return Err(other("应用实例已更换，请重新选择是否重启")),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (app, window, agent, on_restart_prompt);
     crate::platform::launcher::open_uri(&open.uri)?;
     Ok(Some(open))

@@ -1817,6 +1817,50 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_desktop_authorization_defaults_on_and_preserves_each_tools_choice_after_restart() {
+    use noending_lib::session_control::DesktopHost;
+    use std::sync::Arc;
+
+    let f = Fixture::new();
+    let start = || {
+        let db = Arc::new(Db::open(&f.home.db_path).unwrap());
+        DesktopHost::start_with_external_sessions(&f.home, db, |_, _| unreachable!(), || {})
+            .unwrap()
+    };
+    let host = start();
+    for tool in [AgentTool::Codex, AgentTool::Qoder] {
+        let status = host.desktop_launch_status(tool).unwrap();
+        assert!(status.enabled);
+        assert!(!status.connected);
+    }
+    host.set_desktop_launch_enabled(AgentTool::Qoder, false)
+        .unwrap();
+    drop(host);
+
+    let host = start();
+    assert!(
+        !host
+            .desktop_launch_status(AgentTool::Qoder)
+            .unwrap()
+            .enabled
+    );
+    assert!(host.codex_launch_status().unwrap().enabled);
+    host.set_codex_launch_enabled(false).unwrap();
+    host.set_desktop_launch_enabled(AgentTool::Qoder, true)
+        .unwrap();
+    drop(host);
+
+    let host = start();
+    assert!(!host.codex_launch_status().unwrap().enabled);
+    assert!(
+        host.desktop_launch_status(AgentTool::Qoder)
+            .unwrap()
+            .enabled
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_their_own_namespace() {

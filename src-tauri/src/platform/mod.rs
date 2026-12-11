@@ -3,6 +3,8 @@ pub(crate) mod connector_process;
 #[cfg(windows)]
 pub mod conpty;
 pub mod desktop;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod desktop_restart;
 pub mod exec_resolver;
 pub mod exec_runner;
 pub mod file_lock;
