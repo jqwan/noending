@@ -185,6 +185,7 @@ pub fn lookup_with_context(
                     extra.extend(
                         team.positions
                             .iter()
+                            .filter(|position| position.target_id.is_none())
                             .map(|position| position.role.content.name.as_str()),
                     );
                     add(

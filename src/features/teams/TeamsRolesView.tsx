@@ -3,6 +3,7 @@ import { api } from "../../api";
 import type { Route, TeamRolesTab } from "../../app/routes";
 import BoardLoading from "../../components/BoardLoading";
 import CustomSelect from "../../components/CustomSelect";
+import { DetailPanelProvider } from "../../components/DetailLayout";
 import BoardToolbar from "../../components/BoardToolbar";
 import EmptyState from "../../components/EmptyState";
 import Icon, { type IconName } from "../../components/Icon";
@@ -10,10 +11,12 @@ import { useViewPreference, useViewScroll, useViewState } from "../../hooks/useV
 import PageHeader from "../../layout/PageHeader";
 import { FileWarnings } from "./RoleControls";
 import ScheduleTemplatesBoard from "../schedules/ScheduleTemplatesBoard";
-import { TeamForm, TemplateForm } from "./TeamForms";
+import { TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
-import { rememberRoleTemplate, rememberTeam, roleTemplateCatalogResource, teamCatalogResource } from "./teamResources";
+import { rememberRoleTemplate, roleTemplateCatalogResource, useWorkspaceTeam } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
+import { DetailLoading } from "../../components/DetailSection";
+import { TeamActions, TeamOverview } from "./TeamDetailView";
 import AgentTemplateForm from "../agents/AgentTemplateForm";
 import { agentDocuments, agentTemplateCatalog, changeAgentTemplateCatalog } from "../agents/agentTemplates";
 
@@ -27,13 +30,6 @@ const boardTabs: { tab: TeamRolesTab; label: string; icon: IconName }[] = [
 ];
 
 const boardFilters = {
-  teams: {
-    label: "职位配备",
-    options: [
-      { value: "all", label: "全部" }, { value: "vacant", label: "有空缺职位" },
-      { value: "filled", label: "职位均已配备" }, { value: "empty", label: "尚未设立职位" },
-    ],
-  },
   templates: {
     label: "提示词",
     options: [
@@ -52,14 +48,15 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
   tab?: TeamRolesTab; navigate: (route: Route) => void;
 }) {
   const [creatingTab, setCreatingTab] = useState<TeamRolesTab | null>(null);
-  const creating = creatingTab === tab;
+  const creating = creatingTab === tab && tab !== "teams";
   const closeCreate = () => setCreatingTab(null);
   const teams = tab === "teams";
   const schedules = tab === "schedule-templates";
   const agents = tab === "agent-templates";
-  const action = teams ? "新建团队" : schedules ? "新建指令模板" : agents ? "新建智能体模板" : "新建职位模板";
-  return <div className="main board-page">
-    <PageHeader title="团队与模板" icon={<Icon name="team" />} navigation={
+  const team = useWorkspaceTeam(teams);
+  const action = schedules ? "新建指令模板" : agents ? "新建智能体模板" : "新建职位模板";
+  const content = <div className={teams ? "main detail-page" : "main board-page"}>
+    <PageHeader title={(teams && team.team?.name) || "团队与模板"} icon={<Icon name="team" />} navigation={
       <div className="settings-seg icon-seg" role="group" aria-label="团队与模板子页">
         {boardTabs.map(item => <button key={item.tab} type="button" className={item.tab === tab ? "on" : ""}
           aria-pressed={item.tab === tab} aria-label={item.label} title={item.label}
@@ -67,20 +64,20 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
           <Icon name={item.icon} />
         </button>)}
       </div>
-    } actions={<button type="button" className="btn ghost icon-button" aria-label={action} title={action}
+    } actions={teams ? team.team && <TeamActions team={team.team} retry={team.retry} /> : <button type="button" className="btn ghost icon-button" aria-label={action} title={action}
       onClick={() => setCreatingTab(tab)}><Icon name="plus" /></button>} />
-    {teams && <TeamsBoard navigate={navigate} />}
+    {teams && <>
+      {team.error && <ReadFailure message={`读取团队失败。${team.error}`} retry={team.retry} />}
+      <FileWarnings failures={team.value?.unreadable_teams ?? []} message="读取团队配置时发现问题。" />
+      {!team.value && !team.error && <DetailLoading>正在读取团队…</DetailLoading>}
+      {team.value && !team.team && <EmptyState title="当前团队不可用。" />}
+      {team.team && <TeamOverview team={team.team} navigate={navigate} />}
+    </>}
     {tab === "templates" && <TemplatesBoard navigate={navigate} />}
     {schedules && <ScheduleTemplatesBoard navigate={navigate} creating={creating} onCloseCreate={closeCreate} />}
     {agents && <AgentTemplatesBoard navigate={navigate} />}
-    {creating && !schedules && <ActionDialog key={tab} wide={!teams} title={action} onClose={closeCreate}>
-      {({ busy, onCancel, run }) => teams
-        ? <TeamForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
-          const team = await api.createTeam(input);
-          rememberTeam(team);
-          navigate({ view: "team", teamId: team.id, initialTitle: team.name });
-        })} />
-        : agents ? <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
+    {creating && !schedules && <ActionDialog key={tab} wide title={action} onClose={closeCreate}>
+      {({ busy, onCancel, run }) => agents ? <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
           const template = await api.saveAgentTemplate(input);
           changeAgentTemplateCatalog(template.id, template);
           navigate({ view: "agent-template", templateId: template.id, initialTitle: template.name });
@@ -92,23 +89,7 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
         })} />}
     </ActionDialog>}
   </div>;
-}
-
-function TeamsBoard({ navigate }: { navigate: (route: Route) => void }) {
-  const { value, error, retry } = useResourceRead(teamCatalogResource, "catalog");
-  const entries = value?.teams.map((team): BoardEntry => {
-    const members = new Set(team.positions.flatMap(position => position.members));
-    const vacant = team.positions.filter(position => !position.members.length).length;
-    return {
-      id: team.id, name: team.name, description: team.description,
-      meta: [`${team.positions.length} 个职位`, `${members.size} 名成员`, vacant ? `${vacant} 个空缺` : ""].filter(Boolean).join(" · "),
-      category: !team.positions.length ? "empty" : vacant ? "vacant" : "filled",
-      search: [team.name, team.description, ...team.positions.map(position => position.name)],
-      route: { view: "team", teamId: team.id, initialTitle: team.name },
-    };
-  });
-  return <DirectoryBoard tab="teams" label="团队" icon="team" entries={entries} navigate={navigate}
-    warnings={value?.unreadable_teams} error={error} retry={retry} searchHint="名称、目标、职位或 ID" />;
+  return <DetailPanelProvider kind="team" enabled={teams && Boolean(team.team)}>{content}</DetailPanelProvider>;
 }
 
 function TemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {

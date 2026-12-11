@@ -401,7 +401,7 @@ pub fn prepare_preset_profiles(
         }
     }
     let member = project.map(|_| id);
-    super::teams::prepare_workspace_steward_locked(home, member)
+    super::teams::prepare_workspace_team_locked(db, home, member)
 }
 
 fn create_profile_locked(

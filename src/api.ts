@@ -288,8 +288,8 @@ export const api = {
   // 协作室：读取不隐式创建房间；首次开启前 room=null。
   collaborationRoomGet: (taskId: string) =>
     invoke<import("./types").CollaborationRoomView>("collaboration_room_get", { taskId }),
-  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null, agentId: string | null = null, teamId: string | null = null) =>
-    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query, agentId, teamId }),
+  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null, agentId: string | null = null) =>
+    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query, agentId }),
   collaborationRoomStart: (
     taskId: string,
     members: import("./types").CollaborationStartedMember[],
@@ -403,10 +403,8 @@ export const api = {
   listAgentBoardProfiles: () => invoke<import("./types").AgentBoardProfile[]>("list_agent_board_profiles"),
   listTeamAgents: () => invoke<import("./types").TeamAgent[]>("list_team_agents"),
   getTeam: (id: string) => invoke<import("./types").Team | null>("get_team", { id }),
-  createTeam: (input: import("./types").TeamInput) => invoke<import("./types").Team>("create_team", { input }),
   changeTeam: (version: import("./types").RoleVersion, edit: import("./types").TeamEdit) =>
     invoke<import("./types").Team>("change_team", { version, edit }),
-  deleteTeam: (version: import("./types").RoleVersion) => invoke<void>("delete_team", { version }),
 };
 
 export type { AgentTool };

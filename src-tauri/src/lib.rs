@@ -121,7 +121,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 let collaboration_cache =
                     std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
-                let watcher = cli::watch_changes(state.db.clone(), move || {
+                let watcher = cli::watch_changes(state.db.clone(), &home, move || {
                     let state = handle.state::<commands::AppState>();
                     let registry = handle.state::<terminal::TerminalRegistry>();
                     registry.bind_discovered(&state.db);
@@ -381,9 +381,7 @@ pub fn run() {
             commands::agent::list_agent_board_profiles,
             commands::agent::list_team_agents,
             commands::agent::get_team,
-            commands::agent::create_team,
             commands::agent::change_team,
-            commands::agent::delete_team,
             remote::remote_status,
             remote::remote_set_start_on_launch,
             remote::remote_start,

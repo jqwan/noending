@@ -8,7 +8,7 @@ import ProjectDetail from "./ProjectDetail";
 import { clearProjectDetailCache } from "./projectDetailCache";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import { api } from "../../api";
-import type { AgentHeartbeat, SkillInventory, ProjectDetailData, OperationStatus } from "../../types";
+import type { AgentHeartbeat, SkillInventory, ProjectDetailData, OperationStatus, Team, TeamPosition } from "../../types";
 
 vi.mock("../../api", () => ({
   api: {
@@ -25,6 +25,8 @@ vi.mock("../../api", () => ({
     disableSkillProjects: vi.fn(),
     listProjectCards: vi.fn(),
     listTeams: vi.fn(),
+    listTeamAgents: vi.fn(),
+    changeTeam: vi.fn(),
     listSessions: vi.fn(),
     sendSummaryDelegation: vi.fn(),
     createWorkstream: vi.fn(),
@@ -95,6 +97,8 @@ beforeEach(() => {
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([]);
   vi.mocked(api.listTeams).mockReset().mockResolvedValue({ teams: [], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockReset().mockResolvedValue([]);
+  vi.mocked(api.changeTeam).mockReset();
   vi.mocked(api.createWorkstream).mockReset();
   vi.mocked(api.cleanMissingProjectPaths).mockReset();
   vi.mocked(api.getToolStatus).mockResolvedValue({
@@ -117,27 +121,63 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("shows linked teams, refreshes after a project merge and opens team detail", async () => {
-  const team = { id: "release", name: "发布组", revision: "1", description: "", guidelines: "", positions: [], project_ids: ["p1"] };
-  vi.mocked(api.listTeams).mockResolvedValue({
-    teams: [team, { ...team, id: "docs", name: "文档组", project_ids: ["p1", "p2"] },
-      { ...team, id: "other", name: "其他组", project_ids: ["p2"] }],
-    unreadable_teams: [],
+it("edits project lead duties, assigns one agent and clears the same seat", async () => {
+  const seat: TeamPosition = {
+    id: "project-lead", kind: "project_lead", target_id: "p1", name: "Test Project", revision: "1",
+    description: "", prompt: "", template: null, customized: false, members: [],
+  };
+  let team: Team = {
+    id: "release", name: "发布组", revision: "1", description: "", guidelines: "",
+    positions: [{ ...seat, id: "other-lead", target_id: "p2", name: "其他项目", members: ["other"] }, seat],
+  };
+  vi.mocked(api.listTeams).mockImplementation(async () => ({ teams: [team], unreadable_teams: [] }));
+  vi.mocked(api.listTeamAgents).mockResolvedValue([
+    { id: "one", name: "小诺", project_id: "a1", archived: false },
+    { id: "two", name: "小安", project_id: "a2", archived: false },
+  ]);
+  vi.mocked(api.changeTeam).mockImplementation(async (version, edit) => {
+    if (edit.action !== "set_members" && edit.action !== "update_position") throw Error("预期更新负责人");
+    const update = edit.action === "set_members" ? { members: edit.members } : edit.input;
+    team = {
+      ...team, revision: String(Number(version.revision) + 1),
+      positions: team.positions.map(position => position.id === edit.position_id ? { ...position, ...update } : position),
+    };
+    return team;
   });
   vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
   render(<ProjectDetail projectId="p1" navigate={navigate} />);
-  const list = within(await screen.findByRole("region", { name: "关联团队列表" }));
-  expect(list.getByRole("button", { name: "文档组" })).toBeTruthy();
-  expect(list.queryByRole("button", { name: "其他组" })).toBeNull();
+  const list = within(await screen.findByRole("region", { name: "项目负责人席位" }));
+  expect(list.getByText("空缺")).toBeTruthy();
+  expect(list.queryByText("其他项目")).toBeNull();
 
-  vi.mocked(api.listTeams).mockResolvedValue({
-    teams: [team, { ...team, id: "docs", name: "文档组" }, { ...team, id: "other", name: "其他组" }],
-    unreadable_teams: [],
+  fireEvent.click(list.getByRole("button", { name: "编辑职位 Test Project" }));
+  const editor = within(screen.getByRole("dialog", { name: "编辑职位" }));
+  expect(editor.getByRole("textbox", { name: "职位名称" })).toHaveProperty("readOnly", true);
+  fireEvent.change(editor.getByRole("textbox", { name: "简介（可选）" }), { target: { value: "复核项目交付" } });
+  fireEvent.click(editor.getByRole("button", { name: "保存职位" }));
+  await list.findByText("复核项目交付");
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "1" }, {
+    action: "update_position", position_id: seat.id, input: { name: seat.name, description: "复核项目交付", prompt: "" },
   });
-  act(() => notifyDataChanged(["projects"]));
-  fireEvent.click(await list.findByRole("button", { name: "其他组" }));
-  expect(list.getAllByRole("button", { name: "文档组" })).toHaveLength(1);
-  expect(navigate).toHaveBeenCalledWith({ view: "team", teamId: "other", initialTitle: "其他组" });
+
+  const appoint = list.getByRole("button", { name: "分配智能体到 Test Project" });
+  fireEvent.click(appoint);
+  fireEvent.click(await screen.findByRole("radio", { name: "小诺" }));
+  fireEvent.click(screen.getByRole("radio", { name: "小安" }));
+  expect(screen.getByRole("radio", { name: "小诺", checked: false })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
+  await list.findByText("小安");
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "2" }, {
+    action: "set_members", position_id: seat.id, members: ["two"],
+  });
+
+  fireEvent.click(appoint);
+  fireEvent.click(screen.getByRole("radio", { name: "空缺" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
+  await list.findByText("空缺");
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "3" }, {
+    action: "set_members", position_id: seat.id, members: [],
+  });
 });
 
 function mockDetail(): ProjectDetailData {

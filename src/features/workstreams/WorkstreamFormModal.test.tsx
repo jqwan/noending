@@ -51,7 +51,7 @@ it("opens project multi-select list and allows toggling projects", async () => {
   expect(checkbox).toHaveProperty("checked", true);
   fireEvent.click(screen.getByRole("button", { name: "确定" }));
   expect(screen.getByRole("button", { name: "移除项目 后端服务" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button",{name:"选择关联智能体"}));
+  fireEvent.click(screen.getByRole("button",{name:"选择关注者"}));
   fireEvent.click(await screen.findByRole("checkbox",{name:"Mom"}));
   fireEvent.click(screen.getByRole("button",{name:"确定"}));
   await screen.findByRole("button",{name:"移除智能体 Mom"});

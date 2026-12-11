@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import { timeAgo, Field, useRefreshSignal } from "../../components/common";
 import { useResourceRead } from "../../hooks/useResourceRead";
-import { teamCatalogResource } from "../teams/teamResources";
+import { teamAgentsResource, teamCatalogResource } from "../teams/teamResources";
 import type {
   CollaborationMemberState,
   CollaborationStartedMember,
@@ -87,7 +87,7 @@ export default function CollaborationRoomView({
   const [edited, setEdited] = useState<{ revision: number; value: CollaborationSelection } | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const { value: teamCatalog, error: teamsError, retry: retryTeams } =
-    useResourceRead(teamCatalogResource, "catalog", setupOpen && projects.length > 0);
+    useResourceRead(teamCatalogResource, "catalog", setupOpen);
   useRefreshSignal(() => { if (setupOpen) retryTeams(); });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -120,11 +120,18 @@ export default function CollaborationRoomView({
   }, [config, room]);
   const draftSelection = edited && edited.revision === revision ? edited.value : saved;
   const projectIds = new Set(projects.map(project => project.id));
-  const teams = (teamCatalog?.teams ?? []).filter(team => team.project_ids.some(id => projectIds.has(id)));
-  const teamMemberIds = new Set(teams.flatMap(team => team.positions.flatMap(position => position.members)));
+  const leadIds = new Set((teamCatalog?.teams[0]?.positions ?? [])
+    .filter(position => (position.kind === "task_lead" && position.target_id === taskId)
+      || (position.kind === "project_lead" && position.target_id !== null && projectIds.has(position.target_id)))
+    .flatMap(position => position.members));
+  const roster = useResourceRead(teamAgentsResource, "agents", setupOpen && leadIds.size > 0);
+  const eligibleAgents = new Map(agents.map(agent => [agent.id, agent]));
+  for (const agent of roster.value ?? []) {
+    if (leadIds.has(agent.id)) eligibleAgents.set(agent.id, agent);
+  }
   const selected = draftSelection.selected.filter(member =>
     (member.project_id !== null && projectIds.has(member.project_id))
-    || (member.agent_id !== null && (teamMemberIds.has(member.agent_id) || agents.some(agent => agent.id === member.agent_id))),
+    || (member.agent_id !== null && (leadIds.has(member.agent_id) || eligibleAgents.has(member.agent_id))),
   );
   const selection: CollaborationSelection = {
     selected,
@@ -333,7 +340,9 @@ export default function CollaborationRoomView({
         />
       </section> : <>{feedback}{children}</>}</DetailLayout>
     {setupOpen && !running && !archived && <CollaborationSetupModal
-      taskId={taskId} projects={projects} agents={agents} teams={teams} teamsError={teamsError} retryTeams={retryTeams}
+      taskId={taskId} projects={projects} agents={[...eligibleAgents.values()]} leadIds={[...leadIds].sort()}
+      loadingRoster={!teamCatalog && !teamsError} rosterError={teamsError || roster.error}
+      retryRoster={() => { retryTeams(); roster.retry(); }}
       selection={selection} firstMessage={draft.trim() || null}
       navigate={navigate} onChange={setSelection} onClose={() => setSetupOpen(false)}
       onStart={() => void start(draft.trim() || null)} />}

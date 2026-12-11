@@ -66,6 +66,61 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
     Ok(())
 }
 
+/// Resolve appointments at read time so recipients can evaluate a request against
+/// the current division of work. Local mail includes user letters and room invites.
+pub(crate) fn read_with_context(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    message_id: &str,
+) -> CliResult<serde_json::Value> {
+    use serde_json::json;
+    let message = db.mailbox_read_with_sender(session, message_id)?;
+    let sender = message.sender_session_id.as_deref();
+    let authority = match sender {
+        None => json!({"kind":"workspace"}),
+        Some(id) => sender_authority(db, home, id).unwrap_or_else(
+            |error| json!({"kind":"unavailable", "session_id":id, "error":error.to_string()}),
+        ),
+    };
+    let mut value = serde_json::to_value(message)?;
+    value["sender_authority"] = authority;
+    Ok(value)
+}
+
+fn sender_authority(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+) -> crate::error::Result<serde_json::Value> {
+    use serde_json::json;
+    let Some(agent) = crate::agent::session_agent_id(db, session)? else {
+        return Ok(json!({"kind":"session","session_id":session,"current_positions":[]}));
+    };
+    let team = crate::agent::list_teams(db, home)?
+        .teams
+        .into_iter()
+        .next()
+        .ok_or_else(|| crate::error::other("无法读取工作区团队"))?;
+    let positions: Vec<_> = team
+        .positions
+        .iter()
+        .filter(|position| position.members.contains(&agent))
+        .map(|position| {
+            json!({
+                "position_id":position.role.version.id,
+                "kind":position.kind,
+                "target_id":position.target_id,
+                "name":position.role.content.name,
+                "description":position.role.content.description,
+                "prompt":position.role.content.prompt,
+            })
+        })
+        .collect();
+    Ok(json!({"kind":"agent","session_id":session,"agent_id":agent,
+              "current_positions":positions,"team_guidelines":team.content.guidelines}))
+}
+
 pub(crate) fn send_as(
     db: &Db,
     home: &NoEndingHome,

@@ -901,17 +901,25 @@ export interface AgentBoardProfile {
   warning: string | null;
 }
 export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean }
-export interface TeamPosition extends TeamRole { members: string[] }
-export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[]; project_ids: string[] }
+export type TeamPositionKind = "chief" | "office" | "specialist" | "project_lead" | "task_lead";
+export type CustomTeamPositionKind = Extract<TeamPositionKind, "office" | "specialist">;
+export type TargetTeamPositionKind = Extract<TeamPositionKind, "project_lead" | "task_lead">;
+export interface TeamPosition extends TeamRole {
+  kind: TeamPositionKind;
+  target_id: string | null;
+  members: string[];
+  delegated_session_id?: string | null;
+}
+export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
 export type TeamEdit =
   | { action: "update"; input: TeamInput }
-  | { action: "set_projects"; project_ids: string[] }
-  | { action: "create_position"; input: RoleContent; template: RoleVersion | null }
+  | { action: "create_position"; kind: CustomTeamPositionKind; input: RoleContent; template: RoleVersion | null }
   | { action: "update_position"; position_id: string; input: RoleContent }
   | { action: "restore_position"; position_id: string; template: RoleVersion }
   | { action: "delete_position"; position_id: string }
-  | { action: "set_members"; position_id: string; members: string[] };
+  | { action: "set_members"; position_id: string; members: string[] }
+  | { action: "delegate_appointment"; position_id: string; session_id: string | null };
 
 export interface RoleTemplateApplyResult {
   write_failures: string[];

@@ -31,6 +31,8 @@ export function apply(ctx) {
     cursor: { type: "integer" },
     limit: { type: "integer" },
     id: { type: "string" },
+    position_id: { type: "string" },
+    members: { type: "array", items: { type: "string" }, description: "Agent IDs. An empty array leaves the position vacant." },
   };
   const tools = [
     { method: "session_identity", description: "Find the verified NoEnding ID of this session." },
@@ -38,7 +40,10 @@ export function apply(ctx) {
     { method: "mailbox_read", description: "Read a message in this session's NoEnding mailbox.", required: ["message_id"], ownMailbox: true },
     { method: "mailbox_mark", description: "Mark one message in this session's mailbox, using the revision you read.", required: ["message_id", "revision", "state"], optional: ["request_id"], ownMailbox: true },
     { method: "mailbox_send", description: "Send a message to another NoEnding session. NoEnding supplies the verified sender.", required: ["session", "message"], optional: ["request_id"] },
-    { method: "request_get", description: "Inspect a mailbox write receipt from this verified NoEnding session.", required: ["id"] },
+    { method: "request_get", description: "Inspect a write receipt from this verified NoEnding session.", required: ["id"] },
+    { method: "team_show", description: "Read workspace positions, appointments, responsibilities and collaboration rules." },
+    { method: "team_delegations", description: "Find positions this verified session has been entrusted to fill and eligible agent IDs." },
+    { method: "team_appoint", description: "Appoint members using a one-time delegation from the user.", required: ["position_id", "members"], optional: ["request_id"] },
     { method: "agent_self", description: "Read the public profile of the NoEnding agent bound to this session." },
   ];
   for (const tool of tools) {

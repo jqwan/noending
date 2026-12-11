@@ -22,7 +22,9 @@ const SectionKindContext = createContext<string | null>(null);
 const FooterContext = createContext<HTMLElement | null>(null);
 const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 480;
 
-export function DetailPanelProvider({ kind, children, hint }: { kind: string; children: ReactNode; hint?: string }) {
+export function DetailPanelProvider({ kind, children, hint, enabled = true }: {
+  kind: string; children: ReactNode; hint?: string; enabled?: boolean;
+}) {
   // 同组子页共用右栏及其卡片偏好，主区卡片仍使用各自页面类型。
   const group = kind === "collaboration" ? "task" : kind === "terminal" ? "session" : kind;
   const [open, setOpen] = useViewPreference(`details.${group}.panel`, !(window.matchMedia?.("(max-width: 900px)").matches ?? false), booleanPreference);
@@ -34,7 +36,9 @@ export function DetailPanelProvider({ kind, children, hint }: { kind: string; ch
     if (element.current?.contains(document.activeElement)) button.current?.focus();
     setOpen(false);
   };
-  return <PanelContext.Provider value={{ kind, group, open, width, resize: setWidth, id, button, element, close, hint, toggle: () => open ? close() : setOpen(true) }}>{children}</PanelContext.Provider>;
+  return <PanelContext.Provider value={enabled ? { kind, group, open, width, resize: setWidth, id, button, element, close, hint, toggle: () => open ? close() : setOpen(true) } : null}>
+    {children}
+  </PanelContext.Provider>;
 }
 
 export function useDetailSectionKind() {

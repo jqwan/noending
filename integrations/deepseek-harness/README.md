@@ -14,4 +14,7 @@ Cordis 插件每次都从工具执行上下文读取当前会话的原生 ID。N
 | `noending_mailbox_mark` | 标记已读或未读 |
 | `noending_mailbox_send` | 向 NoEnding 会话发信 |
 | `noending_request_get` | 查看本会话的写入回执 |
+| `noending_team_show` | 查看工作区团队、职位和协作规则 |
+| `noending_team_delegations` | 查询用户委托当前会话任命的职位及候选智能体 |
+| `noending_team_appoint` | 为受托职位任命智能体，传空列表可留空 |
 | `noending_agent_self` | 查看已绑定智能体的公开身份 |

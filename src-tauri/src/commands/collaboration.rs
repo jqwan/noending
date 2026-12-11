@@ -38,7 +38,6 @@ pub async fn collaboration_candidates(
     limit: Option<usize>,
     project_id: Option<String>,
     agent_id: Option<String>,
-    team_id: Option<String>,
     query: Option<String>,
 ) -> Result<Value> {
     let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
@@ -52,7 +51,6 @@ pub async fn collaboration_candidates(
             limit.unwrap_or(50),
             project_id.as_deref(),
             agent_id.as_deref(),
-            team_id.as_deref(),
             query
                 .as_deref()
                 .map(str::trim)
@@ -480,7 +478,9 @@ mod tests {
         let (send, receive) = std::sync::mpsc::channel();
         let observed = db.clone();
         let cache = Mutex::new(cache);
-        let watcher = crate::cli::watch_changes(db.clone(), move || {
+        let home =
+            crate::workspace::home::NoEndingHome::new(fixture.0.to_str().unwrap(), None).unwrap();
+        let watcher = crate::cli::watch_changes(db.clone(), &home, move || {
             for event in external_changes(&observed, &mut cache.lock().unwrap()).unwrap() {
                 let _ = send.send(event);
             }

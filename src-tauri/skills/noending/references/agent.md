@@ -6,11 +6,17 @@
 
 从 NoEnding 内嵌终端也可以用 `ne agent self` 或 `agent_self {}` 核对自己的公开 ID 和名称。
 
-## 团队与关联项目
+## 核对团队任命
 
-团队配置保存在当前 NoEnding Home 的 `teams/<团队 ID>.toml`。用团队 ID 或 `team.name` 确认用户所指的团队。用目标智能体 ID 匹配 `positions[].members`，再看对应的 `role` 和 `team.guidelines`。按本次工作的团队与职位确定职责，实际操作仍按用户授权。
+用 `ne team show` 或 `team_show {}` 查当前工作区团队。核对团队协作约定，用智能体 ID 匹配职位的 `members`，再读职位职责。按 `kind` 识别总负责人（`chief`）、总务处职位（`office`）、专项组职位（`specialist`）、项目负责人（`project_lead`）和任务负责人（`task_lead`）。自定义职位可改名。项目和任务席位的 `target_id` 分别是项目 ID 和任务 ID。按[当前任命接手任务](task.md#从当前任命接手任务)。
 
-团队文件顶层的 `project_ids` 是关联项目 ID。逐个用 `ne project show PROJECT_ID` 或 `object_get {kind:"project",id:PROJECT_ID}` 核对项目。遇到不可用的 ID，可在团队详情的「关联项目」核对当前关联，按有效项目继续查询。`project_ids` 缺省或为空时，团队没有项目关联。已有明确任务入口时，可以按[从团队接手任务](task.md#从团队接手任务)继续。
+## 接受任命委托
+
+用户可将一个职位的一次任命委托给指定会话。用 `ne team delegations` 或 `team_delegations {}` 查本会话可代任命的职位，核对职位 ID 和用户要求，从返回的 `eligible_agents` 确认候选智能体。对固定职位提交一人或明确留空；自定义职位按用户授权提交完整名单。
+
+- 任命用 `ne team appoint POSITION_ID --member AGENT_ID --request-id ID`。多个成员重复传入 `--member`。
+- 留空用 `ne team appoint POSITION_ID --clear --request-id ID`。
+- 使用 MCP 时调用 `team_appoint {position_id:POSITION_ID,members:[AGENT_ID],request_id:ID}`。清空时传 `members:[]`。成功后本次委托结束；响应不确定时按[写入重试规则](access.md)核对回执。
 
 ## 帮用户创建智能体
 

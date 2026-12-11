@@ -141,13 +141,13 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
           )}
         </div>
         <div className="field workstream-projects-field">
-          <div className="row"><span>关联智能体</span>
-            <button type="button" className="btn ghost icon-button small" disabled={busy} title="选择关联智能体"
-              aria-label="选择关联智能体" onClick={() => setAgentPicker(true)}><Icon name="plus" /></button></div>
+          <div className="row"><span>关注者</span>
+            <button type="button" className="btn ghost icon-button small" disabled={busy} title="选择关注者"
+              aria-label="选择关注者" onClick={() => setAgentPicker(true)}><Icon name="plus" /></button></div>
           {agents.length ? <div className="workstream-project-chips">{agents.map(a => <div className="workstream-project-chip" key={a.id}>
             <Icon name="spark" /><span>{a.name}</span><button type="button" className="workstream-project-chip-remove" disabled={busy}
               aria-label={`移除智能体 ${a.name}`} onClick={() => setAgents(old => old.filter(item => item.id !== a.id))}><Icon name="close" /></button>
-          </div>)}</div> : <span className="muted small">暂未关联智能体</span>}
+          </div>)}</div> : <span className="muted small">暂无关注者</span>}
         </div>
         {error && <p role="alert" className="warning" style={{ margin: "4px 0 0" }}>{error}</p>}
         <DialogActions>

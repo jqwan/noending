@@ -8,6 +8,7 @@ mod runtimes;
 mod search;
 pub(crate) mod service;
 mod summaries;
+pub(crate) mod team;
 pub(crate) mod transport;
 mod watcher;
 use serde::{Deserialize, Serialize};

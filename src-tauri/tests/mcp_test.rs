@@ -838,6 +838,149 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     client.finish();
 }
 
+fn delegate_chief(db: &Db, home: &NoEndingHome, delegate: &str) -> String {
+    use noending_lib::agent::{change_team, list_teams, TeamEdit};
+    let catalog = serde_json::to_value(list_teams(db, home).unwrap()).unwrap();
+    let team = &catalog["teams"][0];
+    let chief = team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "chief")
+        .unwrap();
+    let position_id: uuid::Uuid = serde_json::from_value(chief["id"].clone()).unwrap();
+    change_team(
+        db,
+        home,
+        serde_json::from_value(team.clone()).unwrap(),
+        TeamEdit::DelegateAppointment {
+            position_id,
+            session_id: Some(delegate.to_owned()),
+        },
+    )
+    .unwrap();
+    position_id.to_string()
+}
+
+#[test]
+fn delegated_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
+    use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    let native = f.root.join("native");
+    std::fs::create_dir(&native).unwrap();
+    agent::prepare_preset_profiles(
+        &db,
+        &f.home,
+        &WorkspaceLayer::new(&f.home),
+        &Roots {
+            codex: native.join(".codex"),
+            claude: native.join(".claude"),
+            pi: native.join(".pi/agent"),
+            dsh: native.join(".dsh"),
+            home: native,
+        },
+    )
+    .unwrap();
+    let session = |name: &str| {
+        db.upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            name,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let delegate = session("delegate");
+    let peer = session("peer");
+    let position = delegate_chief(&db, &f.home, &delegate);
+    let _host = support::session_desktop(&f.home, &[&delegate, &peer]);
+    let mut authorized = f.start_as(&delegate);
+    let mut other = f.start_as(&peer);
+    let mut public = f.start();
+    let team = public.ok("team_show", json!({}));
+    assert!(!team.to_string().contains(&delegate));
+    assert_eq!(
+        public.call("team_delegations", json!({}))["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        other.ok("team_delegations", json!({}))["positions"],
+        json!([])
+    );
+    let available = authorized.ok("team_delegations", json!({}));
+    assert_eq!(available["positions"][0]["id"], position);
+    let mora = available["eligible_agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["name"] == "Mora")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let args = json!({"position_id":position,"members":[mora],"request_id":"seat"});
+    assert_eq!(
+        other.call("team_appoint", args.clone())["error"]["code"],
+        "operation_rejected"
+    );
+    assert_eq!(
+        public.call("team_appoint", args.clone())["error"]["code"],
+        "session_access_required"
+    );
+    let cli = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ne"));
+        command
+            .args([
+                "--home",
+                f.home.root.to_str().unwrap(),
+                "team",
+                "appoint",
+                &position,
+            ])
+            .args(options);
+        support::session_credentials(&mut command, &delegate);
+        let response = command.output().unwrap();
+        serde_json::from_slice::<Value>(&response.stdout).unwrap()
+    };
+    assert_eq!(cli(&[])["error"]["code"], "invalid_arguments");
+    assert_eq!(
+        cli(&["--member", mora, "--clear"])["error"]["code"],
+        "invalid_arguments"
+    );
+    let appointed = cli(&["--member", mora, "--request-id", "seat"]);
+    assert_eq!(appointed["ok"], true, "{appointed}");
+    assert_eq!(appointed["data"]["members"], json!([mora]));
+    assert_eq!(
+        authorized.ok("team_appoint", args),
+        json!({"position_id":position,"members":[mora]})
+    );
+    assert_eq!(
+        authorized.ok("team_delegations", json!({}))["positions"],
+        json!([])
+    );
+    assert_eq!(
+        authorized.call("team_appoint", json!({"position_id":position,"members":[]}))["error"]
+            ["code"],
+        "operation_rejected"
+    );
+    delegate_chief(&db, &f.home, &delegate);
+    let cleared = cli(&["--clear"]);
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    let view = public.ok("team_show", json!({}));
+    let chief = view["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == position)
+        .unwrap();
+    assert_eq!(chief["members"], json!([]));
+}
+
 #[test]
 fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts() {
     let f = Fixture::new();
@@ -919,6 +1062,8 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     );
     let mail = recipient.ok("mailbox_read", read.clone());
     assert_eq!(mail["sender_session_id"], "sender");
+    assert_eq!(mail["sender_authority"]["kind"], "session");
+    assert_eq!(mail["sender_authority"]["session_id"], "sender");
     assert_eq!(mail["body"], "persisted text");
     assert!(mail["read_at"].is_null());
     let mark =
@@ -1793,7 +1938,10 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
             "mailbox_read",
             "mailbox_send",
             "request_get",
-            "session_identity"
+            "session_identity",
+            "team_show",
+            "team_delegations",
+            "team_appoint"
         ]
         .into_iter()
         .collect()
@@ -1801,6 +1949,12 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     for (tool, arguments) in [
         ("session_identity", json!({})),
         ("mailbox_list", json!({"session":session})),
+        ("team_show", json!({})),
+        ("team_delegations", json!({})),
+        (
+            "team_appoint",
+            json!({"position_id":"position","members":[]}),
+        ),
         (
             "mailbox_send",
             json!({"session":session,"message":"untrusted"}),
@@ -1833,6 +1987,7 @@ fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_thei
     };
     let codex_session = session(AgentTool::Codex);
     let dsh_session = session(AgentTool::Dsh);
+    let chief = delegate_chief(&db, &f.home, &dsh_session);
     let host = DesktopHost::start_with_external_sessions(&f.home, db, |_, _| unreachable!(), || {})
         .unwrap();
     for agent in [AgentTool::Codex, AgentTool::Dsh] {
@@ -1884,7 +2039,7 @@ fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_thei
             .as_array()
             .unwrap()
             .len(),
-        7
+        10
     );
     assert_eq!(
         identity(&mut dsh, "threadId")["error"]["code"],
@@ -1901,6 +2056,24 @@ fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_thei
     let dsh_call = |client: &mut Client, tool, args| {
         client.call_with_meta(tool, args, Some(json!({"sessionId":native_id})))
     };
+    assert_eq!(
+        dsh_call(&mut dsh, "team_delegations", json!({}))["data"]["positions"][0]["id"],
+        chief
+    );
+    let appointment = json!({"position_id":chief,"members":[],"request_id":"external-appointment"});
+    let denied = codex.call_with_meta(
+        "team_appoint",
+        appointment.clone(),
+        Some(json!({"threadId":native_id})),
+    );
+    assert_eq!(denied["error"]["code"], "operation_rejected", "{denied}");
+    let appointed = dsh_call(&mut dsh, "team_appoint", appointment.clone());
+    assert_eq!(appointed["ok"], true, "{appointed}");
+    assert_eq!(dsh_call(&mut dsh, "team_appoint", appointment), appointed);
+    assert_eq!(
+        dsh_call(&mut dsh, "team_delegations", json!({}))["data"]["positions"],
+        json!([])
+    );
     let inbound = codex.call_with_meta(
         "mailbox_send",
         json!({"session":dsh_session,"message":"From Codex"}),
@@ -2310,16 +2483,8 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     };
     let (project_id, archive, recipient) = create("交付协调员");
     let (_, sender_archive, sender_agent) = create("发布顾问");
-    let team = noending_lib::agent::create_team(
-        &f.home,
-        noending_lib::agent::TeamInput {
-            name: "发布组".into(),
-            description: String::new(),
-            guidelines: "提交验收证据。".into(),
-        },
-    )
-    .unwrap();
-    let team = serde_json::to_value(team).unwrap();
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
     let version = |team: &Value| noending_lib::agent::RoleVersion {
         id: team["id"].as_str().unwrap().into(),
         revision: team["revision"].as_str().unwrap().into(),
@@ -2329,6 +2494,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         &f.home,
         version(&team),
         noending_lib::agent::TeamEdit::CreatePosition {
+            kind: noending_lib::agent::TeamPositionKind::Specialist,
             input: noending_lib::agent::RoleContent {
                 name: "核对交付".into(),
                 description: String::new(),
@@ -2344,7 +2510,16 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         &f.home,
         version(&team),
         noending_lib::agent::TeamEdit::SetMembers {
-            position_id: serde_json::from_value(team["positions"][0]["id"].clone()).unwrap(),
+            position_id: serde_json::from_value(
+                team["positions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|role| role["name"] == "核对交付")
+                    .unwrap()["id"]
+                    .clone(),
+            )
+            .unwrap(),
             members: vec![recipient.parse().unwrap()],
         },
     )
@@ -2549,6 +2724,46 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     );
     assert_eq!(envelope["sender_session_id"], sender);
     assert!(envelope["read_at"].is_null());
+    assert_eq!(envelope["sender_authority"]["agent_id"], sender_agent);
+    assert_eq!(envelope["sender_authority"]["current_positions"], json!([]));
+
+    // Read the same persisted letter after an appointment changes.
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
+    let position = team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|position| position["name"] == "核对交付")
+        .unwrap();
+    agent::change_team(
+        &db,
+        &f.home,
+        version(&team),
+        agent::TeamEdit::SetMembers {
+            position_id: serde_json::from_value(position["id"].clone()).unwrap(),
+            members: vec![sender_agent.parse().unwrap()],
+        },
+    )
+    .unwrap();
+    let current = manager_client.ok(
+        "mailbox_read",
+        json!({"session":manager,"message_id":letter}),
+    );
+    let seats = current["sender_authority"]["current_positions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(seats.len(), 1);
+    assert_eq!(seats[0]["position_id"], position["id"]);
+    assert_eq!(seats[0]["kind"], "specialist");
+    assert_eq!(seats[0]["prompt"], "检查测试记录。");
+    assert_eq!(current["revision"], envelope["revision"]);
+    let local = db.mailbox_send(&manager, None, "用户从工作区写信").unwrap();
+    let local = manager_client.ok(
+        "mailbox_read",
+        json!({"session":manager,"message_id":local.id}),
+    );
+    assert_eq!(local["sender_authority"], json!({"kind":"workspace"}));
     let mut peer_client = bound("peer", "peer-test-access");
     assert_eq!(
         peer_client.call(

@@ -660,7 +660,8 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
     let f = Fixture::new();
     let (send, receive) = std::sync::mpsc::channel();
     let db = f.db.as_ref().unwrap().clone();
-    let watcher = cli::watch_changes(db.clone(), move || {
+    let catalog = serde_json::to_value(noending::agent::list_teams(&db, &f.home).unwrap()).unwrap();
+    let watcher = cli::watch_changes(db.clone(), &f.home, move || {
         send.send(()).unwrap();
     });
     db.set_setting("local-change", "desktop").unwrap();
@@ -677,6 +678,22 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
         db.list_workstreams(None).unwrap()[0].title,
         "Visible outside the CLI"
     );
+    noending::agent::change_team(
+        &db,
+        &f.home,
+        serde_json::from_value(catalog["teams"][0].clone()).unwrap(),
+        noending::agent::TeamEdit::Update {
+            input: noending::agent::TeamInput {
+                name: "Renamed workspace team".into(),
+                description: String::new(),
+                guidelines: String::new(),
+            },
+        },
+    )
+    .unwrap();
+    receive
+        .recv_timeout(Duration::from_secs(5))
+        .expect("desktop refresh after a file-only team update");
     watcher.shutdown();
     let other = f.root.join("unsupported-home");
     std::fs::create_dir_all(other.join("data")).unwrap();

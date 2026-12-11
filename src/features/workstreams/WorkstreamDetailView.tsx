@@ -13,6 +13,7 @@ import { useRefreshSignal, Modal, Field } from "../../components/common";
 import WorkstreamFormModal from "./WorkstreamFormModal";
 import WorkstreamAgentPicker from "./WorkstreamAgentPicker";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
+import TargetAppointmentSection from "../teams/TargetAppointmentSection";
 import {
   type Workstream,
   type WorkstreamContext as WorkstreamContextData,
@@ -299,7 +300,8 @@ export default function WorkstreamDetailView({
             </Field>
             </DetailFields>
           </DetailSection>
-<DetailSection sectionId="projects" label="关联项目" title={<>
+          <TargetAppointmentSection key={workstream.id} kind="task_lead" targetId={workstream.id} navigate={navigate} />
+          <DetailSection sectionId="projects" label="关联项目" title={<>
                 <Icon name="project" />
                 <span>关联项目（{projectRows.length}）</span>
               </>} actions={<>{!archived && (
@@ -326,13 +328,13 @@ export default function WorkstreamDetailView({
               />)}
             </DetailList>
           </DetailSection>
-          <DetailSection sectionId="agents" label="关联智能体" title={<><Icon name="spark" />关联智能体（{agents.length}）</>}
-            actions={!archived && <button className="btn ghost icon-button small" title="选择关联智能体" aria-label="选择关联智能体"
+          <DetailSection sectionId="agents" label="关注者" title={<><Icon name="spark" />关注者（{agents.length}）</>}
+            actions={!archived && <button className="btn ghost icon-button small" title="选择关注者" aria-label="选择关注者"
               onClick={() => setAgentPickerOpen(true)}><Icon name="plus" /></button>}>
-            {agents.length ? <DetailList label="关联智能体列表">{agents.map(a => <DetailListRow key={a.id}
+            {agents.length ? <DetailList label="关注者列表">{agents.map(a => <DetailListRow key={a.id}
               icon={<Icon name="spark" />} title={a.name} meta={a.archived && <span className="badge">已归档</span>}
               onOpen={() => navigate({view:"project", entry:"agent", projectId:a.project_id, initialTitle:a.name})} />)}</DetailList>
-              : <p className="detail-empty">暂无关联智能体</p>}
+              : <p className="detail-empty">暂无关注者</p>}
           </DetailSection></>}>
           <DetailSection sectionId="description" label="任务描述" title={<>
                 <Icon name="tasks" />

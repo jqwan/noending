@@ -47,13 +47,13 @@ export function FileWarnings({ failures, message }: { failures: string[]; messag
   </Notice>;
 }
 
-export function RoleFields({ value, disabled, onChange, defaultName = false }: {
-  value: RoleContent; disabled: boolean; onChange: (input: RoleContent) => void; defaultName?: boolean;
+export function RoleFields({ value, disabled, onChange, defaultName = false, readOnlyName = false }: {
+  value: RoleContent; disabled: boolean; onChange: (input: RoleContent) => void; defaultName?: boolean; readOnlyName?: boolean;
 }) {
   const id = useId();
   return <>
     <label htmlFor={`${id}-name`} className="label bold">{defaultName ? "默认职位名称" : "职位名称"}</label>
-    <input id={`${id}-name`} type="text" className="input" autoFocus={!defaultName} required disabled={disabled} value={value.name}
+    <input id={`${id}-name`} type="text" className="input" autoFocus={!defaultName && !readOnlyName} required disabled={disabled} readOnly={readOnlyName} value={value.name}
       onChange={event => onChange({ ...value, name: event.target.value })} />
     <label htmlFor={`${id}-description`} className="label bold">简介（可选）</label>
     <input id={`${id}-description`} type="text" className="input" disabled={disabled} value={value.description}

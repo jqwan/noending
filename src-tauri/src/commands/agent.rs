@@ -165,12 +165,6 @@ pub async fn get_team(
 }
 
 #[tauri::command]
-pub async fn create_team(app: AppHandle, input: TeamInput) -> Result<Team> {
-    let home = home(&app)?;
-    run_on_blocking_worker(move || agent::create_team(&home, input)).await?
-}
-
-#[tauri::command]
 pub async fn change_team(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -180,12 +174,6 @@ pub async fn change_team(
     let db = state.db.clone();
     let home = home(&app)?;
     run_on_blocking_worker(move || agent::change_team(&db, &home, version, edit)).await?
-}
-
-#[tauri::command]
-pub async fn delete_team(app: AppHandle, version: RoleVersion) -> Result<()> {
-    let home = home(&app)?;
-    run_on_blocking_worker(move || agent::delete_team(&home, version)).await?
 }
 
 async fn change_roles<T: Send + 'static>(

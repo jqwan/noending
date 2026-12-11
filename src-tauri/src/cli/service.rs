@@ -68,6 +68,9 @@ pub(crate) enum Command {
         id: String,
     },
     AgentSelf,
+    TeamShow,
+    TeamDelegations,
+    TeamAppoint(super::team::Appointment),
     RoomResolve {
         task: String,
     },
@@ -258,6 +261,7 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
+                | Self::TeamAppoint(_)
                 | Self::RoomSend(_)
                 | Self::RoomStop(_)
                 | Self::RoomJoin { .. }
@@ -400,9 +404,7 @@ impl Service {
             }
             Command::MailboxRead(p) => {
                 let session = self.verified_session(Some(&p.session))?;
-                Ok(serde_json::to_value(
-                    self.db.mailbox_read(&session, &p.message_id)?,
-                )?)
+                crate::mailbox::read_with_context(&self.db, &self.home, &session, &p.message_id)
             }
             Command::MailboxSend(p) => {
                 let session = self.verified_session(None)?;
@@ -441,6 +443,11 @@ impl Service {
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }
+            Command::TeamShow => super::team::show(&self.db, &self.home),
+            Command::TeamDelegations => {
+                super::team::delegations(&self.db, &self.home, &self.verified_session(None)?)
+            }
+            Command::TeamAppoint(_) => Err(CliError::new("invalid_arguments", "任命需要请求编号")),
             Command::AgentSelf => {
                 let agent_id = self.agent_caller.verify_profile(&self.home)?;
                 let identity = crate::agent::agent_identity(&self.db, &self.home, agent_id)?
@@ -993,6 +1000,10 @@ impl Service {
             Command::MailboxMark(p) => {
                 let session = self.verified_session(None)?;
                 return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
+            }
+            Command::TeamAppoint(input) => {
+                let session = self.verified_session(None)?;
+                return super::team::appoint(&self.db, &self.home, &session, id, input);
             }
             other => other,
         };

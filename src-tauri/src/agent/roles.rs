@@ -91,7 +91,7 @@ pub(super) fn name(text: &str, label: &str) -> Result<String> {
     Ok(value)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredRole {
     pub(super) id: Uuid,
@@ -116,6 +116,14 @@ impl StoredRole {
             template_id: template.map(|t| t.id),
             template_baseline: template.map(|t| t.content().baseline()),
         }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn has_template_source(&self) -> bool {
+        self.template_id.is_some() || self.template_baseline.is_some()
     }
 
     pub(super) fn content(&self) -> RoleContent {

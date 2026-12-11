@@ -1,7 +1,6 @@
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { recentFirst } from "../../components/detailOrder";
-import { DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
-import { ReadFailure } from "../../components/ActionDialog";
+import { DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import CompactPath from "../../components/CompactPath";
 import DialogActions from "../../components/DialogActions";
 import { removedTargets } from "../../app/removedTargets";
@@ -22,8 +21,7 @@ import SessionMiniList from "../sessions/SessionMiniList";
 import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
-import { teamCatalogResource } from "../teams/teamResources";
-import { useResourceRead } from "../../hooks/useResourceRead";
+import TargetAppointmentSection from "../teams/TargetAppointmentSection";
 import { clearWorkstreamCardsCache } from "../workstreams/useWorkstreamCards";
 import { notifyDataChanged } from "../../app/routes";
 import { httpsRemoteUrl } from "./remoteUrl";
@@ -391,7 +389,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailFields>
           </DetailSection>
         )}
-        {!agent && <ProjectTeams projectId={projectId} navigate={navigate} />}
+        {!agent && <TargetAppointmentSection key={projectId} kind="project_lead" targetId={projectId} navigate={navigate} />}
         {agentView && agent ? (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
             actions={canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
@@ -532,20 +530,4 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       </Modal>}
     </div></DetailPanelProvider>
   );
-}
-
-function ProjectTeams({ projectId, navigate }: { projectId: string; navigate: (route: Route) => void }) {
-  const { value, error, retry } = useResourceRead(teamCatalogResource, "catalog");
-  useRefreshSignal(retry);
-  const teams = value?.teams.filter(team => team.project_ids.includes(projectId)) ?? [];
-  return <DetailSection sectionId="teams" label="关联团队"
-    title={<><Icon name="team" /><span>{teams.length ? `关联团队（${teams.length}）` : "关联团队"}</span></>}>
-    {error && <ReadFailure message={`读取团队失败。${error}`} retry={retry} />}
-    {!value && !error && <DetailLoading>正在读取团队…</DetailLoading>}
-    {value && (teams.length ? <DetailList label="关联团队列表">
-      {teams.map(team => <DetailListRow key={team.id} icon={<Icon name="team" />}
-        title={team.name} description={team.description}
-        onOpen={() => navigate({ view: "team", teamId: team.id, initialTitle: team.name })} />)}
-    </DetailList> : <p className="detail-empty">尚未关联团队。</p>)}
-  </DetailSection>;
 }

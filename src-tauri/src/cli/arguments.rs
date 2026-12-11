@@ -115,9 +115,14 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         }
         if let Some(key) = arg.strip_prefix("--") {
             if options.0.contains_key(key)
-                && !matches!(key, "path" | "path-id" | "task" | "project")
+                && !matches!(key, "path" | "path-id" | "task" | "project" | "member")
             {
                 return Err(invalid(format!("重复 --{key}")));
+            }
+            if key == "clear" {
+                options.0.insert(key.into(), Vec::new());
+                i += 1;
+                continue;
             }
             if key == "follow-up" {
                 options.0.insert(key.into(), Vec::new());
@@ -316,6 +321,20 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 name: options.take("name"),
             },
             "agent" if action == "show" => Command::AgentGet { id: id(&words)? },
+            "team" if action == "show" && words.len() == 2 => Command::TeamShow,
+            "team" if action == "delegations" && words.len() == 2 => Command::TeamDelegations,
+            "team" if action == "appoint" => {
+                let position_id = id(&words)?;
+                let clear = options.0.remove("clear").is_some();
+                let members = options.0.remove("member").unwrap_or_default();
+                if clear != members.is_empty() {
+                    return Err(invalid("请选择 --member AGENT（可重复）或 --clear"));
+                }
+                Command::TeamAppoint(super::team::Appointment {
+                    position_id,
+                    members,
+                })
+            }
             "agent" if action == "self" && words.len() == 2 => Command::AgentSelf,
             "mailbox" if action == "list" && words.len() == 2 => {
                 Command::MailboxList(crate::mailbox::List {
@@ -664,9 +683,10 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(resource: Option<&str>) -> CliResult<Value> {
     let usage = match resource {
-        None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
+        None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
+        Some("team") => vec!["ne team show", "ne team delegations", "ne team appoint POSITION (--member AGENT ... | --clear) [--request-id ID]"],
         Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self"],
         Some("mailbox") => vec!["ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID --message TEXT (or --file FILE)", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
         Some("session") => vec!["ne session identity", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL [--cwd ABSOLUTE_PATH] [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session archive ID", "ne session unarchive ID", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],

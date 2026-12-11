@@ -840,19 +840,22 @@ impl ExternalSessions {
     ) -> CliResult<Value> {
         let db = &self.db;
         let request_id = || {
-            request_id
-                .map(Some)
-                .ok_or_else(|| CliError::new("invalid_arguments", "会话信箱写操作需要请求编号"))
+            request_id.ok_or_else(|| CliError::new("invalid_arguments", "会话写操作需要请求编号"))
         };
         match command {
             Command::SessionControl {
                 command: ControlCommand::Identity { claimed: None },
             } => Ok(json!({"session_id":session})),
-            Command::MailboxSend(input) => {
-                mailbox::send_as(db, home, &session, input, request_id()?, on_mailbox_sent)
-            }
+            Command::MailboxSend(input) => mailbox::send_as(
+                db,
+                home,
+                &session,
+                input,
+                Some(request_id()?),
+                on_mailbox_sent,
+            ),
             Command::MailboxMark(input) => {
-                mailbox::mark_as(db, home, &session, input, request_id()?)
+                mailbox::mark_as(db, home, &session, input, Some(request_id()?))
             }
             Command::MailboxList(input) => {
                 mailbox::require_session(&session, &input.session)?;
@@ -865,9 +868,12 @@ impl ExternalSessions {
             }
             Command::MailboxRead(input) => {
                 mailbox::require_session(&session, &input.session)?;
-                Ok(serde_json::to_value(
-                    db.mailbox_read(&session, &input.message_id)?,
-                )?)
+                mailbox::read_with_context(db, home, &session, &input.message_id)
+            }
+            Command::TeamShow => crate::cli::team::show(db, home),
+            Command::TeamDelegations => crate::cli::team::delegations(db, home, &session),
+            Command::TeamAppoint(input) => {
+                crate::cli::team::appoint(db, home, &session, request_id()?, input)
             }
             Command::AgentSelf => {
                 let agent = crate::agent::session_agent_id(db, &session)?.ok_or_else(|| {
@@ -879,10 +885,7 @@ impl ExternalSessions {
                 Ok(serde_json::to_value(identity)?)
             }
             Command::Receipt { id } => receipts::show_for(home, &id, Some(&session)),
-            _ => Err(CliError::new(
-                "permission_denied",
-                "外部会话凭证仅用于信箱及身份确认",
-            )),
+            _ => Err(CliError::new("permission_denied", "外部会话不支持此操作")),
         }
     }
 }

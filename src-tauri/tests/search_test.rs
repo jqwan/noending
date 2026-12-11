@@ -882,7 +882,7 @@ fn navigation_lookup_with_context_discovers_disk_skills() {
 
 #[test]
 fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
-    use noending::agent::{self, RoleContent, RoleTemplateInput, TeamInput};
+    use noending::agent::{self, RoleContent, RoleTemplateInput};
     use noending::search::{
         navigation::lookup_with_context,
         objects::{matching_ids, ObjectKind},
@@ -892,19 +892,14 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
 
     let db = open_db("board-catalogs");
     let home = NoEndingHome::new(db.dir.to_str().unwrap(), None).unwrap();
-    let team = agent::create_team(
-        &home,
-        TeamInput {
-            name: "Shipping Team".into(),
-            description: "Stabilize the release".into(),
-            guidelines: String::new(),
-        },
-    )
+    let catalog = serde_json::to_value(agent::list_teams(&db, &home).unwrap()).unwrap();
+    let team_id = catalog["teams"][0]["id"].as_str().unwrap().to_owned();
+    db.upsert_workstream(&support::workstream(
+        "unique-task".into(),
+        "Singular Verification Task",
+    ))
     .unwrap();
-    let team_id = serde_json::to_value(team).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+
     let role = agent::save_role_template(
         &home,
         RoleTemplateInput {
@@ -952,6 +947,11 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     )
     .unwrap();
     let lookup = |query| lookup_with_context(&db, query, Some(&roots), Some(&home)).unwrap();
+    let task_matches = lookup("Singular Verification Task").items;
+    assert!(task_matches.iter().any(|item| item.ref_id == "unique-task"));
+    assert!(task_matches
+        .iter()
+        .all(|item| item.kind != ObjectKind::Team));
     let schedule = serde_json::json!({
         "name": "Scheduled release review",
         "description": "Check release notes",

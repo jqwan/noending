@@ -90,7 +90,7 @@ export default function ProjectPickerModal({
       const result = await api.addProjectPath(Array.isArray(path) ? path[0] : path);
       const nextProjects = await api.listProjectCards();
       if (nextProjects.some(p => p.id === result.project_id && p.is_agent)) {
-        setError("这是智能体的档案目录，请通过关联智能体添加。");
+        setError("这是智能体的档案目录，可在「关注者」中添加该智能体。");
         return;
       }
       setProjects(nextProjects);
