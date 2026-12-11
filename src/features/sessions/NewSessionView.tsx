@@ -143,11 +143,11 @@ export default function NewSessionView({
           setProjectDetailPaths(paths => ({ ...paths, [initialProjectId]: archiveProject.workspace_paths }));
         }
         if (!projectId && initialProjectId !== "none"
-          && cards.some(p => p.id === preferences.projectId && isSelectableProject(p))) {
+          && cards.some(p => p.id === preferences.projectId && p.purpose !== "system" && isSelectableProject(p))) {
           projectId = preferences.projectId;
         }
         const defaultProject = !projectId
-          ? cards.find(p => p.default_session_directory && isSelectableProject(p))
+          ? cards.find(p => p.purpose !== "system" && p.default_session_directory && isSelectableProject(p))
           : undefined;
         projectId ||= defaultProject?.id ?? "";
         setProjects(cards);
@@ -160,12 +160,13 @@ export default function NewSessionView({
           setArchiveNotice(preferArchive && !archiveDirectory ? "档案目录不可用。请核对当前工作目录，或选择其他目录。" : "");
           updateNewSessionPreferences(current => ({
             ...current,
-            projectId: entryProject ? projectId : current.projectId,
+            projectId: entryProject && entryProject.purpose !== "system" ? projectId : current.projectId,
           }));
           const project = cards.find(p => p.id === projectId);
           const directories = project?.search_paths.length ? project.search_paths : (project?.representative_paths ?? []);
           const rememberedDir = preferences.directories[projectId];
           setSelectedDirPath(archiveDirectory ?? defaultProject?.default_session_directory
+            ?? (entryProject?.purpose === "system" ? entryProject.default_session_directory : undefined)
             ?? (directories.includes(rememberedDir) ? rememberedDir : directories[0] ?? ""));
           if (!messageChanged.current) setMessage(preferences.drafts[projectId] ?? preferences.drafts[""] ?? "");
           // Text typed before the project query completed belongs to the resolved project.
@@ -322,7 +323,7 @@ export default function NewSessionView({
   const { preview, preparing, error, setError, refresh, clear: clearPreview } =
     useLaunchPreview(loadLaunchPreview);
 
-  const handleProjectChange = (next: string) => {
+  const handleProjectChange = (next: string, project = projects.find(p => p.id === next)) => {
     if (next === selectedProjectId) return;
     projectChanged.current = true;
     setProjectError("");
@@ -332,7 +333,7 @@ export default function NewSessionView({
     // 用户亲手挑过之后，项目就不再是"默认"的了。
     setProjectDefaulted(false);
     const preferences = readNewSessionPreferences();
-    setSelectedDirPath(preferences.directories[next] ?? "");
+    setSelectedDirPath(preferences.directories[next] ?? project?.default_session_directory ?? "");
     const unassignedDraft = !selectedProjectId ? preferences.drafts[""] : undefined;
     const draft = preferences.drafts[next] ?? unassignedDraft ?? "";
     setMessage(draft);
@@ -343,7 +344,7 @@ export default function NewSessionView({
         drafts[next] = unassignedDraft;
         delete drafts[""];
       }
-      return { ...current, projectId: next, drafts };
+      return { ...current, projectId: project?.purpose === "system" ? current.projectId : next, drafts };
     });
   };
 
@@ -370,7 +371,7 @@ export default function NewSessionView({
       const fresh = await api.listProjectCards();
       setProjects(fresh.filter(p => p.visibility !== "archived"));
       if (res.project_id) {
-        handleProjectChange(res.project_id);
+        handleProjectChange(res.project_id, fresh.find(p => p.id === res.project_id));
         const directory = res.path.canonical_path || pickedPath;
         setSelectedDirPath(directory);
         updateNewSessionPreferences(current => ({ ...current, directories: { ...current.directories, [res.project_id!]: directory } }));

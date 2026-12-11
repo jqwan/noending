@@ -71,6 +71,26 @@ fn ensure_logical_session(
     let raw_path = d.source_path.to_string_lossy().to_string();
     let observed_cwd = d.cwd.as_deref().map(str::trim).filter(|p| !p.is_empty());
 
+    #[cfg(target_os = "macos")]
+    let isolated = match crate::storage::isolated_ingest_root(&db.read())
+        .and_then(|root| crate::terminal::isolated_transcript(&root, &d.source_path))
+    {
+        Some(Ok(admission)) if admission.accepts(d.agent, &d.source_member_id, observed_cwd) => {
+            Some(admission)
+        }
+        Some(_) => return Ok(None),
+        None => None,
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(admission) = &isolated {
+        if db
+            .find_session_by_root_native_id(d.agent, &d.source_member_id)?
+            .is_some_and(|old| !admission.permits_previous(&old.id, &old.source_path))
+        {
+            return Ok(None);
+        }
+    }
+
     // 新会话必须有消息才入库（空 TUI 壳不占看板，也空出匹配窗口）。
     if db
         .find_session_by_root_native_id(d.agent, &d.source_member_id)?
@@ -81,11 +101,31 @@ fn ensure_logical_session(
         return Ok(None);
     }
 
-    if d.agent == AgentTool::Codex {
+    #[cfg(target_os = "macos")]
+    let canonicalize_codex = isolated.is_none();
+    #[cfg(not(target_os = "macos"))]
+    let canonicalize_codex = true;
+    if d.agent == AgentTool::Codex && canonicalize_codex {
         db.canonicalize_codex_identity(&d.source_member_id, &d.metadata)?;
     }
     let path_id =
         crate::workspace::session::resolve_session_path(&db.write(), attacher, observed_cwd)?;
+
+    #[cfg(target_os = "macos")]
+    if let Some(admission) = &isolated {
+        let Some(path_id) = path_id.as_deref() else {
+            return Ok(None);
+        };
+        let conn = db.read();
+        let project: String = conn.query_row(
+            "SELECT project_id FROM workspace_paths WHERE id = ?1",
+            [path_id],
+            |row| row.get(0),
+        )?;
+        if project != admission.project {
+            return Ok(None);
+        }
+    }
 
     let (session_id, is_new) = db.upsert_logical_session(
         d.agent,
@@ -188,6 +228,15 @@ fn resolve_batch(
         if d.kind != DiscoveredMemberKind::ForkRoot {
             continue;
         }
+        #[cfg(target_os = "macos")]
+        if crate::storage::isolated_ingest_root(&db.read())
+            .and_then(|root| crate::terminal::isolated_transcript(&root, &d.source_path))
+            .is_some()
+        {
+            // The private transcript cannot assert provenance of any other
+            // stored session. Ordinary native discovery still records forks.
+            continue;
+        }
         let Some(parent_id) = d.parent_source_member_id.as_deref() else {
             continue;
         };
@@ -240,6 +289,19 @@ fn ingest_session_mode(
         return Ok(0);
     };
     let session = &observed;
+    #[cfg(target_os = "macos")]
+    if let Some(admission) = crate::storage::isolated_ingest_root(&db.read()).and_then(|root| {
+        crate::terminal::isolated_transcript(&root, std::path::Path::new(&session.source_path))
+    }) {
+        let admission = admission?;
+        if !admission.accepts(
+            session.agent,
+            &session.root_native_session_id,
+            session.cwd.as_deref(),
+        ) {
+            return Err(other("隔离终端的历史来源已变化。"));
+        }
+    }
     let result = ingest_session_inner(db, session, force_full, prepared);
     let outcome = if crate::platform::cancellation::requested() {
         "cancelled"

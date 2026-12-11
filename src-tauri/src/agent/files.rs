@@ -20,7 +20,10 @@ const PERSONAL_SPACE: &str = "personal";
 const PERSONAL_SPACE_INITIALIZED: &str = ".personal-space-initialized";
 pub(super) const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
 pub(super) const STANDARD_HEARTBEAT: &str = include_str!("templates/HEARTBEAT.md");
-const PREVIOUS_HEARTBEAT: &str = "f48426108d5eecd00ed79342de22dd540c6ac87a7955ada5c1e5782e200d06bb";
+const PREVIOUS_HEARTBEATS: &[&str] = &[
+    "f48426108d5eecd00ed79342de22dd540c6ac87a7955ada5c1e5782e200d06bb",
+    "91913e4286acc7b1ffa72971098e0cb5697211e0550ab8f58d15c0ec1d595de5",
+];
 const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
     "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54",
     "4baa718541fb5e45f10587e2485e1e4019406d60581eada0f6e311bba8c41eb5",
@@ -176,12 +179,12 @@ pub(super) fn seed_heartbeat(root: &Path) -> Result<()> {
 }
 
 pub(super) fn refresh_heartbeat(root: &Path) -> Result<()> {
-    refresh_default(root, HEARTBEAT, &[PREVIOUS_HEARTBEAT], STANDARD_HEARTBEAT)?;
+    refresh_default(root, HEARTBEAT, PREVIOUS_HEARTBEATS, STANDARD_HEARTBEAT)?;
     seed_heartbeat(root)
 }
 
 pub(super) fn is_previous_heartbeat(text: &str) -> bool {
-    default_revision(text) == PREVIOUS_HEARTBEAT
+    PREVIOUS_HEARTBEATS.contains(&default_revision(text).as_str())
 }
 
 pub(super) fn seed_personal_space(root: &Path) -> Result<()> {

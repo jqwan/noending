@@ -17,7 +17,16 @@ mod flow;
 pub mod images;
 pub use activity::TerminalActivity;
 pub mod identity;
+#[cfg(target_os = "macos")]
+mod isolation;
+#[cfg(target_os = "macos")]
+pub(crate) use isolation::{
+    clean_stale_credentials, isolated_transcript, native_source_is_physical,
+    native_sqlite_is_physical,
+};
 pub mod messaging;
+#[cfg(target_os = "macos")]
+pub(crate) mod native_history;
 pub mod notifications;
 pub mod spawn;
 
@@ -162,6 +171,8 @@ struct TerminalRecord {
     /// It also retains a switched-to identity while its source is not ingested.
     root_native_session_id: Option<String>,
     identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
+    #[cfg(target_os = "macos")]
+    restricted_identity: Option<isolation::macos::RestrictedIdentity>,
     scrollback: Scrollback,
     cols: u16,
     rows: u16,
@@ -503,6 +514,30 @@ impl TerminalRegistry {
         event: &identity::NativeIdentityEvent,
     ) -> Option<crate::commands::ingestion::IngestScope> {
         let (current, new_input) = self.apply_native_identity(db, terminal_id, event)?;
+        #[cfg(target_os = "macos")]
+        {
+            let records = self.records.lock().ok()?;
+            let record = records.get(terminal_id)?.lock().ok()?;
+            if let Some(restricted) = &record.restricted_identity {
+                // Never let the generic fallback search the desktop's global stores
+                // for an ID supplied by an isolated process.
+                let path = restricted.source()?;
+                if current.session_id.is_some()
+                    && !new_input
+                    && event
+                        .activity
+                        .as_ref()
+                        .is_some_and(|activity| activity.starts_turn)
+                {
+                    return None;
+                }
+                return Some(crate::commands::ingestion::IngestScope::ReconcileNative {
+                    agent: current.agent,
+                    native_id: event.native_id.clone(),
+                    source_path: Some(path.to_str()?.to_string()),
+                });
+            }
+        }
         if let Some(session) = current.session_id.as_ref().filter(|_| new_input) {
             // Reuse the cursor-based member refresh. Claude/Pi must not discover
             // every neighboring transcript whenever a new input starts.
@@ -548,6 +583,34 @@ impl TerminalRegistry {
             // must not restore an old identity after a lifecycle switch.
             if !record.summary.live {
                 return None;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let agent = record.summary.agent;
+                let expected = record.root_native_session_id.clone();
+                // Each isolated Pi terminal owns one transcript and one mailbox
+                // credential. A native /new, /fork or /resume ends that grant.
+                if agent == AgentTool::Pi
+                    && record.restricted_identity.is_some()
+                    && matches!(event.source.as_deref(), Some("new" | "fork" | "resume"))
+                    && expected.as_deref().is_some_and(|id| id != event.native_id)
+                {
+                    drop(record);
+                    drop(records);
+                    self.close_locked(terminal_id);
+                    return None;
+                }
+                if record
+                    .restricted_identity
+                    .as_mut()
+                    .is_some_and(|restricted| {
+                        !restricted
+                            .admit(db, agent, expected.as_deref(), event)
+                            .unwrap_or(false)
+                    })
+                {
+                    return None;
+                }
             }
             if (matches!(
                 event.source.as_deref(),
@@ -705,6 +768,14 @@ impl TerminalRegistry {
                 || record.summary.session_id.is_some()
                 || record.summary.agent != session.agent
                 || session.root_native_session_id != native_id
+            {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            if record
+                .restricted_identity
+                .as_ref()
+                .is_some_and(|restricted| !restricted.permits_binding(&current))
             {
                 return;
             }
@@ -1070,6 +1141,11 @@ impl TerminalRegistry {
         killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
         reader: Box<dyn Read + Send>,
         child: Box<dyn portable_pty::Child + Send + Sync>,
+        #[cfg(target_os = "macos")] group: Option<isolation::macos::ProcessGroup>,
+        #[cfg(target_os = "macos")] native_state: Option<isolation::macos::NativeState>,
+        #[cfg(target_os = "macos")] restricted_identity: Option<
+            isolation::macos::RestrictedIdentity,
+        >,
     ) -> Result<TerminalSummary> {
         let terminal_id = summary.terminal_id.clone();
         #[cfg(windows)]
@@ -1091,6 +1167,8 @@ impl TerminalRegistry {
             launch_agent_id,
             root_native_session_id,
             identity_bridge,
+            #[cfg(target_os = "macos")]
+            restricted_identity,
             scrollback,
             cols: INITIAL_COLS,
             rows: INITIAL_ROWS,
@@ -1212,7 +1290,13 @@ impl TerminalRegistry {
         let wait_id = terminal_id;
         std::thread::spawn(move || {
             let mut child = child;
+            #[cfg(target_os = "macos")]
+            if let Some(group) = group {
+                group.wait_before_reap();
+            }
             let exit_code = child.wait().ok().map(|status| status.exit_code() as i32);
+            #[cfg(target_os = "macos")]
+            drop(native_state);
             let bridge = if let Ok(mut record) = wait_record.lock() {
                 record.summary.live = false;
                 record.summary.exit_code = exit_code;
@@ -1244,6 +1328,8 @@ impl TerminalRegistry {
 /// launcher builds this; [`spawn_embedded`] consumes it. Kept in this module
 /// so the dependency direction stays launcher → terminal.
 pub struct EmbeddedTarget<'a> {
+    pub user_initiated: bool,
+    pub runtime_read_file: Option<&'a std::path::Path>,
     pub registry: &'a TerminalRegistry,
     /// None for a NEW-session launch: the session does not exist yet; the
     /// registry entry starts unbound and binds when its native identity is
@@ -1285,7 +1371,52 @@ fn spawn_embedded_with_management(
     let started_at = now();
     let terminal_id = new_id();
     let session_access = new_id();
-    let prepared_identity = if target.registry.app.is_some() {
+    let app = target.registry.app.as_ref();
+    #[cfg(not(target_os = "macos"))]
+    if app.is_some() || !cfg!(test) {
+        return Err(other(format!(
+            "此平台暂不支持 {} 的内嵌终端文件隔离，已拒绝启动。",
+            target.agent.display_name()
+        )));
+    }
+    #[cfg(target_os = "macos")]
+    let mut secured = if cfg!(test) && app.is_none() {
+        None
+    } else {
+        let app = app.ok_or_else(|| other("隔离终端缺少应用状态，已拒绝启动。"))?;
+        let home = crate::commands::noending_home(app)
+            .ok_or_else(|| other("隔离终端缺少 NoEnding Home，已拒绝启动。"))?;
+        let db = app.state::<crate::commands::AppState>().db.clone();
+        let cwd = cmd
+            .cwd
+            .as_deref()
+            .ok_or_else(|| other("隔离终端没有工作目录。"))?;
+        let scope = isolation::FileScope::resolve(
+            &db,
+            &home,
+            cwd,
+            target.session_id,
+            target.user_initiated,
+        )?;
+        let state = isolation::macos::NativeState::prepare(
+            &db,
+            &home,
+            target.agent,
+            target.session_id,
+            &terminal_id,
+        )?;
+        Some((db, home, scope, state))
+    };
+    #[cfg(target_os = "macos")]
+    let prepared_identity = match &secured {
+        Some((_, _, _, state)) => {
+            identity::prepare_isolated(cmd, target.agent, &terminal_id, state.home())?
+        }
+        None if app.is_some() => identity::prepare(cmd, target.agent, &terminal_id)?,
+        None => None,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let prepared_identity = if app.is_some() {
         identity::prepare(cmd, target.agent, &terminal_id)?
     } else {
         None
@@ -1294,7 +1425,61 @@ fn spawn_embedded_with_management(
         .as_ref()
         .map(|prepared| &prepared.command)
         .unwrap_or(cmd);
+    let rpc_socket = if let Some(app) = app {
+        let host = app.state::<crate::session_control::DesktopHost>();
+        Some(
+            host.terminal_rpc_socket()
+                .ok_or_else(|| other("当前平台无法为受限终端提供经认证的会话工具"))?
+                .to_path_buf(),
+        )
+    } else {
+        None
+    };
     let pty = spawn::PtyPair::open()?;
+    #[cfg(target_os = "macos")]
+    let mut wrapped = if let Some((db, _, scope, state)) = secured.as_mut() {
+        let mut files = crate::skills::noending_terminal_files(db)?;
+        files.extend(target.runtime_read_file.map(std::path::Path::to_path_buf));
+        let cli_bin = files
+            .iter()
+            .find(|path| path.ends_with("bin/ne"))
+            .and_then(|path| path.parent())
+            .map(std::path::Path::to_path_buf);
+        let mut ports = Vec::new();
+        if let Some(identity) = &prepared_identity {
+            ports.push(identity.address.port());
+            for entry in std::fs::read_dir(identity.bridge.resource_dir())? {
+                files.push(entry?.path());
+            }
+        }
+        let mut prepared = isolation::macos::Prepared::prepare(
+            runtime_cmd,
+            scope,
+            state,
+            &files,
+            &ports,
+            rpc_socket.as_deref(),
+            Some(
+                &pty.device()
+                    .ok_or_else(|| other("无法核验隔离终端的设备。"))?,
+            ),
+        )?;
+        if let Some(cli_bin) = cli_bin {
+            let existing = prepared
+                .command
+                .get_env("PATH")
+                .into_iter()
+                .flat_map(std::env::split_paths);
+            let path =
+                std::env::join_paths(std::iter::once(cli_bin).chain(existing)).map_err(other)?;
+            prepared.command.env("PATH", path);
+        }
+        state.register_source(db)?;
+        prepared.command
+    } else {
+        spawn::wrapped_command(runtime_cmd, target.require_cwd)
+    };
+    #[cfg(not(target_os = "macos"))]
     let mut wrapped = spawn::wrapped_command(runtime_cmd, target.require_cwd);
     if let Some(prepared) = &prepared_identity {
         for (name, value) in &prepared.environment {
@@ -1305,6 +1490,10 @@ fn spawn_embedded_with_management(
     // which makes Codex stop before its lifecycle hooks can run.
     wrapped.env(crate::session_control::CALLER_TERMINAL_ENV, &terminal_id);
     wrapped.env(crate::session_control::SESSION_ACCESS_ENV, &session_access);
+    wrapped.env_remove(crate::session_control::TERMINAL_RPC_SOCKET_ENV);
+    if let Some(socket) = rpc_socket {
+        wrapped.env(crate::session_control::TERMINAL_RPC_SOCKET_ENV, socket);
+    }
     wrapped.env("TERM", "xterm-256color");
     #[cfg(windows)]
     wrapped.env("COLORTERM", "truecolor");
@@ -1314,17 +1503,51 @@ fn spawn_embedded_with_management(
         .identity_mutations
         .lock()
         .map_err(|_| other("terminal identity lock poisoned"))?;
-    let child = pty.spawn_command(&wrapped)?;
+    let reader = pty.take_reader()?;
+    let writer = pty.take_writer()?;
+    let child = match pty.spawn_command(&wrapped) {
+        Ok(child) => child,
+        Err(error) => {
+            #[cfg(target_os = "macos")]
+            if let Some((db, _, _, state)) = secured.take() {
+                state.discard(&db);
+            }
+            return Err(error);
+        }
+    };
     let pid = child.process_id();
-    let reader = pty
-        .take_reader()
-        .map_err(|e| crate::error::AppError::AgentLaunchUncertain(e.to_string()))?;
-    let writer = pty
-        .take_writer()
-        .map_err(|e| crate::error::AppError::AgentLaunchUncertain(e.to_string()))?;
+    #[cfg(target_os = "macos")]
+    let (child, group) = {
+        let mut child = child;
+        let group = if secured.is_some() {
+            match isolation::macos::ProcessGroup::start(pid) {
+                Ok(group) => Some(group),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some((db, _, _, state)) = secured.take() {
+                        state.discard(&db);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        (child, group)
+    };
+    #[cfg(target_os = "macos")]
+    if let Some((_, _, _, state)) = secured.as_mut() {
+        state.retain();
+    }
     #[cfg(windows)]
     let killer = spawn::process_tree_killer(child.as_ref());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let killer = group.as_ref().map_or_else(
+        || child.clone_killer(),
+        |group| Box::new(group.clone()) as Box<dyn portable_pty::ChildKiller + Send + Sync>,
+    );
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let killer = child.clone_killer();
 
     let summary = TerminalSummary {
@@ -1340,6 +1563,13 @@ fn spawn_embedded_with_management(
         session_title: None,
     };
 
+    #[cfg(target_os = "macos")]
+    let (policy_watch, native_state, restricted_identity) =
+        secured.map_or((None, None, None), |(db, home, scope, state)| {
+            let restricted =
+                isolation::macos::RestrictedIdentity::new(&state, &scope, target.session_id);
+            (Some((db, home, scope)), Some(state), Some(restricted))
+        });
     let bridge = prepared_identity.map(|prepared| std::sync::Arc::new(prepared.bridge));
     let summary = target
         .registry
@@ -1357,8 +1587,81 @@ fn spawn_embedded_with_management(
             killer,
             reader,
             child,
+            #[cfg(target_os = "macos")]
+            group,
+            #[cfg(target_os = "macos")]
+            native_state,
+            #[cfg(target_os = "macos")]
+            restricted_identity,
         )
         .map_err(|e| crate::error::AppError::AgentLaunchUncertain(e.to_string()))?;
+
+    #[cfg(target_os = "macos")]
+    if let Some((db, home, scope)) = policy_watch {
+        if let Some(app) = app {
+            let app = app.clone();
+            let id = terminal_id.clone();
+            let cwd = cmd.cwd.clone().expect("secure scope required cwd");
+            let user_initiated = target.user_initiated;
+            let mut initial_binding = target.session_id.map(str::to_owned);
+            std::thread::spawn(move || {
+                let mut stamp = None;
+                let mut checked_at = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let registry = app.state::<TerminalRegistry>();
+                    let session = {
+                        let records = registry
+                            .records
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner());
+                        let Some(record) = records.get(&id) else {
+                            break;
+                        };
+                        let record = record.lock().unwrap_or_else(|err| err.into_inner());
+                        if !record.summary.live {
+                            break;
+                        }
+                        record.summary.session_id.clone()
+                    };
+                    if initial_binding.is_some() && initial_binding != session {
+                        registry.close(&id);
+                        break;
+                    }
+                    let current_stamp = isolation::stamp(&db, &home);
+                    let first_binding = initial_binding.is_none() && session.is_some();
+                    if !first_binding
+                        && current_stamp
+                            .as_ref()
+                            .is_ok_and(|current| Some(current) == stamp.as_ref())
+                        && checked_at.elapsed() < std::time::Duration::from_secs(3)
+                    {
+                        continue;
+                    }
+                    if let Ok(current) = current_stamp {
+                        if isolation::FileScope::resolve(
+                            &db,
+                            &home,
+                            &cwd,
+                            session.as_deref(),
+                            user_initiated,
+                        )
+                        .is_ok_and(|current| scope.retains(&current))
+                        {
+                            stamp = Some(current);
+                            checked_at = std::time::Instant::now();
+                            if first_binding {
+                                initial_binding = session;
+                            }
+                            continue;
+                        }
+                    }
+                    registry.close(&id);
+                    break;
+                }
+            });
+        }
+    }
 
     if let (Some(bridge), Some(app)) = (bridge, target.registry.app.clone()) {
         let terminal_id = summary.terminal_id.clone();
@@ -1684,6 +1987,8 @@ mod tests {
 
     fn target<'a>(registry: &'a TerminalRegistry, session: &'a str) -> EmbeddedTarget<'a> {
         EmbeddedTarget {
+            user_initiated: false,
+            runtime_read_file: None,
             registry,
             session_id: Some(session),
             launch_agent_id: None,
@@ -1733,7 +2038,7 @@ mod tests {
 
     /// Identity tests need a terminal record, not a running CLI. An empty
     /// native PTY supplies the platform handle without spawning a child.
-    fn identity_terminal(
+    pub(super) fn identity_terminal(
         registry: &TerminalRegistry,
         agent: AgentTool,
         native_id: Option<&str>,
@@ -1759,6 +2064,8 @@ mod tests {
             launch_agent_id: None,
             session_access: new_id(),
             identity_bridge: None,
+            #[cfg(target_os = "macos")]
+            restricted_identity: None,
             scrollback: Scrollback::default(),
             cols: INITIAL_COLS,
             rows: INITIAL_ROWS,
@@ -2172,6 +2479,8 @@ mod tests {
         let outcome = spawn_embedded(
             &sh("exit 0"),
             &EmbeddedTarget {
+                user_initiated: false,
+                runtime_read_file: None,
                 registry: &registry,
                 session_id: None,
                 launch_agent_id: None,
@@ -2884,6 +3193,8 @@ mod tests {
         let outcome = spawn_embedded(
             &cmd,
             &EmbeddedTarget {
+                user_initiated: false,
+                runtime_read_file: None,
                 registry: &registry,
                 session_id: None,
                 launch_agent_id: None,
@@ -2936,6 +3247,8 @@ mod tests {
         let outcome = spawn_embedded(
             &sh("sleep 30"),
             &EmbeddedTarget {
+                user_initiated: false,
+                runtime_read_file: None,
                 registry: &registry,
                 session_id: Some("s-live"),
                 launch_agent_id: None,

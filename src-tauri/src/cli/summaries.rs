@@ -18,6 +18,7 @@ struct Cursor {
 
 pub(super) fn page(
     db: &Db,
+    access: &super::access::Access,
     query: &str,
     filter: SummaryFilter,
     cursor: Option<&str>,
@@ -35,7 +36,13 @@ pub(super) fn page(
     }
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
-    let fingerprint = items::fingerprint(&tx, &filter)?;
+    use super::service::Kind;
+    let allowed = serde_json::to_string(&json!({
+        "project": access.visible(Kind::Project),
+        "task": access.visible(Kind::Task),
+        "session": access.visible(Kind::Session)
+    }))?;
+    let fingerprint = items::fingerprint(&tx, &filter, &allowed)?;
     let offset = if let Some(raw) = cursor {
         let cursor: Cursor = URL_SAFE_NO_PAD
             .decode(raw)
@@ -59,7 +66,7 @@ pub(super) fn page(
     } else {
         0
     };
-    let mut hits = items::search_page(&tx, query, &filter, offset, limit + 1)?;
+    let mut hits = items::search_page(&tx, query, &allowed, &filter, offset, limit + 1)?;
     tx.commit()?;
     let more = hits.len() > limit;
     hits.truncate(limit);

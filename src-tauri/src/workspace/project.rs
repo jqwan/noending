@@ -68,14 +68,20 @@ use crate::workspace::identity::{auto_project_name, normalize_path, path_identit
 use crate::workspace::resolver::WorkspaceObserving;
 use crate::workspace::WorkspaceAttaching;
 
+pub use super::system_project::SYSTEM_PROJECT_ID;
+
 /// What the Project policy may ask about the surrounding world without touching
 /// it. `workspace::home` provides the real implementation; this seam exists so
 /// ownership rules are testable with a scripted answer instead of a Home
 /// directory on disk.
 pub trait WorkspacePolicy {
-    /// The NoEnding Home itself and its reserved app directories are never a
-    /// WorkspacePath. Must be segment-wise (`identity::is_within`), not
-    /// `starts_with`.
+    fn storage_root(&self) -> Option<&str> {
+        None
+    }
+    fn in_storage_home(&self, _path: &str) -> bool {
+        false
+    }
+    /// Paths excluded from ordinary project discovery. Storage ownership is resolved first.
     fn is_reserved(&self, canonical_path: &str) -> bool {
         let _ = canonical_path;
         false
@@ -101,8 +107,14 @@ pub trait WorkspacePolicy {
 /// any caller that has not resolved one): nothing is reserved.
 pub struct UnrestrictedWorkspace;
 
-pub fn project_purpose(paths: &[String], policy: &dyn WorkspacePolicy) -> Option<ProjectPurpose> {
-    if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
+pub fn project_purpose(
+    project_id: &str,
+    paths: &[String],
+    policy: &dyn WorkspacePolicy,
+) -> Option<ProjectPurpose> {
+    if project_id == SYSTEM_PROJECT_ID {
+        Some(ProjectPurpose::System)
+    } else if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
         Some(ProjectPurpose::Chat)
     } else {
         None
@@ -114,7 +126,9 @@ pub fn project_kind(
     paths: &[String],
     policy: &dyn WorkspacePolicy,
 ) -> ProjectKind {
-    if project.git_id.is_some() {
+    if project.id == SYSTEM_PROJECT_ID {
+        ProjectKind::DirectoryGroup
+    } else if project.git_id.is_some() {
         ProjectKind::Git
     } else if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
         ProjectKind::DirectoryGroup
@@ -233,6 +247,9 @@ pub fn ensure_workspace_path_conn(
             "观察与 workspace::identity 冲突：path_id {} 不是 {canonical} 的身份",
             observation.path_id
         )));
+    }
+    if policy.in_storage_home(&canonical) {
+        return super::system_project::attach(conn, policy, observation);
     }
     if policy.is_reserved(&canonical) {
         return Err(other(format!(
@@ -390,6 +407,26 @@ pub fn ensure_workspace_path_conn(
     Ok(EnsureOutcome { path, discovered })
 }
 
+/// Called only while publishing a freshly allocated archive. Ingestion may
+/// have observed this path as part of the system project just before registration.
+pub(crate) fn create_profile_directory_conn(
+    conn: &Connection,
+    observation: &WorkspaceObservation,
+) -> Result<WorkspacePath> {
+    let canonical = &observation.canonical_path;
+    let project = create_project_row(conn, canonical, None, "normal")?;
+    let path_id = insert_workspace_path_conn(conn, canonical, &project.id)?;
+    reassign_workspace_path_project_conn(conn, &path_id, &project.id)?;
+    update_workspace_path_observation_conn(
+        conn,
+        &path_id,
+        observation.exists,
+        git_state::NONE,
+        None,
+    )?;
+    get_workspace_path_conn(conn, &path_id)?.ok_or_else(|| other("智能体档案目录未登记"))
+}
+
 /// Rename the editable display name and refresh project/session search in one transaction.
 pub fn rename_project(
     db: &Db,
@@ -408,6 +445,9 @@ pub(crate) fn rename_project_locked(
     id: &str,
     name: &str,
 ) -> Result<Project> {
+    if id == SYSTEM_PROJECT_ID {
+        return Err(other("系统项目名称固定"));
+    }
     let mut identity_written = false;
     let renamed = db.tx(|tx| {
         let project = crate::storage::workspace::rename_project_conn(tx, id, name)?;
@@ -446,6 +486,9 @@ pub(crate) fn set_project_archived_conn(
     id: &str,
     archived: bool,
 ) -> Result<Project> {
+    if id == SYSTEM_PROJECT_ID {
+        return Err(other("系统项目不能归档"));
+    }
     let mut project =
         get_project_conn(conn, id)?.ok_or_else(|| other(format!("Project {id} 不存在")))?;
     let visibility = if archived { "archived" } else { "normal" };
@@ -537,7 +580,7 @@ pub fn delete_project_permanently(
         }
         let paths = list_workspace_paths_for_project_conn(tx, id)?;
         let canonical: Vec<String> = paths.iter().map(|p| p.canonical_path.clone()).collect();
-        if project_purpose(&canonical, policy).is_some() {
+        if project_purpose(id, &canonical, policy).is_some() {
             return Err(other("聊天项目不能永久删除"));
         }
         let has_sessions: bool = tx.query_row(
@@ -646,7 +689,9 @@ impl ProjectProjection<'_> {
         raw_path: &str,
     ) -> Result<Option<String>> {
         if let Some(canonical) = normalize_path(raw_path) {
-            if self.policy.defer_background_probe(&canonical) {
+            if !self.policy.in_storage_home(&canonical)
+                && self.policy.defer_background_probe(&canonical)
+            {
                 if self.policy.is_reserved(&canonical) {
                     return Ok(None);
                 }
@@ -679,6 +724,13 @@ impl ProjectProjection<'_> {
     ) -> Result<Option<EnsureOutcome>> {
         if raw_path.trim().is_empty() {
             return Ok(None);
+        }
+        if let Some(obs) = super::system_project::observation(self.policy, raw_path) {
+            return Ok(Some(super::system_project::attach(
+                conn,
+                self.policy,
+                &obs,
+            )?));
         }
         let observation = self.observer.observe(raw_path);
         let Some(canonical) = normalize_path(&observation.canonical_path) else {
@@ -789,7 +841,7 @@ fn next_git_observation(
     }
 }
 
-fn create_project_row(
+pub(super) fn create_project_row(
     conn: &Connection,
     canonical_path: &str,
     git_id: Option<&str>,
@@ -875,7 +927,7 @@ fn adopt_sibling_worktrees(
         if same_location(&canonical, &path.canonical_path) {
             continue;
         }
-        if policy.is_reserved(&canonical) {
+        if policy.in_storage_home(&canonical) || policy.is_reserved(&canonical) {
             continue;
         }
         let sibling_id = path_identity(&canonical);
@@ -950,6 +1002,9 @@ fn pick_canonical(a: &Project, b: &Project) -> (Project, Project) {
 /// question but a real contradiction in the evidence, and the honest answer is
 /// to stop rather than pick a winner and silently drop an identity.
 pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeOutcome> {
+    if a == SYSTEM_PROJECT_ID || b == SYSTEM_PROJECT_ID {
+        return Err(other("系统项目不能合并"));
+    }
     let left = get_project_conn(conn, a)?.ok_or_else(|| other(format!("Project {a} 不存在")))?;
     let right = get_project_conn(conn, b)?.ok_or_else(|| other(format!("Project {b} 不存在")))?;
     if let (Some(g1), Some(g2)) = (&left.git_id, &right.git_id) {
@@ -1055,7 +1110,8 @@ impl ProjectProjection<'_> {
                 "WorkspacePath {path_id} 不在 registry 中：请先通过 ensure_workspace_path 注册"
             ))
         })?;
-        let observation = self.observer.observe(&row.canonical_path);
+        let observation = super::system_project::observation(self.policy, &row.canonical_path)
+            .unwrap_or_else(|| self.observer.observe(&row.canonical_path));
         let outcome = ensure_workspace_path_outcome(db, &observation, self.policy)?;
         Ok(outcome.path)
     }
@@ -1171,7 +1227,8 @@ fn reconcile_workspace_path_targets(
 
     for (path_id, canonical) in &targets {
         // No lock is held here — this is where `git` runs.
-        let observation = projection.observer().observe(canonical);
+        let observation = super::system_project::observation(projection.policy(), canonical)
+            .unwrap_or_else(|| projection.observer().observe(canonical));
         if !observation.exists {
             report.missing_paths += 1;
         }
@@ -1241,6 +1298,7 @@ pub fn project_detail(
     db: &Db,
     project_id: &str,
     policy: &dyn WorkspacePolicy,
+    home: &crate::workspace::home::NoEndingHome,
 ) -> Result<Option<ProjectDetail>> {
     let Some(project) = db.get_project(project_id)? else {
         return Ok(None);
@@ -1261,17 +1319,16 @@ pub fn project_detail(
             .collect()
     };
     let agent = crate::agent::project_agent(db, project_id, &workspace_paths)?;
-    let (workstreams, agent_workstreams) = {
-        let conn = db.read();
-        let ordinary =
-            crate::storage::workstream_projects::workstreams_for_project(&conn, project_id)?;
-        let followed = match &agent {
-            Some(agent) => {
-                crate::storage::workstream_projects::workstreams_for_agent(&conn, agent.id)?
-            }
-            None => Vec::new(),
-        };
-        (project_tasks(ordinary), project_tasks(followed))
+    let workstreams = project_tasks(
+        crate::storage::workstream_projects::workstreams_for_project(&db.read(), project_id)?,
+    );
+    let agent_workstreams = match &agent {
+        Some(agent) => project_tasks(
+            crate::agent::responsibility_tasks(db, home, Some(agent.id))?
+                .remove(&agent.id)
+                .unwrap_or_default(),
+        ),
+        None => Vec::new(),
     };
     let sessions = db.project_session_items(project_id)?;
     let remote_url = match project.git_id.as_deref() {
@@ -1281,6 +1338,7 @@ pub fn project_detail(
         None => None,
     };
     let purpose = project_purpose(
+        project_id,
         &workspace_paths
             .iter()
             .map(|p| p.canonical_path.clone())

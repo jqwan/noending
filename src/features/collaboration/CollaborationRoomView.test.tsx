@@ -173,25 +173,35 @@ it("loads candidates only from the dialog and retries when the read fails", asyn
   expect(await dialog.findByRole("checkbox", { name: "后端会话" })).toBeTruthy();
 });
 
-it("offers only related leads as filters and retains members chosen from other sources", async () => {
+it("lists only related active leads and ordinary projects as filters while retaining selections across filters", async () => {
   const team = {
     id: "release", revision: "1", name: "发布组", description: "", guidelines: "",
-    positions: [{ kind: "project_lead" as const, target_id: "p1", delegated_session_id: null, id: "review", revision: "1", name: "验收", description: "", prompt: "", customized: false, template: null, members: ["reviewer"] }],
+    positions: [{ kind: "project_lead" as const, target_id: "p1", pending_members: [], id: "review", revision: "1", name: "验收", description: "", prompt: "", customized: false, template: null, members: ["reviewer"] }],
   };
   vi.mocked(api.listTeams).mockResolvedValue({
-    teams: [{ ...team, positions: [...team.positions, { ...team.positions[0], id: "unrelated", target_id: "p3", members: ["other"] }] }],
+    teams: [{ ...team, positions: [...team.positions,
+      { ...team.positions[0], id: "unrelated", target_id: "p3", members: ["other"] },
+      { ...team.positions[0], id: "archived", target_id: "p2", members: ["archived"] },
+    ] }],
     unreadable_teams: [],
   });
-  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "reviewer", name: "验收员", project_id: "archive", archived: false }, { id: "other", name: "无关智能体", project_id: "other-archive", archived: false }]);
+  vi.mocked(api.listTeamAgents).mockResolvedValue([
+    { id: "reviewer", name: "验收员", project_id: "archive", archived: false },
+    { id: "other", name: "无关智能体", project_id: "other-archive", archived: false },
+    { id: "archived", name: "已归档负责人", project_id: "legacy-archive", archived: true },
+  ]);
   const teamSession = { ...candidates[0], session_id: "s4", title: "团队会话", project_id: "archive", agent_id: "reviewer" };
   vi.mocked(api.collaborationCandidates).mockImplementation(async (_task, _cursor, _limit, _project, _query, agentId) =>
     ({ items: agentId === "reviewer" ? [teamSession] : candidates, next_cursor: null }));
   vi.mocked(api.collaborationRoomStart).mockResolvedValue(activeRun);
-  mount();
+  mount([...projects, { id: "legacy-archive", name: "旧档案项目" }]);
   const dialog = within(await openSetup());
   fireEvent.click(await dialog.findByRole("checkbox", { name: "后端会话" }));
   fireEvent.click(dialog.getByRole("button", { name: /^筛选候选来源：/ }));
   expect(screen.queryByRole("option", { name: "无关智能体" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "已归档负责人" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "旧档案项目" })).toBeNull();
+  expect(screen.getByRole("option", { name: "前端项目" })).toBeTruthy();
   fireEvent.click(await screen.findByRole("option", { name: "验收员" }));
   fireEvent.click(await dialog.findByRole("checkbox", { name: "团队会话" }));
   expect(await dialog.findByText("智能体 · 验收员")).toBeTruthy();
@@ -204,19 +214,47 @@ it("offers only related leads as filters and retains members chosen from other s
   ], 0, expect.any(String), null, null));
 });
 
-it("offers the task lead's sessions when there are no linked projects or followers", async () => {
-  vi.mocked(api.listTeams).mockResolvedValue({
-    teams: [{ id: "workspace", name: "工作区团队", revision: "1", description: "", guidelines: "",
-      positions: [{ id: "seat", revision: "1", kind: "task_lead", target_id: "task-1", name: "接口验收",
-        description: "", prompt: "", customized: false, template: null, members: ["lead"] }] }],
-    unreadable_teams: [],
-  });
-  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "lead", name: "负责人", project_id: "archive", archived: false }]);
+it("renders backend candidates with no linked projects while the source roster is unresolved", async () => {
+  vi.mocked(api.listTeams).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(api.listTeamAgents).mockImplementation(() => new Promise(() => {}));
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [{ ...candidates[0], agent_id: "lead", project_id: "archive" }], next_cursor: null });
   mount([]);
   const dialog = within(await openSetup());
   expect(await dialog.findByRole("checkbox", { name: "后端会话" })).toBeTruthy();
-  expect(await dialog.findByText("智能体 · 负责人")).toBeTruthy();
+  expect(dialog.getByRole("searchbox", { name: "搜索候选会话" })).toBeTruthy();
+  expect(api.collaborationCandidates).toHaveBeenCalledWith("task-1", null, 20, null, null, null);
+});
+
+it("refreshes candidates and preserves the first message when start rejects an outdated selection", async () => {
+  const replacement = { ...candidates[1], session_id: "s3", title: "新的可选会话" };
+  vi.mocked(api.collaborationRoomStart).mockRejectedValueOnce(
+    "[operation_rejected] 成员 s2 不是关联普通项目或相关负责人的会话，或会话已删除或归档",
+  ).mockResolvedValue(activeRun);
+  mount();
+  const composer = await screen.findByRole("textbox", { name: "首条消息（随开启一起写入）" });
+  await waitFor(() => expect(composer).toHaveProperty("disabled", false));
+  fireEvent.change(composer, { target: { value: "核对进度" } });
+  fireEvent.click(screen.getByRole("button", { name: "选择成员并发送" }));
+  const setup = () => within(screen.getByRole("dialog", { name: "选择协作成员" }));
+  fireEvent.click(await setup().findByRole("checkbox", { name: "后端会话" }));
+  fireEvent.click(setup().getByRole("checkbox", { name: "前端会话" }));
+  vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [candidates[0], replacement], next_cursor: null });
+  fireEvent.click(setup().getByRole("button", { name: "发送并开启" }));
+
+  const dialog = within(await screen.findByRole("dialog", { name: "选择协作成员" }));
+  expect(dialog.getByRole("alert").textContent).toContain("前端会话");
+  expect(dialog.getByText("核对进度")).toBeTruthy();
+  expect(dialog.queryByRole("checkbox", { name: "前端会话" })).toBeNull();
+  expect(dialog.getByRole("button", { name: "移除前端会话" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "移除前端会话" }));
+  fireEvent.click(await dialog.findByRole("checkbox", { name: "新的可选会话" }));
+  fireEvent.click(dialog.getByRole("button", { name: "发送并开启" }));
+
+  await waitFor(() => expect(api.collaborationRoomStart).toHaveBeenCalledTimes(2));
+  const [first, second] = vi.mocked(api.collaborationRoomStart).mock.calls;
+  expect(second[1].map(member => member.session_id)).toEqual(["s1", "s3"]);
+  expect(second[3]).not.toBe(first[3]);
+  expect(second[5]).toBe("核对进度");
 });
 
 it("starts with members chosen from different projects on different pages", async () => {
@@ -664,14 +702,20 @@ it("copies the selected member's labeled NoEnding session ID", async () => {
   expect(copyToClipboard).toHaveBeenCalledWith("NoEnding ID：s2");
 });
 
-it("drops stopped members outside the current projects and their coordinator before the next start", async () => {
+it("keeps saved members separate from refreshed candidates and clears the coordinator when removed", async () => {
   vi.mocked(api.collaborationRoomGet).mockResolvedValue(stoppedRun);
   const props = { taskId: "task-1", taskTitle: "跨会话聊天室开发", navigate: vi.fn() };
   const page = render(<DetailPanelProvider kind="collaboration"><CollaborationRoomView {...props} projects={projects} /></DetailPanelProvider>);
-  await openSetup();
-  await screen.findByRole("button", { name: "负责人：后端会话" });
+  const dialog = within(await openSetup());
+  await dialog.findByRole("checkbox", { name: "后端会话" });
+  vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [candidates[1]], next_cursor: null });
   page.rerender(<DetailPanelProvider kind="collaboration"><CollaborationRoomView {...props} projects={projects.slice(1)} /></DetailPanelProvider>);
-  expect(screen.getByRole("button", { name: "负责人：由我协调" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "开启协作" })).toHaveProperty("disabled", true);
-  expect(screen.getByRole("heading", { name: "已选成员（1）" })).toBeTruthy();
+  const candidatesList = within(await dialog.findByRole("list", { name: "候选会话列表" }));
+  expect(candidatesList.getByRole("checkbox", { name: "前端会话" })).toBeTruthy();
+  expect(candidatesList.queryByRole("checkbox", { name: "后端会话" })).toBeNull();
+  expect(dialog.getByRole("button", { name: "负责人：后端会话" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "移除后端会话" }));
+  expect(dialog.getByRole("button", { name: "负责人：由我协调" })).toBeTruthy();
+  expect(dialog.getByRole("button", { name: "开启协作" })).toHaveProperty("disabled", true);
+  expect(dialog.getByRole("heading", { name: "已选成员（1）" })).toBeTruthy();
 });

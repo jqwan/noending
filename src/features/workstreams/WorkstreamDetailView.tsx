@@ -11,7 +11,6 @@ import Icon from "../../components/Icon";
 import { timeAgo } from "../../components/common";
 import { useRefreshSignal, Modal, Field } from "../../components/common";
 import WorkstreamFormModal from "./WorkstreamFormModal";
-import WorkstreamAgentPicker from "./WorkstreamAgentPicker";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
 import TargetAppointmentSection from "../teams/TargetAppointmentSection";
 import {
@@ -52,7 +51,6 @@ export default function WorkstreamDetailView({
   const showSkeleton = useLoadingDelay(!ctx && loadError === "");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [agentPickerOpen,setAgentPickerOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -72,7 +70,6 @@ export default function WorkstreamDetailView({
     setLoadError("");
     setEditing(false);
     setProjectPickerOpen(false);
-    setAgentPickerOpen(false);
     setConfirmArchive(false);
     setConfirmPurge(false);
     setActionError("");
@@ -135,7 +132,7 @@ export default function WorkstreamDetailView({
       </div>
     );
   }
-  const { workstream, agents = [] } = ctx;
+  const { workstream } = ctx;
 
   /** 一条命令返回新 Workstream 时立刻就地替换：`update_workstream` 是整对象写，
    *  留着旧的 visibility，下一次整对象保存会被后端拒绝。 */
@@ -280,7 +277,6 @@ export default function WorkstreamDetailView({
           taskId={workstream.id}
           taskTitle={workstream.title}
           projects={projectRows}
-          agents={agents}
           archived={archived}
           navigate={navigate}
           showChat={entry === "collaboration"}
@@ -327,14 +323,6 @@ export default function WorkstreamDetailView({
                 onOpen={() => navigate({ view: "project", projectId: p.id, initialTitle: p.name ?? undefined })}
               />)}
             </DetailList>
-          </DetailSection>
-          <DetailSection sectionId="agents" label="关注者" title={<><Icon name="spark" />关注者（{agents.length}）</>}
-            actions={!archived && <button className="btn ghost icon-button small" title="选择关注者" aria-label="选择关注者"
-              onClick={() => setAgentPickerOpen(true)}><Icon name="plus" /></button>}>
-            {agents.length ? <DetailList label="关注者列表">{agents.map(a => <DetailListRow key={a.id}
-              icon={<Icon name="spark" />} title={a.name} meta={a.archived && <span className="badge">已归档</span>}
-              onOpen={() => navigate({view:"project", entry:"agent", projectId:a.project_id, initialTitle:a.name})} />)}</DetailList>
-              : <p className="detail-empty">暂无关注者</p>}
           </DetailSection></>}>
           <DetailSection sectionId="description" label="任务描述" title={<>
                 <Icon name="tasks" />
@@ -353,10 +341,6 @@ export default function WorkstreamDetailView({
 <CollaborationSummary key={`summary-${workstream.id}`} taskId={workstream.id} />
         </CollaborationRoomView>
 
-      {agentPickerOpen && <WorkstreamAgentPicker initial={agents} onClose={() => setAgentPickerOpen(false)}
-        onConfirm={async (_selected,add,remove) => {
-          if (add.length || remove.length) { await api.changeWorkstreamAgents(workstream.id,add,remove); await refresh(); }
-        }} />}
       {projectPickerOpen && (
         <ProjectPickerModal
           initialSelectedIds={projectRows.map((p) => p.id)}
@@ -372,7 +356,6 @@ export default function WorkstreamDetailView({
         <WorkstreamFormModal
           workstream={workstream}
           projects={projectRows}
-          agents={agents}
           onClose={() => setEditing(false)}
           onSaved={refresh}
         />

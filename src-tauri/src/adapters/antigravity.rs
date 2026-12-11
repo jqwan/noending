@@ -79,13 +79,23 @@ fn conversations_dir(root: &Path) -> Option<PathBuf> {
 }
 
 fn open_read_only(path: &Path) -> Result<Connection> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| {
+    #[cfg(target_os = "macos")]
+    if !crate::terminal::native_sqlite_is_physical(path) {
+        return Err(other("Antigravity 隔离会话数据库或辅助文件不是物理文件。"));
+    }
+    let connection = Connection::open_with_flags(
+        path.canonicalize()?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| {
         other(format!(
             "只读打开 Antigravity 数据库失败 {}: {}",
             path.display(),
             e
         ))
-    })
+    })?;
+    connection.execute_batch("PRAGMA trusted_schema=OFF")?;
+    Ok(connection)
 }
 
 // ---- schema-less protobuf walk (the blobs have no published schema) ----
@@ -535,9 +545,7 @@ impl AntigravityAdapter {
                 .parent()
                 .map(|p| p.join("conversation_summaries.db"))
                 .filter(|p| p.is_file())
-                .and_then(|p| {
-                    Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
-                });
+                .and_then(|p| open_read_only(&p).ok());
             if summaries.is_none() {
                 eprintln!(
                     "[discover] skip {}: conversation_summaries.db missing (relations unknown)",

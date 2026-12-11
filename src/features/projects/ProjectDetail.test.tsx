@@ -124,7 +124,7 @@ afterEach(cleanup);
 it("edits project lead duties, assigns one agent and clears the same seat", async () => {
   const seat: TeamPosition = {
     id: "project-lead", kind: "project_lead", target_id: "p1", name: "Test Project", revision: "1",
-    description: "", prompt: "", template: null, customized: false, members: [],
+    description: "", prompt: "", template: null, customized: false, members: [], pending_members: [],
   };
   let team: Team = {
     id: "release", name: "发布组", revision: "1", description: "", guidelines: "",
@@ -136,8 +136,8 @@ it("edits project lead duties, assigns one agent and clears the same seat", asyn
     { id: "two", name: "小安", project_id: "a2", archived: false },
   ]);
   vi.mocked(api.changeTeam).mockImplementation(async (version, edit) => {
-    if (edit.action !== "set_members" && edit.action !== "update_position") throw Error("预期更新负责人");
-    const update = edit.action === "set_members" ? { members: edit.members } : edit.input;
+    if (edit.action !== "appoint" && edit.action !== "dismiss" && edit.action !== "update_position") throw Error("预期更新负责人");
+    const update = edit.action === "update_position" ? edit.input : { members: edit.action === "appoint" ? [edit.agent_id] : [] };
     team = {
       ...team, revision: String(Number(version.revision) + 1),
       positions: team.positions.map(position => position.id === edit.position_id ? { ...position, ...update } : position),
@@ -160,23 +160,23 @@ it("edits project lead duties, assigns one agent and clears the same seat", asyn
     action: "update_position", position_id: seat.id, input: { name: seat.name, description: "复核项目交付", prompt: "" },
   });
 
-  const appoint = list.getByRole("button", { name: "分配智能体到 Test Project" });
+  const appoint = list.getByRole("button", { name: "任命智能体到 Test Project" });
   fireEvent.click(appoint);
   fireEvent.click(await screen.findByRole("radio", { name: "小诺" }));
   fireEvent.click(screen.getByRole("radio", { name: "小安" }));
   expect(screen.getByRole("radio", { name: "小诺", checked: false })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认任命" }));
   await list.findByText("小安");
   expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "2" }, {
-    action: "set_members", position_id: seat.id, members: ["two"],
+    action: "appoint", position_id: seat.id, agent_id: "two",
   });
 
-  fireEvent.click(appoint);
-  fireEvent.click(screen.getByRole("radio", { name: "空缺" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
+  expect(list.queryByRole("button", { name: "任命智能体到 Test Project" })).toBeNull();
+  fireEvent.click(list.getByRole("button", { name: "罢免 Test Project 的现任智能体" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认罢免" }));
   await list.findByText("空缺");
   expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "3" }, {
-    action: "set_members", position_id: seat.id, members: [],
+    action: "dismiss", position_id: seat.id, agent_id: "two",
   });
 });
 
@@ -248,6 +248,25 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
 }
 
 describe("ProjectDetail", () => {
+  it("shows the agent's assigned tasks separately from the archive project's linked tasks", async () => {
+    const detail = agentProject();
+    const assigned = { id: "assigned", title: "按分工负责的任务", description: "", visibility: "normal" as const, created_at: "", updated_at: "" };
+    detail.workstreams = [{ workstream: { ...assigned, id: "archive-linked", title: "仅关联档案项目的任务" } }];
+    detail.agent_workstreams = [{ workstream: assigned }];
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    render(<ProjectDetail projectId="p1" entry="agent" navigate={navigate} />);
+
+    const list = within(await screen.findByRole("region", { name: "负责的任务列表" }));
+    fireEvent.click(list.getByRole("button", { name: assigned.title }));
+    expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: assigned.id, initialTitle: assigned.title });
+    expect(screen.queryByText("仅关联档案项目的任务")).toBeNull();
+    expect(screen.queryByRole("button", { name: "新建任务" })).toBeNull();
+
+    vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent_workstreams: [] });
+    act(() => notifyDataChanged([]));
+    expect(await screen.findByText("暂无分工范围内的任务。")).toBeTruthy();
+  });
+
   it("checks deferred paths on project entry and all project paths on explicit refresh", async () => {
     const detail = mockDetail();
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
@@ -298,7 +317,7 @@ describe("ProjectDetail", () => {
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
     expect(tabs.getByRole("button", { name: "智能体详情", pressed: true })).toBe(agentTab);
     expect(screen.queryByRole("region", { name: "项目摘要" })).toBeNull();
-    expect(screen.getByRole("region", { name: "任务" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "负责的任务" })).toBeTruthy();
     const archive = within(screen.getByRole("region", { name: "档案" }));
     expect(archive.getByRole("heading", { name: "档案" })).toBeTruthy();
     expect(archive.getByText(detail.agent.id)).toBeTruthy();
@@ -623,6 +642,25 @@ describe("ProjectDetail", () => {
     expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
   });
 
+  it("opens sessions in the fixed system project without appointment, task or lifecycle actions", async () => {
+    const detail = mockDetail();
+    detail.kind = "directory_group";
+    detail.purpose = "system";
+    detail.project = { ...detail.project, id: "noending-system", name: "系统项目", git_id: null };
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    render(<ProjectDetail projectId={detail.project.id} navigate={navigate} />);
+    await screen.findByRole("heading", { name: "系统项目" });
+    const sessions = within(screen.getByRole("region", { name: "会话" }));
+    expect(sessions.getByRole("button", { name: /^Session 1/ })).toBeTruthy();
+    fireEvent.click(sessions.getByRole("button", { name: "新建会话" }));
+    expect(navigate).toHaveBeenCalledWith({ view: "new-session", projectId: "noending-system" });
+    expect(screen.queryByRole("region", { name: "项目负责人席位" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "关联任务" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "归档项目" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重命名" })).toBeNull();
+    expect(api.listTeams).not.toHaveBeenCalled();
+  });
+
   it("uses the same project route when directories are missing", async () => {
     const d = mockDetail();
     d.workspace_paths = d.workspace_paths.map(path => ({ ...path, exists: false }));
@@ -656,7 +694,7 @@ describe("ProjectDetail", () => {
     await screen.findByRole("button", { name: "移除项目 Test Project" });
     fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "从项目新建的任务" } });
     fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
-    await waitFor(() => expect(api.createWorkstream).toHaveBeenCalledWith("从项目新建的任务", "", ["p1"], []));
+    await waitFor(() => expect(api.createWorkstream).toHaveBeenCalledWith("从项目新建的任务", "", ["p1"]));
     const taskLink = await screen.findByRole("button", { name: "从项目新建的任务" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("heading", { name: "关联任务（1）" })).toBeTruthy();

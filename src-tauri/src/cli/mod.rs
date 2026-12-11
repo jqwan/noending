@@ -1,5 +1,7 @@
 //! Standalone console commands sharing the desktop business modules.
+pub(crate) mod access;
 mod arguments;
+pub(crate) mod authority;
 pub(crate) mod extraction_settings;
 mod installation;
 pub(crate) mod messages;
@@ -159,6 +161,22 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
             let result = (|| {
                 if let Some(connection) = connection {
                     return transport::request(&connection, command);
+                }
+                #[cfg(unix)]
+                if let Some(client) =
+                    crate::session_control::terminal_rpc::Client::from_environment(
+                        home.as_deref(),
+                        false,
+                    )?
+                {
+                    return client.call(serde_json::from_value(command)?);
+                }
+                #[cfg(not(unix))]
+                if std::env::var_os(crate::session_control::TERMINAL_RPC_SOCKET_ENV).is_some() {
+                    return Err(CliError::new(
+                        "desktop_unavailable",
+                        "此平台不支持受限终端会话工具",
+                    ));
                 }
                 let home = resolve_home(home.as_deref())?;
                 let service = service::Service::open(home)?;

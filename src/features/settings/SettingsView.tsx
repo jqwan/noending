@@ -167,7 +167,7 @@ function WorkspaceStorageSettings() {
           <div>
             <h3>数据存储目录</h3>
             <p className="muted small" style={{ margin: "4px 0 0" }}>
-              管理应用数据库、运行日志与默认工作区的存储路径。
+              管理数据库、智能体档案与运行日志的存储位置。
             </p>
           </div>
         </div>
@@ -200,7 +200,7 @@ function WorkspaceStorageSettings() {
             <span>数据存储目录</span>
           </h3>
           <p className="muted small" style={{ margin: "4px 0 0" }}>
-            管理应用数据库、运行日志与默认工作区的存储路径。
+            管理数据库、智能体档案与运行日志的存储位置。
           </p>
         </div>
         <button
@@ -239,22 +239,6 @@ function WorkspaceStorageSettings() {
       </div>
 
       <div className="settings-storage-subpaths">
-        <div className="settings-storage-subpath-item">
-          <div className="settings-storage-subpath-header">
-            <div className="settings-storage-subpath-title">
-              <Icon name="folder" />
-              <span>备用工作目录</span>
-            </div>
-            <CopyButton value={settings.default_workspace} title="复制备用工作目录路径" />
-          </div>
-          <div className="settings-storage-subpath-path">
-            <ClickablePath path={settings.default_workspace} />
-          </div>
-          <div className="muted small" style={{ margin: 0 }}>
-            通过 CLI 或 MCP 新建普通会话时，省略工作目录会使用此处。
-          </div>
-        </div>
-
         <div className="settings-storage-subpath-item">
           <div className="settings-storage-subpath-header">
             <div className="settings-storage-subpath-title">
@@ -307,7 +291,7 @@ function WorkspaceStorageSettings() {
             搬迁仅移动应用专有的 <span className="mono">data/</span>、<span className="mono">runtime/</span>、<span className="mono">logs/</span>；跨磁盘时会完整复制并保留原件。
           </div>
           <div>
-            <strong>原目录中的 <span className="mono">workspace/</span> 文件不会被移动</strong>，保留在原处作为普通工作目录。新目录下的 <span className="mono">workspace/</span> 将成为新的备用工作目录。
+            <strong>原目录中的 <span className="mono">workspace/</span> 文件不会被移动</strong>。
           </div>
         </WarnCallout>
       )}
@@ -427,10 +411,7 @@ function ChangeHomeModal({ current, onClose, onSaved }: {
         </div>
         <div>
           <strong>原目录下的 <span className="mono">workspace/</span> 用户代码文件不会被移动或删除</strong>：
-          它们将完整保留在原处，后续仍作为普通工作目录识别。
-        </div>
-        <div>
-          新存储目录下的 <span className="mono">workspace/</span> 会自动成为新的备用工作目录。
+          文件保留在原路径。
         </div>
         {current.home_source === "explicit_env" && (
           <div>

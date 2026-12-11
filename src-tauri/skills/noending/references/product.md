@@ -19,8 +19,8 @@
 
 ## 回答工作区问题
 
-- **统计** 用 `ne project count`、`ne task count` 或 `ne session count`，MCP 用 `object_count {kind:"project"|"task"|"session"}`。默认统计未归档对象。用户要包含归档时用 `scope:"all"` 或 `--scope all`。项目的 `count` 含智能体项目，`agent_count` 给出其中的智能体项目数。按项目统计任务或会话时，先确认项目 ID，再传 `project` 或 `--project ID`。用户问还剩多少工作时，核对任务事项和已确认进展。
+- **统计** 用 `ne project count`、`ne task count` 或 `ne session count`，MCP 用 `object_count {kind:"project"|"task"|"session"}`。默认统计当前身份可见的未归档对象。用户要包含归档时用 `scope:"all"` 或 `--scope all`。项目的 `count` 含智能体项目，`agent_count` 给出其中的智能体项目数。按项目统计任务或会话时，先确认项目 ID，再传 `project` 或 `--project ID`。用户问还剩多少工作时，核对任务事项和已确认进展。
 - **项目现状** 先按名称或目录找项目。名称有多个匹配时用目录等已有线索缩小范围。用项目摘要和覆盖状态检查最近的已确认进展，用项目关联任务和 `task_items` 核对剩余工作。有未覆盖消息或需要核对原话时，按[找回记忆](memory.md)查相关会话。说明确认到的时间和还待核实的内容。
 - **提取摘要** 用户要求保存或更新 NoEnding 摘要时，走[整理摘要](extraction.md)的增量入口，核对保存回执。项目只完成部分会话时，说明已保存的数量、剩余范围和项目汇总是否已经保存。要在当前回复中概括信息时，直接回答即可。
 
-历史和计数查询读取已保存记录。需要同步或写入时按当前用户授权处理。
+历史和计数查询读取已保存记录。需要同步时请用户在界面操作；其他写入按现任职位和用户授权处理。

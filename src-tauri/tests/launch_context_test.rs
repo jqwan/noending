@@ -229,7 +229,8 @@ fn session_cursor_roundtrip() {
 fn prepare_resume_without_writing() {
     let db = open_db("prep-resume-no-side-effects");
 
-    let session = session_row(&db, AgentTool::Codex, Some(now()), None);
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let session = session_row(&db, AgentTool::Codex, Some(now()), Some(cwd));
 
     let launcher = launcher::SessionLauncher;
 

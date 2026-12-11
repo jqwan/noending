@@ -14,7 +14,12 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
+const PREVIOUS_SCHEMA_VERSION: u32 = 2;
+const V2_DEFAULT_GUIDELINES: &str =
+    "ef8e3556a18a153a3de97bca1eb5a10da2057f46b226f1024617cd29ad9edfa9";
+const V2_DEFAULT_STEWARD_PROMPT: &str =
+    "1936fc30c2a0826f16ed98a5a53c73cad4dc3b61fb9201fe9ffa9a8f32d2a455";
 const WORKSPACE_FILE: &str = "workspace.toml";
 const WORKSPACE_TEAM: Uuid = uuid::uuid!("bd83ff7c-43f1-4da7-bb26-788e47d9229d");
 const WORKSPACE_STEWARD: Uuid = uuid::uuid!("8a3dba7a-32d5-4687-ad23-987c5cac81e3");
@@ -47,7 +52,7 @@ pub struct Team {
     pub(crate) positions: Vec<TeamPosition>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TeamPositionKind {
     Chief,
@@ -70,7 +75,7 @@ pub(crate) struct TeamPosition {
     pub(crate) kind: TeamPositionKind,
     pub(crate) target_id: Option<String>,
     pub(crate) members: Vec<Uuid>,
-    pub(crate) delegated_session_id: Option<String>,
+    pub(crate) pending_members: Vec<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -101,13 +106,18 @@ pub enum TeamEdit {
     DeletePosition {
         position_id: Uuid,
     },
-    SetMembers {
+    Appoint {
+        agent_id: Uuid,
         position_id: Uuid,
-        members: Vec<Uuid>,
     },
-    DelegateAppointment {
+    Dismiss {
+        agent_id: Uuid,
         position_id: Uuid,
-        session_id: Option<String>,
+    },
+    Transfer {
+        agent_id: Uuid,
+        from_position_ids: Vec<Uuid>,
+        to_position_id: Uuid,
     },
 }
 
@@ -148,8 +158,10 @@ struct StoredPosition {
     target_id: Option<String>,
     #[serde(default)]
     members: Vec<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delegated_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_members: Vec<Uuid>,
+    #[serde(default, rename = "delegated_session_id", skip_serializing)]
+    previous_delegation: Option<String>,
     role: StoredRole,
 }
 
@@ -164,12 +176,13 @@ impl StoredPosition {
             kind,
             target_id,
             members: Vec::new(),
-            delegated_session_id: None,
+            pending_members: Vec::new(),
+            previous_delegation: None,
             role: StoredRole::new(id, content, None),
         }
     }
 
-    fn valid(&self) -> bool {
+    fn valid(&self, schema_version: u32) -> bool {
         let target = self.target_id.as_deref();
         let correct_kind = match self.kind {
             TeamPositionKind::Chief => target.is_none() && self.role.id == CHIEF,
@@ -182,8 +195,21 @@ impl StoredPosition {
         };
         correct_kind
             && self.role.has_valid_name()
-            && (self.kind.is_custom() || self.members.len() <= 1)
+            && (schema_version == PREVIOUS_SCHEMA_VERSION
+                || (self.previous_delegation.is_none() && self.members.len() <= 1))
             && self.members.iter().collect::<HashSet<_>>().len() == self.members.len()
+            && self.pending_members.iter().collect::<HashSet<_>>().len()
+                == self.pending_members.len()
+            && self
+                .pending_members
+                .iter()
+                .all(|member| !self.members.contains(member))
+    }
+
+    fn deduplicate_pending(&mut self) {
+        self.pending_members.sort_unstable();
+        self.pending_members.dedup();
+        self.pending_members.retain(|id| !self.members.contains(id));
     }
 
     fn project(self, home: &NoEndingHome) -> TeamPosition {
@@ -196,7 +222,7 @@ impl StoredPosition {
             kind: self.kind,
             target_id: self.target_id,
             members: self.members,
-            delegated_session_id: self.delegated_session_id,
+            pending_members: self.pending_members,
         }
     }
 }
@@ -254,8 +280,10 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
     };
     let stored: StoredTeam = parse(WORKSPACE_FILE, &text)?;
     let mut ids = HashSet::new();
-    if stored.schema_version != SCHEMA_VERSION
-        || stored.id != WORKSPACE_TEAM
+    if !matches!(
+        stored.schema_version,
+        SCHEMA_VERSION | PREVIOUS_SCHEMA_VERSION
+    ) || stored.id != WORKSPACE_TEAM
         || stored.team.name.trim().is_empty()
         || stored.team.name.contains(['\r', '\n'])
         || !stored
@@ -265,11 +293,10 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
         || stored
             .positions
             .iter()
-            .any(|position| !position.valid() || !ids.insert(position.role.id))
-        || stored
-            .previous_project_positions
-            .iter()
-            .any(|position| position.kind != TeamPositionKind::ProjectLead || !position.valid())
+            .any(|position| !position.valid(stored.schema_version) || !ids.insert(position.role.id))
+        || stored.previous_project_positions.iter().any(|position| {
+            position.kind != TeamPositionKind::ProjectLead || !position.valid(stored.schema_version)
+        })
     {
         return Err(other("工作区团队的版本、名称、职位或成员无效。"));
     }
@@ -365,21 +392,22 @@ fn initialize_locked(
 ) -> Result<TeamDocument> {
     let root = directory(home);
     if let Some(mut document) = load(&root)? {
-        if !document.stored.pending_mora.is_empty() && (mora.is_some() || finish_preset) {
-            for id in document.stored.pending_mora.drain(..) {
-                if let Some(position) = document
-                    .stored
-                    .positions
-                    .iter_mut()
-                    .find(|p| p.role.id == id)
-                {
-                    if position.members.is_empty() {
-                        position.members.extend(mora);
-                    }
-                }
-            }
-            document.revision = document.save(&root)?;
+        let migrate = document.stored.schema_version == PREVIOUS_SCHEMA_VERSION;
+        let seed = !document.stored.pending_mora.is_empty() && (mora.is_some() || finish_preset);
+        if !migrate && !seed {
+            return Ok(document);
         }
+        if migrate {
+            document.back_up_previous_format(&root)?;
+            document.refresh_migrated_defaults(workspace_preset()?);
+        }
+        if seed {
+            for id in std::mem::take(&mut document.stored.pending_mora) {
+                seed_mora(&mut document.stored, id, mora, true);
+            }
+        }
+        document.normalize_migration(&TeamTargets::load(db)?, mora)?;
+        document.revision = document.save(&root)?;
         return Ok(document);
     }
     create_role_directory(&root)?;
@@ -485,7 +513,8 @@ fn initialize_locked(
                             kind: TeamPositionKind::Specialist,
                             target_id: None,
                             members: position.members,
-                            delegated_session_id: None,
+                            pending_members: Vec::new(),
+                            previous_delegation: None,
                             role: position.role,
                         });
                     }
@@ -498,7 +527,8 @@ fn initialize_locked(
             kind: TeamPositionKind::Specialist,
             target_id: None,
             members: Vec::new(),
-            delegated_session_id: None,
+            pending_members: Vec::new(),
+            previous_delegation: None,
             role: StoredRole::new(WORKSPACE_STEWARD, preset.position.normalize()?, None),
         });
         seed_mora(&mut stored, WORKSPACE_STEWARD, mora, finish_preset);
@@ -508,14 +538,21 @@ fn initialize_locked(
     }
     // Publish only after all input files are read successfully. The old TOMLs
     // stay byte-for-byte intact and are never consulted after the atomic publish.
-    let revision = write_toml(&root, WORKSPACE_FILE, None, &stored)?;
-    Ok(TeamDocument { stored, revision })
+    let mut document = TeamDocument {
+        stored,
+        revision: String::new(),
+    };
+    document.normalize_migration(&TeamTargets::load(db)?, mora)?;
+    document.revision = write_toml(&root, WORKSPACE_FILE, None, &document.stored)?;
+    Ok(document)
 }
 
 fn seed_mora(stored: &mut StoredTeam, role_id: Uuid, mora: Option<Uuid>, finish_preset: bool) {
     if let Some(mora) = mora {
         if let Some(position) = stored.positions.iter_mut().find(|p| p.role.id == role_id) {
-            position.members.push(mora);
+            if position.members.is_empty() && position.pending_members.is_empty() {
+                position.members.push(mora);
+            }
         }
     } else if !finish_preset {
         stored.pending_mora.push(role_id);
@@ -570,11 +607,13 @@ pub(super) fn prepare_workspace_team_locked(
 fn workspace_document(db: &Db, home: &NoEndingHome) -> Result<TeamDocument> {
     let document = load(&directory(home))?;
     if let Some(document) = document {
-        if document.stored.pending_mora.is_empty() {
+        if document.stored.schema_version == SCHEMA_VERSION
+            && document.stored.pending_mora.is_empty()
+        {
             return Ok(document);
         }
         let mora = resolve_mora(db, home)?;
-        return if mora.is_some() {
+        return if document.stored.schema_version == PREVIOUS_SCHEMA_VERSION || mora.is_some() {
             initialize_locked(db, home, mora, false)
         } else {
             Ok(document)
@@ -595,6 +634,7 @@ struct TeamTargets {
     positions: Vec<StoredPosition>,
     merged_projects: HashMap<String, String>,
     agents: HashSet<Uuid>,
+    active_agents: HashSet<Uuid>,
 }
 
 impl TeamTargets {
@@ -621,18 +661,38 @@ impl TeamTargets {
             let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
             for row in rows {
                 let (target, display_name) = row?;
+                if kind == TeamPositionKind::ProjectLead
+                    && target == crate::workspace::project::SYSTEM_PROJECT_ID
+                {
+                    continue;
+                }
                 let id = target_position_id(kind, &target);
                 let mut content = defaults.clone();
                 content.name = display_name;
                 positions.push(StoredPosition::fixed(kind, id, Some(target), content));
             }
         }
-        let agents = {
-            let mut query = read.prepare("SELECT agent_id FROM project_agents")?;
+        let (agents, active_agents) = {
+            let mut query = read.prepare(
+                "SELECT a.agent_id, p.visibility = 'normal'
+                 FROM project_agents a JOIN projects p ON p.id = a.project_id",
+            )?;
             let rows = query.query_map([], |row| {
-                crate::storage::agent_profiles::read_agent_id(row, 0)
+                Ok((
+                    crate::storage::agent_profiles::read_agent_id(row, 0)?,
+                    row.get::<_, bool>(1)?,
+                ))
             })?;
-            rows.collect::<rusqlite::Result<_>>()?
+            let mut agents = HashSet::new();
+            let mut active = HashSet::new();
+            for row in rows {
+                let (id, assignable) = row?;
+                agents.insert(id);
+                if assignable {
+                    active.insert(id);
+                }
+            }
+            (agents, active)
         };
         let merged_projects = project_merge_targets_conn(&read)?;
         read.commit()?;
@@ -640,6 +700,7 @@ impl TeamTargets {
             positions,
             merged_projects,
             agents,
+            active_agents,
         })
     }
 
@@ -675,11 +736,9 @@ impl TeamTargets {
         let mut descriptions = Vec::new();
         let mut prompts = Vec::new();
         for source in sources {
-            if source.role.id == target.role.id {
-                position
-                    .delegated_session_id
-                    .clone_from(&source.delegated_session_id);
-            }
+            position
+                .pending_members
+                .extend(source.pending_members.iter().copied());
             let previous = source.role.content();
             keep_distinct_text(&mut descriptions, previous.description);
             keep_distinct_text(&mut prompts, previous.prompt);
@@ -704,7 +763,10 @@ impl TeamTargets {
         position.role.update(content);
         if members.len() == 1 {
             position.members.extend(members);
+        } else {
+            position.pending_members.extend(members);
         }
+        position.deduplicate_pending();
         position
     }
 }
@@ -716,7 +778,7 @@ fn keep_distinct_text(output: &mut Vec<String>, text: String) {
 }
 
 impl TeamDocument {
-    fn project(self, home: &NoEndingHome, targets: &TeamTargets) -> Team {
+    fn effective_positions(&self, targets: &TeamTargets) -> Vec<StoredPosition> {
         let mut by_target: HashMap<_, Vec<_>> = HashMap::new();
         for position in self
             .stored
@@ -729,8 +791,7 @@ impl TeamDocument {
                 .or_default()
                 .push(position);
         }
-        let positions = self
-            .stored
+        self.stored
             .positions
             .iter()
             .filter(|position| {
@@ -739,16 +800,22 @@ impl TeamDocument {
             .cloned()
             .map(|mut position| {
                 position.members.retain(|id| targets.agents.contains(id));
-                position.project(home)
+                position
             })
             .chain(targets.positions.iter().map(|target| {
-                targets
-                    .current_position(
-                        target,
-                        by_target.remove(&target.role.id).into_iter().flatten(),
-                    )
-                    .project(home)
+                targets.current_position(
+                    target,
+                    by_target.remove(&target.role.id).into_iter().flatten(),
+                )
             }))
+            .collect()
+    }
+
+    fn project(self, home: &NoEndingHome, targets: &TeamTargets) -> Team {
+        let positions = self
+            .effective_positions(targets)
+            .into_iter()
+            .map(|p| p.project(home))
             .collect();
         Team {
             version: RoleVersion {
@@ -785,9 +852,9 @@ impl TeamDocument {
                     if targets.canonical_role_id(position) != id {
                         return true;
                     }
-                    let mut historical = position.clone();
-                    historical.delegated_session_id = None;
-                    self.stored.previous_project_positions.push(historical);
+                    self.stored
+                        .previous_project_positions
+                        .push(position.clone());
                     false
                 });
             }
@@ -809,6 +876,84 @@ impl TeamDocument {
             .ok_or_else(|| other("团队职位已移除，请重新读取。"))
     }
 
+    fn back_up_previous_format(&self, root: &Path) -> Result<()> {
+        let (text, revision) = files::read_document(root, WORKSPACE_FILE)?
+            .filter(|(_, revision)| revision == &self.revision)
+            .ok_or_else(|| other("工作区团队在迁移期间已变化，请重新读取。"))?;
+        let backup = format!("workspace.v2.{revision}.toml");
+        match files::read_document(root, &backup)? {
+            Some((existing, _)) if existing == text => Ok(()),
+            Some(_) => Err(other("旧版团队备份与原文件不一致。")),
+            None => files::write_document(root, &backup, None, &text),
+        }
+    }
+
+    fn refresh_migrated_defaults(&mut self, preset: WorkspaceStewardPreset) {
+        if files::document_hash(&self.stored.team.guidelines) == V2_DEFAULT_GUIDELINES {
+            self.stored.team.guidelines = preset.team.guidelines;
+        }
+        if let Some(steward) = self
+            .stored
+            .positions
+            .iter_mut()
+            .find(|p| p.role.id == WORKSPACE_STEWARD)
+        {
+            let mut content = steward.role.content();
+            if files::document_hash(&content.prompt) == V2_DEFAULT_STEWARD_PROMPT {
+                content.prompt = preset.position.prompt;
+                steward.role.update(content);
+            }
+        }
+    }
+
+    fn normalize_migration(&mut self, targets: &TeamTargets, mora: Option<Uuid>) -> Result<()> {
+        for position in self
+            .stored
+            .positions
+            .iter_mut()
+            .chain(&mut self.stored.previous_project_positions)
+        {
+            position.previous_delegation = None;
+            if position.members.len() > 1
+                || position
+                    .members
+                    .iter()
+                    .any(|id| !targets.agents.contains(id))
+            {
+                position.pending_members.append(&mut position.members);
+            }
+            position.deduplicate_pending();
+        }
+
+        let effective = self.effective_positions(targets);
+        let mut levels = HashMap::<Uuid, HashSet<TeamPositionKind>>::new();
+        for position in effective
+            .iter()
+            .filter(|p| p.kind != TeamPositionKind::Specialist)
+        {
+            if let Some(agent) = position.members.first() {
+                levels.entry(*agent).or_default().insert(position.kind);
+            }
+        }
+        for position in effective
+            .into_iter()
+            .filter(|p| p.kind != TeamPositionKind::Specialist)
+        {
+            let Some(&agent) = position.members.first() else {
+                continue;
+            };
+            if levels[&agent].len() > 1
+                && !(position.kind == TeamPositionKind::Chief && Some(agent) == mora)
+            {
+                let current = self.edit_position(position.role.id, targets)?;
+                current.pending_members.append(&mut current.members);
+                current.deduplicate_pending();
+            }
+        }
+        self.stored.schema_version = SCHEMA_VERSION;
+        Ok(())
+    }
+
     fn cancel_pending_mora(&mut self, id: Uuid) {
         self.stored.pending_mora.retain(|pending| *pending != id);
     }
@@ -825,6 +970,140 @@ pub(crate) fn list_teams_locked(db: &Db, home: &NoEndingHome) -> Result<TeamCata
 pub fn list_teams(db: &Db, home: &NoEndingHome) -> Result<TeamCatalog> {
     let _lock = lock(home)?;
     list_teams_locked(db, home)
+}
+
+/// Archiving a session or its agent suspends the authority it can exercise.
+pub(crate) fn position_authority_active(
+    db: &Db,
+    session: &crate::domain::Session,
+    agent_id: Uuid,
+) -> Result<bool> {
+    if session.is_archived() {
+        return Ok(false);
+    }
+    Ok(db.read().query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
+          WHERE a.agent_id=?1 AND p.visibility='normal')",
+        [agent_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn session_positions(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &crate::domain::Session,
+    agent_id: Option<Uuid>,
+) -> Result<Vec<TeamPosition>> {
+    let Some(agent_id) = agent_id else {
+        return Ok(Vec::new());
+    };
+    if !position_authority_active(db, session, agent_id)? {
+        return Ok(Vec::new());
+    }
+    Ok(list_teams(db, home)?
+        .teams
+        .into_iter()
+        .flat_map(|team| team.positions)
+        .filter(|seat| seat.members.contains(&agent_id))
+        .collect())
+}
+
+/// Project and task leads share a responsibility projection across the dashboard and heartbeat.
+pub(crate) fn responsibility_tasks(
+    db: &Db,
+    home: &NoEndingHome,
+    only_agent: Option<Uuid>,
+) -> Result<HashMap<Uuid, Vec<crate::domain::Workstream>>> {
+    let _lock = lock(home)?;
+    // Looking up duties before team setup must not create a team or consume its migration.
+    if !directory(home).try_exists()? {
+        return Ok(HashMap::new());
+    }
+    let document = workspace_document(db, home)?;
+    let targets = TeamTargets::load(db)?;
+    let mut tasks = Vec::new();
+    let mut projects = Vec::new();
+    for position in document.effective_positions(&targets) {
+        let (Some(member), Some(target)) = (position.members.first(), position.target_id) else {
+            continue;
+        };
+        if !targets.active_agents.contains(member) || only_agent.is_some_and(|id| id != *member) {
+            continue;
+        }
+        match position.kind {
+            TeamPositionKind::ProjectLead => projects.push((*member, target)),
+            TeamPositionKind::TaskLead => tasks.push((*member, target)),
+            _ => {}
+        }
+    }
+    let mut assigned = HashMap::new();
+    if tasks.is_empty() && projects.is_empty() {
+        return Ok(assigned);
+    }
+    let conn = db.read();
+    let mut stmt = conn.prepare(
+        "WITH assignments(agent_id,task_id) AS (
+        SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?1)
+        UNION
+        SELECT json_extract(j.value,'$[0]'), p.workstream_id FROM json_each(?2) j
+        JOIN workstream_projects p ON p.project_id=json_extract(j.value,'$[1]')
+    ) SELECT a.agent_id,w.* FROM assignments a JOIN workstreams w ON w.id=a.task_id
+    ORDER BY w.updated_at DESC,w.id",
+    )?;
+    let rows = stmt.query_map(
+        rusqlite::params![
+            serde_json::to_string(&tasks)?,
+            serde_json::to_string(&projects)?
+        ],
+        |r| {
+            Ok((
+                crate::storage::agent_profiles::read_agent_id(r, 0)?,
+                crate::storage::row_workstream(r)?,
+            ))
+        },
+    )?;
+    for row in rows {
+        let (agent, task) = row?;
+        assigned.entry(agent).or_insert_with(Vec::new).push(task);
+    }
+    Ok(assigned)
+}
+
+pub(crate) fn responsibility_task_ids(
+    db: &Db,
+    home: &NoEndingHome,
+    agent_id: Uuid,
+) -> Result<Vec<String>> {
+    Ok(responsibility_tasks(db, home, Some(agent_id))?
+        .remove(&agent_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|task| task.id)
+        .collect())
+}
+
+/// Current appointment for a target already authorized by the calling service.
+pub(crate) fn target_lead(
+    db: &Db,
+    home: &NoEndingHome,
+    kind: TeamPositionKind,
+    target_id: &str,
+) -> Result<Option<super::Agent>> {
+    let _lock = lock(home)?;
+    let document = workspace_document(db, home)?;
+    let targets = TeamTargets::load(db)?;
+    let member = document
+        .effective_positions(&targets)
+        .into_iter()
+        .find(|seat| seat.kind == kind && seat.target_id.as_deref() == Some(target_id))
+        .and_then(|seat| seat.members.into_iter().next());
+    let Some(id) = member else { return Ok(None) };
+    let name = db.read().query_row(
+        "SELECT p.name FROM project_agents a JOIN projects p ON p.id=a.project_id WHERE a.agent_id=?1",
+        [id.to_string()], |row| row.get(0),
+    )?;
+    Ok(Some(super::Agent { id, name }))
 }
 
 pub fn get_team(db: &Db, home: &NoEndingHome, id: &str) -> Result<Option<Team>> {
@@ -845,6 +1124,17 @@ pub fn change_team(
     if team_id(&version.id)? != WORKSPACE_TEAM || document.revision != version.revision {
         return Err(other("团队已修改，请重新读取。"));
     }
+    // Reserve the SQLite writer while authorized changes read object relationships
+    // and publish their single file compare-and-swap.
+    let mut writer = matches!(
+        &edit,
+        TeamEdit::Appoint { .. } | TeamEdit::Dismiss { .. } | TeamEdit::Transfer { .. }
+    )
+    .then(|| db.write());
+    let _reserved = writer
+        .as_mut()
+        .map(|writer| writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))
+        .transpose()?;
     let targets = TeamTargets::load(db)?;
     match edit {
         TeamEdit::Update { input } => document.stored.team = input.normalize()?,
@@ -864,7 +1154,8 @@ pub fn change_team(
                 kind,
                 target_id: None,
                 members: Vec::new(),
-                delegated_session_id: None,
+                pending_members: Vec::new(),
+                previous_delegation: None,
                 role: StoredRole::new(
                     Uuid::new_v4(),
                     input.normalize()?,
@@ -900,91 +1191,236 @@ pub fn change_team(
                 .iter()
                 .position(|position| position.role.id == position_id && position.kind.is_custom())
                 .ok_or_else(|| other("只能删除现有自定义职位。"))?;
+            let position = &document.stored.positions[index];
+            if position
+                .members
+                .iter()
+                .any(|id| targets.agents.contains(id))
+                || !position.pending_members.is_empty()
+            {
+                return Err(other("请先免去职位成员及待处理人选。"));
+            }
             document.stored.positions.remove(index);
             document.cancel_pending_mora(position_id);
         }
-        TeamEdit::SetMembers {
-            position_id,
-            members,
-        } => {
-            set_members(
-                db,
-                home,
-                document.edit_position(position_id, &targets)?,
-                members,
-            )?;
-            document.cancel_pending_mora(position_id);
-        }
-        TeamEdit::DelegateAppointment {
-            position_id,
-            session_id,
-        } => {
-            let position = document.edit_position(position_id, &targets)?;
-            if let Some(session) = &session_id {
-                require_active_session(db, session)?;
-            }
-            position.delegated_session_id = session_id;
+        appointment @ (TeamEdit::Appoint { .. }
+        | TeamEdit::Dismiss { .. }
+        | TeamEdit::Transfer { .. }) => {
+            apply_appointment(&mut document, &targets, appointment, None)?;
         }
     }
     document.revision = document.save(&directory(home))?;
     Ok(document.project(home, &targets))
 }
 
-fn require_active_session(db: &Db, id: &str) -> Result<()> {
-    if !db
-        .get_session(id)?
-        .is_some_and(|session| !session.is_archived())
-    {
-        return Err(other("委托会话已归档或移除，请重新选择。"));
-    }
-    Ok(())
+struct AppointmentAuthority {
+    chief: bool,
+    office: bool,
+    project_ids: HashSet<String>,
+    task_projects: HashMap<String, Vec<String>>,
 }
 
-fn set_members(
-    db: &Db,
-    home: &NoEndingHome,
-    position: &mut StoredPosition,
-    members: Vec<Uuid>,
+impl AppointmentAuthority {
+    fn load(
+        db: &Db,
+        session: &str,
+        targets: &TeamTargets,
+        positions: &[StoredPosition],
+    ) -> Result<Self> {
+        let denied = || other("当前会话没有团队任免权限。");
+        let agent = super::session_agent_id(db, session)?.ok_or_else(denied)?;
+        if !targets.active_agents.contains(&agent)
+            || !db
+                .get_session(session)?
+                .is_some_and(|session| !session.is_archived())
+        {
+            return Err(denied());
+        }
+        let held = positions.iter().filter(|p| p.members.contains(&agent));
+        let levels: HashSet<_> = held
+            .clone()
+            .map(|p| p.kind)
+            .filter(|kind| *kind != TeamPositionKind::Specialist)
+            .collect();
+        if levels.len() > 1 {
+            return Err(denied());
+        }
+        let chief = levels.contains(&TeamPositionKind::Chief);
+        let office = levels.contains(&TeamPositionKind::Office);
+        let project_ids: HashSet<_> = held
+            .filter(|p| p.kind == TeamPositionKind::ProjectLead)
+            .filter_map(|p| p.target_id.clone())
+            .collect();
+        let mut task_projects = HashMap::<String, Vec<String>>::new();
+        if !chief && !office && !project_ids.is_empty() {
+            let conn = db.read();
+            let mut query =
+                conn.prepare("SELECT workstream_id, project_id FROM workstream_projects")?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            for row in rows {
+                let (task, project) = row?;
+                task_projects.entry(task).or_default().push(project);
+            }
+        }
+        Ok(Self {
+            chief,
+            office,
+            project_ids,
+            task_projects,
+        })
+    }
+
+    fn allows(&self, position: &StoredPosition) -> bool {
+        if self.chief {
+            return position.kind != TeamPositionKind::Chief;
+        }
+        if self.office {
+            return matches!(
+                position.kind,
+                TeamPositionKind::ProjectLead | TeamPositionKind::TaskLead
+            );
+        }
+        position.kind == TeamPositionKind::TaskLead
+            && position
+                .target_id
+                .as_ref()
+                .and_then(|id| self.task_projects.get(id))
+                .is_some_and(|projects| {
+                    !projects.is_empty() && projects.iter().all(|id| self.project_ids.contains(id))
+                })
+    }
+}
+
+fn apply_appointment(
+    document: &mut TeamDocument,
+    targets: &TeamTargets,
+    edit: TeamEdit,
+    authority: Option<&AppointmentAuthority>,
 ) -> Result<()> {
-    if !position.kind.is_custom() && members.len() > 1 {
-        return Err(other("固定职位只能任命一名智能体。"));
-    }
-    let mut selected = HashSet::new();
-    for id in &members {
-        if !selected.insert(id) {
-            return Err(other("同一职位内不能重复分配智能体。"));
+    let positions = document.effective_positions(targets);
+    let get = |id| {
+        let position = positions.iter().find(|p| p.role.id == id);
+        if let Some(authority) = authority {
+            return position
+                .filter(|p| authority.allows(p))
+                .ok_or_else(|| other("当前会话没有该职位的任免权限。"));
         }
-        if !project_archive_by_id(db, home, *id)?.is_some_and(|(project, _)| {
-            project.visibility == "normal" || position.members.contains(id)
-        }) {
-            return Err(other("所选智能体已归档或移除，请重新选择。"));
+        position.ok_or_else(|| other("团队职位已移除，请重新读取。"))
+    };
+    let (agent, from, to) = match edit {
+        TeamEdit::Dismiss {
+            agent_id,
+            position_id,
+        } => {
+            let position = get(position_id)?;
+            if !position.members.contains(&agent_id)
+                && !position.pending_members.contains(&agent_id)
+            {
+                return Err(other("所选智能体不是该职位的现任成员或待处理人选。"));
+            }
+            let current = document.edit_position(position_id, targets)?;
+            current.members.retain(|id| *id != agent_id);
+            current.pending_members.retain(|id| *id != agent_id);
+            document.cancel_pending_mora(position_id);
+            return Ok(());
+        }
+        TeamEdit::Appoint {
+            agent_id,
+            position_id,
+        } => (agent_id, Vec::new(), position_id),
+        TeamEdit::Transfer {
+            agent_id,
+            from_position_ids,
+            to_position_id,
+        } => {
+            if from_position_ids.is_empty()
+                || from_position_ids.iter().any(|id| *id == to_position_id)
+                || from_position_ids.iter().collect::<HashSet<_>>().len() != from_position_ids.len()
+            {
+                return Err(other("请明确选择至少一个不同且不重复的原职位。"));
+            }
+            (agent_id, from_position_ids, to_position_id)
+        }
+        _ => return Err(other("当前入口仅支持任命、免任或转任。")),
+    };
+    let target = get(to)?;
+    if !target.members.is_empty() {
+        return Err(other("目标职位已有成员，请先免任。"));
+    }
+    if !targets.active_agents.contains(&agent) {
+        return Err(other("所选智能体已归档或移除，请重新选择。"));
+    }
+    for &id in &from {
+        if !get(id)?.members.contains(&agent) {
+            return Err(other("所选智能体未担任该原职位。"));
         }
     }
-    position.members = members;
-    position.delegated_session_id = None;
+    if target.kind != TeamPositionKind::Specialist
+        && positions.iter().any(|p| {
+            p.kind != TeamPositionKind::Specialist
+                && p.kind != target.kind
+                && p.members.contains(&agent)
+                && !from.contains(&p.role.id)
+        })
+    {
+        return Err(other(
+            "该智能体已在其他层级任职，请明确选择所有冲突的原职位后转任。",
+        ));
+    }
+    for id in from {
+        document.edit_position(id, targets)?.members.clear();
+        document.cancel_pending_mora(id);
+    }
+    let target = document.edit_position(to, targets)?;
+    target.members = vec![agent];
+    target.pending_members.clear();
+    document.cancel_pending_mora(to);
     Ok(())
 }
 
-/// The caller supplies a desktop-verified session, never a claimed session ID.
-pub(crate) fn appoint_as_delegate(
+/// The session ID is supplied by the verified CLI or desktop transport.
+pub(crate) fn change_appointment_as_session(
     db: &Db,
     home: &NoEndingHome,
     session: &str,
-    position_id: Uuid,
-    members: Vec<Uuid>,
+    expected_revision: &str,
+    edit: TeamEdit,
 ) -> Result<()> {
     let _lock = lock(home)?;
-    let mut document = load(&directory(home))?.ok_or_else(|| other("工作区团队未初始化。"))?;
-    let targets = TeamTargets::load(db)?;
-    let position = document.edit_position(position_id, &targets)?;
-    if position.delegated_session_id.as_deref() != Some(session) {
-        return Err(other("当前会话没有此职位的一次性任命授权。"));
+    let mut document = workspace_document(db, home)?;
+    if document.revision != expected_revision {
+        return Err(other("团队已修改，请重新读取。"));
     }
-    require_active_session(db, session)?;
-    set_members(db, home, position, members)?;
-    document.cancel_pending_mora(position_id);
+    let mut writer = db.write();
+    let _reserved = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let targets = TeamTargets::load(db)?;
+    let authority = AppointmentAuthority::load(
+        db,
+        session,
+        &targets,
+        &document.effective_positions(&targets),
+    )?;
+    apply_appointment(&mut document, &targets, edit, Some(&authority))?;
     document.save(&directory(home))?;
     Ok(())
+}
+
+#[cfg(test)]
+fn appointment_positions_for_session(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+) -> Result<Vec<TeamPosition>> {
+    let _lock = lock(home)?;
+    let document = workspace_document(db, home)?;
+    let targets = TeamTargets::load(db)?;
+    let positions = document.effective_positions(&targets);
+    let authority = AppointmentAuthority::load(db, session, &targets, &positions)?;
+    Ok(positions
+        .into_iter()
+        .filter(|p| authority.allows(p))
+        .map(|p| p.project(home))
+        .collect())
 }
 
 pub(super) fn template_applications(
@@ -1024,6 +1460,9 @@ pub(super) fn prepare_template_changes(
         return Ok(TeamTemplateChanges(None));
     }
     let mut document = load(&directory(home))?.ok_or_else(|| other("工作区团队未初始化。"))?;
+    if document.stored.schema_version != SCHEMA_VERSION {
+        return Err(other("请先打开工作区团队以迁移旧版职位。"));
+    }
     let mut seen = HashSet::new();
     for selection in selections {
         if selection.team_id != WORKSPACE_TEAM {
@@ -1064,83 +1503,238 @@ impl TeamTemplateChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::AgentTool, lifecycle, workspace::workstream};
+    use crate::{
+        domain::AgentTool,
+        workspace::{wiring::WorkspaceLayer, workstream},
+    };
 
     #[test]
-    fn appointment_delegation_binds_one_active_session_and_is_consumed_once() {
-        let directory = tempfile::tempdir().unwrap();
-        let home = NoEndingHome::new(directory.path().to_str().unwrap(), None).unwrap();
+    fn appointment_authority_uses_current_seats_and_all_task_projects_for_an_atomic_transfer() {
+        use TeamEdit::{Appoint, CreatePosition, Dismiss, Transfer};
+
+        let root = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(root.path().to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Db::open(&home.db_path).unwrap();
-        let session = |native| {
-            db.upsert_logical_session_unchecked(
-                AgentTool::Codex,
-                native,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap()
-            .0
+        let layer = WorkspaceLayer::new(&home);
+        let roots = crate::skills::Roots {
+            home: root.path().into(),
+            codex: root.path().join("codex"),
+            claude: root.path().join("claude"),
+            pi: root.path().join("pi"),
+            dsh: root.path().join("dsh"),
         };
-        let delegate = session("delegate");
-        let stranger = session("stranger");
-        let task = workstream::create_workstream(&db, "交接", "", &[]).unwrap();
-        let task_slot = target_position_id(TeamPositionKind::TaskLead, &task.id);
-        let read = || list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        let grant = |session_id: Option<&str>| {
-            change_team(
+        let actor = |name: &str| {
+            let profile = super::super::create_profile_with_roots(
                 &db,
                 &home,
-                read().version,
-                TeamEdit::DelegateAppointment {
-                    position_id: CHIEF,
-                    session_id: session_id.map(str::to_owned),
+                &layer,
+                super::super::AgentCreate {
+                    name: name.into(),
+                    soul_md: None,
+                    template: None,
                 },
+                &roots,
+            )
+            .unwrap();
+            let path = db
+                .list_workspace_paths_for_project(&profile.id)
+                .unwrap()
+                .remove(0);
+            let session = db
+                .upsert_logical_session_unchecked(
+                    AgentTool::Codex,
+                    name,
+                    None,
+                    Some(&path.canonical_path),
+                    Some(&path.id),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .0;
+            (
+                super::super::session_agent_id(&db, &session)
+                    .unwrap()
+                    .unwrap(),
+                session,
             )
         };
-        let chief = || {
+        let (chief, chief_session) = actor("chief");
+        let (office, office_session) = actor("office");
+        let (leader, leader_session) = actor("lead");
+        let (member, member_session) = actor("member");
+        for id in ["project-a", "project-b"] {
+            db.upsert_project(&crate::domain::Project {
+                id: id.into(),
+                name: id.into(),
+                git_id: None,
+                name_customized: true,
+                visibility: "normal".into(),
+                created_at: "2025-01-01".into(),
+                updated_at: "2025-01-01".into(),
+            })
+            .unwrap();
+        }
+        let task = |name, projects: &[&str]| {
+            let projects: Vec<_> = projects.iter().map(|id| (*id).into()).collect();
+            let task = workstream::create_workstream(&db, name, "", &projects).unwrap();
+            target_position_id(TeamPositionKind::TaskLead, &task.id)
+        };
+        let solo = task("one project", &["project-a"]);
+        let cross = task("both projects", &["project-a", "project-b"]);
+        let independent = task("no project", &[]);
+        let a = target_position_id(TeamPositionKind::ProjectLead, "project-a");
+        let b = target_position_id(TeamPositionKind::ProjectLead, "project-b");
+        let read = || list_teams(&db, &home).unwrap().teams.pop().unwrap();
+        let gui = |edit| change_team(&db, &home, read().version, edit);
+        let call = |session, edit| {
+            change_appointment_as_session(&db, &home, session, &read().version.revision, edit)
+        };
+        let role = |kind, name: &str| {
+            let team = gui(CreatePosition {
+                kind,
+                input: RoleContent {
+                    name: name.into(),
+                    description: String::new(),
+                    prompt: String::new(),
+                },
+                template: None,
+            })
+            .unwrap();
+            let role = team
+                .positions
+                .into_iter()
+                .find(|p| p.role.content.name == name)
+                .unwrap();
+            Uuid::parse_str(&role.role.version.id).unwrap()
+        };
+        let office_a = role(TeamPositionKind::Office, "Office A");
+        let office_b = role(TeamPositionKind::Office, "Office B");
+        let specialist = role(TeamPositionKind::Specialist, "Specialist A");
+        let specialist_b = role(TeamPositionKind::Specialist, "Specialist B");
+        let specialist_c = role(TeamPositionKind::Specialist, "Specialist C");
+        let members = |id: Uuid| {
             read()
                 .positions
                 .into_iter()
-                .find(|position| position.kind == TeamPositionKind::Chief)
+                .find(|p| p.role.version.id == id.to_string())
                 .unwrap()
+                .members
         };
-        assert!(grant(Some("missing")).is_err());
-        grant(Some(&delegate)).unwrap();
+        let appoint = |agent_id, position_id| Appoint {
+            agent_id,
+            position_id,
+        };
+
+        gui(appoint(chief, CHIEF)).unwrap();
+        call(&chief_session, appoint(office, office_a)).unwrap();
+        call(&chief_session, appoint(office, office_b)).unwrap();
+        call(&chief_session, appoint(chief, specialist)).unwrap();
+        call(&chief_session, appoint(chief, specialist_b)).unwrap();
+        assert!(call(
+            &chief_session,
+            Dismiss {
+                agent_id: chief,
+                position_id: CHIEF
+            }
+        )
+        .is_err());
+        assert!(call(&office_session, appoint(member, specialist)).is_err());
+        assert!(call(
+            &office_session,
+            Dismiss {
+                agent_id: office,
+                position_id: office_a
+            }
+        )
+        .is_err());
+        call(&chief_session, appoint(member, specialist_c)).unwrap();
+        assert!(call(&member_session, appoint(member, solo)).is_err());
+        assert!(call(
+            &office_session,
+            Transfer {
+                agent_id: member,
+                from_position_ids: vec![specialist_c],
+                to_position_id: solo,
+            }
+        )
+        .is_err());
+        assert_eq!(members(specialist_c), vec![member]);
+        assert!(members(solo).is_empty());
+
+        call(&office_session, appoint(leader, a)).unwrap();
+        assert!(call(&leader_session, appoint(member, cross)).is_err());
+        assert!(call(&leader_session, appoint(member, independent)).is_err());
+        call(&leader_session, appoint(member, solo)).unwrap();
+        assert!(gui(appoint(leader, solo)).is_err());
+        assert_eq!(members(solo), vec![member]);
+        call(&office_session, appoint(leader, b)).unwrap();
+
+        let visible: HashSet<_> = appointment_positions_for_session(&db, &home, &leader_session)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.role.version.id)
+            .collect();
         assert_eq!(
-            chief().delegated_session_id.as_deref(),
-            Some(delegate.as_str())
+            visible,
+            HashSet::from([solo.to_string(), cross.to_string()])
         );
-        assert!(appoint_as_delegate(&db, &home, &stranger, CHIEF, vec![]).is_err());
-        assert!(appoint_as_delegate(&db, &home, &delegate, task_slot, vec![]).is_err());
-        assert!(appoint_as_delegate(&db, &home, &delegate, CHIEF, vec![Uuid::new_v4()]).is_err());
-        let appoint = || appoint_as_delegate(&db, &home, &delegate, CHIEF, vec![]);
-        std::thread::scope(|scope| {
-            let simultaneous = scope.spawn(appoint);
-            assert_ne!(appoint().is_ok(), simultaneous.join().unwrap().is_ok());
-        });
-        assert_eq!(chief().delegated_session_id, None);
-        grant(Some(&delegate)).unwrap();
-        change_team(
-            &db,
-            &home,
-            read().version,
-            TeamEdit::SetMembers {
-                position_id: CHIEF,
-                members: Vec::new(),
+        let before = read().version.revision;
+        assert!(call(
+            &office_session,
+            Transfer {
+                agent_id: leader,
+                from_position_ids: vec![a],
+                to_position_id: cross
+            }
+        )
+        .is_err());
+        assert_eq!(read().version.revision, before);
+        assert_eq!(members(a), vec![leader]);
+        assert_eq!(members(b), vec![leader]);
+        assert!(members(cross).is_empty());
+        call(
+            &office_session,
+            Transfer {
+                agent_id: leader,
+                from_position_ids: vec![a, b],
+                to_position_id: cross,
             },
         )
         .unwrap();
-        assert!(appoint().is_err());
-        grant(Some(&delegate)).unwrap();
-        lifecycle::archive_session(&db, &delegate).unwrap();
-        assert!(appoint().is_err());
-        assert!(grant(Some(&delegate)).is_err());
-        grant(None).unwrap();
-        assert_eq!(chief().delegated_session_id, None);
+        assert!(members(a).is_empty());
+        assert!(members(b).is_empty());
+        assert_eq!(members(cross), vec![leader]);
+        assert!(call(
+            &leader_session,
+            Dismiss {
+                agent_id: member,
+                position_id: solo
+            }
+        )
+        .is_err());
+        assert!(change_appointment_as_session(
+            &db,
+            &home,
+            &office_session,
+            &before,
+            Dismiss {
+                agent_id: leader,
+                position_id: cross
+            }
+        )
+        .is_err());
+        crate::lifecycle::archive_session(&db, &office_session).unwrap();
+        assert!(call(
+            &office_session,
+            Dismiss {
+                agent_id: leader,
+                position_id: cross
+            }
+        )
+        .is_err());
+        assert_eq!(members(cross), vec![leader]);
     }
 }

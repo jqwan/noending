@@ -25,10 +25,10 @@ use std::path::{Path, PathBuf};
 
 /// NoEnding Home, seen through Project policy.
 ///
-/// Reserved means "the Home itself and its app directories" — never
-/// `<home>/workspace`, which is an ordinary working directory that happens to be
-/// the default.
+/// Storage ownership takes precedence over ordinary project and Git discovery.
 pub struct HomePolicy {
+    root: String,
+    physical_root: Option<String>,
     reserved: ReservedPaths,
     documents: Option<PathBuf>,
 }
@@ -36,6 +36,8 @@ pub struct HomePolicy {
 impl HomePolicy {
     pub fn new(home: &NoEndingHome) -> Self {
         Self {
+            root: home.root_str(),
+            physical_root: super::resolver::physical_directory(&home.root_str()),
             reserved: home.reserved(),
             documents: if cfg!(target_os = "macos") {
                 dirs::document_dir()
@@ -47,6 +49,17 @@ impl HomePolicy {
 }
 
 impl WorkspacePolicy for HomePolicy {
+    fn storage_root(&self) -> Option<&str> {
+        Some(&self.root)
+    }
+    fn in_storage_home(&self, path: &str) -> bool {
+        super::identity::is_within(path, &self.root)
+            || self
+                .physical_root
+                .as_deref()
+                .zip(super::resolver::physical_directory(path))
+                .is_some_and(|(root, path)| super::identity::is_within(&path, root))
+    }
     fn is_reserved(&self, canonical_path: &str) -> bool {
         self.reserved.contains(canonical_path)
     }

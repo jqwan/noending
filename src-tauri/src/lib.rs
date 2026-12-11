@@ -42,8 +42,7 @@ pub fn run() {
 
             // NoEnding Home first, always before the database opens:
             // it resolves $NOENDING_HOME → bootstrap.current_home → ~/.noending,
-            // applies any pending relocation, and creates data/ runtime/ logs/
-            // workspace/. A *migration* failure
+            // applies any pending relocation, and creates data/ runtime/ logs/. A *migration* failure
             // is not fatal here — it returns the old Home with the reason in
             // `notes` — because "no database found" would look like data loss.
             let startup =
@@ -58,6 +57,8 @@ pub fn run() {
                 home.root_str()
             );
             app.manage(home.acquire_access()?);
+            #[cfg(target_os = "macos")]
+            terminal::clean_stale_credentials(&home);
             let db_path = home.db_path.clone();
             let db = storage::Db::open(&db_path)?;
             eprintln!("[noending] db at {}", db_path.display());
@@ -67,6 +68,7 @@ pub fn run() {
             // ingestion, whose discovery resolves Session cwds through it.
             app.manage(home.clone());
             let layer = std::sync::Arc::new(workspace::wiring::WorkspaceLayer::new(&home));
+            workspace::system_project::initialize(&db, &home, layer.projection().policy())?;
             app.manage(layer.clone());
             let _ = workspace::session::register_workspace_attacher(std::sync::Arc::new(
                 workspace::wiring::BackgroundWorkspaceAttacher(layer.clone()),
@@ -254,7 +256,6 @@ pub fn run() {
             commands::workstream::update_workstream,
             commands::workstream::list_workstream_cards,
             commands::workstream::set_workstream_projects,
-            commands::workstream::change_workstream_agents,
             commands::workstream::archive_workstream,
             commands::workstream::restore_workstream,
             commands::workstream::delete_workstream_permanently,
@@ -378,6 +379,7 @@ pub fn run() {
             commands::agent::delete_role_template,
             commands::agent::apply_role_template,
             commands::agent::list_teams,
+            commands::agent::get_session_permissions,
             commands::agent::list_agent_board_profiles,
             commands::agent::list_team_agents,
             commands::agent::get_team,

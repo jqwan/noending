@@ -92,6 +92,11 @@ pub struct IdentityBridge {
 }
 
 impl IdentityBridge {
+    #[cfg(target_os = "macos")]
+    pub(super) fn resource_dir(&self) -> &Path {
+        &self.resource_dir
+    }
+
     pub fn activate(&self, callback: IdentityCallback) {
         if let Ok(mut state) = self.state.lock() {
             state.callback = Some(callback);
@@ -115,6 +120,8 @@ pub struct PreparedIdentityBridge {
     pub command: AgentToolCommand,
     pub bridge: IdentityBridge,
     pub environment: Vec<(String, String)>,
+    #[cfg(target_os = "macos")]
+    pub(super) address: SocketAddr,
 }
 
 /// Add lifecycle observation to supported CLIs without changing their prompt
@@ -131,6 +138,16 @@ pub fn prepare(
         })
         .transpose()?;
     prepare_at(command, agent, terminal_id, root.as_deref())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn prepare_isolated(
+    command: &AgentToolCommand,
+    agent: AgentTool,
+    terminal_id: &str,
+    native_root: &Path,
+) -> Result<Option<PreparedIdentityBridge>> {
+    prepare_at(command, agent, terminal_id, Some(native_root))
 }
 
 fn prepare_at(
@@ -247,6 +264,8 @@ fn prepare_at(
         command: observed,
         bridge,
         environment,
+        #[cfg(target_os = "macos")]
+        address,
     }))
 }
 

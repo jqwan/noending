@@ -23,6 +23,11 @@ const template: RoleTemplate = {
   id: "template", revision: "template-v1", template_name: "通用审阅", name: "审阅者", description: "核对证据", prompt: "检查交付记录",
 };
 
+function position(id: string, kind: TeamPosition["kind"], name: string, fields: Partial<TeamPosition> = {}): TeamPosition {
+  return { id, kind, name, target_id: null, members: [], pending_members: [], revision: "v1",
+    template: null, customized: false, description: "", prompt: "", ...fields };
+}
+
 function Workspace({ initialRoute }: { initialRoute: Route }) {
   const [route, setRoute] = useState(initialRoute);
   useEffect(() => {
@@ -189,12 +194,12 @@ it("previews a team position separately from editing and assignment, and opens i
     if (team.revision !== version.revision) throw new Error("团队已变化");
     const positions = [...team.positions];
     if (edit.action === "create_position") positions.push({
-      ...edit.input, id: `position-${revision}`, kind: edit.kind, target_id: null, members: [],
+      ...edit.input, id: `position-${revision}`, kind: edit.kind, target_id: null, members: [], pending_members: [],
       revision: "p0", template: edit.template ? template : null, customized: false,
     });
-    if (edit.action === "set_members") {
+    if (edit.action === "appoint" || edit.action === "dismiss") {
       const index = positions.findIndex(position => position.id === edit.position_id);
-      positions[index] = { ...positions[index], members: edit.members };
+      positions[index] = { ...positions[index], members: edit.action === "appoint" ? [edit.agent_id] : [] };
     }
     team = { ...team, ...(edit.action === "update" && edit.input), revision: `r${++revision}`, positions };
     return team;
@@ -230,19 +235,19 @@ it("previews a team position separately from editing and assignment, and opens i
   const editor = screen.getByRole("dialog", { name: "编辑职位" });
   fireEvent.click(within(editor).getByRole("button", { name: "取消" }));
   expect(within(positions).getByRole("button", { name: "发布验收", expanded: true })).toBe(preview);
-  const fill = within(positions).getByRole("button", { name: "分配智能体到 发布验收" });
+  const fill = within(positions).getByRole("button", { name: "任命智能体到 发布验收" });
   fireEvent.click(fill);
-  fireEvent.click(await screen.findByRole("checkbox", { name: "小诺" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "小诺" }));
   fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "其他成员" } });
   expect(screen.getByText("没有匹配的智能体。")).toBeTruthy();
-  expect(screen.getByText("已选 1 位智能体")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
+  expect(screen.getByText("就任后的职位权限")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "确认任命" }));
   expect(await within(positions).findByText("小诺")).toBeTruthy();
   expect(within(await screen.findByRole("region", { name: "团队成员" })).getByText("发布验收")).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  fireEvent.click(fill);
-  fireEvent.click(screen.getByRole("checkbox", { name: "小诺", checked: true }));
-  fireEvent.click(screen.getByRole("button", { name: "保存任命" }));
+  expect(within(positions).queryByRole("button", { name: "任命智能体到 发布验收" })).toBeNull();
+  fireEvent.click(within(positions).getByRole("button", { name: "罢免 发布验收 的现任智能体" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认罢免" }));
   expect(await within(positions).findByText("空缺")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "新建专项组职位" }));
@@ -261,7 +266,7 @@ it("previews a team position separately from editing and assignment, and opens i
 it("creates a reusable template from the current position draft without saving the position", async () => {
   const team: Team = {
     id: "team", revision: "r1", name: "发布组", description: "", guidelines: "",
-    positions: [{ ...template, id: "review", template, customized: true, kind: "specialist", target_id: null, members: ["agent"] }],
+    positions: [{ ...template, id: "review", template, customized: true, kind: "specialist", target_id: null, members: ["agent"], pending_members: [] }],
   };
   let templates = [template];
   vi.mocked(api.getTeam).mockResolvedValue(team);
@@ -325,17 +330,14 @@ it("creates a reusable template from the current position draft without saving t
 it("opens the singleton team with every type of position and links each lead to its target", async () => {
   const navigate = vi.fn();
   const { default: TeamsRolesView } = await import("./TeamsRolesView");
-  const position = (id: string, kind: TeamPosition["kind"], name: string, target_id: string | null = null): TeamPosition => ({
-    id, kind, name, target_id, members: [], revision: "v1", template: null, customized: false, description: "", prompt: "",
-  });
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
     id: "team", revision: "r1", name: "发布组", description: "", guidelines: "交付前核对",
     positions: [
       position("chief", "chief", "总负责人"),
       position("office", "office", "项目登记"),
       position("specialist", "specialist", "评审"),
-      position("project", "project_lead", "NoEnding", "p1"),
-      position("task", "task_lead", "文档", "w1"),
+      position("project", "project_lead", "NoEnding", { target_id: "p1" }),
+      position("task", "task_lead", "文档", { target_id: "w1" }),
     ],
   }], unreadable_teams: [] });
 
@@ -346,17 +348,116 @@ it("opens the singleton team with every type of position and links each lead to 
   }
   expect(screen.getByText("兼任总务处负责人")).toBeTruthy();
   expect(screen.getByText("交付前核对")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "职位权限" }));
+  const permissions = within(screen.getByRole("region", { name: "固定职位权限" }));
+  expect(permissions.getByText(/可以任免总务处、专项组/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /新建团队|删除团队|编辑关联项目/ })).toBeNull();
   const project = within(screen.getByRole("region", { name: "项目负责人列表" }));
   const task = within(screen.getByRole("region", { name: "任务负责人列表" }));
   expect(project.getByText("空缺")).toBeTruthy();
   expect(task.getByText("空缺")).toBeTruthy();
-  expect(project.getByRole("button", { name: "委托任命 · NoEnding" })).toBeTruthy();
-  expect(task.getByRole("button", { name: "委托任命 · 文档" })).toBeTruthy();
+  expect(project.getByRole("button", { name: "任命智能体到 NoEnding" })).toBeTruthy();
+  expect(task.getByRole("button", { name: "任命智能体到 文档" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /委托任命/ })).toBeNull();
   fireEvent.click(project.getByRole("button", { name: "打开项目 NoEnding" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p1", initialTitle: "NoEnding" });
   fireEvent.click(task.getByRole("button", { name: "打开任务 文档" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "w1", initialTitle: "文档" });
+});
+
+it("requires explicit release of every conflicting seat when transferring a member", async () => {
+  const lead = { id: "lead", name: "小诺", project_id: "profile-1", archived: false };
+  const officeMember = { id: "office", name: "小安", project_id: "profile-2", archived: false };
+  let team: Team = {
+    id: "team", revision: "r1", name: "发布组", description: "", guidelines: "", positions: [
+      position("office-1", "office", "统筹"),
+      position("office-2", "office", "在任席位", { members: [officeMember.id] }),
+      position("p1-lead", "project_lead", "项目一", { target_id: "p1", members: [lead.id] }),
+      position("p2-lead", "project_lead", "项目二", { target_id: "p2", members: [lead.id] }),
+      position("specialist-1", "specialist", "验收", { members: [lead.id] }),
+    ],
+  };
+  vi.mocked(api.listTeams).mockImplementation(async () => ({ teams: [team], unreadable_teams: [] }));
+  vi.mocked(api.listTeamAgents).mockResolvedValue([lead, officeMember]);
+  vi.mocked(api.changeTeam).mockImplementation(async (_version, edit) => {
+    if (edit.action !== "transfer") throw new Error("预期调任");
+    team = { ...team, revision: "r2", positions: team.positions.map(seat => ({ ...seat,
+      members: seat.id === edit.to_position_id ? [edit.agent_id] : edit.from_position_ids.includes(seat.id) ? [] : seat.members,
+    })) };
+    return team;
+  });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  const office = within(await screen.findByRole("region", { name: "总务处列表" }));
+  fireEvent.click(office.getByRole("button", { name: "任命智能体到 统筹" }));
+  const appoint = within(screen.getByRole("dialog", { name: "任命智能体" }));
+  expect(await appoint.findByRole("radio", { name: lead.name })).toHaveProperty("disabled", true);
+  expect(appoint.getByRole("radio", { name: officeMember.name })).toHaveProperty("disabled", false);
+  expect(appoint.getByText(/互斥职位.*项目一.*项目二/)).toBeTruthy();
+  fireEvent.click(appoint.getByRole("button", { name: "取消" }));
+
+  const members = within(screen.getByRole("region", { name: "团队成员" }));
+  fireEvent.click(await members.findByRole("button", { name: `调任 ${lead.name}` }));
+  const transfer = within(screen.getByRole("dialog", { name: "调任智能体" }));
+  expect(transfer.queryByRole("radio", { name: /在任席位/ })).toBeNull();
+  fireEvent.click(transfer.getByRole("radio", { name: "总务处职位 · 统筹" }));
+  const p1 = transfer.getByRole("checkbox", { name: /项目一/ });
+  const p2 = transfer.getByRole("checkbox", { name: /项目二/ });
+  expect(p1).toHaveProperty("checked", false);
+  expect(p2).toHaveProperty("checked", false);
+  const confirm = transfer.getByRole("button", { name: "确认调任" });
+  fireEvent.click(p1);
+  expect(confirm).toHaveProperty("disabled", true);
+  expect(api.changeTeam).not.toHaveBeenCalled();
+  fireEvent.click(p2);
+  fireEvent.click(confirm);
+  await office.findByText(lead.name);
+  expect(api.changeTeam).toHaveBeenCalledWith({ id: "team", revision: "r1" }, {
+    action: "transfer", agent_id: lead.id, from_position_ids: ["p1-lead", "p2-lead"], to_position_id: "office-1",
+  });
+  expect(within(screen.getByRole("region", { name: "项目负责人列表" })).getAllByText("空缺")).toHaveLength(2);
+  expect(within(screen.getByRole("region", { name: "专项组列表" })).getByText(lead.name)).toBeTruthy();
+});
+
+it("shows the unresolved legacy roster and changes it only through explicit dismissal or appointment", async () => {
+  const legacySeat = position("legacy", "specialist", "历史审查", { pending_members: ["one", "two"] });
+  let team: Team = { id: "team", revision: "r1", name: "发布组", description: "", guidelines: "", positions: [legacySeat] };
+  vi.mocked(api.listTeams).mockImplementation(async () => ({ teams: [team], unreadable_teams: [] }));
+  vi.mocked(api.listTeamAgents).mockResolvedValue([
+    { id: "one", name: "旧成员", project_id: "a1", archived: true },
+    { id: "two", name: "审阅员", project_id: "a2", archived: false },
+  ]);
+  vi.mocked(api.changeTeam).mockImplementation(async (_version, edit) => {
+    if (edit.action !== "dismiss" && edit.action !== "appoint") throw new Error("预期处理原名单");
+    team = { ...team, revision: edit.action === "dismiss" ? "r2" : "r3", positions: [{ ...legacySeat,
+      members: edit.action === "appoint" ? [edit.agent_id] : [], pending_members: edit.action === "dismiss" ? ["two"] : [],
+    }] };
+    return team;
+  });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  const seats = within(await screen.findByRole("region", { name: "专项组列表" }));
+  expect(seats.getByText("空缺")).toBeTruthy();
+  expect(seats.getByText("历史名单（2）")).toBeTruthy();
+  fireEvent.click(seats.getByRole("button", { name: "处理 历史审查 的历史名单" }));
+  const roster = within(screen.getByRole("dialog", { name: "处理历史任命" }));
+  const remove = roster.getByRole("button", { name: "从历史名单移除" });
+  expect(remove).toHaveProperty("disabled", true);
+  fireEvent.click(await roster.findByRole("radio", { name: "旧成员（已归档）" }));
+  fireEvent.click(remove);
+  await seats.findByText("历史名单（1）");
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "r1" }, {
+    action: "dismiss", agent_id: "one", position_id: legacySeat.id,
+  });
+  expect(seats.getByText("空缺")).toBeTruthy();
+  fireEvent.click(seats.getByRole("button", { name: "任命智能体到 历史审查" }));
+  const appoint = within(screen.getByRole("dialog", { name: "任命智能体" }));
+  expect(appoint.getByText(/确认就任后.*历史待处理名单将清除/)).toBeTruthy();
+  fireEvent.click(await appoint.findByRole("radio", { name: /审阅员/ }));
+  fireEvent.click(appoint.getByRole("button", { name: "确认任命" }));
+  await seats.findByText("审阅员");
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "r2" }, {
+    action: "appoint", agent_id: "two", position_id: legacySeat.id,
+  });
+  expect(seats.queryByRole("button", { name: "处理 历史审查 的历史名单" })).toBeNull();
 });
 
 it("shows the removed-team feedback for a legacy team route", async () => {
@@ -371,12 +472,13 @@ it("shows the removed-team feedback for a legacy team route", async () => {
 
 it("counts distinct members in the card title and opens their agent project", async () => {
   const navigate = vi.fn();
-  const position = { ...template, template: null, customized: false, kind: "office" as const, target_id: null };
+  const position = { ...template, template: null, customized: false, kind: "office" as const, target_id: null, pending_members: [] };
   vi.mocked(api.getTeam).mockResolvedValue({
     id: "team", revision: "r1", name: "发布组", description: "", guidelines: "",
     positions: [
-      { ...position, id: "review", name: "验收", members: ["reviewer", "former", "removed"] },
+      { ...position, id: "review", name: "验收", members: ["reviewer"] },
       { ...position, id: "record", name: "记录", members: ["reviewer"] },
+      { ...position, id: "legacy", name: "历史交接", members: ["former"] },
     ],
   });
   vi.mocked(api.listTeamAgents).mockResolvedValue([
@@ -386,22 +488,18 @@ it("counts distinct members in the card title and opens their agent project", as
   ]);
   render(<TeamDetailView teamId="team" navigate={navigate} />);
 
-  expect(await screen.findByRole("heading", { name: "成员（3）" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "成员（2）" })).toBeTruthy();
   const members = within(screen.getByRole("region", { name: "团队成员" }));
   fireEvent.click(await members.findByRole("button", { name: "测试员 验收、记录" }));
   expect(navigate).toHaveBeenLastCalledWith({
     view: "project", projectId: "review-project", initialTitle: "测试员", entry: "agent", fromAgents: true,
   });
-  fireEvent.click(members.getByRole("button", { name: "旧成员 验收" }));
+  fireEvent.click(members.getByRole("button", { name: "旧成员 历史交接" }));
   expect(navigate).toHaveBeenLastCalledWith({
     view: "project", projectId: "archived-project", initialTitle: "旧成员", entry: "agent", fromAgents: true,
   });
-  expect(members.getByText("不可用的智能体 · removed")).toBeTruthy();
-  expect(members.queryByRole("button", { name: /不可用的智能体/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "分配智能体到 验收" }));
-  const assignment = within(screen.getByRole("dialog", { name: "分配智能体" }));
-  expect(assignment.getByRole("checkbox", { name: "旧成员（已归档）", checked: true })).toBeTruthy();
-  expect(assignment.queryByRole("checkbox", { name: /归档候选人/ })).toBeNull();
+  expect(members.getByRole("button", { name: "调任 测试员" })).toBeTruthy();
+  expect(members.queryByRole("button", { name: "调任 旧成员" })).toBeNull();
 });
 
 it("combines the role template prompt filter with search", async () => {

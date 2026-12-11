@@ -91,6 +91,21 @@ pub fn probe_workspace_path(
         return Ok(probe);
     }
 
+    if let Some(obs) = super::system_project::observation(policy, trimmed) {
+        let conn = db.read();
+        let id = super::system_project::owner(&conn, policy, &obs.canonical_path)?;
+        let project = get_project_conn(&conn, &id)?;
+        probe.status = ProbeStatus::Ok;
+        probe.canonical_path = Some(obs.canonical_path);
+        probe.exists = obs.exists;
+        probe.git_state = Some(git_state::NONE.into());
+        probe.project = Some(ProjectHint {
+            id: Some(id),
+            known: project.is_some(),
+            name: project.map(|p| p.name).or_else(|| Some("系统项目".into())),
+        });
+        return Ok(probe);
+    }
     let observation = observing.observe(trimmed);
     if !is_observable(&observation) {
         probe.status = match observing.probe_rejection(trimmed) {
@@ -327,6 +342,41 @@ pub fn resolve_project(
         matched_by: None,
         reason: Some("not_registered"),
     };
+    if policy.in_storage_home(&canonical) {
+        let conn = db.read();
+        let id = super::system_project::owner(&conn, policy, &canonical)?;
+        answer.project = get_project_conn(&conn, &id)?;
+        if answer.project.is_some() {
+            answer.found = true;
+            answer.reason = None;
+            // Preserve the public exact-directory contract used to resolve an
+            // agent identity. Scope ownership alone never identifies an agent.
+            let exact = get_workspace_path_conn(&conn, &identity::path_identity(&canonical))?;
+            let physical = resolver::physical_directory(&canonical);
+            let physical_match = if exact.as_ref().is_some_and(|path| path.project_id == id) {
+                None
+            } else {
+                crate::storage::workspace::list_workspace_paths_for_project_conn(&conn, &id)?
+                    .into_iter()
+                    .find(|path| {
+                        physical.as_ref().is_some_and(|p| {
+                            resolver::physical_directory(&path.canonical_path)
+                                .is_some_and(|stored| identity::same_location(p, &stored))
+                        })
+                    })
+            };
+            let (matched_by, path) = if let Some(row) = exact.filter(|path| path.project_id == id) {
+                ("exact_path", row.canonical_path)
+            } else if let Some(row) = physical_match {
+                ("physical_path", row.canonical_path)
+            } else {
+                ("storage_home", canonical)
+            };
+            answer.matched_path = Some(path);
+            answer.matched_by = Some(matched_by);
+        }
+        return Ok(answer);
+    }
     if policy.is_reserved(&canonical) {
         answer.reason = Some("reserved");
         return Ok(answer);

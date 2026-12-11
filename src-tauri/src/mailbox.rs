@@ -75,13 +75,21 @@ pub(crate) fn read_with_context(
     message_id: &str,
 ) -> CliResult<serde_json::Value> {
     use serde_json::json;
-    let message = db.mailbox_read_with_sender(session, message_id)?;
-    let sender = message.sender_session_id.as_deref();
-    let authority = match sender {
+    let mut message = db.mailbox_read_with_sender(session, message_id)?;
+    let authority = match message.sender_session_id.as_deref() {
         None => json!({"kind":"workspace"}),
-        Some(id) => sender_authority(db, home, id).unwrap_or_else(
-            |error| json!({"kind":"unavailable", "session_id":id, "error":error.to_string()}),
-        ),
+        Some(id) => {
+            let access = crate::cli::access::Access::load(db, home, session);
+            if !access
+                .as_ref()
+                .is_ok_and(|scope| scope.session_summary_read(id))
+            {
+                message.sender = None;
+            }
+            access
+                .and_then(|scope| sender_authority(db, home, id, &scope))
+                .unwrap_or_else(|_| json!({"kind":"unavailable", "session_id":id}))
+        }
     };
     let mut value = serde_json::to_value(message)?;
     value["sender_authority"] = authority;
@@ -92,7 +100,8 @@ fn sender_authority(
     db: &Db,
     home: &NoEndingHome,
     session: &str,
-) -> crate::error::Result<serde_json::Value> {
+    recipient: &crate::cli::access::Access,
+) -> CliResult<serde_json::Value> {
     use serde_json::json;
     let Some(agent) = crate::agent::session_agent_id(db, session)? else {
         return Ok(json!({"kind":"session","session_id":session,"current_positions":[]}));
@@ -102,10 +111,15 @@ fn sender_authority(
         .into_iter()
         .next()
         .ok_or_else(|| crate::error::other("无法读取工作区团队"))?;
+    let sender = db
+        .get_session(session)?
+        .ok_or_else(crate::cli::access::denied)?;
+    let active = crate::agent::position_authority_active(db, &sender, agent)?;
     let positions: Vec<_> = team
         .positions
         .iter()
-        .filter(|position| position.members.contains(&agent))
+        .filter(|position| active && position.members.contains(&agent))
+        .filter(|position| crate::cli::team::position_visible(recipient, position))
         .map(|position| {
             json!({
                 "position_id":position.role.version.id,

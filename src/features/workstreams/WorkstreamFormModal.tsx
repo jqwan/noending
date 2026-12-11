@@ -4,23 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
-import WorkstreamAgentPicker from "./WorkstreamAgentPicker";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
-import type { TeamAgent, ProjectCardData, Workstream, WorkstreamProject } from "../../types";
+import type { ProjectCardData, Workstream, WorkstreamProject } from "../../types";
 
 /** Projects are explicit memberships; editing a task never expands directories. */
-export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstream,projects: initialProjects=[],initialProjectId, agents: initialAgents=[] }: {
+export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstream,projects: initialProjects=[],initialProjectId }: {
   onClose: () => void; onCreated?: (w:Workstream)=>void; onSaved?:()=>void;
-  workstream?:Workstream; projects?:WorkstreamProject[]; initialProjectId?:string; agents?: TeamAgent[];
+  workstream?:Workstream; projects?:WorkstreamProject[]; initialProjectId?:string;
 }) {
   const [title,setTitle]=useState(workstream?.title ?? "");
   const [description,setDescription]=useState(workstream?.description ?? "");
   const [projects,setProjects]=useState<ProjectCardData[]>([]);
   const [selected,setSelected]=useState<string[]>(()=>workstream ? initialProjects.map(p=>p.id) : initialProjectId && initialProjectId!=="none" ? [initialProjectId]:[]);
   const [baselineProjects] = useState(selected);
-  const [agents,setAgents]=useState(initialAgents);
-  const [baselineAgents]=useState(initialAgents);
-  const [agentPicker,setAgentPicker]=useState(false);
   const [pickerModalOpen, setPickerModalOpen] = useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -53,13 +49,11 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     try {
       if (workstream) {
         const projectsChanged = selected.length !== baselineProjects.length || selected.some(id => !baselineProjects.includes(id));
-        const add = agents.filter(a => !baselineAgents.some(b => a.id === b.id)).map(a => a.id);
-        const remove = baselineAgents.filter(a => !agents.some(b => a.id === b.id)).map(a => a.id);
         await api.updateWorkstream({ ...workstream, title: title.trim(), description: description.trim() },
-          projectsChanged ? selected : undefined, add, remove);
+          projectsChanged ? selected : undefined);
         onSaved?.();
       } else {
-        const created = await api.createWorkstream(title.trim(), description.trim(), selected, agents.map(a => a.id));
+        const created = await api.createWorkstream(title.trim(), description.trim(), selected);
         onCreated?.(created);
       }
       onClose();
@@ -140,15 +134,6 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             </div>
           )}
         </div>
-        <div className="field workstream-projects-field">
-          <div className="row"><span>关注者</span>
-            <button type="button" className="btn ghost icon-button small" disabled={busy} title="选择关注者"
-              aria-label="选择关注者" onClick={() => setAgentPicker(true)}><Icon name="plus" /></button></div>
-          {agents.length ? <div className="workstream-project-chips">{agents.map(a => <div className="workstream-project-chip" key={a.id}>
-            <Icon name="spark" /><span>{a.name}</span><button type="button" className="workstream-project-chip-remove" disabled={busy}
-              aria-label={`移除智能体 ${a.name}`} onClick={() => setAgents(old => old.filter(item => item.id !== a.id))}><Icon name="close" /></button>
-          </div>)}</div> : <span className="muted small">暂无关注者</span>}
-        </div>
         {error && <p role="alert" className="warning" style={{ margin: "4px 0 0" }}>{error}</p>}
         <DialogActions>
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
@@ -159,8 +144,6 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             </button>
         </DialogActions>
       </form>
-      {agentPicker && <WorkstreamAgentPicker initial={agents} onClose={() => setAgentPicker(false)}
-        onConfirm={selectedAgents => setAgents(selectedAgents)} />}
       {pickerModalOpen && (
         <ProjectPickerModal
           initialSelectedIds={selected}

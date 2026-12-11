@@ -77,6 +77,9 @@ pub(crate) fn registered_agents(
 }
 
 pub fn register(conn: &Connection, agent_id: uuid::Uuid, path: &WorkspacePath) -> Result<()> {
+    if path.project_id == crate::workspace::project::SYSTEM_PROJECT_ID {
+        return Err(crate::error::other("系统项目不能登记为智能体档案"));
+    }
     conn.execute(
         "INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES(?1,?2,?3)",
         params![agent_id.to_string(), path.project_id, path.id],

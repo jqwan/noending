@@ -1279,7 +1279,7 @@ fn changing_projects_keeps_the_current_run_and_changes_the_next_run_candidates()
     let error = db
         .collaboration_start("t", &members, None, None, None, "restart")
         .unwrap_err();
-    assert!(error.to_string().contains("不属于任务关联的项目或智能体"));
+    assert!(error.to_string().contains("不是关联普通项目或相关负责人"));
     assert!(db
         .collaboration_start(
             "t",

@@ -68,6 +68,7 @@ fn session_at(db: &Db, id: &str, path_id: &str, trashed: bool) {
 #[test]
 fn board_card_projection_counts_and_paths() {
     let (_d, db) = temp_db();
+    let home = noending::workspace::home::NoEndingHome::new(_d.to_str().unwrap(), None).unwrap();
     db.upsert_project(&support::project("p-1".into(), "NoEnding"))
         .unwrap();
 
@@ -105,7 +106,8 @@ fn board_card_projection_counts_and_paths() {
     session_at(&db, "s-live", &a, false);
     session_at(&db, "s-trashed", &a, true);
 
-    let cards = noending::commands::project::project_cards(&db, &UnrestrictedWorkspace).unwrap();
+    let cards =
+        noending::commands::project::project_cards(&db, &UnrestrictedWorkspace, &home).unwrap();
     assert_eq!(cards.len(), 2);
     let card = cards.iter().find(|c| c.id == "p-1").unwrap();
 

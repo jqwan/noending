@@ -15,7 +15,6 @@ vi.mock("../../api", () => ({
   api: {
     getWorkspaceSettings: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
-      default_workspace: "/tmp/noending/workspace",
       pending_home: null,
       restart_required: false,
       db_path: "/tmp/noending/data/noending.db",
@@ -23,7 +22,6 @@ vi.mock("../../api", () => ({
     }),
     setNoendingHome: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
-      default_workspace: "/tmp/noending/workspace",
       pending_home: "/custom/storage/dir",
       restart_required: true,
       db_path: "/tmp/noending/data/noending.db",

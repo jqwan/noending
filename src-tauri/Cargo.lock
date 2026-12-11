@@ -2175,6 +2175,7 @@ dependencies = [
  "block2",
  "cc",
  "chrono",
+ "core-foundation",
  "dirs 5.0.1",
  "ed25519-dalek",
  "http-body-util",

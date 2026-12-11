@@ -35,6 +35,9 @@ fn cwd(db: &Db, scope: &Scope) -> Result<Option<PathBuf>> {
     match (&scope.project_id, &scope.workspace_path_id) {
         (None, None) => Ok(None),
         (Some(project), Some(path)) => {
+            if project == crate::workspace::project::SYSTEM_PROJECT_ID {
+                return Err(other("系统项目不提供项目级技能配置"));
+            }
             if db.get_project(project)?.is_none() {
                 return Err(other("项目已不存在"));
             }
@@ -53,6 +56,9 @@ fn cwd(db: &Db, scope: &Scope) -> Result<Option<PathBuf>> {
 }
 
 fn project_paths(db: &Db, project_id: &str) -> Result<Vec<crate::domain::WorkspacePath>> {
+    if project_id == crate::workspace::project::SYSTEM_PROJECT_ID {
+        return Err(other("系统项目不提供项目级技能配置"));
+    }
     if db.get_project(project_id)?.is_none() {
         return Err(other("项目已不存在"));
     }
@@ -66,6 +72,9 @@ fn project_paths(db: &Db, project_id: &str) -> Result<Vec<crate::domain::Workspa
 fn projects_with_paths(db: &Db) -> Result<skills::ProjectPaths> {
     let mut rows = Vec::new();
     for project in db.list_projects()? {
+        if project.id == crate::workspace::project::SYSTEM_PROJECT_ID {
+            continue;
+        }
         let paths = db.list_workspace_paths_for_project(&project.id)?;
         rows.push((
             project.id,

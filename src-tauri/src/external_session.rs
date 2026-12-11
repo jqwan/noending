@@ -753,6 +753,7 @@ impl ExternalSessions {
         epoch: &str,
         call: Call,
         on_mailbox_sent: impl FnOnce(),
+        control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) -> CliResult<Value> {
         if call.payload.desktop_epoch != epoch {
             return Err(CliError::new(
@@ -768,6 +769,7 @@ impl ExternalSessions {
             command,
             call.payload.request_id.as_deref(),
             on_mailbox_sent,
+            control,
         )
     }
 
@@ -797,7 +799,11 @@ impl ExternalSessions {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn serve_native_desktops(&self, on_mailbox_sent: impl Fn()) {
+    pub(crate) fn serve_native_desktops(
+        &self,
+        on_mailbox_sent: impl Fn(),
+        control: &impl Fn(ControlCommand) -> CliResult<Value>,
+    ) {
         for host in ExternalHost::NATIVE {
             self.native_desktop.serve_pending(
                 &self.home,
@@ -824,6 +830,7 @@ impl ExternalSessions {
                         command,
                         request_id.as_deref(),
                         &on_mailbox_sent,
+                        control,
                     )
                 },
             );
@@ -837,15 +844,18 @@ impl ExternalSessions {
         command: Command,
         request_id: Option<&str>,
         on_mailbox_sent: impl FnOnce(),
+        control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) -> CliResult<Value> {
+        if let Command::SessionControl { command } = command {
+            return crate::session_control::dispatch_verified(
+                home, &self.db, &session, command, request_id, control,
+            );
+        }
         let db = &self.db;
         let request_id = || {
             request_id.ok_or_else(|| CliError::new("invalid_arguments", "会话写操作需要请求编号"))
         };
         match command {
-            Command::SessionControl {
-                command: ControlCommand::Identity { claimed: None },
-            } => Ok(json!({"session_id":session})),
             Command::MailboxSend(input) => mailbox::send_as(
                 db,
                 home,
@@ -870,10 +880,11 @@ impl ExternalSessions {
                 mailbox::require_session(&session, &input.session)?;
                 mailbox::read_with_context(db, home, &session, &input.message_id)
             }
-            Command::TeamShow => crate::cli::team::show(db, home),
-            Command::TeamDelegations => crate::cli::team::delegations(db, home, &session),
-            Command::TeamAppoint(input) => {
-                crate::cli::team::appoint(db, home, &session, request_id()?, input)
+            Command::TeamShow => crate::cli::team::show(db, home, &session),
+            command @ (Command::TeamAppoint(_)
+            | Command::TeamDismiss(_)
+            | Command::TeamTransfer(_)) => {
+                crate::cli::team::change(db, home, &session, request_id()?, command)
             }
             Command::AgentSelf => {
                 let agent = crate::agent::session_agent_id(db, &session)?.ok_or_else(|| {
@@ -885,6 +896,19 @@ impl ExternalSessions {
                 Ok(serde_json::to_value(identity)?)
             }
             Command::Receipt { id } => receipts::show_for(home, &id, Some(&session)),
+            command if command.available_to_external_session() => {
+                let service =
+                    crate::cli::service::Service::from_verified_host(home, db.clone(), session)?;
+                let command = if command.is_write() {
+                    Command::ExecuteOnce {
+                        command: Box::new(command),
+                        request_id: request_id()?.to_string(),
+                    }
+                } else {
+                    command
+                };
+                service.dispatch(command)
+            }
             _ => Err(CliError::new("permission_denied", "外部会话不支持此操作")),
         }
     }

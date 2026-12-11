@@ -28,7 +28,7 @@ pub fn watch_changes(
     home: &NoEndingHome,
     changed: impl Fn() + Send + 'static,
 ) -> ChangeWatcher {
-    // Team appointments and delegations are saved via atomic file replacement.
+    // Team edits and appointments are saved via atomic file replacement.
     let team_file = crate::agent::workspace_team_path(home);
     let team_stamp = move || {
         let metadata = std::fs::metadata(&team_file).ok()?;

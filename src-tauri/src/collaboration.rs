@@ -144,7 +144,7 @@ fn lead_appointments(
     leads
 }
 
-/// Sessions in the task's linked projects or agent archives with their available wake
+/// Sessions in linked ordinary projects or current leads' archives, with available wake
 /// modes. Terminal capability reuses the launcher's resume validation
 /// (adapter support, source presence, install); desktop capability follows the
 /// adapter's resume route.
@@ -276,11 +276,6 @@ pub(crate) fn start(
     }
     // Keep the team snapshot stable through transactional admission.
     let _team_lock = (!replay).then(|| crate::agent::lock(home)).transpose()?;
-    let leads = if replay {
-        Vec::new()
-    } else {
-        lead_appointments(crate::agent::list_teams_locked(db, home)?, &params.task_id)
-    };
     Ok(db.collaboration_start_with_leads(
         &params.task_id,
         &params.members,
@@ -288,7 +283,15 @@ pub(crate) fn start(
         params.expected_revision,
         params.initial_message.as_deref(),
         &params.request_id,
-        &leads,
+        || {
+            if replay {
+                return Err(crate::error::other("原开局请求已不可用，请刷新后重试。"));
+            }
+            Ok(lead_appointments(
+                crate::agent::list_teams_locked(db, home)?,
+                &params.task_id,
+            ))
+        },
     )?)
 }
 
@@ -769,42 +772,163 @@ mod tests {
     }
 
     #[test]
-    fn discovery_and_admission_use_the_task_or_linked_project_lead() {
+    fn lead_sources_deduplicate_before_paging_and_change_admission_at_the_next_start() {
         let fixture = TempDb::new();
         let db = &fixture.1;
         let agent = uuid::Uuid::new_v4();
-        db.write().execute_batch("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('archive','档案','now','now');
-            INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('profile','/profile','archive');
-            INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
-            VALUES ('lead-session','codex','nc','jsonl','/lead','profile');").unwrap();
-        db.write().execute("INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES (?,'archive','profile')", [agent.to_string()]).unwrap();
-        let list = |leads: &[_]| {
+        db.write().execute_batch(
+            "INSERT INTO projects(id,name,created_at,updated_at) VALUES
+                ('second-project','Second project','now','now'),('archive','档案','now','now');
+             INSERT OR IGNORE INTO projects(id,name,created_at,updated_at) VALUES ('noending-system','System','now','now');
+             INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES
+                ('profile','/profile','archive'),('sibling','/sibling','archive'),('sys','/fixture/system','noending-system');
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+                VALUES ('lead-session','codex','nc','jsonl','/lead','profile'),
+                       ('sibling-session','codex','nd','jsonl','/sibling','sibling'),
+                       ('system-session','codex','ne','jsonl','/sys','sys');
+             INSERT INTO workstream_projects(workstream_id,project_id) VALUES
+                ('t','second-project'),('t','archive'),('t','noending-system');",
+        ).unwrap();
+        db.write().execute(
+            "INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES (?,'archive','profile')",
+            [agent.to_string()],
+        ).unwrap();
+        // An existing Home can still contain a former follow. It grants no candidacy
+        // after the real appointment is removed, even when the private project was linked.
+        db.write()
+            .execute(
+                "INSERT INTO workstream_agents(workstream_id,agent_id) VALUES('t',?1)",
+                [agent.to_string()],
+            )
+            .unwrap();
+        let home = NoEndingHome::new(fixture.0.to_str().unwrap(), None).unwrap();
+        let role_change = |target: &str, appoint: bool| {
+            use crate::agent::TeamEdit;
+            let team = crate::agent::list_teams(db, &home)
+                .unwrap()
+                .teams
+                .pop()
+                .unwrap();
+            let position = team
+                .positions
+                .iter()
+                .find(|seat| seat.target_id.as_deref() == Some(target))
+                .unwrap();
+            let position_id = position.role.version.id.parse().unwrap();
+            let edit = if appoint {
+                TeamEdit::Appoint {
+                    agent_id: agent,
+                    position_id,
+                }
+            } else {
+                TeamEdit::Dismiss {
+                    agent_id: agent,
+                    position_id,
+                }
+            };
+            crate::agent::change_team(db, &home, team.version, edit).unwrap();
+        };
+        role_change("room-project", true);
+        role_change("second-project", true);
+        let agent_id = agent.to_string();
+        let list = |cursor, limit, project, agent: Option<&str>, leads: &[_]| {
             db.collaboration_candidate_sessions_with_leads(
-                "t",
-                None,
-                20,
-                None,
-                Some(&agent.to_string()),
-                None,
-                leads,
+                "t", cursor, limit, project, agent, None, leads,
             )
             .unwrap()
-            .items
         };
-        let assigned_project = [(Some("room-project".to_owned()), agent)];
+        assert!(list(None, 20, Some("noending-system"), None, &[])
+            .items
+            .is_empty());
+        let project_leads = [
+            (Some("room-project".to_owned()), agent),
+            (Some("second-project".to_owned()), agent),
+        ];
         let unrelated_project = [(Some("unrelated".to_owned()), agent)];
-        assert!(list(&unrelated_project).is_empty());
-        assert_eq!(list(&assigned_project), ["lead-session"]);
-        assert_eq!(list(&[(None, agent)]), ["lead-session"]);
+        let archive_project = [(Some("archive".to_owned()), agent)];
+        assert!(list(None, 20, None, Some(&agent_id), &unrelated_project)
+            .items
+            .is_empty());
+        assert!(list(None, 20, None, Some(&agent_id), &archive_project)
+            .items
+            .is_empty());
+        assert!(list(None, 20, Some("archive"), None, &project_leads)
+            .items
+            .is_empty());
+        assert_eq!(
+            list(None, 20, None, Some(&agent_id), &project_leads).items,
+            ["lead-session"]
+        );
+        assert_eq!(
+            list(None, 20, None, Some(&agent_id), &[(None, agent)]).items,
+            ["lead-session"]
+        );
+        assert_eq!(
+            list(None, 20, Some("room-project"), None, &project_leads).items,
+            ["a", "b"]
+        );
+        let first = list(None, 2, None, None, &project_leads);
+        assert_eq!(first.items, ["a", "b"]);
+        let second = list(first.next_cursor.as_deref(), 2, None, None, &project_leads);
+        assert_eq!(second.items, ["lead-session"]);
+        assert!(second.next_cursor.is_none());
+
         let members = ["a", "lead-session"].map(|id| store::SelectedMember {
             session_id: id.into(),
             wake_method: store::WAKE_TERMINAL.into(),
         });
-        let start = |leads: &[_]| {
-            db.collaboration_start_with_leads("t", &members, None, None, None, "request", leads)
+        let start = |request, leads: &[_]| {
+            db.collaboration_start_with_leads("t", &members, None, None, None, request, || {
+                Ok(leads.to_vec())
+            })
         };
-        assert!(start(&unrelated_project).is_err());
-        assert!(start(&assigned_project).is_ok());
+        let start_from_team = |request| {
+            let _lock = crate::agent::lock(&home).unwrap();
+            db.collaboration_start_with_leads("t", &members, None, None, None, request, || {
+                Ok(lead_appointments(
+                    crate::agent::list_teams_locked(db, &home)?,
+                    "t",
+                ))
+            })
+        };
+        assert!(start("start", &archive_project).is_err());
+        assert!(db.collaboration_room_by_task("t").unwrap().is_none());
+        let run = start_from_team("start").unwrap();
+        assert_eq!(run.room.selected_members, members);
+
+        role_change("room-project", false);
+        role_change("second-project", false);
+        // With the appointments removed, a replay still refers to the first
+        // accepted request. A new request rechecks the current roster.
+        let replay = db
+            .collaboration_start_with_leads("t", &members, None, None, None, "start", || {
+                panic!("replay must not recalculate membership")
+            })
+            .unwrap();
+        assert_eq!(run.run.id, replay.run.id);
+        assert!(list(None, 20, None, Some(&agent_id), &[]).items.is_empty());
+        db.collaboration_stop(&run.room.id, &run.run.id, None, "stop")
+            .unwrap();
+        assert!(start_from_team("new-start")
+            .unwrap_err()
+            .to_string()
+            .contains("lead-session"));
+
+        role_change("t", true);
+        let restarted = start_from_team("new-start").unwrap();
+        assert_ne!(restarted.run.id, run.run.id);
+        db.collaboration_stop(&restarted.room.id, &restarted.run.id, None, "stop-again")
+            .unwrap();
+        db.write()
+            .execute(
+                "UPDATE projects SET visibility='archived' WHERE id='archive'",
+                [],
+            )
+            .unwrap();
+        assert!(list(None, 20, None, Some(&agent_id), &project_leads)
+            .items
+            .is_empty());
+        assert!(start("archived-lead", &[(None, agent)]).is_err());
     }
 
     fn page(items: Vec<CollaborationMessage>, latest_seq: i64) -> CollaborationMessagesPage {

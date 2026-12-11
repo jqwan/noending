@@ -204,36 +204,6 @@ fn windows_spellings_of_one_directory_carry_one_identity() {
     );
 }
 
-/// The premise under the launcher's path-list gate.
-///
-/// `apply_match` decides whether to grow a Workstream's ordered path list by
-/// comparing `path_identity_of(default_workspace)` against
-/// `sessions.workspace_path_id`. Both sides come from the *host* platform, so
-/// Home's default workspace string must be exactly what the identity door
-/// re-derives — otherwise the gate stops recognising the fallback and an
-/// app-invented directory re-enters the user's path list.
-#[test]
-fn the_default_workspace_the_launcher_hands_round_trips_through_the_identity_door() {
-    let base = std::env::temp_dir().join(format!("noending-wsid-home-{}", new_id()));
-    std::fs::create_dir_all(&base).unwrap();
-    let home = NoEndingHome::new(base.to_string_lossy().as_ref(), None).unwrap();
-    let stored = home.default_workspace_str();
-    assert_eq!(
-        canon(&stored),
-        stored,
-        "Home already reports the canonical string"
-    );
-    assert!(
-        !home.reserved().contains(&stored),
-        "workspace/ is the one path under Home that is a normal WorkspacePath"
-    );
-    assert!(
-        home.reserved().contains(&home.db_path_str()),
-        "data/ is not"
-    );
-    std::fs::remove_dir_all(&base).ok();
-}
-
 /// on a Windows volume a case variant of a reserved app directory is still
 /// that directory, so it is still reserved. Proven with an injected
 /// [`PathStyle`], because CI's Windows behavior cannot otherwise be reached from

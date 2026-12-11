@@ -1,4 +1,5 @@
 //! Agent profiles share the normal project lifecycle.
+mod support;
 use noending::{
     agent,
     domain::{Project, WorkspacePath},
@@ -34,7 +35,8 @@ impl Fixture {
     }
 
     fn project_detail(&self, id: &str) -> Option<project::ProjectDetail> {
-        project::project_detail(self.db(), id, self.layer.projection().policy()).unwrap()
+        project::project_detail(self.db(), id, self.layer.projection().policy(), &self.home)
+            .unwrap()
     }
 }
 impl Drop for Fixture {
@@ -364,14 +366,18 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
         include_str!("../src/agent/templates/mora/SOUL.md")
     );
     assert_eq!(profile.files.user.state, "missing");
-    assert!(profile.files.heartbeat.content.contains("复查自己跟进"));
+    assert!(profile
+        .files
+        .heartbeat
+        .content
+        .contains("复查职责内的未归档任务"));
     let archive = detail
         .workspace_paths
         .iter()
         .find(|path| path.id == profile.workspace_path_id)
         .unwrap();
     let default_targets = || {
-        noending::commands::project::project_cards(f.db(), f.layer.projection().policy())
+        noending::commands::project::project_cards(f.db(), f.layer.projection().policy(), &f.home)
             .unwrap()
             .into_iter()
             .filter(|card| card.visibility == "normal")
@@ -424,9 +430,9 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
         f.db(),
         &f.home,
         team_version(team),
-        agent::TeamEdit::SetMembers {
+        agent::TeamEdit::Dismiss {
             position_id: chief_id,
-            members: Vec::new(),
+            agent_id: profile.id,
         },
     )
     .unwrap();
@@ -688,7 +694,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
     )
     .unwrap();
     assert_eq!(
-        noending::commands::project::project_cards(f.db(), f.layer.projection().policy())
+        noending::commands::project::project_cards(f.db(), f.layer.projection().policy(), &f.home)
             .unwrap()
             .iter()
             .filter(|card| card.is_agent)
@@ -921,7 +927,7 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
 }
 
 #[test]
-fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidates() {
+fn agent_project_lists_its_sessions_without_becoming_an_ordinary_collaboration_source() {
     use noending::{domain::AgentTool, workspace::workstream};
 
     let f = Fixture::new();
@@ -942,7 +948,8 @@ fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidat
         .unwrap()
         .0;
     assert_ne!(sid, alternate_session);
-    let additional_dir = f.root.join("additional-workspace");
+    let ordinary = tempfile::tempdir().unwrap();
+    let additional_dir = ordinary.path().join("additional-workspace");
     std::fs::create_dir(&additional_dir).unwrap();
     let projection = f.layer.projection();
     let additional_path = project::ensure_workspace_path(
@@ -969,8 +976,9 @@ fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidat
         .unwrap()
         .agent
         .unwrap();
+    let _desktop = support::session_desktop(&f.home, &[&sid]);
     let resolve = |path: &str| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ne"))
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &sid)
             .env("NOENDING_HOME", &f.home.root)
             .args(["project", "resolve", "--path", path])
             .output()
@@ -1037,75 +1045,41 @@ fn agent_project_lists_sessions_by_workspace_and_supplies_collaboration_candidat
         .collect()
     );
 
-    let mut candidates = f
-        .db()
-        .collaboration_candidate_sessions(&task.id, None, 50, None, None, None)
-        .unwrap()
-        .items;
-    candidates.sort();
-    let mut expected = [
-        sid.clone(),
-        alternate_session.clone(),
-        other_session.clone(),
-    ];
-    expected.sort();
-    assert_eq!(candidates, expected);
-
-    workstream::update_with_associations(f.db(), &task, None, &[archive.id], &[]).unwrap();
     let agent_id = archive.id.to_string();
-    let candidate_ids = |project_id, agent_id| {
-        let mut ids = f
+    for (project_id, agent_id) in [
+        (None, None),
+        (Some(profile.project.id.as_str()), None),
+        (None, Some(agent_id.as_str())),
+    ] {
+        assert!(f
             .db()
-            .collaboration_candidate_sessions(&task.id, None, 50, project_id, agent_id, None)
+            .collaboration_candidate_sessions(&task.id, None, 50, project_id, agent_id, None,)
             .unwrap()
-            .items;
-        ids.sort();
-        ids
-    };
-    let mut archive_sessions = [sid.clone(), alternate_session.clone()];
-    archive_sessions.sort();
-    assert_eq!(
-        candidate_ids(None, None),
-        expected,
-        "overlapping sources list each session once"
-    );
-    assert_eq!(
-        candidate_ids(None, Some(agent_id.as_str())),
-        archive_sessions
-    );
-    assert_eq!(candidate_ids(Some(&profile.project.id), None), expected);
-
-    workstream::set_workstream_projects(f.db(), &task.id, &[]).unwrap();
-    assert_eq!(candidate_ids(None, None), archive_sessions);
-    assert!(candidate_ids(Some(&profile.project.id), None).is_empty());
-    let member = |id: &str| noending::storage::collaboration::SelectedMember {
-        session_id: id.into(),
-        wake_method: "terminal".into(),
-    };
-    let error = f
+            .items
+            .is_empty());
+    }
+    let members = [sid, alternate_session].map(|session_id| {
+        noending::storage::collaboration::SelectedMember {
+            session_id,
+            wake_method: "terminal".into(),
+        }
+    });
+    assert!(f
         .db()
         .collaboration_start(
             &task.id,
-            &[member(&sid), member(&other_session)],
+            &members,
             None,
             None,
             None,
-            "outside-archive",
+            "archive-is-not-an-ordinary-project",
         )
-        .unwrap_err();
-    assert!(error.to_string().contains(&other_session));
-    let outcome = f
+        .is_err());
+    assert!(f
         .db()
-        .collaboration_start(
-            &task.id,
-            &[member(&sid), member(&alternate_session)],
-            None,
-            None,
-            None,
-            "linked-agent",
-        )
-        .unwrap();
-    assert_eq!(outcome.room.selected_members.len(), 2);
+        .collaboration_room_by_task(&task.id)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -1228,9 +1202,14 @@ fn missing_generated_working_directory_can_be_recovered_while_the_profile_exists
     let p = create_profile(&f, "Retained role");
     std::fs::remove_dir_all(&p.workspace_path.canonical_path).unwrap();
     project::reconcile_workspace_paths(f.db(), &f.layer.projection(), usize::MAX).unwrap();
-    let before = project::project_detail(f.db(), &p.project.id, f.layer.projection().policy())
-        .unwrap()
-        .unwrap();
+    let before = project::project_detail(
+        f.db(),
+        &p.project.id,
+        f.layer.projection().policy(),
+        &f.home,
+    )
+    .unwrap()
+    .unwrap();
     assert!(!before.workspace_paths[0].exists);
     assert!(before.cleanable_missing_path_ids.is_empty());
     assert_eq!(
@@ -1280,14 +1259,14 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
     #[cfg(unix)]
     std::os::unix::fs::symlink(&ordinary_dir, directory.join("linked-project")).unwrap();
 
-    let cards = noending::commands::project::project_cards(f.db(), policy).unwrap();
+    let cards = noending::commands::project::project_cards(f.db(), policy, &f.home).unwrap();
     assert!(cards
         .iter()
         .any(|card| card.id == *project_id && card.is_agent));
     assert!(cards
         .iter()
         .any(|card| card.id == ordinary_path.project_id && !card.is_agent));
-    let detail = project::project_detail(f.db(), project_id, policy)
+    let detail = project::project_detail(f.db(), project_id, policy, &f.home)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1455,28 +1434,29 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
     assert!(change(&team, DeletePosition { position_id }).is_err());
     assert!(change(
         &first,
-        SetMembers {
+        Appoint {
             position_id,
-            members: vec![uuid::Uuid::new_v4()]
-        }
-    )
-    .is_err());
-    assert!(change(
-        &first,
-        SetMembers {
-            position_id,
-            members: vec![member, member]
+            agent_id: uuid::Uuid::new_v4()
         }
     )
     .is_err());
     change(
         &first,
-        SetMembers {
+        Appoint {
             position_id,
-            members: vec![member, other_member],
+            agent_id: member,
         },
     )
     .unwrap();
+    assert!(change(
+        &read(),
+        Appoint {
+            position_id,
+            agent_id: other_member
+        }
+    )
+    .is_err());
+    assert!(change(&read(), DeletePosition { position_id }).is_err());
 
     let added = to_value(
         change(
@@ -1526,11 +1506,27 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
     let restored = office(&read());
     assert_eq!(restored["prompt"], "核对第二版");
     assert_eq!(restored["name"], "本地验收");
-    assert_eq!(restored["members"], json!([member, other_member]));
+    assert_eq!(restored["members"], json!([member]));
 
     agent::delete_role_template(&f.home, updated.version).unwrap();
     assert_eq!(office(&read())["template"], Value::Null);
     assert_eq!(office(&read())["prompt"], "核对第二版");
+    assert!(change(
+        &read(),
+        Dismiss {
+            position_id,
+            agent_id: other_member
+        }
+    )
+    .is_err());
+    change(
+        &read(),
+        Dismiss {
+            position_id,
+            agent_id: member,
+        },
+    )
+    .unwrap();
     change(&read(), DeletePosition { position_id }).unwrap();
     let remaining = read();
     assert!(!remaining["positions"]
@@ -1543,14 +1539,16 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
 }
 
 #[test]
-fn fixed_team_positions_follow_targets_without_changing_task_followers() {
+fn assignments_drive_agent_tasks_through_project_merge_and_dismissal() {
     use agent::TeamEdit::*;
     use noending::workspace::workstream;
     use serde_json::{json, Value};
 
     let f = Fixture::new();
     let member = create_profile(&f, "负责人甲").id;
-    let follower = create_profile(&f, "负责人乙").id;
+    let other_profile = create_profile(&f, "负责人乙");
+    let other_lead = other_profile.id;
+    let project_member = create_profile(&f, "负责人丙").id;
     let project_record = |id: &str, name: &str, timestamp: &str| Project {
         id: id.into(),
         name: name.into(),
@@ -1573,19 +1571,27 @@ fn fixed_team_positions_follow_targets_without_changing_task_followers() {
         .write()
         .execute(
             "INSERT INTO workstream_agents(workstream_id,agent_id) VALUES (?1,?2)",
-            rusqlite::params![task.id, follower.to_string()],
+            rusqlite::params![task.id, other_lead.to_string()],
         )
         .unwrap();
-    let followers = || -> String {
-        f.db()
-            .read()
-            .query_row(
-                "SELECT agent_id FROM workstream_agents WHERE workstream_id=?1",
-                [&task.id],
-                |row| row.get(0),
-            )
+    let assigned = || -> Vec<String> {
+        f.project_detail(&other_profile.project.id)
             .unwrap()
+            .agent_workstreams
+            .into_iter()
+            .map(|row| row.workstream.id)
+            .collect()
     };
+    let board_count = || {
+        noending::commands::project::project_cards(f.db(), f.layer.projection().policy(), &f.home)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == other_profile.project.id)
+            .unwrap()
+            .workstream_count
+    };
+    assert!(assigned().is_empty());
+    assert_eq!(board_count(), 0);
     let slot = |target: &str| -> Option<Value> {
         workspace_team(&f)["positions"]
             .as_array()
@@ -1604,11 +1610,7 @@ fn fixed_team_positions_follow_targets_without_changing_task_followers() {
     assert_eq!(task_slot["kind"], "task_lead");
     assert_eq!(task_slot["members"], json!([]));
     assert_eq!(winner["members"], json!([]));
-    assert!(change(SetMembers {
-        position_id: id(&task_slot),
-        members: vec![member, follower]
-    })
-    .is_err());
+
     assert!(change(DeletePosition {
         position_id: id(&task_slot)
     })
@@ -1618,9 +1620,9 @@ fn fixed_team_positions_follow_targets_without_changing_task_followers() {
         input: role_input("此名称由任务决定", "核对联动"),
     })
     .unwrap();
-    change(SetMembers {
+    change(Appoint {
         position_id: id(&task_slot),
-        members: vec![member],
+        agent_id: member,
     })
     .unwrap();
     change(UpdatePosition {
@@ -1628,36 +1630,44 @@ fn fixed_team_positions_follow_targets_without_changing_task_followers() {
         input: role_input("旧位", "保留旧项目职责"),
     })
     .unwrap();
-    change(SetMembers {
+    change(Appoint {
         position_id: id(&loser),
-        members: vec![member],
+        agent_id: project_member,
     })
     .unwrap();
-    change(SetMembers {
+    change(Appoint {
         position_id: id(&winner),
-        members: vec![follower],
+        agent_id: other_lead,
     })
     .unwrap();
 
+    assert_eq!(assigned(), [task.id.clone()]);
+    assert_eq!(board_count(), 1);
     let merge = project::merge_projects(f.db(), "winner", "loser").unwrap();
     assert_eq!(merge.survivor, "winner");
     assert!(slot("loser").is_none());
     let merged = slot("winner").unwrap();
     assert_eq!(merged["id"], winner["id"]);
     assert_eq!(merged["members"], json!([]));
+    assert!(assigned().is_empty());
+    assert_eq!(board_count(), 0);
     assert!(merged["prompt"]
         .as_str()
         .unwrap()
         .contains("保留旧项目职责"));
-    change(SetMembers {
+    let mut pending = vec![project_member, other_lead];
+    pending.sort_unstable();
+    assert_eq!(merged["pending_members"], json!(pending));
+    change(Appoint {
         position_id: id(&winner),
-        members: vec![member],
+        agent_id: project_member,
     })
     .unwrap();
-    assert_eq!(slot("winner").unwrap()["members"], json!([member]));
-    change(SetMembers {
+    assert_eq!(slot("winner").unwrap()["members"], json!([project_member]));
+    assert_eq!(slot("winner").unwrap()["pending_members"], json!([]));
+    change(Dismiss {
         position_id: id(&winner),
-        members: Vec::new(),
+        agent_id: project_member,
     })
     .unwrap();
     assert_eq!(slot("winner").unwrap()["members"], json!([]));
@@ -1680,7 +1690,7 @@ fn fixed_team_positions_follow_targets_without_changing_task_followers() {
     assert_eq!(cleared["description"], "");
     assert_eq!(cleared["prompt"], "");
     assert_eq!(cleared["members"], json!([member]));
-    assert_eq!(followers(), follower.to_string());
+    assert!(assigned().is_empty());
     assert_eq!(slot("winner").unwrap()["id"], winner["id"]);
     project::delete_project_permanently(
         f.db(),
@@ -1691,12 +1701,12 @@ fn fixed_team_positions_follow_targets_without_changing_task_followers() {
     .unwrap();
     assert!(slot("winner").is_none());
     assert_eq!(slot(&task.id).unwrap()["members"], json!([member]));
-    assert_eq!(followers(), follower.to_string());
+    assert!(assigned().is_empty());
     workstream::delete_workstream_permanently(f.db(), &task.id).unwrap();
     assert!(slot(&task.id).is_none());
-    assert!(change(SetMembers {
+    assert!(change(Dismiss {
         position_id: id(&task_slot),
-        members: vec![]
+        agent_id: member,
     })
     .is_err());
 }
@@ -1837,7 +1847,10 @@ prompt = "{prompt}"
         .find(|role| role["id"] == "4c262fd4-9d0b-49b3-8ce7-657dc76db740")
         .unwrap();
     assert_eq!(legacy_chief["kind"], "specialist");
-    assert_eq!(legacy_chief["members"], json!([member, second]));
+    assert_eq!(legacy_chief["members"], json!([]));
+    let mut pending = vec![member, second];
+    pending.sort_unstable();
+    assert_eq!(legacy_chief["pending_members"], json!(pending));
     let delivery = roles
         .iter()
         .find(|role| role["name"] == "交付核对")
@@ -1878,4 +1891,173 @@ prompt = "{prompt}"
         serde_json::to_value(agent::list_teams(&reopened, &f.home).unwrap()).unwrap()["teams"],
         json!([team])
     );
+}
+
+#[test]
+fn workspace_v2_migration_preserves_mora_and_keeps_conflicts_vacant_with_candidates() {
+    use serde_json::{json, Value};
+    let f = Fixture::new();
+    let mora = create_profile(&f, "Mora").id;
+    let member = create_profile(&f, "项目同事").id;
+    f.db()
+        .set_setting("agent.preset.mora.id", &mora.to_string())
+        .unwrap();
+    f.db()
+        .upsert_project(&Project {
+            id: "project".into(),
+            name: "旧项目".into(),
+            git_id: None,
+            name_customized: true,
+            visibility: "normal".into(),
+            created_at: "2025-01-01".into(),
+            updated_at: "2025-01-01".into(),
+        })
+        .unwrap();
+    let task = noending::workspace::workstream::create_workstream(
+        f.db(),
+        "旧任务",
+        "",
+        &["project".into()],
+    )
+    .unwrap();
+    let initial = workspace_team(&f);
+    let raws = initial["positions"].as_array().unwrap();
+    let id_for = |kind| {
+        raws.iter().find(|p| p["kind"] == kind).unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    let chief = id_for("chief");
+    let steward = id_for("specialist");
+    let project = id_for("project_lead");
+    let task_position = id_for("task_lead");
+    let office = uuid::Uuid::new_v4();
+    let roster = uuid::Uuid::new_v4();
+    let previous = format!(
+        r#"
+schema_version = 2
+id = "{team}"
+[team]
+name = "保留名称"
+guidelines = "保留规则"
+
+[[positions]]
+kind = "chief"
+members = ["{mora}"]
+delegated_session_id = "obsolete"
+[positions.role]
+id = "{chief}"
+name = "总负责人"
+
+[[positions]]
+kind = "specialist"
+members = ["{mora}"]
+[positions.role]
+id = "{steward}"
+name = "工作区管家"
+
+[[positions]]
+kind = "project_lead"
+target_id = "project"
+members = ["{mora}"]
+[positions.role]
+id = "{project}"
+name = "旧项目"
+prompt = "保留职责"
+
+[[positions]]
+kind = "office"
+members = ["{member}"]
+[positions.role]
+id = "{office}"
+name = "总务"
+
+[[positions]]
+kind = "task_lead"
+target_id = "{task}"
+members = ["{member}"]
+[positions.role]
+id = "{task_position}"
+name = "旧任务"
+
+[[positions]]
+kind = "specialist"
+members = ["{mora}", "{member}"]
+[positions.role]
+id = "{roster}"
+name = "旧多人专项组"
+"#,
+        team = initial["id"].as_str().unwrap(),
+        task = task.id
+    );
+    let root = f.home.root.join("teams");
+    let workspace = root.join("workspace.toml");
+    std::fs::write(&workspace, &previous).unwrap();
+
+    let migrated = workspace_team(&f);
+    let position = |id: &str| -> &Value {
+        migrated["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(migrated["name"], "保留名称");
+    assert_eq!(migrated["guidelines"], "保留规则");
+    assert_eq!(position(chief)["members"], json!([mora]));
+    assert_eq!(position(steward)["members"], json!([mora]));
+    for (id, candidate) in [
+        (project, mora),
+        (&office.to_string(), member),
+        (task_position, member),
+    ] {
+        assert_eq!(position(id)["members"], json!([]));
+        assert_eq!(position(id)["pending_members"], json!([candidate]));
+    }
+    assert_eq!(position(project)["prompt"], "保留职责");
+    let mut candidates = vec![mora, member];
+    candidates.sort_unstable();
+    assert_eq!(position(&roster.to_string())["members"], json!([]));
+    assert_eq!(
+        position(&roster.to_string())["pending_members"],
+        json!(candidates)
+    );
+    let saved = std::fs::read_to_string(&workspace).unwrap();
+    assert!(saved.contains("schema_version = 3"));
+    assert!(!saved.contains("delegated_session_id"));
+    let backups: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("workspace.v2.")
+                .then_some(entry.path())
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), previous);
+    assert_eq!(workspace_team(&f), migrated);
+
+    agent::change_team(
+        f.db(),
+        &f.home,
+        team_version(&migrated),
+        agent::TeamEdit::Dismiss {
+            agent_id: mora,
+            position_id: project.parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let after = workspace_team(&f);
+    let project_after = after["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project)
+        .unwrap();
+    assert_eq!(project_after["members"], json!([]));
+    assert_eq!(project_after["pending_members"], json!([]));
 }

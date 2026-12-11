@@ -635,6 +635,7 @@ END;
       workspace_path_id TEXT NOT NULL UNIQUE,
       FOREIGN KEY(workspace_path_id,project_id) REFERENCES workspace_paths(id,project_id) ON UPDATE CASCADE
     );
+    -- Retained for compatibility with existing Homes; current tasks use team appointments.
     CREATE TABLE IF NOT EXISTS workstream_agents (
       workstream_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
       agent_id TEXT NOT NULL REFERENCES project_agents(agent_id) ON DELETE CASCADE,

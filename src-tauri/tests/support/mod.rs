@@ -13,13 +13,38 @@ pub fn session_desktop(
     sessions: &[&str],
 ) -> noending::session_control::DesktopHost {
     use noending::session_control::{ControlCommand, DesktopHost};
-    let sessions: Vec<_> = sessions.iter().map(|id| (*id).to_owned()).collect();
+    let db = noending::storage::Db::open(&home.db_path).unwrap();
+    use rusqlite::OptionalExtension;
+    let mut identities = std::collections::HashMap::new();
+    for &session in sessions {
+        let agent = db
+            .read()
+            .query_row(
+                "SELECT a.agent_id FROM sessions s
+                 JOIN project_agents a ON a.workspace_path_id = s.workspace_path_id
+                 WHERE s.id = ?1",
+                [session],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap();
+        identities.insert(session.to_owned(), agent);
+    }
     DesktopHost::start(home, move |command, terminal| {
-        if let (ControlCommand::VerifyAgentSession { access }, Some(id)) = (command, terminal) {
-            if sessions.contains(&id) && access == format!("test-access-{id}") {
-                return Ok(
-                    serde_json::json!({"session_id":id,"identity_revision":0,"agent_id":null}),
-                );
+        let profile = matches!(command, ControlCommand::VerifyAgentProfile { .. });
+        if let (
+            ControlCommand::VerifyAgentSession { access }
+            | ControlCommand::VerifyAgentProfile { access }
+            | ControlCommand::VerifyTerminalIdentity { access },
+            Some(id),
+        ) = (command, terminal)
+        {
+            if let Some(agent) = identities.get(&id) {
+                if access == format!("test-access-{id}") && (!profile || agent.is_some()) {
+                    return Ok(
+                        serde_json::json!({"session_id":id,"identity_revision":0,"agent_id":agent}),
+                    );
+                }
             }
         }
         Err(noending::cli::CliError {
@@ -35,6 +60,111 @@ pub fn session_credentials(command: &mut std::process::Command, session: &str) {
     command
         .env("NOENDING_TERMINAL_ID", session)
         .env("NOENDING_SESSION_ACCESS", format!("test-access-{session}"));
+}
+
+#[cfg(target_os = "macos")]
+pub fn deny_home_file_access(
+    home: &noending::workspace::home::NoEndingHome,
+    program: impl AsRef<std::ffi::OsStr>,
+) -> std::process::Command {
+    sandboxed_command(home, program, None)
+}
+
+#[cfg(target_os = "macos")]
+fn sandboxed_command(
+    home: &noending::workspace::home::NoEndingHome,
+    program: impl AsRef<std::ffi::OsStr>,
+    socket: Option<&std::path::Path>,
+) -> std::process::Command {
+    let physical = home.root.canonicalize().unwrap();
+    let root = serde_json::to_string(&physical).unwrap();
+    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    let mut profile =
+        format!("(version 1)(allow default)(deny file-read* file-write* (subpath {root}))");
+    if let Some(socket) = socket {
+        let socket = serde_json::to_string(socket).unwrap();
+        profile.push_str(&format!("(deny network-outbound)(allow network-outbound (remote unix-socket (literal {socket})))"));
+    }
+    command.arg("-p").arg(profile).arg(program);
+    command
+}
+
+#[cfg(unix)]
+pub fn restricted_session_command(
+    home: &noending::workspace::home::NoEndingHome,
+    host: &noending::session_control::DesktopHost,
+    program: impl AsRef<std::ffi::OsStr>,
+    session: &str,
+) -> std::process::Command {
+    let socket = host.terminal_rpc_socket().unwrap();
+    #[cfg(target_os = "macos")]
+    let mut command = sandboxed_command(home, program, Some(socket));
+    #[cfg(not(target_os = "macos"))]
+    let mut command = std::process::Command::new(program);
+    session_credentials(&mut command, session);
+    command
+        .env("NOENDING_HOME", home.root.join("wrong-home"))
+        .env("NOENDING_TERMINAL_RPC_SOCKET", socket)
+        .env_remove("NOENDING_EXTERNAL_HOST");
+    command
+}
+
+/// Register the preset's actual archive and attach an ordinary verified terminal to it.
+/// Its general manager and specialist appointments come from the production initializer.
+pub fn workspace_manager(
+    db: &noending::storage::Db,
+    home: &noending::workspace::home::NoEndingHome,
+    session: &str,
+) {
+    let native = home.root.join("test-native-home");
+    std::fs::create_dir_all(&native).unwrap();
+    let roots = noending::skills::Roots {
+        codex: native.join(".codex"),
+        claude: native.join(".claude"),
+        pi: native.join(".pi/agent"),
+        dsh: native.join(".dsh"),
+        home: native,
+    };
+    noending::agent::prepare_preset_profiles(
+        db,
+        home,
+        &noending::workspace::wiring::WorkspaceLayer::new(home),
+        &roots,
+    )
+    .unwrap();
+    let agent = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let path_id: String = db
+        .read()
+        .query_row(
+            "SELECT workspace_path_id FROM project_agents WHERE agent_id=?1",
+            [agent],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.write().execute(
+        "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+         VALUES(?1,'codex',?1,'jsonl',?1,?2)
+         ON CONFLICT(id) DO UPDATE SET workspace_path_id=excluded.workspace_path_id",
+        rusqlite::params![session, path_id],
+    ).unwrap();
+}
+
+pub fn register_directory(
+    db: &noending::storage::Db,
+    home: &noending::workspace::home::NoEndingHome,
+    directory: &std::path::Path,
+) -> noending::domain::WorkspacePath {
+    let layer = noending::workspace::wiring::WorkspaceLayer::new(home);
+    let projection = layer.projection();
+    let observation = projection.observer().observe(directory.to_str().unwrap());
+    noending::workspace::project::ensure_workspace_path(db, &observation, projection.policy())
+        .unwrap()
+}
+
+pub fn command_as(exe: impl AsRef<std::ffi::OsStr>, session: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    session_credentials(&mut command, session);
+    command
 }
 
 /// A path-backed, app-named Project.

@@ -88,12 +88,16 @@ fn probe_names_why_a_string_is_not_a_workspace_path() {
 
     let probe =
         probe_workspace_path(&db, &resolver, &policy, "/Users/tester/.noending/data").unwrap();
-    assert_eq!(probe.status, ProbeStatus::Reserved);
+    assert_eq!(probe.status, ProbeStatus::Ok);
+    assert_eq!(
+        probe.project.unwrap().id.as_deref(),
+        Some(noending::workspace::project::SYSTEM_PROJECT_ID)
+    );
 
     let probe = probe_workspace_path(&db, &resolver, &policy, "relative/path").unwrap();
     assert_eq!(probe.status, ProbeStatus::Unresolvable);
 
-    // The default workspace under the Home is deliberately NOT reserved.
+    // A historical workspace directory is also covered by the storage project.
     let probe =
         probe_workspace_path(&db, &resolver, &policy, "/Users/tester/.noending/workspace").unwrap();
     assert_eq!(probe.status, ProbeStatus::Ok);
@@ -174,13 +178,11 @@ fn workspace_children_probe_as_independent_projects_without_writing() {
     let home = NoEndingHome::new("/app/noending", None).unwrap();
     let policy = HomePolicy::new(&home);
     let resolver = WorkspaceResolver::new(ResolverContext::inert());
-    let first = home
-        .default_workspace
+    let first = std::path::Path::new("/app/projects")
         .join("chat-a")
         .to_string_lossy()
         .to_string();
-    let second = home
-        .default_workspace
+    let second = std::path::Path::new("/app/projects")
         .join("chat-b")
         .to_string_lossy()
         .to_string();

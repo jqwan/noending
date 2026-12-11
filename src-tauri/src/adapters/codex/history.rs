@@ -32,9 +32,13 @@ pub(super) fn filename_ids(path: &Path) -> Option<(String, String)> {
     Some((thread.into(), rollout.into()))
 }
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::terminal::native_history::same_transcript(a, b) {
+        return true;
+    }
     a == b || matches!((std::fs::canonicalize(a),std::fs::canonicalize(b)),(Ok(a),Ok(b)) if a == b)
 }
-fn header(path: &Path) -> Result<Option<Value>> {
+pub(super) fn header(path: &Path) -> Result<Option<Value>> {
     let file = std::fs::File::open(path)?;
     let input: Box<dyn Read> = if is_compressed(path) {
         Box::new(zstd::stream::read::Decoder::new(file)?)
@@ -164,13 +168,22 @@ pub(super) fn active_paths(roots: &[PathBuf]) -> HashMap<String, PathBuf> {
             .collect();
         databases.sort_by(|a, b| b.0.cmp(&a.0));
         for (_, path) in databases {
+            #[cfg(target_os = "macos")]
+            if !crate::terminal::native_sqlite_is_physical(&path) {
+                continue;
+            }
+            let Ok(path) = path.canonicalize() else {
+                continue;
+            };
             let Ok(conn) = rusqlite::Connection::open_with_flags(
                 path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
             ) else {
                 continue;
             };
+            let _ = conn.execute_batch("PRAGMA trusted_schema=OFF");
             let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
             let Ok(mut stmt) = conn.prepare("SELECT id, rollout_path FROM threads") else {
                 continue;
@@ -201,6 +214,10 @@ impl Catalog {
         let mut stack = roots.to_vec();
         let mut seen = HashSet::new();
         while let Some(dir) = stack.pop() {
+            #[cfg(target_os = "macos")]
+            if !crate::terminal::native_source_is_physical(&dir) {
+                continue;
+            }
             let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
             if !seen.insert(canonical) {
                 continue;
@@ -212,6 +229,10 @@ impl Catalog {
             };
             for entry in entries {
                 let path = entry?.path();
+                #[cfg(target_os = "macos")]
+                if !crate::terminal::native_source_is_physical(&path) {
+                    continue;
+                }
                 if path.is_dir() {
                     stack.push(path);
                     continue;
@@ -225,6 +246,14 @@ impl Catalog {
             }
         }
         rollouts.sort_by(|a, b| a.path.cmp(&b.path));
+        #[cfg(target_os = "macos")]
+        {
+            let mut physical = HashSet::new();
+            rollouts.retain(|r| {
+                let key = file_identity(&r.path);
+                key.is_empty() || physical.insert((r.rollout_id.clone(), r.thread_id.clone(), key))
+            });
+        }
         Ok(Self {
             rollouts,
             active: active_paths(roots),

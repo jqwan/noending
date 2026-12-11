@@ -8,6 +8,21 @@ use crate::domain::{Session, SourceAvailability};
 use crate::error::{other, Result};
 use crate::storage::Db;
 
+/// Older sessions may have a working directory before the registry has attached it.
+pub(crate) fn system_session(
+    db: &Db,
+    home: &crate::workspace::home::NoEndingHome,
+    session: &Session,
+) -> Result<bool> {
+    if session.project_id.as_deref() == Some(crate::workspace::project::SYSTEM_PROJECT_ID) {
+        return Ok(true);
+    }
+    match session.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty()) {
+        Some(cwd) => crate::workspace::system_project::owns_path(db, home, cwd),
+        None => Ok(false),
+    }
+}
+
 /// Shared by the real resume preparation and the UI's availability projection.
 pub(crate) fn validate_resume_session(session: &Session) -> Result<()> {
     if session.is_archived() {
@@ -20,13 +35,6 @@ pub(crate) fn validate_resume_session(session: &Session) -> Result<()> {
             return Err(other(
                 "无法确认源会话当前可用（可能无权限或源不可读），已拒绝继续",
             ))
-        }
-    }
-    if let Some(cwd) = session.cwd.as_deref().filter(|c| !c.trim().is_empty()) {
-        if !super::is_usable_directory(cwd) {
-            return Err(other(format!(
-                "原工作目录不存在或当前不可用（{cwd}），无法继续该会话"
-            )));
         }
     }
     Ok(())
@@ -63,6 +71,7 @@ pub fn terminal_resume_states(
                 return Err(other("该会话格式不支持在终端中继续"));
             }
             validate_resume_session(&session)?;
+            super::resolve_resume_cwd(&session)?;
             let install = installations
                 .entry(session.agent.as_str())
                 .or_insert_with(|| {
@@ -83,4 +92,29 @@ pub fn terminal_resume_states(
         );
     }
     Ok(states)
+}
+
+#[cfg(test)]
+mod system_session_tests {
+    use super::*;
+
+    #[test]
+    fn background_launch_rechecks_cwd_before_or_after_project_registration() {
+        let root = std::env::temp_dir().join(format!("ne-background-{}", uuid::Uuid::new_v4()));
+        let home =
+            crate::workspace::home::NoEndingHome::new(root.join("home").to_str().unwrap(), None)
+                .unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES ('old','codex','native','jsonl','/old')", []).unwrap();
+        let mut session = db.get_session("old").unwrap().unwrap();
+        session.cwd = Some(home.data_dir.to_string_lossy().into_owned());
+        assert!(system_session(&db, &home, &session).unwrap());
+        session.cwd = Some(root.to_string_lossy().into_owned());
+        assert!(!system_session(&db, &home, &session).unwrap());
+        session.project_id = Some(crate::workspace::project::SYSTEM_PROJECT_ID.into());
+        assert!(system_session(&db, &home, &session).unwrap());
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

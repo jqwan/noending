@@ -59,6 +59,59 @@ fn rollout_stem(path: &Path) -> Option<&str> {
         .filter(|stem| stem.starts_with("rollout-"))
 }
 
+/// Match the native pointer when present; otherwise a thread must have one
+/// unambiguous rollout. Looking up a URI target never changes the native index.
+#[cfg(target_os = "macos")]
+pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBuf>> {
+    let roots = [root.join("sessions"), root.join("archived_sessions")];
+    let mut active = history::active_paths(&roots);
+    if let Some(path) = active.remove(id) {
+        if !roots.iter().any(|root| path.starts_with(root)) {
+            return Err(crate::error::other("Codex 的活动转录在本机工具目录之外。"));
+        }
+        return Ok(Some(path));
+    }
+    let mut found = None;
+    let mut stack = roots.to_vec();
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let e = entry?;
+            let path = e.path();
+            if e.file_type()?.is_dir() {
+                stack.push(path);
+            } else if history::filename_ids(&path).is_some_and(|(thread, _)| thread == id)
+                && resolve_rollout(&path) == path
+            {
+                if found.is_some() {
+                    return Err(crate::error::other(
+                        "桌面 Codex 的会话有多个历史版本，无法确定当前版本。",
+                    ));
+                }
+                found = Some(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn native_history_exists(root: &Path, id: &str) -> bool {
+    native_handoff_head(root, id)
+        .ok()
+        .flatten()
+        .is_some_and(|path| {
+            std::fs::canonicalize(&path).is_ok_and(|real| real.starts_with(root))
+                && history::header(&path).ok().flatten().is_some_and(|meta| {
+                    meta["id"].as_str().or_else(|| meta["session_id"].as_str()) == Some(id)
+                })
+        })
+}
+
 fn is_compressed(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "zst")
 }

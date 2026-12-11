@@ -11,7 +11,7 @@ import type {
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
-  Session, SessionListItem, SessionContextView, SessionDetail,
+  Session, SessionListItem, SessionContextView, SessionDetail, SessionPermissions,
   SessionMessageMark, SessionMessageWindow, TurnIntermediates,
   SessionUpdateOutcome,
   Workstream, WorkstreamCardData, WorkstreamContext, WorkstreamContextView,
@@ -94,8 +94,8 @@ export const api = {
     invoke<WorkspaceSettings>("set_noending_home", { newHome }),
 
   listWorkstreamCards: () => invoke<WorkstreamCardData[]>("list_workstream_cards"),
-  createWorkstream: (title: string,description: string,projectIds: string[] = [], agentIds: string[] = []) =>
-    invoke<Workstream>("create_workstream",{title,description,projectIds,agentIds}),
+  createWorkstream: (title: string, description: string, projectIds: string[] = []) =>
+    invoke<Workstream>("create_workstream", { title, description, projectIds }),
   /** 路径选择器的只读预览：这个字符串若作为工作路径会怎样、会投到哪个 Project。
    *  仅供建议——真正决定发生在 create 时。 */
   probeWorkspacePath: (path: string) =>
@@ -104,11 +104,8 @@ export const api = {
    *  recent activity. Pure reads. */
   listRecentWorkspacePaths: (limit = 8) =>
     invoke<RecentWorkspacePath[]>("list_recent_workspace_paths", { limit }),
-  updateWorkstream: (workstream: Workstream, projectIds: string[] | undefined, add: string[], remove: string[]) =>
-    invoke<void>("update_workstream", { workstream, projectIds, add, remove }),
-
-  changeWorkstreamAgents: (workstreamId: string, add: string[], remove: string[]) =>
-    invoke<void>("change_workstream_agents", { workstreamId, add, remove }),
+  updateWorkstream: (workstream: Workstream, projectIds?: string[]) =>
+    invoke<void>("update_workstream", { workstream, projectIds }),
   setWorkstreamProjects: (workstreamId: string,projectIds: string[]) =>
     invoke<void>("set_workstream_projects",{workstreamId,projectIds}),
   /** Archive blocks new sessions and preserves task data. */
@@ -148,6 +145,7 @@ export const api = {
     return result;
   },
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
+  getSessionPermissions: (sessionId: string) => invoke<SessionPermissions>("get_session_permissions", { sessionId }),
   codexLaunchStatus: () => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("codex_launch_status"),
   setCodexLaunchEnabled: (enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_codex_launch_enabled", { enabled }),
   desktopLaunchStatus: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy") => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),

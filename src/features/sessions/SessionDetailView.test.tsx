@@ -1,5 +1,5 @@
 import { clearReadResources } from "../../hooks/readResource";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SessionDetailView, { sessionDetailCache, sessionContextCache } from "./SessionDetailView";
 import { api } from "../../api";
@@ -29,6 +29,7 @@ vi.mock("../../api", () => ({
     launchEmbeddedResume: vi.fn(),
     continueSessionDesktop: vi.fn(),
     getSessionDetail: vi.fn(),
+    getSessionPermissions: vi.fn(),
     revealSessionSource: vi.fn(),
     revealSessionMemberSource: vi.fn(),
     getSessionContext: vi.fn().mockResolvedValue({
@@ -166,6 +167,36 @@ it("renders session message stats in the sidebar", async () => {
   expect(screen.getByText("会话统计")).toBeTruthy();
   expect(screen.getByText("用户消息 5")).toBeTruthy();
   expect(screen.getByText("助手回复 8")).toBeTruthy();
+});
+
+it("reads session permissions on demand and shows their current sources and scopes", async () => {
+  vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("权限投影暂不可用")).mockResolvedValue({
+    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", history_scope: "assigned", summary_workspace: false,
+    positions: [{ id: "project-lead", kind: "project_lead", name: "发布项目", target_id: "release" }],
+  });
+  const { navigate } = await renderDetail(detail(session("s1")));
+  expect(api.getSessionPermissions).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "会话权限" }));
+  const permissions = within(screen.getByRole("region", { name: "会话权限" }));
+  expect((await permissions.findByRole("alert")).textContent).toContain("权限投影暂不可用");
+  fireEvent.click(permissions.getByRole("button", { name: "重试读取" }));
+  expect(await permissions.findByText("agent-one")).toBeTruthy();
+  expect(permissions.getByText(/已任职的项目和任务协作会话/)).toBeTruthy();
+  expect(permissions.getByText("无全工作区摘要权限")).toBeTruthy();
+  const source = within(permissions.getByRole("region", { name: "职位权限来源" }));
+  fireEvent.click(source.getByRole("button", { name: /项目负责人 · 发布项目/ }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "release", initialTitle: "发布项目" });
+
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({
+    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", history_scope: "workspace", summary_workspace: true,
+    positions: [{ id: "specialist", kind: "specialist", name: "质量验证", target_id: null }],
+  });
+  fireEvent.click(permissions.getByRole("button", { name: "刷新会话权限" }));
+  expect(await permissions.findByText("工作区内的普通项目")).toBeTruthy();
+  expect(permissions.getByText("可查阅普通项目摘要")).toBeTruthy();
+  expect(permissions.queryByText("项目负责人 · 发布项目")).toBeNull();
+  expect(permissions.getByText("专项组职位 · 质量验证")).toBeTruthy();
+  expect(api.getSessionPermissions).toHaveBeenLastCalledWith("s1");
 });
 
 it("keeps the compose action in the mailbox without a manual authorization button", async () => {

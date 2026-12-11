@@ -34,7 +34,7 @@
 //!   path's Project, not the Project's `git_id`.
 //! * Discovering a worktree adds a `WorkspacePath`, never a task association.
 //! * A Home-level Git repository is not evidence, and the reserved app
-//!   paths under NoEnding Home never become a WorkspacePath.
+//!   paths under NoEnding Home belong to the system project unless owned by an agent archive.
 //! * Git detection runs *after* the database opens, in Workspace Reconcile —
 //!   never inside schema initialization, and never while holding the DB mutex.
 
@@ -44,6 +44,7 @@ pub mod probe;
 pub mod project;
 pub mod resolver;
 pub mod session;
+pub(crate) mod system_project;
 pub mod task_items;
 pub mod wiring;
 pub mod workstream;

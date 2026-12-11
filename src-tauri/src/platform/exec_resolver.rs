@@ -87,6 +87,20 @@ fn node_version(name: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(version)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn pi_node_executable() -> Option<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| super::paths::resolve_home().map(|home| home.join(".local/share")));
+    let mut dirs: Vec<_> = data
+        .into_iter()
+        .map(|root| root.join("pi-node/current/bin"))
+        .collect();
+    dirs.extend(candidate_dirs());
+    find_executable("node", dirs)
+}
+
 /// An nvm-installed npm shim usually invokes `node` via its shebang.
 #[cfg(target_os = "macos")]
 pub(crate) fn nvm_node_bin(program: &Path) -> Option<&Path> {

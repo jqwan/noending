@@ -6,6 +6,7 @@ import { DetailFields, DetailSection } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
 import type { Project, SessionDetail } from "../../types";
+import SessionPermissionsSection from "./SessionPermissionsSection";
 import { agentDisplayLabel, formatDateTime, projectCellFor, sessionDisplayTitle, NO_CWD, UNTITLED_SESSION } from "./SessionTable";
 
 /** 会话详情与历史消息共用会话信息及操作。 */
@@ -268,5 +269,6 @@ export default function SessionDetailPanel({ detail, navigate }: {
     )}
   </DetailFields>
 </DetailSection>
+    <SessionPermissionsSection detail={detail} navigate={navigate} />
   </>;
 }

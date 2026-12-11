@@ -45,12 +45,7 @@ pub(crate) fn noending_home(app: &AppHandle) -> Option<crate::workspace::home::N
         .map(|h| h.inner().clone())
 }
 
-/// tier 3 — the non-database fact a launch needs.
-///
-/// Prepare and Launch must resolve this from the *same* Home, so both go through
-/// here rather than one of them defaulting. `None` (Home never initialized)
-/// removes the default-workspace tier from the chain instead of guessing a
-/// directory, per [`crate::launcher::LaunchWorkspace`].
+/// Bind prepare and launch to the same data root.
 pub(crate) fn launch_workspace(app: &AppHandle) -> crate::launcher::LaunchWorkspace {
     noending_home(app)
         .map(|h| crate::launcher::LaunchWorkspace::from_home(&h))
@@ -297,7 +292,6 @@ pub fn open_path(path: String) -> Result<()> {
 
 #[derive(Serialize)]
 pub struct WorkstreamContext {
-    pub(crate) agents: Vec<crate::agent::TeamAgent>,
     pub workstream: Workstream,
     pub projects: Vec<crate::workspace::workstream::WorkstreamProject>,
 }
@@ -309,7 +303,6 @@ pub fn get_workstream_context(
 ) -> Result<WorkstreamContext> {
     with_db(&state, |db| {
         Ok(WorkstreamContext {
-            agents: crate::workspace::workstream::agents_for_workstream(db, &workstream_id)?,
             workstream: db
                 .get_workstream(&workstream_id)?
                 .ok_or_else(|| other("任务不存在"))?,
@@ -356,7 +349,7 @@ pub async fn continue_session_desktop(
     session_id: String,
     on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<Option<crate::adapters::DesktopResume>> {
-    let (agent, route) = with_db(&state, |db| {
+    let (session, route) = with_db(&state, |db| {
         let session = db
             .get_session(&session_id)?
             .ok_or_else(|| other("Session 不存在"))?;
@@ -370,15 +363,32 @@ pub async fn continue_session_desktop(
                 )));
             }
         }
-        Ok((
-            session.agent,
-            crate::adapters::adapter_for(session.agent).desktop_resume_route(&session),
-        ))
+        let route = crate::adapters::adapter_for(session.agent).desktop_resume_route(&session);
+        Ok((session, route))
     })?;
     match route {
         crate::adapters::ResumeRoute::Desktop(open) => {
+            let agent = session.agent;
+            #[cfg(target_os = "macos")]
+            let handoff_note = {
+                let home = app
+                    .state::<crate::workspace::home::NoEndingHome>()
+                    .inner()
+                    .clone();
+                run_on_blocking_worker(move || {
+                    crate::terminal::native_history::prepare_desktop(&home, &session)
+                })
+                .await??
+            };
             let opened =
                 open_desktop_session(&app, &window, agent, open, on_restart_prompt).await?;
+            #[cfg(target_os = "macos")]
+            let opened = opened.map(|mut result| {
+                if let Some(note) = handoff_note {
+                    result.note = format!("{} {note}", result.note);
+                }
+                result
+            });
             if opened.is_some() {
                 ingestion::enqueue(&app, ingestion::IngestScope::RefreshSession(session_id));
             }
@@ -586,6 +596,16 @@ pub fn launch_embedded_resume(
     terminal: State<'_, crate::terminal::TerminalRegistry>,
     session_id: String,
 ) -> Result<crate::launcher::LaunchResult> {
+    launch_embedded_resume_with_origin(app, state, terminal, session_id, true)
+}
+
+pub(crate) fn launch_embedded_resume_with_origin(
+    app: AppHandle,
+    state: State<AppState>,
+    terminal: State<'_, crate::terminal::TerminalRegistry>,
+    session_id: String,
+    user_initiated: bool,
+) -> Result<crate::launcher::LaunchResult> {
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(&app);
     let mut prepared = with_db(&state, |db| {
@@ -602,6 +622,7 @@ pub fn launch_embedded_resume(
     prepared.embedded = true;
 
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated,
         reconnect: None,
         registry: &terminal,
         spawn: crate::terminal::spawn_embedded,
@@ -630,6 +651,28 @@ pub fn launch_embedded_new(
     initial_message: Option<String>,
     runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
 ) -> Result<crate::launcher::LaunchResult> {
+    launch_embedded_new_with_origin(
+        app,
+        state,
+        terminal,
+        agent,
+        cwd,
+        initial_message,
+        runtime,
+        true,
+    )
+}
+
+pub(crate) fn launch_embedded_new_with_origin(
+    app: AppHandle,
+    state: State<AppState>,
+    terminal: State<'_, crate::terminal::TerminalRegistry>,
+    agent: String,
+    cwd: Option<String>,
+    initial_message: Option<String>,
+    runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
+    user_initiated: bool,
+) -> Result<crate::launcher::LaunchResult> {
     let agent = agent_of(&agent)?;
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(&app);
@@ -646,6 +689,7 @@ pub fn launch_embedded_new(
     prepared.initial_message = initial_message.filter(|message| !message.trim().is_empty());
 
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated,
         reconnect: None,
         registry: &terminal,
         spawn: crate::terminal::spawn_embedded,
@@ -736,11 +780,23 @@ pub(crate) fn resume_in_background(
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(app);
+    let target = state
+        .db
+        .get_session(session)?
+        .ok_or_else(|| other("会话不存在"))?;
+    if crate::launcher::availability::system_session(
+        &state.db,
+        &app.state::<crate::workspace::home::NoEndingHome>(),
+        &target,
+    )? {
+        return Err(other("请从系统项目手动继续此会话"));
+    }
     let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
     prepared.desktop_open = None;
     prepared.embedded = true;
     prepared.initial_message = prompt.map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated: false,
         registry: &terminal,
         reconnect: None,
         spawn: if managed_on_start {
@@ -780,6 +836,7 @@ pub fn terminal_reconnect(
         prepared.desktop_open = None;
         prepared.embedded = true;
         let embedded = crate::launcher::EmbeddedSpawn {
+            user_initiated: true,
             registry: &terminal,
             reconnect: Some(&expected),
             spawn: crate::terminal::spawn_embedded,

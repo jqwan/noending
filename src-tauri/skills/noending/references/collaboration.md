@@ -18,7 +18,7 @@
 
 ## 操作参考
 
-NoEnding 根据内嵌终端凭证填写会话身份。CLI/MCP 的这些操作针对已经开启的运行，成员配置和开启协作在任务页面。写入重试见[接入规则](access.md)。
+NoEnding 使用已核验的调用会话填写身份。查询房间限当前所选成员，查询指定轮次的原文限该轮成员。需要历史时优先传明确的 `run`。CLI/MCP 的这些操作针对已经开启的运行，成员配置和开启协作在任务页面。写入重试见[接入规则](access.md)。
 
 | 目的 | CLI | MCP |
 | --- | --- | --- |
@@ -34,4 +34,4 @@ NoEnding 根据内嵌终端凭证填写会话身份。CLI/MCP 的这些操作针
 
 ## 协作摘要
 
-恢复背景时可用 `ne task summary TASK_ID` 查看现有协作摘要。摘要跨运行延续，覆盖位置 `processed_through_seq` 与个人已读位置各自记录。需要更新时走[摘要提取](extraction.md)的 `kind=task`，材料来自房间消息。
+恢复背景时可用 `ne task summary TASK_ID` 查看现有协作摘要。摘要跨运行延续，覆盖位置 `processed_through_seq` 与个人已读位置各自记录。需要更新时走[摘要提取](extraction.md)的 `kind=task`，会话须有任务摘要权限并参与本次提取材料涵盖的每一轮协作。

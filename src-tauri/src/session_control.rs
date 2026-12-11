@@ -1,4 +1,6 @@
 //! Home-scoped desktop control. Data-only CLI/MCP commands remain standalone.
+#[cfg(unix)]
+pub(crate) mod terminal_rpc;
 use crate::{
     agent_runtime::AgentRuntimeOverrides,
     cli::{receipts, service::Command, transport, CliError, CliResult},
@@ -21,12 +23,13 @@ use tauri::Manager;
 
 pub(crate) const CALLER_TERMINAL_ENV: &str = "NOENDING_TERMINAL_ID";
 pub(crate) const SESSION_ACCESS_ENV: &str = "NOENDING_SESSION_ACCESS";
+pub(crate) const TERMINAL_RPC_SOCKET_ENV: &str = "NOENDING_TERMINAL_RPC_SOCKET";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartSession {
     pub tool: String,
-    pub cwd: Option<String>,
+    pub cwd: String,
     pub message: Option<String>,
     pub runtime: Option<AgentRuntimeOverrides>,
 }
@@ -46,6 +49,9 @@ pub enum ControlCommand {
     VerifyAgentProfile {
         access: String,
     },
+    VerifyTerminalIdentity {
+        access: String,
+    },
     RegisterCodexLaunch {
         registration: crate::external_session::trusted_launch::Registration,
     },
@@ -53,6 +59,9 @@ pub enum ControlCommand {
         call: crate::external_session::Call,
     },
     Start(StartSession),
+    Resume {
+        session: String,
+    },
 }
 impl ControlCommand {
     pub(crate) fn is_write(&self) -> bool {
@@ -62,6 +71,7 @@ impl ControlCommand {
                 | Self::Identity { .. }
                 | Self::VerifyAgentSession { .. }
                 | Self::VerifyAgentProfile { .. }
+                | Self::VerifyTerminalIdentity { .. }
                 | Self::RegisterCodexLaunch { .. }
                 | Self::CallExternalSession { .. }
         )
@@ -71,6 +81,8 @@ impl ControlCommand {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default)]
+    session_access: Option<String>,
     command: ControlCommand,
     request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,7 +115,7 @@ pub(crate) fn request(
     request_id: Option<String>,
 ) -> CliResult<Value> {
     if let ControlCommand::Start(options) = &command {
-        require_ordinary_launch(home, options.cwd.as_deref())?;
+        require_ordinary_launch(home, &options.cwd)?;
     }
     let sender_terminal = std::env::var(CALLER_TERMINAL_ENV)
         .ok()
@@ -117,11 +129,9 @@ pub(crate) fn request(
     request_as(home, command, request_id, sender_terminal)
 }
 
-fn require_ordinary_launch(home: &NoEndingHome, cwd: Option<&str>) -> CliResult<()> {
+fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
     use crate::workspace::is_within;
-    let cwd = cwd
-        .map(std::path::Path::new)
-        .unwrap_or(&home.default_workspace);
+    let cwd = std::path::Path::new(cwd);
     let archives = crate::agent::directory(home);
     let under_archives = is_within(&cwd.to_string_lossy(), &archives.to_string_lossy())
         || std::fs::canonicalize(cwd)
@@ -158,6 +168,17 @@ fn request_as(
     transport::request_with_timeout(
         &endpoint(home),
         serde_json::to_value(Request {
+            session_access: if matches!(
+                command,
+                ControlCommand::Start(_)
+                    | ControlCommand::Resume { .. }
+                    | ControlCommand::List { .. }
+                    | ControlCommand::Identity { .. }
+            ) {
+                std::env::var(SESSION_ACCESS_ENV).ok()
+            } else {
+                None
+            },
             command,
             request_id,
             sender_terminal,
@@ -184,6 +205,18 @@ pub(crate) struct ProfileAccess {
     pub agent_id: uuid::Uuid,
     pub session_id: Option<String>,
     pub identity_revision: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TerminalIdentity {
+    pub session_id: Option<String>,
+    pub identity_revision: u64,
+    pub agent_id: Option<uuid::Uuid>,
+    pub launch_agent_id: Option<uuid::Uuid>,
+}
+
+pub(crate) fn sender_unbound() -> CliError {
+    CliError::new("sender_unbound", "来源终端尚未绑定会话")
 }
 
 impl AgentCaller {
@@ -307,6 +340,8 @@ pub(crate) fn resolve_profile_access(
 }
 
 pub struct DesktopHost {
+    #[cfg(unix)]
+    terminal_rpc: Option<terminal_rpc::Host>,
     connection: transport::Connection,
     endpoint: PathBuf,
     stopped: Arc<AtomicBool>,
@@ -318,7 +353,7 @@ pub struct DesktopHost {
 impl DesktopHost {
     pub fn start(
         home: &NoEndingHome,
-        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + 'static,
+        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + Sync + 'static,
     ) -> CliResult<Self> {
         Self::start_inner(home, None, dispatch, || {})
     }
@@ -326,7 +361,7 @@ impl DesktopHost {
     pub fn start_with_external_sessions(
         home: &NoEndingHome,
         db: Arc<crate::storage::Db>,
-        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + 'static,
+        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + Sync + 'static,
         on_mailbox_sent: impl Fn() + Send + 'static,
     ) -> CliResult<Self> {
         Self::start_inner(
@@ -343,13 +378,23 @@ impl DesktopHost {
     fn start_inner(
         home: &NoEndingHome,
         external_sessions: Option<Arc<crate::external_session::ExternalSessions>>,
-        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + 'static,
+        dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + Sync + 'static,
         on_mailbox_sent: impl Fn() + Send + 'static,
     ) -> CliResult<Self> {
         let access = home.acquire_access()?;
         let lease = crate::platform::file_lock::exclusive(&lease_path(home)).map_err(|_| {
             CliError::new("desktop_already_running", "此数据目录已有桌面会话控制服务")
         })?;
+        let dispatch = Arc::new(dispatch);
+        #[cfg(unix)]
+        let terminal_rpc = (|| -> CliResult<_> {
+            // Use a separate writer so the desktop change watcher still observes
+            // proxied CLI writes (including mail delivery) as external commits.
+            let db = Arc::new(crate::storage::Db::open(&home.db_path)?);
+            terminal_rpc::Host::start(home.clone(), db, dispatch.clone())
+        })()
+        .map_err(|error| eprintln!("[noending] restricted terminal tools unavailable: {error}"))
+        .ok();
         let connection = transport::Connection::create(
             home.runtime_dir
                 .join(format!("desktop-control-{}", crate::storage::new_id())),
@@ -366,6 +411,8 @@ impl DesktopHost {
         let worker_home = home.clone();
         let worker_external = external_sessions.clone();
         let mut host = Self {
+            #[cfg(unix)]
+            terminal_rpc,
             connection,
             endpoint,
             stopped,
@@ -385,21 +432,34 @@ impl DesktopHost {
                                 return Err(unavailable());
                             }
                             let request: Request = serde_json::from_value(value)?;
-                            if request.command.is_write() {
-                                let id = request.request_id.ok_or_else(|| {
-                                    CliError::new("invalid_arguments", "会话写操作需要请求编号")
+                            // Authenticate on the desktop as well as at the tool entry.
+                            // The terminal ID alone is never a session credential.
+                            if matches!(
+                                request.command,
+                                ControlCommand::Start(_)
+                                    | ControlCommand::Resume { .. }
+                                    | ControlCommand::List { .. }
+                                    | ControlCommand::Identity { .. }
+                            ) {
+                                let access = request.session_access.ok_or_else(|| {
+                                    CliError::new("session_access_required", "终端控制需要会话凭证")
                                 })?;
-                                let command = Command::SessionControl {
-                                    command: request.command.clone(),
-                                };
-                                let payload = if let Some(sender) = &request.sender_terminal {
-                                    serde_json::to_vec(&(command, sender))?
-                                } else {
-                                    serde_json::to_vec(&command)?
-                                };
-                                receipts::execute(&worker_home, &id, &payload, || {
-                                    dispatch(request.command, request.sender_terminal)
-                                })
+                                let identity = dispatch(
+                                    ControlCommand::VerifyAgentSession { access },
+                                    request.sender_terminal.clone(),
+                                )?;
+                                let session = identity["session_id"].as_str().ok_or_else(|| {
+                                    CliError::new("sender_unbound", "会话尚未绑定")
+                                })?;
+                                let db = crate::storage::Db::open(&worker_home.db_path)?;
+                                return dispatch_verified(
+                                    &worker_home,
+                                    &db,
+                                    session,
+                                    request.command,
+                                    request.request_id.as_deref(),
+                                    |c| dispatch(c, request.sender_terminal),
+                                );
                             } else if request.request_id.is_some() {
                                 Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"))
                             } else {
@@ -416,6 +476,7 @@ impl DesktopHost {
                                             &worker_connection.token,
                                             call,
                                             &on_mailbox_sent,
+                                            &|c| dispatch(c, None),
                                         )
                                     }
                                     command => dispatch(command, request.sender_terminal),
@@ -424,7 +485,8 @@ impl DesktopHost {
                         });
                         if let Some(external) = &worker_external {
                             #[cfg(target_os = "macos")]
-                            external.serve_native_desktops(&on_mailbox_sent);
+                            external
+                                .serve_native_desktops(&on_mailbox_sent, &|c| dispatch(c, None));
                             if last_external_cleanup.elapsed() >= Duration::from_secs(1) {
                                 external.prune_disconnected();
                                 last_external_cleanup = Instant::now();
@@ -435,6 +497,17 @@ impl DesktopHost {
                 })?,
         );
         Ok(host)
+    }
+
+    pub fn terminal_rpc_socket(&self) -> Option<&std::path::Path> {
+        #[cfg(unix)]
+        {
+            self.terminal_rpc.as_ref().map(terminal_rpc::Host::socket)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     pub fn codex_launch_status(
@@ -572,6 +645,62 @@ pub(crate) fn sender_session(
     }
 }
 
+pub(crate) fn dispatch_verified(
+    home: &NoEndingHome,
+    db: &crate::storage::Db,
+    session: &str,
+    mut command: ControlCommand,
+    request_id: Option<&str>,
+    run: impl FnOnce(ControlCommand) -> CliResult<Value>,
+) -> CliResult<Value> {
+    if !command.is_write() && request_id.is_some() {
+        return Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"));
+    }
+    if let ControlCommand::Identity { claimed } = &command {
+        if let Some(claim) = claimed {
+            crate::mailbox::require_session(session, claim)?;
+        }
+        return Ok(json!({"session_id":session}));
+    }
+    let scope = crate::cli::access::Access::load(db, home, session)?;
+    let payload = serde_json::to_vec(&Command::SessionControl {
+        command: command.clone(),
+    })?;
+    match &mut command {
+        ControlCommand::List { session: target } => {
+            if target.as_ref().is_some_and(|id| !scope.session_read(id)) {
+                return Err(CliError::new("permission_denied", "该会话不在可见范围内"));
+            }
+            let mut result = run(command)?;
+            if let Some(items) = result["items"].as_array_mut() {
+                items.retain(|item| {
+                    item["session_id"]
+                        .as_str()
+                        .is_some_and(|id| scope.session_read(id))
+                });
+            }
+            return Ok(result);
+        }
+        ControlCommand::Start(start) => {
+            require_ordinary_launch(home, &start.cwd)?;
+            start.cwd =
+                crate::cli::authority::authorized_launch_directory(db, home, &scope, &start.cwd)?;
+        }
+        ControlCommand::Resume { session } => {
+            crate::cli::authority::check_resume(db, home, &scope, session)?
+        }
+        _ => {
+            return Err(CliError::new(
+                "permission_denied",
+                "受信会话不能调用内部控制命令",
+            ))
+        }
+    }
+    let id =
+        request_id.ok_or_else(|| CliError::new("invalid_arguments", "启动会话需要请求编号"))?;
+    receipts::execute_for(home, id, Some(session), &payload, || run(command))
+}
+
 pub(crate) fn dispatch(
     app: &tauri::AppHandle,
     command: ControlCommand,
@@ -611,32 +740,60 @@ pub(crate) fn dispatch(
                 &state.db, current,
             )?)?)
         }
+        ControlCommand::VerifyTerminalIdentity { access } => {
+            let terminal = sender_terminal
+                .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
+            registry.verify_session_access(terminal, &access)?;
+            registry.bind_discovered(&state.db);
+            let current = registry.verify_session_access(terminal, &access)?;
+            let agent_id = match current.session_id.as_deref() {
+                Some(session) => crate::agent::session_agent_id(&state.db, session)?,
+                None => current.launch_agent_id,
+            };
+            Ok(serde_json::to_value(TerminalIdentity {
+                session_id: current.session_id,
+                identity_revision: current.identity_revision,
+                agent_id,
+                launch_agent_id: current.launch_agent_id,
+            })?)
+        }
         ControlCommand::RegisterCodexLaunch { .. } | ControlCommand::CallExternalSession { .. } => {
             Err(CliError::new(
                 "invalid_request",
                 "外部会话请求须由桌面授权服务处理",
             ))
         }
+        ControlCommand::Resume { session } => {
+            let result = crate::commands::launch_embedded_resume_with_origin(
+                app.clone(),
+                state,
+                registry,
+                session.clone(),
+                false,
+            )?;
+            Ok(json!({"launch":result,"session_id":session}))
+        }
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
-            require_ordinary_launch(&home, options.cwd.as_deref())?;
-            if let Some(cwd) = &options.cwd {
-                if !std::path::Path::new(cwd).is_absolute() || !std::path::Path::new(cwd).is_dir() {
-                    return Err(CliError::new(
-                        "invalid_arguments",
-                        "cwd 必须是已存在的绝对目录",
-                    ));
-                }
+            require_ordinary_launch(&home, &options.cwd)?;
+            if !std::path::Path::new(&options.cwd).is_absolute()
+                || !std::path::Path::new(&options.cwd).is_dir()
+            {
+                return Err(CliError::new(
+                    "invalid_arguments",
+                    "cwd 必须是已存在的绝对目录",
+                ));
             }
             let message = options.message.filter(|s| !s.trim().is_empty());
-            let result = crate::commands::launch_embedded_new(
+            let result = crate::commands::launch_embedded_new_with_origin(
                 app.clone(),
                 state,
                 registry,
                 options.tool,
-                options.cwd,
+                Some(options.cwd),
                 message,
                 options.runtime,
+                false,
             )?;
             Ok(json!({"launch":result,"session_id":Value::Null,"binding":"pending"}))
         }

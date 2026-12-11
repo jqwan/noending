@@ -120,7 +120,7 @@ it("keeps auxiliary read failures recoverable inside the destination rather than
 
 it("renders prepared settings immediately and retains their controls during revalidation", async () => {
   vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
-  vi.mocked(api.getWorkspaceSettings).mockResolvedValue({ noending_home: "/tmp/isolated", default_workspace: "/tmp/isolated/workspace", pending_home: null, restart_required: false, db_path: "/tmp/isolated/noending.db", home_source: "default_home" });
+  vi.mocked(api.getWorkspaceSettings).mockResolvedValue({ noending_home: "/tmp/isolated", pending_home: null, restart_required: false, db_path: "/tmp/isolated/noending.db", home_source: "default_home" });
   await prepareNavigation({ view: "settings" });
   vi.mocked(api.getExtractionSettings).mockImplementation(pending);
   vi.mocked(api.getWorkspaceSettings).mockImplementation(pending);

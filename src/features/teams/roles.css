@@ -11,7 +11,7 @@
 }
 
 .team-role-item + .team-role-item { border-top: 1px solid var(--border-subtle); }
-.team-role-item .detail-list-trailing { flex-wrap: nowrap; }
+.team-role-item .detail-list-meta { flex-wrap: wrap; }
 .team-role-item .detail-list-actions { flex-shrink: 0; }
 .team-role-template { display: block; }
 .team-role-details:not([hidden]) {
@@ -50,3 +50,5 @@
 .member-selection-option > .ui-icon { width: var(--icon-size-sm); height: var(--icon-size-sm); color: var(--text-secondary); }
 .member-selection-option:hover { background: var(--bg-hover); }
 .member-selection-option:has(:checked) { background: var(--accent-wash); }
+
+.appointment-candidate > p { padding-inline: var(--space-md); }

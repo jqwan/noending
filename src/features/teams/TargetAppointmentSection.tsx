@@ -16,7 +16,7 @@ export default function TargetAppointmentSection({ kind, targetId, navigate }: {
   const { team, value, error, retry } = useWorkspaceTeam();
   const editor = usePositionDialog();
   const position = team?.positions.find(candidate => candidate.kind === kind && candidate.target_id === targetId);
-  const agents = useResourceRead(teamAgentsResource, "agents", Boolean(position?.members.length));
+  const agents = useResourceRead(teamAgentsResource, "agents", Boolean(position?.members.length || position?.pending_members.length));
   const title = kind === "project_lead" ? "项目负责人" : "任务负责人";
   return <>
     <DetailSection sectionId={kind} label={title} title={<><Icon name="team" />{title}</>}>

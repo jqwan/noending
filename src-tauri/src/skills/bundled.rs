@@ -78,6 +78,27 @@ fn registered_directory(registry: &super::SkillRegistry) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn noending_terminal_files(db: &Db) -> Result<Vec<PathBuf>> {
+    let Some(root) = registered_directory(&load_skill_registry(db)?) else {
+        return Ok(Vec::new());
+    };
+    let root = root.canonicalize()?;
+    Ok(FILES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(["bin/ne", "bin/noending"])
+        .filter_map(|name| {
+            let file = root.join(name);
+            let metadata = fs::symlink_metadata(&file).ok()?;
+            if !metadata.is_file() || file.canonicalize().ok()? != file {
+                return None;
+            }
+            Some(file)
+        })
+        .collect())
+}
+
 fn directory(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => Ok(()),

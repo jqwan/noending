@@ -84,7 +84,7 @@ type WorkstreamVisibility = "normal" | "archived";
 export type WorkspaceGitState = "none" | "detected" | "missing";
 export type ProjectKind = "git" | "single_directory" | "directory_group";
 
-export type ProjectPurpose = "chat";
+export type ProjectPurpose = "chat" | "system";
 
 export interface Project {
   id: string;
@@ -175,7 +175,6 @@ export interface RecentWorkspacePath {
 /** Workspace settings surface (backend: get_workspace_settings). */
 export interface WorkspaceSettings {
   noending_home: string;
-  default_workspace: string;
   pending_home: string | null;
   restart_required: boolean;
   db_path: string;
@@ -192,6 +191,7 @@ export interface ProjectDetailData {
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
+  /** Tasks assigned directly or through ordinary projects the agent leads. */
   agent_workstreams?: ProjectWorkstreamRow[];
   sessions: SessionListItem[];
   /** 链接仓库的远程 URL（origin 优先），随 git 身份的最近一次观察刷新；
@@ -220,7 +220,6 @@ export interface Workstream {
 
 /** Card view for Home / Workstreams pages (backend: list_workstream_cards). */
 export interface WorkstreamCardData {
-  agents?: TeamAgent[];
   id: string;
   projects: WorkstreamProject[];
   title: string;
@@ -356,7 +355,6 @@ export interface IngestSource {
 }
 
 export interface WorkstreamContext {
-  agents?: TeamAgent[];
   workstream: Workstream;
   projects: WorkstreamProject[];
 }
@@ -515,6 +513,15 @@ export interface SessionDetail {
   forked_from: Session | null;
 }
 
+export interface SessionPermissions {
+  session_id: string;
+  agent_id: string | null;
+  project_id: string | null;
+  positions: Pick<TeamPosition, "id" | "kind" | "name" | "target_id">[];
+  history_scope: "workspace" | "assigned" | "project" | "self";
+  summary_workspace: boolean;
+}
+
 /** 会话消息 + 它在当前会话里的投影序号。会话的顺序就是这个序号：读取方按它排序、
  *  去重，渲染顺序就永远不会取决于分页请求的先后。 */
 export type SessionWindowMessage = SessionMessage & { ordinal: number; turn?: SessionTurnSummary };
@@ -567,7 +574,6 @@ export interface SessionMessageWindow {
 type CwdSource =
   | "explicit"
   | "session_cwd"
-  | "default_workspace"
   | "unresolved";
 
 /** 启动前显示的工作目录及其解析来源。 */
@@ -908,7 +914,7 @@ export interface TeamPosition extends TeamRole {
   kind: TeamPositionKind;
   target_id: string | null;
   members: string[];
-  delegated_session_id?: string | null;
+  pending_members: string[];
 }
 export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
@@ -918,8 +924,8 @@ export type TeamEdit =
   | { action: "update_position"; position_id: string; input: RoleContent }
   | { action: "restore_position"; position_id: string; template: RoleVersion }
   | { action: "delete_position"; position_id: string }
-  | { action: "set_members"; position_id: string; members: string[] }
-  | { action: "delegate_appointment"; position_id: string; session_id: string | null };
+  | { action: "appoint" | "dismiss"; position_id: string; agent_id: string }
+  | { action: "transfer"; agent_id: string; from_position_ids: string[]; to_position_id: string };
 
 export interface RoleTemplateApplyResult {
   write_failures: string[];

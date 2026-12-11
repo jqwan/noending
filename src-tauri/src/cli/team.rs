@@ -10,8 +10,18 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Appointment {
     pub position_id: String,
-    /// Agent IDs to appoint. An empty list leaves the position vacant.
-    pub members: Vec<String>,
+    pub agent_id: String,
+    /// Current team revision from team_show.
+    pub revision: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Transfer {
+    pub agent_id: String,
+    pub from_position_ids: Vec<String>,
+    pub to_position_id: String,
+    pub revision: String,
 }
 
 fn team(db: &Db, home: &NoEndingHome) -> CliResult<agent::Team> {
@@ -30,55 +40,104 @@ fn position_view(position: &agent::TeamPosition) -> Value {
         "description": position.role.content.description,
         "prompt": position.role.content.prompt,
         "members": position.members,
+        "pending_members": position.pending_members,
     })
 }
 
-pub(crate) fn show(db: &Db, home: &NoEndingHome) -> CliResult<Value> {
+pub(crate) fn show(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
+    let access = super::access::Access::load(db, home, session)?;
     let team = team(db, home)?;
+    let visible = team
+        .positions
+        .iter()
+        .filter(|seat| position_visible(&access, seat));
     Ok(json!({
         "id": team.version.id,
+        "revision": team.version.revision,
         "name": team.content.name,
         "description": team.content.description,
         "guidelines": team.content.guidelines,
-        "positions": team.positions.iter().map(position_view).collect::<Vec<_>>(),
+        "positions": visible.map(position_view).collect::<Vec<_>>(),
     }))
 }
 
-pub(crate) fn delegations(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
-    let team = team(db, home)?;
-    let positions: Vec<_> = team
-        .positions
-        .iter()
-        .filter(|p| p.delegated_session_id.as_deref() == Some(session))
-        .map(position_view)
-        .collect();
-    let eligible_agents = if positions.is_empty() {
-        Vec::new()
-    } else {
-        agent::list_public_agents(db, None)?
-    };
-    Ok(json!({ "positions": positions, "eligible_agents": eligible_agents }))
+pub(crate) fn position_visible(access: &super::access::Access, seat: &agent::TeamPosition) -> bool {
+    match seat.kind {
+        agent::TeamPositionKind::ProjectLead => seat
+            .target_id
+            .as_deref()
+            .is_some_and(|id| access.project_read(id)),
+        agent::TeamPositionKind::TaskLead => seat
+            .target_id
+            .as_deref()
+            .is_some_and(|id| access.task_read(id)),
+        _ => true,
+    }
 }
 
-pub(crate) fn appoint(
+fn parse_id(s: &str) -> CliResult<Uuid> {
+    Uuid::parse_str(s)
+        .map_err(|_| CliError::new("invalid_arguments", "职位和智能体 ID 必须是 UUID"))
+}
+
+pub(crate) fn change(
     db: &Db,
     home: &NoEndingHome,
     session: &str,
     request_id: &str,
-    input: Appointment,
+    command: Command,
 ) -> CliResult<Value> {
-    let position_id = Uuid::parse_str(&input.position_id)
-        .map_err(|_| CliError::new("invalid_arguments", "职位 ID 无效"))?;
-    let members = input
-        .members
-        .iter()
-        .map(|s| {
-            Uuid::parse_str(s).map_err(|_| CliError::new("invalid_arguments", "智能体 ID 无效"))
-        })
-        .collect::<CliResult<Vec<_>>>()?;
-    let payload = serde_json::to_vec(&Command::TeamAppoint(input.clone()))?;
+    use agent::TeamEdit;
+    let payload = serde_json::to_vec(&command)?;
+    let (edit, revision, outcome) = match command {
+        Command::TeamAppoint(input) => {
+            let agent_id = parse_id(&input.agent_id)?;
+            let position_id = parse_id(&input.position_id)?;
+            (
+                TeamEdit::Appoint {
+                    agent_id,
+                    position_id,
+                },
+                input.revision,
+                json!({"action":"appoint","agent_id":agent_id,"position_id":position_id}),
+            )
+        }
+        Command::TeamDismiss(input) => {
+            let agent_id = parse_id(&input.agent_id)?;
+            let position_id = parse_id(&input.position_id)?;
+            (
+                TeamEdit::Dismiss {
+                    agent_id,
+                    position_id,
+                },
+                input.revision,
+                json!({"action":"dismiss","agent_id":agent_id,"position_id":position_id}),
+            )
+        }
+        Command::TeamTransfer(input) => {
+            let agent_id = parse_id(&input.agent_id)?;
+            let to_position_id = parse_id(&input.to_position_id)?;
+            let from_position_ids = input
+                .from_position_ids
+                .iter()
+                .map(|id| parse_id(id))
+                .collect::<CliResult<Vec<_>>>()?;
+            let outcome = json!({"action":"transfer","agent_id":agent_id,
+                "from_position_ids":from_position_ids,"to_position_id":to_position_id});
+            (
+                TeamEdit::Transfer {
+                    agent_id,
+                    from_position_ids,
+                    to_position_id,
+                },
+                input.revision,
+                outcome,
+            )
+        }
+        _ => return Err(CliError::new("invalid_arguments", "未知的职位任免操作")),
+    };
     receipts::execute_for(home, request_id, Some(session), &payload, || {
-        agent::appoint_as_delegate(db, home, session, position_id, members)?;
-        Ok(json!({"position_id": position_id, "members": input.members}))
+        agent::change_appointment_as_session(db, home, session, &revision, edit)?;
+        Ok(outcome)
     })
 }

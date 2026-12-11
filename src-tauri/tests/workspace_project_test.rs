@@ -1330,7 +1330,9 @@ fn reconcile_sweep_preserves_unreferenced_registered_paths() {
 
 #[test]
 fn former_noending_chat_keeps_its_sessions_as_an_ordinary_project() {
-    let (_d, db) = temp_db();
+    let (test_dir, db) = temp_db();
+    let test_home =
+        noending::workspace::home::NoEndingHome::new(test_dir.to_str().unwrap(), None).unwrap();
     let home = Home::new("/app/noending", &[]);
     let root = "/app/noending/workspace";
     let old = ensure_workspace_path(&db, &plain(root, true), &home).unwrap();
@@ -1342,7 +1344,7 @@ fn former_noending_chat_keeps_its_sessions_as_an_ordinary_project() {
     let child =
         ensure_workspace_path(&db, &plain("/app/noending/workspace/new", true), &home).unwrap();
     assert_ne!(child.project_id, old.project_id);
-    let detail = project_detail(&db, &old.project_id, &home)
+    let detail = project_detail(&db, &old.project_id, &home, &test_home)
         .unwrap()
         .unwrap();
     assert_eq!(detail.project.name, "NoEnding Chat");
@@ -1355,7 +1357,9 @@ fn former_noending_chat_keeps_its_sessions_as_an_ordinary_project() {
 fn git_in_one_chat_directory_does_not_absorb_other_chats() {
     for (existing_family, root_path) in [(false, false), (true, false), (false, true), (true, true)]
     {
-        let (_d, db) = temp_db();
+        let (test_dir, db) = temp_db();
+        let test_home =
+            noending::workspace::home::NoEndingHome::new(test_dir.to_str().unwrap(), None).unwrap();
         let home = Home::new("/app/noending", &[]);
         let raw = home_path(if root_path {
             "Documents/Codex"
@@ -1393,8 +1397,10 @@ fn git_in_one_chat_directory_does_not_absorb_other_chats() {
             db.get_workspace_path(&b.id).unwrap().unwrap().project_id,
             b.project_id
         );
-        let chat = project_detail(&db, &b.project_id, &home).unwrap().unwrap();
-        let git = project_detail(&db, &upgraded.project_id, &home)
+        let chat = project_detail(&db, &b.project_id, &home, &test_home)
+            .unwrap()
+            .unwrap();
+        let git = project_detail(&db, &upgraded.project_id, &home, &test_home)
             .unwrap()
             .unwrap();
         assert_eq!(chat.kind, ProjectKind::DirectoryGroup);
@@ -1429,7 +1435,7 @@ fn git_in_one_chat_directory_does_not_absorb_other_chats() {
         assert_eq!(returned.id, a.id);
         assert_eq!(returned.project_id, group.project_id);
         assert_eq!(returned.git_state, git_state::NONE);
-        let detail = project_detail(&db, &returned.project_id, &home)
+        let detail = project_detail(&db, &returned.project_id, &home, &test_home)
             .unwrap()
             .unwrap();
         assert_eq!(detail.kind, ProjectKind::DirectoryGroup);
@@ -1475,7 +1481,9 @@ fn git_in_one_chat_directory_does_not_absorb_other_chats() {
 
 #[test]
 fn all_agent_chat_roots_are_classified_without_using_project_names() {
-    let (_d, db) = temp_db();
+    let (test_dir, db) = temp_db();
+    let test_home =
+        noending::workspace::home::NoEndingHome::new(test_dir.to_str().unwrap(), None).unwrap();
     for rel in [
         "Documents/Qoder/chat-a",
         "Workbuddy/chat-b",
@@ -1484,7 +1492,7 @@ fn all_agent_chat_roots_are_classified_without_using_project_names() {
         let path = ensure(&db, &plain(&home_path(rel), true));
         db.tx(|tx| rename_project_conn(tx, &path.project_id, "用户改过的名字"))
             .unwrap();
-        let detail = project_detail(&db, &path.project_id, &UnrestrictedWorkspace)
+        let detail = project_detail(&db, &path.project_id, &UnrestrictedWorkspace, &test_home)
             .unwrap()
             .unwrap();
         assert_eq!(detail.kind, ProjectKind::DirectoryGroup);
@@ -1550,7 +1558,9 @@ fn user_rename_is_customized_and_automatic_naming_stops() {
 
 #[test]
 fn project_detail_has_the_frozen_shape() {
-    let (_d, db) = temp_db();
+    let (test_dir, db) = temp_db();
+    let test_home =
+        noending::workspace::home::NoEndingHome::new(test_dir.to_str().unwrap(), None).unwrap();
     let path = ensure(
         &db,
         &repo("/work/repo", "/work/repo/.git", GitWorktreeKind::Main, &[]),
@@ -1567,7 +1577,7 @@ fn project_detail_has_the_frozen_shape() {
     add_ws_path(&db, "w-related", &sibling.id);
     add_ws_path(&db, "w-related", &path.id);
 
-    let detail = project_detail(&db, &path.project_id, &UnrestrictedWorkspace)
+    let detail = project_detail(&db, &path.project_id, &UnrestrictedWorkspace, &test_home)
         .unwrap()
         .expect("detail");
     assert_eq!(detail.project.id, path.project_id);
@@ -1648,9 +1658,11 @@ fn project_detail_has_the_frozen_shape() {
 
     // A Project that does not exist is `None`, and the command maps that to an
     // error rather than an empty object.
-    assert!(project_detail(&db, "p-never", &UnrestrictedWorkspace)
-        .unwrap()
-        .is_none());
+    assert!(
+        project_detail(&db, "p-never", &UnrestrictedWorkspace, &test_home)
+            .unwrap()
+            .is_none()
+    );
     registry_is_consistent(&db).expect("consistent");
 }
 
@@ -1993,7 +2005,9 @@ fn refresh_does_not_ingest_sessions() {
 /// already-stripped ones.
 #[test]
 fn a_project_detail_surfaces_the_repository_remote() {
-    let (_dir, db) = temp_db();
+    let (test_dir, db) = temp_db();
+    let test_home =
+        noending::workspace::home::NoEndingHome::new(test_dir.to_str().unwrap(), None).unwrap();
     let canonical = canon("/repo");
     let observation = WorkspaceObservation {
         path_id: path_identity(&canonical),
@@ -2019,7 +2033,7 @@ fn a_project_detail_surfaces_the_repository_remote() {
     let path = ensure_workspace_path(&db, &observation, &UnrestrictedWorkspace).expect("ensure");
     let project = db.get_project(&path.project_id).unwrap().expect("project");
 
-    let detail = project_detail(&db, &project.id, &UnrestrictedWorkspace)
+    let detail = project_detail(&db, &project.id, &UnrestrictedWorkspace, &test_home)
         .unwrap()
         .expect("detail");
     assert_eq!(
@@ -2050,7 +2064,7 @@ fn a_project_detail_surfaces_the_repository_remote() {
     };
     let moved = WorkspaceObservation { git, ..observation };
     ensure_workspace_path(&db, &moved, &UnrestrictedWorkspace).expect("re-ensure");
-    let detail = project_detail(&db, &project.id, &UnrestrictedWorkspace)
+    let detail = project_detail(&db, &project.id, &UnrestrictedWorkspace, &test_home)
         .unwrap()
         .expect("detail");
     assert_eq!(
@@ -2084,6 +2098,8 @@ fn project_workspace_paths_order_main_worktree_first() {
 #[test]
 fn explicit_cleanup_keeps_existing_and_referenced_paths_and_preserves_project_data() {
     let (root, db) = temp_db();
+    let test_home =
+        noending::workspace::home::NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
     let add = |name: &str, exists: bool| {
         let raw = root.join(name).to_string_lossy().into_owned();
         ensure(&db, &plain(&raw, exists))
@@ -2118,7 +2134,7 @@ fn explicit_cleanup_keeps_existing_and_referenced_paths_and_preserves_project_da
     workstream(&db, "cleanup-task", "保留关联任务");
     add_ws_path(&db, "cleanup-task", &unused.id);
     let project_id = unused.project_id.clone();
-    let before = project_detail(&db, &project_id, &UnrestrictedWorkspace)
+    let before = project_detail(&db, &project_id, &UnrestrictedWorkspace, &test_home)
         .unwrap()
         .unwrap();
     assert_eq!(before.cleanable_missing_path_ids, [unused.id.clone()]);
@@ -2139,7 +2155,7 @@ fn explicit_cleanup_keeps_existing_and_referenced_paths_and_preserves_project_da
     }
     drop(db);
     let reopened = Db::open(&root.join("noending.db")).unwrap();
-    let detail = project_detail(&reopened, &project_id, &UnrestrictedWorkspace)
+    let detail = project_detail(&reopened, &project_id, &UnrestrictedWorkspace, &test_home)
         .unwrap()
         .unwrap();
     assert_eq!(detail.workspace_paths.len(), 5);

@@ -15,6 +15,7 @@ import { rememberTeam, teamAgentsResource, teamResource } from "./teamResources"
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { usePositionDialog } from "./PositionDialogs";
 import TeamPositionRow from "./TeamPositionRow";
+import { positionPermissions } from "./positionRules";
 
 export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   teamId: string; initialTitle?: string; navigate: (route: Route) => void;
@@ -92,11 +93,19 @@ export function TeamOverview({ team, navigate }: { team: Team; navigate: (route:
           const name = agent?.name ?? (agents.value ? `不可用的智能体 · ${id.slice(0, 8)}` : id.slice(0, 8));
           return <DetailListRow key={id} icon={<Icon name="spark" />} title={name} description={[...positions].join("、")}
             meta={agent?.archived && <span className="badge warn">已归档</span>}
+            actions={agent && !agent.archived && <button type="button" className="btn ghost icon-button small" aria-label={`调任 ${agent.name}`}
+              title="调任智能体" onClick={() => editor.open(team, { mode: "transfer", agent })}><Icon name="transfer" /></button>}
             onOpen={agent && (() => navigate({
               view: "project", projectId: agent.project_id, initialTitle: agent.name, entry: "agent", fromAgents: true,
             }))} />;
         })}
       </DetailList> : <p className="detail-empty">暂无团队成员。</p>}
+    </DetailSection>
+    <DetailSection sectionId="position-permissions" label="职位权限" title={<><Icon name="shield" />职位权限</>} defaultExpanded={false}>
+      <DetailList label="固定职位权限">
+        {Object.values(positionPermissions).map(({ label, description }) => <DetailListRow key={label} title={label} description={description} />)}
+      </DetailList>
+      <p className="small muted">智能体按当前职位获得权限。调度会话与向运行中的终端发送输入分别校验。</p>
     </DetailSection>
   </>}>
     {sections.map(({ kind, title, empty, custom }) => {
