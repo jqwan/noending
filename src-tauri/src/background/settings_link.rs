@@ -50,6 +50,7 @@ impl Links {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+                opened.store(true, Ordering::Release);
                 return;
             };
             let host = format!("127.0.0.1:{port}");
@@ -64,19 +65,7 @@ impl Links {
                         if status == 204 && !opened.swap(true, Ordering::AcqRel) {
                             super::open_settings(&app);
                         }
-                        let body = if status == 200 { CONFIRM } else { "" };
-                        let response = Response::builder()
-                            .status(status)
-                            .header("Cache-Control", "no-store")
-                            .header("Referrer-Policy", "no-referrer")
-                            .header(
-                                "Content-Security-Policy",
-                                "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-                            )
-                            .header("Content-Type", "text/html; charset=utf-8")
-                            .body(Full::new(Bytes::from_static(body.as_bytes())))
-                            .unwrap();
-                        std::future::ready(Ok::<_, Infallible>(response))
+                        std::future::ready(Ok::<_, Infallible>(response(status, req.method())))
                     });
                     let mut http = http1::Builder::new();
                     http.keep_alive(false).max_buf_size(8192);
@@ -96,7 +85,29 @@ impl Links {
 
 // Browsers without Fetch Metadata, pasted URLs and link preview clients
 // must not trigger a window change just by fetching a page.
-const CONFIRM: &str = r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>NoEnding</title><form method="post"><button>打开 NoEnding 后台设置</button></form></html>"#;
+const CONFIRM: &str = r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>NoEnding</title><form method="post"><button>打开 NoEnding 后台设置</button></form></html>"#;
+const OPENED: &str = r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>NoEnding</title><p>已请求打开 NoEnding 后台设置，可以关闭此页。</p></html>"#;
+
+fn response(status: u16, method: &Method) -> Response<Full<Bytes>> {
+    let (status, body) = match (status, method) {
+        (200, _) => (200, CONFIRM),
+        (204, &Method::POST) => (200, OPENED),
+        _ => (status, ""),
+    };
+    Response::builder()
+        .status(status)
+        .header("Cache-Control", "no-store")
+        // no-referrer would also strip the Origin of the same-origin form
+        // POST. Keep the origin check and never send the path off-site.
+        .header("Referrer-Policy", "same-origin")
+        .header(
+            "Content-Security-Policy",
+            "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+        .header("Content-Type", "text/html; charset=utf-8")
+        .body(Full::new(Bytes::from_static(body.as_bytes())))
+        .unwrap()
+}
 
 fn resolve<B>(req: &Request<B>, host: &str, path: &str) -> u16 {
     let header = |key: &str| {
@@ -144,6 +155,16 @@ mod tests {
         };
         let status = |r: hyper::http::request::Builder| resolve(&r.body(()).unwrap(), host, path);
         assert_eq!(status(request()), 200);
+        assert_eq!(
+            response(status(request()), &Method::GET).headers()["referrer-policy"],
+            "same-origin"
+        );
+        assert_eq!(
+            status(request().method("POST").header("Origin", "null")),
+            404
+        );
+        assert_eq!(response(204, &Method::GET).status(), 204);
+        assert_eq!(response(204, &Method::POST).status(), 200);
         assert_eq!(status(click()), 204);
         assert_eq!(status(click().header("Sec-Purpose", "prefetch")), 404);
         assert_eq!(status(click().uri("/settings/background/other")), 404);
