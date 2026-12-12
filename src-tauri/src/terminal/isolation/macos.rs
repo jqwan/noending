@@ -853,6 +853,15 @@ impl Prepared {
                 root,
             )?;
             rule(&mut profile, "deny file-write-unlink", "literal", root)?;
+            // Node checks each ancestor with lstat before loading an entry
+            // in the registered archive. Keep the vault itself unlistable.
+            if let Some(vault) = root.parent().filter(|parent| {
+                !scope.own_archives.is_empty()
+                    && parent.ends_with(crate::workspace::vault::NAME)
+                    && scope.excluded.contains(*parent)
+            }) {
+                rule(&mut profile, "allow file-read-metadata", "literal", vault)?;
+            }
         }
         for root in &scope.own_archives {
             rule(
@@ -1359,6 +1368,15 @@ pub(super) mod tests {
                 probe "$1/data/backups/snapshot.txt" "$3"
                 probe "$1/data-link/snapshot.txt" "$3"
                 probe "$2/probe" "$4"
+                if [ -L "$1/agents" ] && [ "$3" = no ]; then
+                    if /usr/bin/stat -f %HT "$1/vault" >/dev/null 2>&1; then
+                        [ "$5" = yes ] || exit 30
+                    else
+                        [ "$5" = no ] || exit 31
+                    fi
+                    if /bin/ls -1 "$1/vault" >/dev/null 2>&1; then exit 32; fi
+                    if ( : > "$1/vault/new-$$" ) 2>/dev/null; then exit 33; fi
+                fi
                 if [ "$5" = yes ]; then
                     printf ok > "$own/self.txt" || exit 25
                     probe "$own/self.txt" yes

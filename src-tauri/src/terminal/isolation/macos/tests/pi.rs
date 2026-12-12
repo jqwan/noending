@@ -1,6 +1,97 @@
 use super::*;
 
 #[test]
+#[ignore = "requires NE_TEST_NODE pointing to an installed Node executable"]
+fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
+    use crate::{
+        agent,
+        workspace::{vault, wiring::WorkspaceLayer},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = NoEndingHome::new(root.join("work").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    vault::mac::migrate(&home).unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    let layer = WorkspaceLayer::new(&home);
+    let roots = workspace_launch::fixture_roots(&root);
+    let create = |name: &str| {
+        agent::create_user_profile(
+            &db,
+            &home,
+            &layer,
+            &roots,
+            agent::AgentProfileInput {
+                name: name.into(),
+                soul_md: None,
+                intro: None,
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let id = create("Owner");
+    let own = agent::directory(&home).join(id.to_string());
+    let peer = agent::directory(&home)
+        .join(create("Peer").to_string())
+        .join("IDENTITY.md");
+    assert!(peer.is_file() && home.db_path.is_file());
+    let scope = FileScope::resolve(&db, &home, &own, None, true).unwrap();
+    assert_eq!(scope.agent, Some(id));
+    assert_eq!(
+        scope.cwd,
+        home.root.join("vault/agents").join(id.to_string())
+    );
+    let terminal = crate::storage::new_id();
+    let state = stage_at(
+        home.root.join("terminal-state").join(&terminal),
+        AgentTool::Pi,
+    );
+    let script = own.join("entry.cjs");
+    let node = std::env::var("NE_TEST_NODE").unwrap();
+    let js = r#"
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const [script, vault, db, peer] = process.argv.slice(-4);
+assert.equal(fs.realpathSync(script), __filename);
+assert.equal(fs.realpathSync('.'), __dirname);
+assert.equal(fs.lstatSync(vault).isDirectory(), true);
+fs.writeFileSync('self.txt', 'ok');
+assert.equal(fs.readFileSync('self.txt', 'utf8'), 'ok');
+const denied = action => assert.throws(action, err => ['EPERM', 'EACCES'].includes(err.code));
+denied(() => fs.readdirSync(vault));
+denied(() => fs.writeFileSync(vault + '/new', 'blocked'));
+for (const file of [vault + '/.noending-v1', db, peer]) {
+  denied(() => fs.lstatSync(file));
+  denied(() => fs.readFileSync(file));
+  denied(() => fs.openSync(file, 'r+'));
+}
+console.log('own archive resolved');
+"#;
+    fs::write(&script, format!("#!{node}\n{js}")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let cmd = AgentToolCommand {
+        program: script.to_str().unwrap().into(),
+        args: [script, home.root.join("vault"), home.db_path.clone(), peer]
+            .map(|p| p.to_str().unwrap().to_owned())
+            .into(),
+        cwd: Some(own.clone()),
+    };
+    let identity =
+        crate::terminal::identity::prepare_isolated(&cmd, AgentTool::Pi, &terminal, state.home())
+            .unwrap()
+            .unwrap();
+    let prepared = Prepared::prepare(&identity.command, &scope, &state).unwrap();
+    let output = execute(prepared, &own);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"own archive resolved\n");
+}
+
+#[test]
 #[ignore = "requires NE_TEST_PI and NE_TEST_NE; uses synthetic history and no model requests"]
 fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
     use crate::adapters::{adapter_for, ExecOptions};
