@@ -300,6 +300,19 @@ describe("NewSessionView task and project selection", () => {
     expect(screen.queryByRole("button", { name: "无项目" })).toBeNull();
   });
 
+  it("remembers a former storage path like any other project", async () => {
+    const system: ProjectCardData = { ...mockProjects[0], kind: "single_directory",
+      id: "noending-system", name: ".noending", default_session_directory: undefined,
+      representative_paths: ["/store"], search_paths: ["/store"] };
+    vi.mocked(api.listProjectCards).mockResolvedValue([system, moraProject]);
+    render(<NewSessionView projectId={system.id} navigate={vi.fn()} />);
+    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/store", NATIVE_RUNTIME));
+    expect(screen.getByLabelText("所属项目")).toHaveProperty("value", system.id);
+    cleanup();
+    render(<NewSessionView navigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", system.id));
+  });
+
   it("requires a project choice when the preset has been removed, even with a namesake", async () => {
     const namesake = { ...mockProjects[0], name: "Mora" };
     vi.mocked(api.listProjectCards).mockResolvedValue([namesake]);
@@ -321,7 +334,7 @@ describe("NewSessionView task and project selection", () => {
       if (cwd === "/repo/main") return firstPreview;
       return {
         cwd: cwd ?? "/tmp/agents/mora",
-        source: cwd ? "explicit" : "default_workspace",
+        source: cwd ? "explicit" : "unresolved",
         note: cwd === "/repo/worktree-1" ? "使用第二个工作目录" : null,
         fallback: false,
       };

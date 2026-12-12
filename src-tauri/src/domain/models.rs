@@ -271,8 +271,7 @@ impl AgentTool {
 /// an agent tool spawns alongside are recognized at discovery and skipped silently.
 ///
 /// - `workspace_path_id` is the authoritative link to the physical workspace,
-///   set only when the source really has a cwd (the default workspace is a
-///   *launch* convenience, never retrofitted onto historical Sessions).
+///   set only when the source provides a working directory.
 /// - `project_id` is a read projection of
 ///   `workspace_path_id → workspace_paths.project_id`, computed by the query.
 ///   No Project membership is stored on the Session row.

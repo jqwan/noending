@@ -35,6 +35,9 @@ impl From<bool> for Mode {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Scope {
+    /// Only interactive, session-created contexts can be read through CLI/MCP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_session: Option<String>,
     kind: String,
     target: String,
     mode: Mode,
@@ -103,6 +106,7 @@ impl Scope {
         mode: Mode,
     ) -> Result<Self> {
         let mut scope = Self {
+            owner_session: None,
             kind: kind.into(),
             target: id.into(),
             mode,
@@ -618,6 +622,66 @@ pub(super) fn lock_scope(root: &Path, scope: &Scope) -> Result<Vec<fs::File>> {
     )
 }
 
+fn target_kind(kind: &str) -> CliResult<crate::cli::service::Kind> {
+    use crate::cli::service::Kind;
+    match kind {
+        "session" => Ok(Kind::Session),
+        "task" => Ok(Kind::Task),
+        "project" => Ok(Kind::Project),
+        _ => Err(crate::cli::access::denied()),
+    }
+}
+
+fn authorize_input(db: &Db, scope: &Scope, access: &crate::cli::access::Access) -> CliResult<()> {
+    let kind = target_kind(scope.kind())?;
+    access.require(
+        scope.owner_session.as_deref() == Some(&access.session)
+            && access.can_extract(kind, &scope.target)
+            && scope
+                .sessions
+                .iter()
+                .all(|snapshot| access.session_read(&snapshot.session.id)),
+    )?;
+    if let Some(snapshot) = &scope.collaboration {
+        access.require(snapshot.readable_by(&db.read(), &access.session)?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_access(
+    db: &Db,
+    home: &NoEndingHome,
+    context_id: &str,
+    access: &crate::cli::access::Access,
+    write: bool,
+) -> CliResult<()> {
+    let scope = load(&directory(home, context_id)?)?;
+    authorize_input(db, &scope, access)?;
+    if write {
+        access.require(access.can_save_summary(
+            db,
+            target_kind(scope.kind())?,
+            &scope.target,
+        )?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn session_context(
+    db: &Db,
+    home: &NoEndingHome,
+    kind: &str,
+    id: &str,
+    mode: Mode,
+    access: &crate::cli::access::Access,
+) -> CliResult<Value> {
+    let mut scope = Scope::new(db, home, kind, id, mode)?;
+    scope.owner_session = Some(access.session.clone());
+    authorize_input(db, &scope, access)?;
+    publish(db, home, scope)
+}
+
+#[cfg(test)]
 pub(crate) fn context(
     db: &Db,
     home: &NoEndingHome,
@@ -625,7 +689,10 @@ pub(crate) fn context(
     id: &str,
     mode: Mode,
 ) -> CliResult<Value> {
-    let scope = Scope::new(db, home, kind, id, mode)?;
+    publish(db, home, Scope::new(db, home, kind, id, mode)?)
+}
+
+fn publish(db: &Db, home: &NoEndingHome, scope: Scope) -> CliResult<Value> {
     let context_id = crate::storage::new_id();
     let path = directory(home, &context_id)?;
     let mut description = scope.describe(db)?;
@@ -648,7 +715,27 @@ pub(crate) fn read(
     let path = directory(home, id)?;
     let _lock = crate::platform::file_lock::exclusive(&path.join("lock"))?;
     let mut scope = load(&path)?;
-    let page = scope.read(db, input, cursor, limit, search)?;
+    let mut page = scope.read(db, input, cursor, limit, search)?;
+    // A task exposes linked ordinary projects. Agent profile references are
+    // private even when a task has historical links to those projects.
+    if let (Some(session), Some(projects)) = (
+        scope.owner_session.as_deref(),
+        page.pointer_mut("/records/0/record/projects")
+            .and_then(Value::as_array_mut),
+    ) {
+        if scope.kind() == "task" {
+            let conn = db.read();
+            let mut stmt = conn.prepare(
+                "SELECT a.project_id FROM project_agents a
+                WHERE NOT EXISTS(SELECT 1 FROM sessions s
+                  WHERE s.id=?1 AND s.workspace_path_id=a.workspace_path_id)",
+            )?;
+            let hidden = stmt
+                .query_map([session], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+            projects.retain(|id| id.as_str().is_some_and(|id| !hidden.contains(id)));
+        }
+    }
     if search.is_none() {
         save(&path, &scope)?;
     }

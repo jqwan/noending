@@ -12,6 +12,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+pub(crate) use bundled::noending_terminal_files;
 pub use bundled::prepare_noending_skill;
 pub(crate) use bundled::FILES as BUNDLED_FILES;
 pub use inventory::{

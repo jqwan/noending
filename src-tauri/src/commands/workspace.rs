@@ -83,7 +83,6 @@ fn read_settings(home: &NoEndingHome) -> WorkspaceSettings {
     };
     WorkspaceSettings {
         noending_home: home.root_str(),
-        default_workspace: home.default_workspace_str(),
         pending_home: pointer.pending_home.clone(),
         restart_required: pointer.pending_home.is_some(),
         db_path: home.db_path_str(),

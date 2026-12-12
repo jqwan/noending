@@ -17,6 +17,7 @@ struct Cursor {
 }
 pub(super) fn page(
     db: &Db,
+    access: &super::access::Access,
     query: &str,
     filter: SessionFilter,
     cursor: Option<&str>,
@@ -46,7 +47,9 @@ pub(super) fn page(
     } else {
         (0, None)
     };
-    let (mut hits, fts) = sessions::page(db, query, &filter, limit + 1, offset, mode)?;
+    let allowed = serde_json::to_string(access.raw_sessions())?;
+    let (mut hits, fts) =
+        sessions::page_visible(db, query, &filter, limit + 1, offset, mode, Some(&allowed))?;
     let more = hits.len() > limit;
     hits.truncate(limit);
     let items = hits

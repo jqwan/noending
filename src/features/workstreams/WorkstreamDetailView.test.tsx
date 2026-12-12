@@ -5,7 +5,7 @@ import WorkstreamDetailView from "./WorkstreamDetailView";
 import { clearWorkstreamDetailCache } from "./workstreamDetailCache";
 import { api } from "../../api";
 import { viewState } from "../../hooks/useViewState";
-import type { WorkstreamContext, WorkstreamContextView } from "../../types";
+import type { Team, TeamPosition, WorkstreamContext, WorkstreamContextView } from "../../types";
 
 // 只覆盖「页面把编辑入口收敛到弹窗」；命令怎么走由 WorkstreamFormModal.test.tsx 覆盖。
 vi.mock("../../api", () => ({
@@ -22,6 +22,7 @@ vi.mock("../../api", () => ({
     collaborationCandidates: vi.fn(),
     listTeams: vi.fn().mockResolvedValue({ teams: [], unreadable_teams: [] }),
     listTeamAgents: vi.fn().mockResolvedValue([]),
+    changeTeam: vi.fn(),
     getWorkstreamContextState: vi.fn().mockResolvedValue(null),
     regenerateWorkstreamContext: vi.fn(),
     updateWorkstreamContext: vi.fn().mockResolvedValue({
@@ -44,6 +45,9 @@ vi.mock("../../api", () => ({
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.listTeams).mockReset().mockResolvedValue({ teams: [], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockReset().mockResolvedValue([]);
+  vi.mocked(api.changeTeam).mockReset();
   vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
   vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   viewState.clear(); localStorage.clear();
@@ -129,14 +133,9 @@ it("shows the task identity and copies its full ID", async () => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
     const navigate = vi.fn();
-    vi.mocked(api.getWorkstreamContext).mockResolvedValue({ ...context(), agents: [{ id:"mom", project_id: "agent-project", name: "Mom", archived:false },{id:"ned", project_id:"ned-project", name:"Ned", archived:false}] });
     render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
-    await screen.findByRole("button", { name: "Mom" });
-    const info = screen.getByRole("heading", { name: "任务信息" }).closest("section")!;
-    const agents = within(screen.getByRole("region",{name:"关联智能体列表"}));
-    expect(agents.getByRole("button",{name:"Ned"})).toBeTruthy();
-    fireEvent.click(agents.getByRole("button", { name: "Mom" }));
-    expect(navigate).toHaveBeenCalledWith({ view: "project", entry: "agent", projectId: "agent-project", initialTitle: "Mom" });
+    const info = (await screen.findByRole("heading", { name: "任务信息" })).closest("section")!;
+    expect(screen.queryByRole("region", { name: "关注者列表" })).toBeNull();
     within(info).getByText("任务 ID");
     within(info).getByText("w1");
     fireEvent.click(within(info).getByRole("button", { name: "复制任务 ID" }));
@@ -145,6 +144,34 @@ it("shows the task identity and copies its full ID", async () => {
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
   }
+});
+
+it("appoints the task lead from task detail and updates the team view", async () => {
+  const { default: TeamsRolesView } = await import("../teams/TeamsRolesView");
+  const seat: TeamPosition = {
+    id: "lead", kind: "task_lead", target_id: "w1", name: "接口设计", revision: "1",
+    description: "", prompt: "", template: null, customized: false, members: [],
+  };
+  const lead = { id: "lead-agent", name: "负责人小安", project_id: "a2", archived: false };
+  const team: Team = { id: "team", revision: "1", name: "团队", description: "", guidelines: "", positions: [seat] };
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [team], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([lead]);
+  vi.mocked(api.changeTeam).mockResolvedValue({ ...team, revision: "2", positions: [{ ...seat, members: [lead.id] }] });
+
+  render(<><WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />
+    <TeamsRolesView navigate={vi.fn()} /></>);
+  const detail = within(await screen.findByRole("region", { name: "任务负责人席位" }));
+  const overview = within(await screen.findByRole("region", { name: "任务负责人列表" }));
+  expect(overview.getByText("空缺")).toBeTruthy();
+
+  fireEvent.click(detail.getByRole("button", { name: "任命智能体到 接口设计" }));
+  fireEvent.click(await screen.findByRole("radio", { name: lead.name }));
+  fireEvent.click(screen.getByRole("button", { name: "确认任命" }));
+  expect(await detail.findByText(lead.name)).toBeTruthy();
+  expect(await overview.findByText(lead.name)).toBeTruthy();
+  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "1" }, {
+    action: "appoint", position_id: seat.id, agent_id: lead.id,
+  });
 });
 
 it("shows project session candidates and opens the chosen session's details", async () => {
@@ -159,10 +186,15 @@ it("shows project session candidates and opens the chosen session's details", as
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "s1" }));
 });
 
-it("lets an agent-only task select two of the agent's archive sessions", async () => {
-  vi.mocked(api.getWorkstreamContext).mockResolvedValue({
-    ...context(), projects: [], agents: [{ id: "mom", project_id: "mom-project", name: "Mom", archived: false }],
-  });
+it("allows choosing two sessions of the task lead even with no linked projects", async () => {
+  vi.mocked(api.getWorkstreamContext).mockResolvedValue({ ...context(), projects: [] });
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
+    id: "team", revision: "1", name: "团队", description: "", guidelines: "", positions: [{
+      id: "lead", kind: "task_lead", target_id: "w1", name: "接口设计", revision: "1",
+      description: "", prompt: "", template: null, customized: false, members: ["mom"],
+    }],
+  }], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "mom", project_id: "mom-project", name: "Mom", archived: false }]);
   vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [
     { session_id: "s1", title: "Mom 的需求会话", project_id: "mom-project", agent_id: "mom", agent: "codex", wake_modes: ["terminal"], unavailable_reason: null },
     { session_id: "s2", title: "Mom 的验收会话", project_id: "mom-project", agent_id: "mom", agent: "codex", wake_modes: ["terminal"], unavailable_reason: null },

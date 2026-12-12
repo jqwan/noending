@@ -7,11 +7,11 @@ import type {
 
   CwdResolution, IngestTaskStatus, LaunchResult, LocalDeletePreview, PathProbe,
   PermanentDeleteResult,
-  Project, ProjectCardData, ProjectDetailData, ProjectContextView, ProjectUpdateOutcome,
+  Project, ProjectCardData, ProjectDetailData, ProjectFilePermissions, ProjectContextView, ProjectFileRoots, ProjectFileListing, ProjectFilePreview, ProjectUpdateOutcome,
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
-  Session, SessionListItem, SessionContextView, SessionDetail,
+  Session, SessionListItem, SessionContextView, SessionDetail, SessionPermissions,
   SessionMessageMark, SessionMessageWindow, TurnIntermediates,
   SessionUpdateOutcome,
   Workstream, WorkstreamCardData, WorkstreamContext, WorkstreamContextView,
@@ -68,8 +68,20 @@ export const api = {
   listProjects: () => invoke<Project[]>("list_projects"),
   /** 一次拿完整 Board 数据，替代 1 + N 的 getProjectDetail。 */
   listProjectCards: () => invoke<ProjectCardData[]>("list_project_cards"),
+  setProjectFilePermissions: (projectId: string, expected: ProjectFilePermissions, permissions: ProjectFilePermissions) =>
+    invoke<void>("set_project_file_permissions", { projectId, expected, permissions }),
   getProjectDetail: (projectId: string) =>
     invoke<ProjectDetailData>("get_project_detail", { projectId }),
+  getProjectFileRoots: (projectId: string) =>
+    invoke<ProjectFileRoots | null>("get_project_file_roots", { projectId }),
+  locateProjectFile: (projectId: string, path: string, cwd: string | null) =>
+    invoke<{ rootId: string; path: string[] }[]>("locate_project_file", { projectId, path, cwd }),
+  listProjectFiles: (projectId: string, rootId: string, path: string[], cursor: string | null) =>
+    invoke<ProjectFileListing>("list_project_files", { projectId, rootId, path, cursor }),
+  getProjectFileRevision: (projectId: string, rootId: string, path: string[]) =>
+    invoke<string>("get_project_file_revision", { projectId, rootId, path }),
+  readProjectFile: (projectId: string, rootId: string, path: string[]) =>
+    invoke<ProjectFilePreview>("read_project_file", { projectId, rootId, path }),
   refreshProjectPaths: (projectId: string, manual: boolean) =>
     invoke<{ refreshed: boolean; moved_to: string | null; failed: number }>("refresh_project_paths", { projectId, manual }),
   renameProject: (projectId: string, name: string) =>
@@ -86,6 +98,10 @@ export const api = {
   cleanMissingProjectPaths: (projectId: string) =>
     invoke<number>("clean_missing_project_paths", { projectId }),
 
+  backgroundStatus: () => invoke<import("./types").BackgroundStatus>("background_status"),
+  backgroundSetKeepRunning: (enabled: boolean) => invoke<void>("background_set_keep_running", { enabled }),
+  backgroundSetStartOnLogin: (enabled: boolean) => invoke<void>("background_set_start_on_login", { enabled }),
+  backgroundQuit: () => invoke<void>("background_quit"),
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */
   openContextExtractionLogs: () => invoke<void>("open_context_extraction_logs"),
@@ -94,8 +110,8 @@ export const api = {
     invoke<WorkspaceSettings>("set_noending_home", { newHome }),
 
   listWorkstreamCards: () => invoke<WorkstreamCardData[]>("list_workstream_cards"),
-  createWorkstream: (title: string,description: string,projectIds: string[] = [], agentIds: string[] = []) =>
-    invoke<Workstream>("create_workstream",{title,description,projectIds,agentIds}),
+  createWorkstream: (title: string, description: string, projectIds: string[] = []) =>
+    invoke<Workstream>("create_workstream", { title, description, projectIds }),
   /** 路径选择器的只读预览：这个字符串若作为工作路径会怎样、会投到哪个 Project。
    *  仅供建议——真正决定发生在 create 时。 */
   probeWorkspacePath: (path: string) =>
@@ -104,11 +120,8 @@ export const api = {
    *  recent activity. Pure reads. */
   listRecentWorkspacePaths: (limit = 8) =>
     invoke<RecentWorkspacePath[]>("list_recent_workspace_paths", { limit }),
-  updateWorkstream: (workstream: Workstream, projectIds: string[] | undefined, add: string[], remove: string[]) =>
-    invoke<void>("update_workstream", { workstream, projectIds, add, remove }),
-
-  changeWorkstreamAgents: (workstreamId: string, add: string[], remove: string[]) =>
-    invoke<void>("change_workstream_agents", { workstreamId, add, remove }),
+  updateWorkstream: (workstream: Workstream, projectIds?: string[]) =>
+    invoke<void>("update_workstream", { workstream, projectIds }),
   setWorkstreamProjects: (workstreamId: string,projectIds: string[]) =>
     invoke<void>("set_workstream_projects",{workstreamId,projectIds}),
   /** Archive blocks new sessions and preserves task data. */
@@ -148,10 +161,8 @@ export const api = {
     return result;
   },
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
-  codexLaunchStatus: () => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("codex_launch_status"),
-  setCodexLaunchEnabled: (enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_codex_launch_enabled", { enabled }),
-  desktopLaunchStatus: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy") => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
-  setDesktopLaunchEnabled: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy", enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_desktop_launch_enabled", { tool, enabled }),
+  getSessionPermissions: (sessionId: string) => invoke<SessionPermissions>("get_session_permissions", { sessionId }),
+  desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
   revealSessionSource: (sessionId: string) => invoke<void>("reveal_session_source", { sessionId }),
   /** 在系统默认浏览器打开 http(s) 链接（后端只放行 http/https）。 */
   openRemoteUrl: (url: string) => invoke<void>("open_remote_url", { url }),
@@ -288,8 +299,8 @@ export const api = {
   // 协作室：读取不隐式创建房间；首次开启前 room=null。
   collaborationRoomGet: (taskId: string) =>
     invoke<import("./types").CollaborationRoomView>("collaboration_room_get", { taskId }),
-  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null, agentId: string | null = null, teamId: string | null = null) =>
-    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query, agentId, teamId }),
+  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null, agentId: string | null = null) =>
+    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query, agentId }),
   collaborationRoomStart: (
     taskId: string,
     members: import("./types").CollaborationStartedMember[],
@@ -403,10 +414,8 @@ export const api = {
   listAgentBoardProfiles: () => invoke<import("./types").AgentBoardProfile[]>("list_agent_board_profiles"),
   listTeamAgents: () => invoke<import("./types").TeamAgent[]>("list_team_agents"),
   getTeam: (id: string) => invoke<import("./types").Team | null>("get_team", { id }),
-  createTeam: (input: import("./types").TeamInput) => invoke<import("./types").Team>("create_team", { input }),
   changeTeam: (version: import("./types").RoleVersion, edit: import("./types").TeamEdit) =>
     invoke<import("./types").Team>("change_team", { version, edit }),
-  deleteTeam: (version: import("./types").RoleVersion) => invoke<void>("delete_team", { version }),
 };
 
 export type { AgentTool };

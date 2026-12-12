@@ -59,6 +59,73 @@ fn rollout_stem(path: &Path) -> Option<&str> {
         .filter(|stem| stem.starts_with("rollout-"))
 }
 
+/// Match the native pointer when present; otherwise a thread must have one
+/// unambiguous rollout. Looking up a URI target never changes the native index.
+#[cfg(target_os = "macos")]
+pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBuf>> {
+    let roots = [root.join("sessions"), root.join("archived_sessions")];
+    let mut active = history::active_paths(&roots);
+    if let Some(path) = active.remove(id) {
+        if !roots.iter().any(|root| path.starts_with(root)) {
+            return Err(crate::error::other("Codex 的活动转录在本机工具目录之外。"));
+        }
+        return Ok(Some(path));
+    }
+    let catalog = history::Catalog::load_for(&roots, Some(id))?;
+    Ok(catalog
+        .selected(Some(id))?
+        .first()
+        .map(|head| head.path.clone()))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use history::HistoryBase;
+
+#[cfg(target_os = "macos")]
+pub(crate) struct HandoffPrefix {
+    pub path: PathBuf,
+    pub limit: HistoryBase,
+    pub base: Option<HistoryBase>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn handoff_prefixes(
+    root: &Path,
+    path: &Path,
+    id: &str,
+    base: &HistoryBase,
+) -> Result<Vec<HandoffPrefix>> {
+    let roots = [root.join("sessions"), root.join("archived_sessions")];
+    let catalog = history::Catalog::load_for(&roots, Some(id))?;
+    let heads = catalog.selected(Some(id))?;
+    let head = heads
+        .first()
+        .filter(|r| history::same_path(&r.path, path) && r.base.as_ref() == Some(base))
+        .ok_or_else(|| crate::error::other("Codex 当前历史版本已变化，请刷新会话后重试。"))?;
+    Ok(catalog
+        .dependencies(head)?
+        .into_iter()
+        .map(|(r, limit)| HandoffPrefix {
+            path: r.path.clone(),
+            limit,
+            base: r.base.clone(),
+        })
+        .collect())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn native_history_exists(root: &Path, id: &str) -> bool {
+    native_handoff_head(root, id)
+        .ok()
+        .flatten()
+        .is_some_and(|path| {
+            std::fs::canonicalize(&path).is_ok_and(|real| real.starts_with(root))
+                && history::header(&path).ok().flatten().is_some_and(|meta| {
+                    meta["id"].as_str().or_else(|| meta["session_id"].as_str()) == Some(id)
+                })
+        })
+}
+
 fn is_compressed(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "zst")
 }

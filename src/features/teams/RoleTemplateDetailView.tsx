@@ -13,7 +13,7 @@ import { ContentPreview, FileWarnings, versionOf } from "./RoleControls";
 import { TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { PromptContent } from "./TeamPrompt";
-import { forgetRoleTemplate, rememberRoleTemplate, roleTemplateResource, teamResource } from "./teamResources";
+import { forgetRoleTemplate, rememberRoleTemplate, roleTemplateResource, teamCatalogResource, teamResource } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 
 type Dialog =
@@ -80,6 +80,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
           onSave={input => void run(async () => {
             rememberRoleTemplate(await api.saveRoleTemplate(input, versionOf(source)));
             teamResource.clear();
+            teamCatalogResource.clear();
           })} />;
         if (dialog.mode === "delete") return <>
           <p>删除「{source.template_name}」后，已创建的团队职位会保留原有内容。</p>
@@ -89,6 +90,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
               await api.deleteRoleTemplate(versionOf(source));
               forgetRoleTemplate(source.id);
               teamResource.clear();
+              teamCatalogResource.clear();
               invalidateTargets({ roleTemplateIds: [source.id], replacement: board });
             })}>确认删除模板</button>
           </DialogActions>
@@ -98,6 +100,7 @@ export default function RoleTemplateDetailView({ templateId, initialTitle, navig
             const result = await api.applyRoleTemplate(versionOf(source), teams);
             setFailures(result.write_failures);
             for (const id of new Set(teams.map(row => row.team_id))) teamResource.clear(id);
+            teamCatalogResource.clear();
             setRefresh(count => count + 1);
           })} />;
       }}

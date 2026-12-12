@@ -21,6 +21,7 @@ struct Fixture {
     root: PathBuf,
     home: NoEndingHome,
     db: Option<Arc<Db>>,
+    actor: std::cell::OnceCell<String>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -32,7 +33,45 @@ impl Fixture {
             root,
             home,
             db: Some(db),
+            actor: Default::default(),
         }
+    }
+    fn managed() -> Self {
+        let f = Self::new();
+        let agent = uuid::Uuid::new_v4();
+        let directory = crate::agent::directory(&f.home).join(agent.to_string());
+        std::fs::create_dir_all(&directory).unwrap();
+        let layer = crate::workspace::wiring::WorkspaceLayer::new(&f.home);
+        let observation = layer
+            .projection()
+            .observer()
+            .observe(directory.to_str().unwrap());
+        let path = f
+            .db()
+            .tx(|tx| crate::workspace::project::create_profile_directory_conn(tx, &observation))
+            .unwrap();
+        crate::storage::agent_profiles::register(&f.db().write(), agent, &path).unwrap();
+        f.db()
+            .set_setting(crate::agent::MORA_PRESET_ID, &agent.to_string())
+            .unwrap();
+        f.db().write().execute(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+             VALUES ('manager','codex','manager','jsonl','manager',?1)",
+            [path.id],
+        ).unwrap();
+        f.actor.set("manager".into()).unwrap();
+        f
+    }
+    fn register(&self, directory: &Path) -> crate::domain::WorkspacePath {
+        let layer = crate::workspace::wiring::WorkspaceLayer::new(&self.home);
+        let projection = layer.projection();
+        let observation = projection.observer().observe(directory.to_str().unwrap());
+        crate::workspace::project::ensure_workspace_path(
+            self.db(),
+            &observation,
+            projection.policy(),
+        )
+        .unwrap()
     }
     fn db(&self) -> &Db {
         self.db.as_ref().unwrap()
@@ -43,7 +82,28 @@ impl Fixture {
             self.home.root.to_string_lossy().into_owned(),
         ];
         argv.extend(args.iter().map(|s| s.to_string()));
-        execute(&argv)
+        let Some(actor) = self.actor.get() else {
+            return execute(&argv);
+        };
+        match arguments::parse(&argv)? {
+            arguments::Invocation::Request {
+                command,
+                request_id,
+                ..
+            } => {
+                let service = service::Service::from_verified_host(
+                    &self.home,
+                    self.db.as_ref().unwrap().clone(),
+                    actor.clone(),
+                )?;
+                let mut result = service.dispatch(serde_json::from_value(command)?)?;
+                if let Some(id) = request_id {
+                    result["request_id"] = json!(id);
+                }
+                Ok(result)
+            }
+            other => execute_invocation(other),
+        }
     }
     fn session(&self) -> String {
         let id = self
@@ -64,18 +124,10 @@ impl Fixture {
             )
             .unwrap()
             .0;
-        let paths = self.db().list_workspace_paths().unwrap();
-        let path = if let Some(path) = paths.first() {
-            path.id.clone()
-        } else {
-            let directory = self.root.join("fixture-project");
-            std::fs::create_dir_all(&directory).unwrap();
-            self.call(&["path", "register", "--path", directory.to_str().unwrap()])
-                .unwrap()["path"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
+        let directory = self.root.join("fixture-project");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = self.register(&directory).id;
+        self.actor.get_or_init(|| id.clone());
         crate::storage::session_paths::attach_session_workspace_path_conn(
             &self.db().write(),
             &id,
@@ -138,6 +190,12 @@ fn cli_resolves_exact_native_identity_across_agents_and_archive_states() {
         )
         .unwrap()
         .0;
+    crate::storage::session_paths::attach_session_workspace_path_conn(
+        &f.db().write(),
+        &other,
+        session.workspace_path_id.as_deref(),
+    )
+    .unwrap();
     let resolve = || {
         f.call(&[
             "session",
@@ -155,7 +213,7 @@ fn cli_resolves_exact_native_identity_across_agents_and_archive_states() {
     assert_eq!(found["native_id"], *native);
     assert_eq!(found["project_id"], session.project_id.unwrap());
     assert!(found["archived_at"].is_null());
-    f.call(&["session", "archive", &sid]).unwrap();
+    crate::lifecycle::archive_session(f.db(), &sid).unwrap();
     let archived = resolve();
     assert_eq!(archived["id"], sid);
     assert!(archived["archived_at"].is_string());
@@ -201,6 +259,7 @@ fn cli_resolves_exact_native_identity_across_agents_and_archive_states() {
         assert_eq!(f.call(&args).unwrap_err().code, "invalid_arguments");
     }
     let separate = Fixture::new();
+    separate.session();
     assert_eq!(
         separate
             .call(&[
@@ -309,7 +368,7 @@ fn cli_history_pages_messages_and_continues_long_content_across_appends() {
 
 #[test]
 fn cli_write_retries_reuse_receipts_and_reject_a_different_operation() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let args = [
         "task",
         "create",
@@ -462,6 +521,13 @@ fn cli_lists_paginate_without_losing_sessions() {
         )
         .unwrap()
         .0;
+    let path = f.db().get_session(&sid).unwrap().unwrap().workspace_path_id;
+    crate::storage::session_paths::attach_session_workspace_path_conn(
+        &f.db().write(),
+        &claude,
+        path.as_deref(),
+    )
+    .unwrap();
     for spelling in ["claude", "claude_code"] {
         let result = f.call(&["session", "list", "--tool", spelling]).unwrap();
         assert_eq!(result["items"].as_array().unwrap().len(), 1);
@@ -471,7 +537,7 @@ fn cli_lists_paginate_without_losing_sessions() {
             1
         );
     }
-    f.call(&["session", "archive", &sid]).unwrap();
+    crate::lifecycle::archive_session(f.db(), &sid).unwrap();
     assert_eq!(f.call(&["session", "count"]).unwrap()["count"], 2);
     assert_eq!(
         f.call(&["session", "count", "--scope", "all"]).unwrap()["count"],
@@ -509,12 +575,10 @@ fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
 
 #[test]
 fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let directory = f.root.join("project");
     std::fs::create_dir_all(&directory).unwrap();
-    let registered = f
-        .call(&["path", "register", "--path", directory.to_str().unwrap()])
-        .unwrap();
+    let path = f.register(&directory);
     let task = f
         .call(&[
             "task",
@@ -522,12 +586,11 @@ fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
             "--title",
             "项目任务",
             "--project",
-            registered["project"]["id"].as_str().unwrap(),
+            &path.project_id,
         ])
         .unwrap();
     let tid = task["task"]["id"].as_str().unwrap();
-    let paths = f.db().list_workspace_paths().unwrap();
-    let path = &paths[0];
+
     let pid = &path.project_id;
     let sid = f.session();
     f.db()
@@ -540,10 +603,11 @@ fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
         })
         .unwrap();
     link_project(&f, tid, &sid);
-    assert_eq!(
-        f.call(&["project", "list"]).unwrap()["items"][0]["id"],
-        *pid
-    );
+    assert!(f.call(&["project", "list"]).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == *pid));
     assert_eq!(
         f.call(&["task", "list", "--project", pid]).unwrap()["items"][0]["id"],
         tid
@@ -716,7 +780,7 @@ fn cli_global_search_filters_before_paging_and_excludes_retired_messages() {
 
 #[test]
 fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let task = f
         .call(&[
             "task",
@@ -730,7 +794,7 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     let tid = task["task"]["id"].as_str().unwrap();
     let sid = f.session();
     link_project(&f, tid, &sid);
-    f.call(&["task", "archive", tid]).unwrap();
+    crate::workspace::workstream::archive_workstream(f.db(), tid).unwrap();
     let args = [
         "task",
         "update",
@@ -765,7 +829,7 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     assert_eq!(task.title, "NewTaskMarker");
     assert_eq!(task.description, "");
     assert_eq!(task.visibility, "archived");
-    f.call(&["task", "unarchive", tid]).unwrap();
+    crate::workspace::workstream::restore_workstream(f.db(), tid).unwrap();
     assert_eq!(f.call(&["task", "list"]).unwrap()["items"][0]["id"], tid);
 
     let original_messages = f.call(&["session", "messages", &sid]).unwrap();
@@ -777,14 +841,14 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
         "--request-id",
         "session-archive",
     ];
-    let archived = f.call(&archive).unwrap();
-    let retry = f.call(&archive).unwrap();
-    assert_eq!(retry["archived_at"], archived["archived_at"]);
-    assert!(archived["archived_at"].is_string());
+    assert_eq!(f.call(&archive).unwrap_err().code, "permission_denied");
+    let archived = crate::lifecycle::archive_session(f.db(), &sid).unwrap();
+    assert!(archived.archived_at.is_some());
     assert!(f.call(&["session", "list"]).unwrap()["items"]
         .as_array()
         .unwrap()
-        .is_empty());
+        .iter()
+        .all(|s| s["id"] != sid));
     assert_eq!(
         f.call(&["session", "list", "--scope", "archived"]).unwrap()["items"][0]["id"],
         sid
@@ -797,13 +861,13 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
         f.call(&["session", "summary", &sid]).unwrap(),
         original_summary
     );
-    f.call(&["session", "unarchive", &sid]).unwrap();
+    crate::lifecycle::restore_session(f.db(), &sid).unwrap();
     assert!(f.call(&["session", "show", &sid]).unwrap()["archived_at"].is_null());
 }
 
 #[test]
 fn cli_task_project_edits_preserve_session_project_and_directory() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let sid = f.session();
     let pid = f
         .db()
@@ -845,9 +909,15 @@ fn link_project(f: &Fixture, task: &str, session: &str) {
 
 #[test]
 fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revision() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let sid = f.session();
-    let pid = f.db().list_workspace_paths().unwrap()[0].project_id.clone();
+    let pid = f
+        .db()
+        .get_session(&sid)
+        .unwrap()
+        .unwrap()
+        .project_id
+        .unwrap();
     let task = f
         .call(&["task", "create", "--title", "同步任务", "--project", &pid])
         .unwrap();
@@ -926,7 +996,7 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
             .unwrap()["items"],
         json!([])
     );
-    f.call(&["task", "archive", tid]).unwrap();
+    crate::workspace::workstream::archive_workstream(f.db(), tid).unwrap();
     assert_eq!(
         f.call(&["summary", "search", "--query", "路径同步", "--kind", "task"])
             .unwrap()["items"],
@@ -992,105 +1062,70 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
 #[test]
 fn extraction_configuration_edits_preserve_fields_reset_on_agent_change_and_reject_invalid_values()
 {
-    let f = Fixture::new();
-    let show = || f.call(&["summary", "config", "show"]).unwrap();
+    let f = Fixture::managed();
+    for args in [
+        vec!["summary", "config", "show"],
+        vec!["summary", "config", "set", "--tool", "none"],
+    ] {
+        assert_eq!(f.call(&args).unwrap_err().code, "permission_denied");
+    }
+    let show = || {
+        serde_json::to_value(
+            crate::sync::extractor::ExtractionSettings::from_settings(f.db()).unwrap(),
+        )
+        .unwrap()
+    };
+    let update = |patch: Value| -> CliResult<Value> {
+        Ok(serde_json::to_value(extraction_settings::update(
+            f.db(),
+            serde_json::from_value(patch)?,
+        )?)?)
+    };
     assert_eq!(
         show(),
         json!({"tool":"codex","runtime":{"model":null,"provider":null,"effort":null}})
     );
-    let selected = f
-        .call(&[
-            "summary",
-            "config",
-            "set",
-            "--tool",
-            "pi",
-            "--model",
-            "local-model",
-            "--provider",
-            "lmstudio",
-            "--effort",
-            "low",
-        ])
-        .unwrap();
+    let selected =
+        update(json!({"tool":"pi","model":"local-model","provider":"lmstudio","effort":"low"}))
+            .unwrap();
     assert_eq!(
         selected["runtime"],
         json!({"model":"local-model","provider":"lmstudio","effort":"low"})
     );
-    f.call(&["summary", "config", "set", "--model", "new-model"])
-        .unwrap();
+    update(json!({"model": "new-model"})).unwrap();
     assert_eq!(
         show()["runtime"],
         json!({"model":"new-model","provider":"lmstudio","effort":"low"})
     );
-    f.call(&["summary", "config", "set", "--model", ""])
-        .unwrap();
+    update(json!({"model": ""})).unwrap();
     assert_eq!(show()["runtime"]["model"], Value::Null);
-    f.call(&[
-        "summary",
-        "config",
-        "set",
-        "--tool",
-        "claude",
-        "--model",
-        "selected-model",
-        "--effort",
-        "high",
-    ])
-    .unwrap();
+    update(json!({"tool": "claude", "model": "selected-model", "effort": "high"})).unwrap();
     assert_eq!(show()["tool"], "claude_code");
     assert_eq!(
         show()["runtime"],
         json!({"model":"selected-model","provider":null,"effort":"high"})
     );
-    f.call(&[
-        "summary",
-        "config",
-        "set",
-        "--tool",
-        "claude_code",
-        "--model",
-        "same-agent-model",
-    ])
-    .unwrap();
+    update(json!({"tool": "claude_code", "model": "same-agent-model"})).unwrap();
     assert_eq!(show()["runtime"]["effort"], "high");
-    for args in [
-        vec!["summary", "config", "set"],
-        vec![
-            "summary",
-            "config",
-            "set",
-            "--provider",
-            "unsupported-provider",
-        ],
-        vec!["summary", "config", "set", "--tool", "qoder"],
-        vec!["summary", "config", "set", "--tool", "unknown-agent"],
-        vec![
-            "summary", "config", "set", "--tool", "none", "--model", "unusable",
-        ],
+    for patch in [
+        json!({}),
+        json!({"provider":"unsupported-provider"}),
+        json!({"tool":"qoder"}),
+        json!({"tool":"unknown-agent"}),
+        json!({"tool":"none","model":"unusable"}),
     ] {
-        assert_eq!(f.call(&args).unwrap_err().code, "invalid_arguments");
+        assert_eq!(update(patch).unwrap_err().code, "invalid_arguments");
     }
     assert_eq!(
         show()["runtime"],
         json!({"model":"same-agent-model","provider":null,"effort":"high"})
     );
-    f.call(&[
-        "summary",
-        "config",
-        "set",
-        "--tool",
-        "antigravity",
-        "--model",
-        "gemini-test",
-    ])
-    .unwrap();
+    update(json!({"tool": "antigravity", "model": "gemini-test"})).unwrap();
     assert_eq!(
         show(),
         json!({"tool":"antigravity","runtime":{"model":"gemini-test","provider":null,"effort":null}})
     );
-    f.call(&["summary", "config", "set", "--tool", "none"])
-        .unwrap();
+    update(json!({"tool": "none"})).unwrap();
     assert_eq!(
         show(),
         json!({"tool":"none","runtime":{"model":null,"provider":null,"effort":null}})
@@ -1156,7 +1191,7 @@ fn cli_summary_item_ids_locate_renamed_items_after_reordering_and_guard_stale_ve
 
 #[test]
 fn cli_work_items_use_independent_revisions_and_receipts_without_rewriting_summaries() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let task = f.call(&["task", "create", "--title", "工作事项"]).unwrap()["task"]["id"]
         .as_str()
         .unwrap()
@@ -1248,8 +1283,8 @@ fn cli_work_items_use_independent_revisions_and_receipts_without_rewriting_summa
         "--request-id",
         "delete-work",
     ];
-    assert_eq!(f.call(&delete).unwrap()["deleted"], true);
-    assert_eq!(f.call(&delete).unwrap()["deleted"], true);
+    assert_eq!(f.call(&delete).unwrap_err().code, "permission_denied");
+    crate::workspace::task_items::delete(f.db(), &task, id, 3).unwrap();
     assert_eq!(
         f.call(&["task", "item", "list", &task]).unwrap()["items"],
         json!([])

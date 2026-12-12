@@ -2,7 +2,7 @@
 //! read positions and run-scoped participation leases. Config rows survive
 //! member deletion only through explicit cleanup; messages never reference
 //! sessions by foreign key so the real sender stays after a purge.
-use super::{mailbox, new_id, now, workspace::PROJECT_MERGE_PREFIX, Db};
+use super::{mailbox, new_id, now, Db};
 use crate::error::{other, Result};
 use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -226,32 +226,31 @@ fn require_task_open(c: &Connection, task_id: &str) -> Result<()> {
     .ok_or_else(|| other("任务不存在或已归档，不能开启协作"))?;
     Ok(())
 }
-// Discovery and admission use the same project, followed-agent and team scope.
-// Team membership contributes sessions from the member's registered archive.
-// Resolve file-backed links in the same SQLite snapshot as the task's projects.
-const CANDIDATE_SCOPE: &str = "SELECT m.session_id,m.project_id,NULL AS agent_id,0 AS via_team
+// The same source query drives discovery and transactional admission.
+// A null project in the supplied appointments denotes this task's own lead.
+const CANDIDATE_SCOPE: &str = "WITH linked_projects AS (
+        SELECT wp.project_id FROM workstream_projects wp
+        WHERE wp.workstream_id=:task AND NOT EXISTS (
+            SELECT 1 FROM project_agents a WHERE a.project_id=wp.project_id
+        )
+    )
+    SELECT m.session_id,m.project_id,NULL AS agent_id
     FROM project_session_membership m
-    JOIN workstream_projects wp ON wp.project_id=m.project_id WHERE wp.workstream_id=:task
+    JOIN linked_projects p ON p.project_id=m.project_id
     UNION ALL
-    SELECT s.id,NULL,a.agent_id,0
-    FROM workstream_agents wa JOIN project_agents a ON a.agent_id=wa.agent_id
-    JOIN sessions s ON s.workspace_path_id=a.workspace_path_id WHERE wa.workstream_id=:task
-    UNION ALL
-    SELECT s.id,NULL,a.agent_id,1
-    FROM json_each(:team_members) link
-    LEFT JOIN settings merged ON merged.key=:merge_prefix||json_extract(link.value,'$[0]')
-    JOIN workstream_projects wp ON wp.project_id=COALESCE(merged.value,json_extract(link.value,'$[0]'))
+    SELECT s.id,NULL,a.agent_id
+    FROM json_each(:leads) link
     JOIN project_agents a ON a.agent_id=json_extract(link.value,'$[1]')
     JOIN projects p ON p.id=a.project_id AND p.visibility='normal'
     JOIN sessions s ON s.workspace_path_id=a.workspace_path_id
-    WHERE wp.workstream_id=:task
-    AND NOT EXISTS(SELECT 1 FROM project_agents linked WHERE linked.project_id=wp.project_id)";
+    WHERE json_extract(link.value,'$[0]') IS NULL
+       OR json_extract(link.value,'$[0]') IN (SELECT project_id FROM linked_projects)";
 
 fn require_members(
     c: &Connection,
     task_id: &str,
     session_ids: &[String],
-    team_members: &str,
+    leads: &str,
 ) -> Result<()> {
     let mut stmt = c.prepare(&format!(
         "WITH task_sessions AS ({CANDIDATE_SCOPE})
@@ -262,14 +261,13 @@ fn require_members(
         if !stmt.query_row(
             named_params! {
                 ":task": task_id,
-                ":team_members": team_members,
-                ":merge_prefix": PROJECT_MERGE_PREFIX,
+                ":leads": leads,
                 ":session": id,
             },
             |r| r.get::<_, bool>(0),
         )? {
             return Err(other(format!(
-                "成员 {id} 不属于任务关联的项目或智能体，也不属于相关团队，或会话已删除或归档"
+                "成员 {id} 不是关联普通项目或相关负责人的会话，或会话已删除或归档"
             )));
         }
     }
@@ -406,7 +404,7 @@ impl Db {
             .map(parse_room)
             .transpose()
     }
-    /// Filter sessions linked through projects or agents, then paginate by activity and ID.
+    /// Filter eligible sessions, then paginate once over distinct session IDs.
     pub fn collaboration_candidate_sessions(
         &self,
         task_id: &str,
@@ -416,7 +414,7 @@ impl Db {
         agent_id: Option<&str>,
         query: Option<&str>,
     ) -> Result<CollaborationCandidatePage> {
-        self.collaboration_candidate_sessions_with_teams(
+        self.collaboration_candidate_sessions_with_leads(
             task_id,
             cursor,
             limit,
@@ -424,11 +422,10 @@ impl Db {
             agent_id,
             query,
             &[],
-            false,
         )
     }
 
-    pub(crate) fn collaboration_candidate_sessions_with_teams(
+    pub(crate) fn collaboration_candidate_sessions_with_leads(
         &self,
         task_id: &str,
         cursor: Option<&str>,
@@ -436,8 +433,7 @@ impl Db {
         project_id: Option<&str>,
         agent_id: Option<&str>,
         query: Option<&str>,
-        team_members: &[(String, uuid::Uuid)],
-        team_only: bool,
+        leads: &[(Option<String>, uuid::Uuid)],
     ) -> Result<CollaborationCandidatePage> {
         if !(1..=50).contains(&limit) {
             return Err(other("无效的分页大小（1～50）"));
@@ -457,7 +453,6 @@ impl Db {
                 WHERE s.id IN (
                     SELECT session_id FROM task_sessions
                     WHERE (:project IS NULL OR project_id=:project) AND (:agent IS NULL OR agent_id=:agent)
-                      AND (NOT :team_only OR via_team=1)
                 )
                   AND (:query IS NULL OR instr(lower(COALESCE(s.title,'')),lower(:query))>0
                                       OR instr(lower(s.agent_tool),lower(:query))>0)
@@ -470,15 +465,13 @@ impl Db {
             .query_map(
                 named_params! {
                     ":task": task_id,
-                    ":team_members": serde_json::to_string(team_members)?,
-                    ":merge_prefix": PROJECT_MERGE_PREFIX,
+                    ":leads": serde_json::to_string(leads)?,
                     ":project": project_id,
                     ":agent": agent_id,
                     ":query": query,
                     ":activity": activity,
                     ":session": session_id,
                     ":limit": limit as i64 + 1,
-                    ":team_only": team_only,
                 },
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
@@ -524,18 +517,18 @@ impl Db {
         initial_message: Option<&str>,
         request_id: &str,
     ) -> Result<CollaborationStartOutcome> {
-        self.collaboration_start_with_teams(
+        self.collaboration_start_with_leads(
             task_id,
             members,
             coordinator,
             expected_revision,
             initial_message,
             request_id,
-            &[],
+            || Ok(Vec::new()),
         )
     }
 
-    pub(crate) fn collaboration_start_with_teams(
+    pub(crate) fn collaboration_start_with_leads(
         &self,
         task_id: &str,
         members: &[SelectedMember],
@@ -543,7 +536,7 @@ impl Db {
         expected_revision: Option<i64>,
         initial_message: Option<&str>,
         request_id: &str,
-        team_members: &[(String, uuid::Uuid)],
+        current_leads: impl FnOnce() -> Result<Vec<(Option<String>, uuid::Uuid)>>,
     ) -> Result<CollaborationStartOutcome> {
         let mut session_ids: Vec<String> = members.iter().map(|m| m.session_id.clone()).collect();
         session_ids.sort();
@@ -575,11 +568,20 @@ impl Db {
             "coordinator": coordinator, "message": initial_message,
         })
         .to_string();
-        self.tx(|tx| {
+        // Reserve the writer before reading team appointments. A project merge
+        // must not change which lead holds a linked seat between the team read
+        // and the SQL membership checks below.
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let start = |tx: &rusqlite::Transaction<'_>| {
             if let Some(run_id) = request_hit_conn(tx, request_id, "start", &fingerprint)? {
                 let run = run_conn(tx, &run_id)?.ok_or_else(|| other("协作运行不存在"))?;
                 let room = tx
-                    .query_row(&format!("{ROOM_SELECT} WHERE id=?1"), [&run.room_id], row_room)
+                    .query_row(
+                        &format!("{ROOM_SELECT} WHERE id=?1"),
+                        [&run.room_id],
+                        row_room,
+                    )
                     .optional()?
                     .ok_or_else(|| other("协作室不存在"))?;
                 return Ok(CollaborationStartOutcome {
@@ -590,13 +592,12 @@ impl Db {
                 });
             }
             require_task_open(tx, task_id)?;
-            require_members(tx, task_id, &session_ids, &serde_json::to_string(team_members)?)?;
+            let leads = current_leads()?;
+            require_members(tx, task_id, &session_ids, &serde_json::to_string(&leads)?)?;
             let existing_room = room_by_task_conn(tx, task_id)?;
             if let Some(room) = &existing_room {
                 if expected_revision.is_some_and(|expected| expected != room.revision) {
-                    return Err(other(
-                        "协作室配置已被其他人修改，请刷新后重试",
-                    ));
+                    return Err(other("协作室配置已被其他人修改，请刷新后重试"));
                 }
                 if let Some(run) = current_run_conn(tx, &room.id)? {
                     if run.status != "stopped" {
@@ -652,25 +653,12 @@ impl Db {
                 "task_id": task_id, "room_id": room_id, "run_id": run_id,
             })
             .to_string();
-            let notice = append_message_conn(
-                tx,
-                &room_id,
-                &run_id,
-                None,
-                "start",
-                &notice_body,
-                None,
-            )?;
+            let notice =
+                append_message_conn(tx, &room_id, &run_id, None, "start", &notice_body, None)?;
             let mut appended = vec![notice];
             if let Some(body) = initial_message {
                 appended.push(append_message_conn(
-                    tx,
-                    &room_id,
-                    &run_id,
-                    None,
-                    "text",
-                    body,
-                    None,
+                    tx, &room_id, &run_id, None, "text", body, None,
                 )?);
             }
             let run = CollaborationRun {
@@ -698,7 +686,10 @@ impl Db {
                 members,
                 appended,
             })
-        })
+        };
+        let outcome = start(&tx)?;
+        tx.commit()?;
+        Ok(outcome)
     }
 
     /// Atomic stop: flip the run status and append the stop notice with the

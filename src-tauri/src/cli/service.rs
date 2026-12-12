@@ -27,17 +27,12 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub(crate) enum FollowUp {
-    #[serde(rename = "self")]
-    Myself,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObjectFilters {
     pub kind: Kind,
-    pub follow_up: Option<FollowUp>,
+    #[serde(default)]
+    pub assigned: bool,
     pub project: Option<String>,
     pub scope: String,
     pub tool: Option<String>,
@@ -68,6 +63,10 @@ pub(crate) enum Command {
         id: String,
     },
     AgentSelf,
+    TeamShow,
+    TeamAppoint(super::team::Appointment),
+    TeamDismiss(super::team::Appointment),
+    TeamTransfer(super::team::Transfer),
     RoomResolve {
         task: String,
     },
@@ -213,8 +212,6 @@ pub(crate) enum Command {
         revision: i64,
     },
     CreateTask {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        follow_up: Option<FollowUp>,
         title: String,
         description: String,
         projects: Vec<String>,
@@ -239,16 +236,51 @@ pub(crate) enum Command {
     TaskProjects {
         id: String,
     },
-    SetTaskFollow {
-        id: String,
-        following: bool,
-    },
     SetTaskProjects {
         id: String,
         projects: Vec<String>,
     },
 }
 impl Command {
+    pub(crate) fn available_to_external_session(&self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            Status
+                | RuntimeList
+                | AgentList { .. }
+                | AgentGet { .. }
+                | AgentCreate(_)
+                | Freshness { .. }
+                | ResolveProject { .. }
+                | ResolveSession { .. }
+                | List { .. }
+                | Count { .. }
+                | Search { .. }
+                | Show { .. }
+                | Messages(_)
+                | Summary { .. }
+                | SearchSummaries { .. }
+                | TaskItems { .. }
+                | TaskProjects { .. }
+                | CreateTask { .. }
+                | UpdateTask { .. }
+                | CreateTaskItem { .. }
+                | UpdateTaskItem { .. }
+                | AppendTaskItemNote { .. }
+                | SetTaskProjects { .. }
+                | RenameProject { .. }
+                | ExtractionContext { .. }
+                | ReadExtraction { .. }
+                | SubmitExtraction { .. }
+                | RoomResolve { .. }
+                | RoomShow { .. }
+                | RoomMessages { .. }
+                | RoomSend(_)
+                | RoomStop(_)
+        )
+    }
+
     pub(crate) fn is_write(&self) -> bool {
         if let Self::SessionControl { command } = self {
             return command.is_write();
@@ -258,6 +290,9 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
+                | Self::TeamAppoint(_)
+                | Self::TeamDismiss(_)
+                | Self::TeamTransfer(_)
                 | Self::RoomSend(_)
                 | Self::RoomStop(_)
                 | Self::RoomJoin { .. }
@@ -275,7 +310,6 @@ impl Command {
                 | Self::Archive { .. }
                 | Self::RenameProject { .. }
                 | Self::RegisterPath { .. }
-                | Self::SetTaskFollow { .. }
                 | Self::SetTaskProjects { .. }
         )
     }
@@ -301,6 +335,9 @@ pub(crate) struct Service {
     /// resident-listener kind.
     pub instance_id: String,
     agent_caller: crate::session_control::AgentCaller,
+    host_session: Option<String>,
+    terminal_identity:
+        Option<Arc<dyn Fn() -> CliResult<crate::session_control::TerminalIdentity> + Send + Sync>>,
     _access: crate::workspace::home::HomeAccess,
 }
 impl Service {
@@ -320,12 +357,91 @@ impl Service {
             layer,
             instance_id,
             agent_caller: crate::session_control::AgentCaller::from_environment(),
+            host_session: None,
+            terminal_identity: None,
             _access: access,
         }))
     }
 
+    /// Only a desktop connector which already verified this specific call may
+    /// construct this per-request service. The session never comes from arguments.
+    pub(crate) fn from_verified_host(
+        home: &NoEndingHome,
+        db: Arc<Db>,
+        session: String,
+    ) -> CliResult<Arc<Self>> {
+        Ok(Arc::new(Self {
+            db,
+            home: home.clone(),
+            layer: Arc::new(WorkspaceLayer::new(home)),
+            instance_id: crate::storage::new_id(),
+            agent_caller: crate::session_control::AgentCaller::from_environment(),
+            host_session: Some(session),
+            terminal_identity: None,
+            _access: home.acquire_access()?,
+        }))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn from_terminal_rpc(
+        home: &NoEndingHome,
+        db: Arc<Db>,
+        instance_id: String,
+        terminal_identity: Arc<
+            dyn Fn() -> CliResult<crate::session_control::TerminalIdentity> + Send + Sync,
+        >,
+    ) -> CliResult<Arc<Self>> {
+        Ok(Arc::new(Self {
+            db,
+            home: home.clone(),
+            layer: Arc::new(WorkspaceLayer::new(home)),
+            instance_id,
+            agent_caller: crate::session_control::AgentCaller::from_environment(),
+            host_session: None,
+            terminal_identity: Some(terminal_identity),
+            _access: home.acquire_access()?,
+        }))
+    }
+
+    pub(super) fn access(&self) -> CliResult<super::access::Access> {
+        super::access::Access::load(&self.db, &self.home, &self.verified_session(None)?)
+    }
+
+    fn verified_profile(&self) -> CliResult<uuid::Uuid> {
+        if let Some(verify) = &self.terminal_identity {
+            let current = verify()?;
+            if current
+                .launch_agent_id
+                .is_some_and(|expected| current.agent_id != Some(expected))
+            {
+                return Err(CliError::new(
+                    "permission_denied",
+                    "当前对话与启动时的智能体档案不一致",
+                ));
+            }
+            return current.agent_id.ok_or_else(|| {
+                if current.session_id.is_none() {
+                    crate::session_control::sender_unbound()
+                } else {
+                    CliError::new("permission_denied", "当前会话没有智能体身份")
+                }
+            });
+        }
+        if let Some(session) = &self.host_session {
+            return crate::agent::session_agent_id(&self.db, session)?
+                .ok_or_else(|| CliError::new("permission_denied", "当前会话没有智能体身份"));
+        }
+        self.agent_caller.verify_profile(&self.home)
+    }
+
     fn verified_session(&self, claimed: Option<&str>) -> CliResult<String> {
-        let session = self.agent_caller.verify(&self.home)?;
+        let session = match (&self.terminal_identity, &self.host_session) {
+            (Some(verify), _) => verify()?
+                .session_id
+                .ok_or_else(crate::session_control::sender_unbound)?,
+            (_, Some(session)) => session.clone(),
+            (None, None) => self.agent_caller.verify(&self.home)?,
+        };
         if let Some(claimed) = claimed {
             crate::mailbox::require_session(&session, claimed)?;
         }
@@ -367,20 +483,23 @@ impl Service {
         }
     }
     pub(crate) fn dispatch(self: &Arc<Self>, command: Command) -> CliResult<Value> {
+        let actual = match &command {
+            Command::ExecuteOnce { command, .. } => command.as_ref(),
+            other => other,
+        };
+        self.authorize(actual)?;
+        self.execute(command)
+    }
+
+    fn execute(self: &Arc<Self>, command: Command) -> CliResult<Value> {
         match command {
             Command::ExecuteOnce {
                 request_id,
                 command,
             } => self.execute_once(&request_id, *command),
             Command::Receipt { id } => {
-                if self.agent_caller.has_credentials() {
-                    let session = self.verified_session(None)?;
-                    match super::receipts::show_for(&self.home, &id, Some(&session)) {
-                        Err(error) if error.code == "not_found" => {}
-                        result => return result,
-                    }
-                }
-                super::receipts::show(&self.home, &id)
+                let session = self.verified_session(None)?;
+                super::receipts::show_for(&self.home, &id, Some(&session))
             }
             Command::SessionControl { command } => {
                 if command.is_write() {
@@ -400,9 +519,7 @@ impl Service {
             }
             Command::MailboxRead(p) => {
                 let session = self.verified_session(Some(&p.session))?;
-                Ok(serde_json::to_value(
-                    self.db.mailbox_read(&session, &p.message_id)?,
-                )?)
+                crate::mailbox::read_with_context(&self.db, &self.home, &session, &p.message_id)
             }
             Command::MailboxSend(p) => {
                 let session = self.verified_session(None)?;
@@ -441,8 +558,14 @@ impl Service {
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }
+            Command::TeamShow => {
+                super::team::show(&self.db, &self.home, &self.verified_session(None)?)
+            }
+            Command::TeamAppoint(_) | Command::TeamDismiss(_) | Command::TeamTransfer(_) => {
+                Err(CliError::new("invalid_arguments", "任免操作需要请求编号"))
+            }
             Command::AgentSelf => {
-                let agent_id = self.agent_caller.verify_profile(&self.home)?;
+                let agent_id = self.verified_profile()?;
                 let identity = crate::agent::agent_identity(&self.db, &self.home, agent_id)?
                     .ok_or_else(|| {
                         CliError::new("permission_denied", "已验证的智能体档案不存在")
@@ -505,6 +628,21 @@ impl Service {
                 // the participation back so no fake "connected" remains.
                 let spawned = if joined["reused"] == json!(true) {
                     true
+                } else if p_holder == "cli" && self.terminal_identity.is_some() {
+                    let service = self.clone();
+                    let connection = connection.clone();
+                    std::thread::Builder::new()
+                        .name("terminal-room-listener".into())
+                        .spawn(move || {
+                            crate::collaboration::listen(
+                                &service.db,
+                                &room,
+                                &run,
+                                &connection,
+                                || service.verified_session(Some(&session)).is_ok(),
+                            );
+                        })
+                        .is_ok()
                 } else if p_holder == "cli" {
                     spawn_room_listener(&self.db, &self.home.root, &room, &run, &connection)
                 } else {
@@ -606,11 +744,16 @@ impl Service {
                 if let (Some(kind), Some(id)) = (kind, id.as_deref()) {
                     self.require(kind, id)?;
                 }
-                Ok(serde_json::to_value(context::freshness::view(
+                let caller = self.verified_session(None)?;
+                let view = context::freshness::view(
                     &self.db,
-                    kind.map(Kind::name),
-                    id.as_deref(),
-                )?)?)
+                    Some(kind.unwrap_or(Kind::Session).name()),
+                    Some(id.as_deref().unwrap_or(&caller)),
+                )?;
+                Ok(
+                    json!({"kind":view.kind,"id":view.id,"sessions":view.sessions,
+                    "session_check":view.session_check,"summary":view.summary}),
+                )
             }
             Command::RuntimeList => Ok(super::runtimes::list()),
             Command::ResolveSession { tool, native_id } => {
@@ -628,13 +771,22 @@ impl Service {
                             "当前 Home 未找到该 运行工具 的原生会话，可能尚未同步",
                         )
                     })?;
+                let access = self.access()?;
+                access.require(access.session_read(&session.id))?;
                 let mut value = session_value(&session);
                 value["native_id"] = json!(session.root_native_session_id);
                 Ok(value)
             }
             Command::ExtractionContext { kind, id, mode } => {
                 self.require(kind, &id)?;
-                context::interactive::context(&self.db, &self.home, kind.name(), &id, mode)
+                context::interactive::session_context(
+                    &self.db,
+                    &self.home,
+                    kind.name(),
+                    &id,
+                    mode,
+                    &self.access()?,
+                )
             }
             Command::ReadExtraction {
                 context_id,
@@ -690,6 +842,10 @@ impl Service {
                     projection.policy(),
                     &path,
                 )?;
+                let access = self.access()?;
+                if let Some(p) = &resolution.project {
+                    access.require(access.project_read(&p.id))?;
+                }
                 let mut result = serde_json::to_value(&resolution)?;
                 if let (Some("exact_path" | "physical_path"), Some(project), Some(path)) = (
                     resolution.matched_by,
@@ -742,11 +898,14 @@ impl Service {
                 if !matches!(scope.as_str(), "unarchived" | "archived" | "all") {
                     return Err(CliError::new("invalid_arguments", "归档范围无效"));
                 }
+                let access = self.access()?;
                 if let Some(id) = &project {
+                    access.require(access.project_read(id))?;
                     self.require(Kind::Project, id)?;
                 }
                 super::search::page(
                     &self.db,
+                    &access,
                     &query,
                     crate::search::sessions::SessionFilter {
                         project,
@@ -758,14 +917,17 @@ impl Service {
                 )
             }
             Command::Show { kind, id } => {
-                self.require(kind, &id)?;
+                use crate::agent::{target_lead, TeamPositionKind};
+                let missing = || CliError::new("not_found", format!("{} {id} 不存在", kind.name()));
                 match kind {
-                    Kind::Session => Ok(session_value(&self.db.get_session(&id)?.unwrap())),
+                    Kind::Session => Ok(session_value(
+                        &self.db.get_session(&id)?.ok_or_else(missing)?,
+                    )),
                     Kind::Task => Ok(
-                        json!({"task":self.db.get_workstream(&id)?,"agents":crate::workspace::workstream::agents_for_workstream(&self.db,&id)?,"projects":crate::workspace::workstream::projects_for_workstream(&self.db,&id)?}),
+                        json!({"task":self.db.get_workstream(&id)?.ok_or_else(missing)?,"responsible_agent":target_lead(&self.db,&self.home,TeamPositionKind::TaskLead,&id)?,"projects":self.visible_task_projects(&id)?}),
                     ),
                     Kind::Project => {
-                        let project = self.db.get_project(&id)?.unwrap();
+                        let project = self.db.get_project(&id)?.ok_or_else(missing)?;
                         let paths = self.db.list_workspace_paths_for_project(&id)?;
                         let kind = crate::workspace::project::project_kind(
                             &project,
@@ -776,7 +938,7 @@ impl Service {
                             self.layer.projection().policy(),
                         );
                         Ok(
-                            json!({"project":project,"kind":kind,"paths":paths,"tasks_command":format!("ne task list --project {id} --scope all"),"sessions_command":format!("ne session list --project {id} --scope all")}),
+                            json!({"project":project,"kind":kind,"paths":paths,"responsible_agent":target_lead(&self.db,&self.home,TeamPositionKind::ProjectLead,&id)?,"tasks_command":format!("ne task list --project {id} --scope all"),"sessions_command":format!("ne session list --project {id} --scope all")}),
                         )
                     }
                 }
@@ -823,11 +985,14 @@ impl Service {
                 cursor,
                 limit,
             } => {
+                let access = self.access()?;
                 if let Some(id) = &project {
+                    access.require(access.project_read(id))?;
                     self.require(Kind::Project, id)?;
                 }
                 super::summaries::page(
                     &self.db,
+                    &access,
                     &query,
                     context::items::SummaryFilter {
                         kind,
@@ -868,18 +1033,15 @@ impl Service {
                 Ok(json!({"task_id":task,"item_id":item_id,"deleted":true}))
             }
             Command::CreateTask {
-                follow_up,
                 title,
                 description,
                 projects,
             } => {
-                let agent = self.followup_agent(follow_up)?;
-                let task = crate::workspace::workstream::create_with_agents(
+                let task = crate::workspace::workstream::create_workstream(
                     &self.db,
                     &title,
                     &description,
                     &projects,
-                    agent.as_slice(),
                 )?;
                 Ok(json!({"task":task}))
             }
@@ -939,31 +1101,37 @@ impl Service {
                 let project = self.db.get_project(&path.project_id)?;
                 Ok(json!({"path":path,"project":project}))
             }
-            Command::SetTaskFollow { id, following } => {
-                let agent = self.agent_caller.verify_profile(&self.home)?;
-                let agents = [agent];
-                let (add, remove): (&[uuid::Uuid], &[uuid::Uuid]) = if following {
-                    (&agents, &[])
-                } else {
-                    (&[], &agents)
-                };
-                crate::workspace::workstream::change_agents(&self.db, &id, add, remove)?;
-                Ok(json!({"task_id":id,"agent_id":agent,"following":following}))
-            }
             Command::TaskProjects { id } => {
                 self.require(Kind::Task, &id)?;
-                Ok(
-                    json!({"items":crate::workspace::workstream::projects_for_workstream(&self.db,&id)?}),
-                )
+                Ok(json!({"items":self.visible_task_projects(&id)?}))
             }
             Command::SetTaskProjects { id, projects } => {
                 crate::workspace::workstream::set_workstream_projects(&self.db, &id, &projects)?;
-                Ok(
-                    json!({"items":crate::workspace::workstream::projects_for_workstream(&self.db,&id)?}),
-                )
+                Ok(json!({"items":self.visible_task_projects(&id)?}))
             }
         }
     }
+    fn visible_task_projects(
+        &self,
+        id: &str,
+    ) -> CliResult<Vec<crate::workspace::workstream::WorkstreamProject>> {
+        let own_agent = self.access()?.agent_id.map(|id| id.to_string());
+        let conn = self.db.read();
+        let mut query = conn.prepare(
+            "SELECT p.id, p.name FROM workstream_projects t
+            JOIN projects p ON p.id=t.project_id LEFT JOIN project_agents a ON a.project_id=p.id
+            WHERE t.workstream_id=?1 AND (a.project_id IS NULL OR a.agent_id=?2)
+            ORDER BY p.updated_at DESC, p.id",
+        )?;
+        let projects = query.query_map(params![id, own_agent], |row| {
+            Ok(crate::workspace::workstream::WorkstreamProject {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?;
+        Ok(projects.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     fn register_path(&self, path: &str) -> CliResult<crate::domain::WorkspacePath> {
         let projection = self.layer.projection();
         let observation = projection.observer().observe(existing_directory(path)?);
@@ -994,37 +1162,18 @@ impl Service {
                 let session = self.verified_session(None)?;
                 return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
             }
+            command @ (Command::TeamAppoint(_)
+            | Command::TeamDismiss(_)
+            | Command::TeamTransfer(_)) => {
+                let session = self.verified_session(None)?;
+                return super::team::change(&self.db, &self.home, &session, id, command);
+            }
             other => other,
         };
-        // A request for "self" identifies a durable agent, even across its sessions.
-        let payload = match &command {
-            Command::CreateTask {
-                follow_up: Some(_), ..
-            }
-            | Command::SetTaskFollow { .. } => {
-                let agent = self.agent_caller.verify_profile(&self.home)?;
-                serde_json::to_vec(&(&command, agent))?
-            }
-            _ => serde_json::to_vec(&command)?,
-        };
-        let session = match &command {
-            Command::RoomSend(_)
-            | Command::RoomStop(_)
-            | Command::RoomJoin { .. }
-            | Command::RoomAck { .. }
-            | Command::RoomLeave { .. } => Some(self.verified_session(None)?),
-            Command::SubmitExtraction {
-                delegation: Some(mail),
-                from_session: Some(sender),
-                ..
-            } => {
-                self.verify_delegated_sender(mail, sender)?;
-                Some(sender.clone())
-            }
-            _ => None,
-        };
-        super::receipts::execute_for(&self.home, id, session.as_deref(), &payload, || {
-            self.dispatch(command)
+        let session = self.verified_session(None)?;
+        let payload = serde_json::to_vec(&command)?;
+        super::receipts::execute_for(&self.home, id, Some(&session), &payload, || {
+            self.execute(command)
         })
     }
     fn sync(&self, source: Option<&str>, session: Option<&str>) -> CliResult<Value> {
@@ -1070,18 +1219,13 @@ impl Service {
             }
         })
     }
-    fn followup_agent(&self, follow_up: Option<FollowUp>) -> CliResult<Option<uuid::Uuid>> {
-        follow_up
-            .map(|_| self.agent_caller.verify_profile(&self.home))
-            .transpose()
-    }
-
     fn object_query(
         &self,
         mut filters: ObjectFilters,
-    ) -> CliResult<(String, ObjectFilters, Option<String>)> {
-        if filters.follow_up.is_some() && filters.kind != Kind::Task {
-            return Err(CliError::new("invalid_arguments", "跟进筛选仅适用于任务"));
+        access: &super::access::Access,
+    ) -> CliResult<(String, ObjectFilters, String)> {
+        if filters.assigned && filters.kind != Kind::Task {
+            return Err(CliError::new("invalid_arguments", "职责筛选仅适用于任务"));
         }
         if !matches!(filters.scope.as_str(), "unarchived" | "archived" | "all") {
             return Err(CliError::new("invalid_arguments", "无效的归档范围"));
@@ -1095,6 +1239,7 @@ impl Service {
             ));
         }
         if let Some(id) = &filters.project {
+            access.require(access.project_read(id))?;
             self.require(Kind::Project, id)?;
         }
         if filters.title.as_ref().is_some_and(|s| s.trim().is_empty()) {
@@ -1107,12 +1252,20 @@ impl Service {
                     .ok_or_else(|| CliError::new("invalid_arguments", "--path 需要绝对工作路径"))
             })
             .transpose()?;
-        let tool_or_agent_id = match filters.kind {
-            Kind::Task => self
-                .followup_agent(filters.follow_up)?
-                .map(|id| id.to_string()),
-            _ => parse_tool(filters.tool.take())?,
+        filters.tool = parse_tool(filters.tool.take())?;
+        let visible = access.visible(filters.kind);
+        let objects = if filters.assigned {
+            let mut assigned = match access.responsible_agent_id() {
+                Some(id) => crate::agent::responsibility_task_ids(&self.db, &self.home, id)?,
+                None => Vec::new(),
+            };
+            assigned.retain(|id| visible.contains(id));
+            json!(assigned)
+        } else {
+            json!(visible)
         };
+        let allowed =
+            json!({"objects":objects,"project":access.visible(Kind::Project)}).to_string();
         let sql = match filters.kind {
             Kind::Session => "SELECT s.id FROM sessions s
                 LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id
@@ -1126,13 +1279,13 @@ impl Service {
             Kind::Task => "SELECT s.id FROM workstreams s
                 WHERE (?1 IS NULL OR EXISTS(
                     SELECT 1 FROM workstream_projects p WHERE p.workstream_id=s.id AND p.project_id=?1))
-                AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_agents a WHERE a.workstream_id=s.id AND a.agent_id=?2))
                 AND (?3='all' OR (?3='archived' AND s.visibility='archived')
                     OR (?3='unarchived' AND s.visibility='normal'))
                 AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
                 AND (?5 IS NULL OR EXISTS(
                     SELECT 1 FROM workstream_projects p JOIN workspace_paths wp ON wp.project_id=p.project_id
-                    WHERE p.workstream_id=s.id AND wp.canonical_path=?5 COLLATE NOCASE))",
+                    WHERE p.workstream_id=s.id AND wp.project_id IN (SELECT value FROM json_each(?6,'$.project'))
+                    AND wp.canonical_path=?5 COLLATE NOCASE))",
             Kind::Project => "SELECT s.id FROM projects s
                 WHERE ?1 IS NULL AND ?2 IS NULL
                 AND (?3='all' OR (?3='archived' AND s.visibility='archived')
@@ -1149,17 +1302,23 @@ impl Service {
                 "COLLATE BINARY"
             },
         );
-        Ok((sql, filters, tool_or_agent_id))
+        Ok((
+            format!("{sql} AND s.id IN (SELECT value FROM json_each(?6,'$.objects'))"),
+            filters,
+            allowed,
+        ))
     }
 
     fn count(&self, filters: ObjectFilters) -> CliResult<Value> {
-        let (sql, filters, tool_or_agent_id) = self.object_query(filters)?;
+        let access = self.access()?;
+        let (sql, filters, allowed) = self.object_query(filters, &access)?;
         let params = params![
             filters.project,
-            tool_or_agent_id,
+            filters.tool,
             filters.scope,
             filters.title,
-            filters.path
+            filters.path,
+            allowed
         ];
         let conn = self.db.read();
         if filters.kind == Kind::Project {
@@ -1195,17 +1354,19 @@ impl Service {
                 "分页大小必须在 1～50 之间",
             ));
         }
-        let (sql, filters, tool_or_agent_id) = self.object_query(filters)?;
+        let access = self.access()?;
+        let (sql, filters, allowed) = self.object_query(filters, &access)?;
         let ids = {
             let conn = self.db.read();
-            let mut st = conn.prepare(&format!("{sql} AND s.id>?6 ORDER BY s.id LIMIT ?7"))?;
+            let mut st = conn.prepare(&format!("{sql} AND s.id>?7 ORDER BY s.id LIMIT ?8"))?;
             let rows = st.query_map(
                 params![
                     filters.project,
-                    tool_or_agent_id,
+                    filters.tool,
                     filters.scope,
                     filters.title,
                     filters.path,
+                    allowed,
                     cursor.as_deref().unwrap_or(""),
                     (limit + 1) as i64
                 ],

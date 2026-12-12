@@ -16,6 +16,7 @@ const FILTER: &str = "search_index.kind IN ('session','message')
     AND EXISTS (SELECT 1 FROM sessions s
       WHERE s.id=CASE search_index.kind WHEN 'message' THEN search_index.parent_id ELSE search_index.ref_id END
       AND (?2 IS NULL OR EXISTS (SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?2))
+      AND (?5 IS NULL OR s.id IN (SELECT value FROM json_each(?5)))
       AND (?3 IS NULL OR s.agent_tool=?3)
       AND (?4='all' OR (?4='archived' AND s.archived_at IS NOT NULL)
         OR (?4='unarchived' AND s.archived_at IS NULL)))";
@@ -35,6 +36,18 @@ pub fn page(
     offset: usize,
     mode: Option<bool>,
 ) -> Result<(Vec<SessionHit>, bool)> {
+    page_visible(db, query, filter, limit, offset, mode, None)
+}
+
+pub(crate) fn page_visible(
+    db: &Db,
+    query: &str,
+    filter: &SessionFilter,
+    limit: usize,
+    offset: usize,
+    mode: Option<bool>,
+    allowed_sessions_json: Option<&str>,
+) -> Result<(Vec<SessionHit>, bool)> {
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     let fts_query = to_fts_query(query);
@@ -42,7 +55,7 @@ pub fn page(
         Some(mode) => mode,
         None => tx.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM search_index WHERE search_index MATCH ?1 AND {FILTER} AND {CURRENT_MESSAGE_GUARD})"),
-            params![fts_query, filter.project, filter.agent, filter.scope],
+            params![fts_query, filter.project, filter.agent, filter.scope, allowed_sessions_json],
             |row| row.get::<_, bool>(0),
         )?,
     };
@@ -72,7 +85,7 @@ pub fn page(
     };
     let sql = format!("SELECT kind,ref_id,parent_id,title,{snippet},{rank},
         CASE WHEN kind='message' THEN (SELECT ordinal FROM session_message_projection p WHERE p.session_id=search_index.parent_id AND p.session_message_id=search_index.ref_id) END
-        FROM search_index WHERE {predicate} AND {FILTER} AND {CURRENT_MESSAGE_GUARD} ORDER BY {order} LIMIT ?5 OFFSET ?6");
+        FROM search_index WHERE {predicate} AND {FILTER} AND {CURRENT_MESSAGE_GUARD} ORDER BY {order} LIMIT ?6 OFFSET ?7");
     let hits = {
         let mut stmt = tx.prepare(&sql)?;
         let rows = stmt.query_map(
@@ -81,6 +94,7 @@ pub fn page(
                 filter.project,
                 filter.agent,
                 filter.scope,
+                allowed_sessions_json,
                 limit as i64,
                 offset as i64
             ],

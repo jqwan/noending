@@ -2,8 +2,11 @@ use crate::{
     error::{other, Result},
     external_session::ExternalHost,
 };
+#[cfg(windows)]
 use std::time::Duration;
-use tokio::sync::{oneshot, MutexGuard};
+#[cfg(any(windows, test))]
+use tokio::sync::oneshot;
+use tokio::sync::MutexGuard;
 
 impl ExternalHost {
     pub(crate) fn app_name(self) -> &'static str {
@@ -42,6 +45,7 @@ pub(crate) fn begin_open(host: ExternalHost) -> Result<MutexGuard<'static, ()>> 
         .map_err(|_| other(format!("{} 正在打开，请等待这次打开完成", host.app_name())))
 }
 
+#[cfg(windows)]
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RestartChoice {
@@ -50,6 +54,7 @@ pub(crate) enum RestartChoice {
     Cancel,
 }
 
+#[cfg(windows)]
 pub(crate) async fn confirm_restart(
     host: ExternalHost,
     window: &tauri::WebviewWindow,

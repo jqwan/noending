@@ -1,0 +1,437 @@
+use super::*;
+use serde_json::{json, Value};
+use std::{io::Write, net::TcpListener, sync::mpsc, thread};
+
+pub(super) fn fixture_roots(root: &Path) -> crate::skills::Roots {
+    let home = root.join("host-user");
+    let roots = crate::skills::Roots {
+        codex: home.join(".codex"),
+        claude: home.join(".claude"),
+        pi: home.join(".pi/agent"),
+        dsh: home.join(".dsh"),
+        home,
+    };
+    for path in [
+        &roots.codex,
+        &roots.claude,
+        &roots.pi,
+        &roots.home.join(".gemini/antigravity-cli"),
+    ] {
+        fs::create_dir_all(path).unwrap();
+    }
+    roots
+}
+
+#[test]
+fn existing_user_resources_and_terminal_mcp_survive_trust_projection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let cli = crate::cli::executable().unwrap();
+    let original = format!("[mcp_servers.workspace]\ncommand='{}'\nargs=['mcp', 'serve']\nenv_vars=['EXISTING']\n[mcp_servers.other]\ncommand='/usr/bin/true'\nargs=['mcp','serve']\n", cli.display());
+    fs::write(host.codex.join("config.toml"), &original).unwrap();
+    let user_preferences = json!({
+        "mcpServers":{"workspace":{"command":cli, "args":["mcp","serve"]}},
+        "projects":{(cwd.to_str().unwrap()):{"enabledMcpjsonServers":["local"]}}
+    });
+    fs::write(host.home.join(".claude.json"), user_preferences.to_string()).unwrap();
+    for (agent, source) in [
+        (AgentTool::Codex, host.codex.clone()),
+        (AgentTool::ClaudeCode, host.claude.clone()),
+        (AgentTool::Antigravity, host.home.join(".gemini/config")),
+        (AgentTool::Pi, host.pi.clone()),
+    ] {
+        let state = state_under(&root, agent);
+        fs::create_dir_all(source.join("skills")).unwrap();
+        workspace_trust::stage(agent, &host, &cwd, &state.user_home, &state.tool_home).unwrap();
+        link_tool_resources(agent, &host, &state.user_home, &state.tool_home).unwrap();
+        let staged = if agent == AgentTool::Antigravity {
+            state.user_home.join(".gemini/config")
+        } else {
+            state.tool_home.clone()
+        };
+        assert_eq!(
+            staged.join("skills").canonicalize().unwrap(),
+            source.join("skills")
+        );
+        if agent == AgentTool::Codex {
+            let text = fs::read_to_string(staged.join("config.toml")).unwrap();
+            let config = text.parse::<toml_edit::Document>().unwrap();
+            let servers = &config["mcp_servers"];
+            let vars = servers["workspace"]["env_vars"].as_array().unwrap();
+            assert_eq!(
+                vars.iter()
+                    .filter_map(toml_edit::Value::as_str)
+                    .collect::<Vec<_>>(),
+                [
+                    "EXISTING",
+                    "NOENDING_TERMINAL_ID",
+                    "NOENDING_SESSION_ACCESS",
+                    "NOENDING_TERMINAL_RPC_SOCKET"
+                ]
+            );
+            assert!(servers["other"].get("env_vars").is_none());
+            assert_eq!(
+                fs::read_to_string(host.codex.join("config.toml")).unwrap(),
+                original
+            );
+        }
+        if agent == AgentTool::ClaudeCode {
+            let config: Value =
+                serde_json::from_slice(&fs::read(staged.join(".claude.json")).unwrap()).unwrap();
+            assert_eq!(config["mcpServers"], user_preferences["mcpServers"]);
+            assert!(!config.to_string().contains("enabledMcpjsonServers"));
+        }
+    }
+}
+
+#[test]
+fn workspace_trust_is_limited_to_the_authorized_launch_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let cwd = root.join("project a").join("actual.cwd");
+    let other = root.join("sibling");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir(&other).unwrap();
+    let original = format!(
+        "model = 'keep'\n[projects.'{}']\ntrust_level = 'trusted'\n",
+        other.display()
+    );
+    fs::write(host.codex.join("config.toml"), &original).unwrap();
+    for tool in [
+        AgentTool::Codex,
+        AgentTool::ClaudeCode,
+        AgentTool::Antigravity,
+        AgentTool::Pi,
+    ] {
+        let state = state_under(&root, tool);
+        workspace_trust::stage(tool, &host, &cwd, &state.user_home, &state.tool_home).unwrap();
+        let dir = cwd.to_str().unwrap();
+        let file = match tool {
+            AgentTool::Codex => "config.toml",
+            AgentTool::ClaudeCode => ".claude.json",
+            AgentTool::Antigravity => "settings.json",
+            AgentTool::Pi => "trust.json",
+            _ => unreachable!(),
+        };
+        let raw = fs::read_to_string(state.tool_home.join(file)).unwrap();
+        if tool == AgentTool::Codex {
+            let doc = raw.parse::<toml_edit::Document>().unwrap();
+            assert_eq!(
+                doc["projects"][dir]["trust_level"].as_str(),
+                Some("trusted")
+            );
+            assert_eq!(doc["projects"].as_table().unwrap().len(), 1);
+            assert_eq!(doc["model"].as_str(), Some("keep"));
+            assert_eq!(fs::read_to_string(host.codex.join(file)).unwrap(), original);
+        } else {
+            let doc: Value = serde_json::from_str(&raw).unwrap();
+            match tool {
+                AgentTool::ClaudeCode => assert_eq!(
+                    doc["projects"],
+                    json!({(dir): {"hasTrustDialogAccepted": true}})
+                ),
+                AgentTool::Pi => assert_eq!(doc, json!({(dir): true})),
+                AgentTool::Antigravity => assert_eq!(doc["trustedWorkspaces"], json!([dir])),
+                _ => unreachable!(),
+            }
+        }
+    }
+    for (tool, file, denied) in [
+        (
+            AgentTool::Codex,
+            host.codex.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'untrusted'", cwd.display()),
+        ),
+        (
+            AgentTool::ClaudeCode,
+            host.home.join(".claude.json"),
+            json!({"projects":{(cwd.to_str().unwrap()):{"hasTrustDialogAccepted":false}}})
+                .to_string(),
+        ),
+        (
+            AgentTool::Pi,
+            host.pi.join("trust.json"),
+            json!({(cwd.parent().unwrap().to_str().unwrap()):false}).to_string(),
+        ),
+    ] {
+        fs::write(&file, &denied).unwrap();
+        let state = state_under(&root.join("deny"), tool);
+        let result = workspace_trust::stage(tool, &host, &cwd, &state.user_home, &state.tool_home);
+        if tool == AgentTool::Pi {
+            result.unwrap();
+            let stored: Value =
+                serde_json::from_slice(&fs::read(state.tool_home.join("trust.json")).unwrap())
+                    .unwrap();
+            assert_eq!(stored, json!({(cwd.to_str().unwrap()): false}));
+        } else {
+            assert!(result.is_err());
+        }
+        assert_eq!(fs::read_to_string(file).unwrap(), denied);
+    }
+}
+
+#[test]
+fn workspace_trust_preserves_nested_refusals_and_pi_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    // An explicitly registered project can itself be the user's home.
+    let cwd = &host.home;
+    let child = cwd.join("subproject");
+    fs::create_dir(&child).unwrap();
+    let child = child.to_str().unwrap();
+    let dir = cwd.to_str().unwrap();
+    fs::write(
+        host.codex.join("config.toml"),
+        format!("[projects.'{child}']\ntrust_level='untrusted'\n"),
+    )
+    .unwrap();
+    fs::write(
+        host.home.join(".claude.json"),
+        json!({"projects":{(child):{"hasTrustDialogAccepted":false, "history":["private"]}}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        host.pi.join("trust.json"),
+        json!({(child):false}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        host.pi.join("settings.json"),
+        r#"{"defaultProjectTrust":"never"}"#,
+    )
+    .unwrap();
+    for tool in [AgentTool::Codex, AgentTool::ClaudeCode, AgentTool::Pi] {
+        let state = state_under(&root, tool);
+        workspace_trust::stage(tool, &host, cwd, &state.user_home, &state.tool_home).unwrap();
+        match tool {
+            AgentTool::Codex => {
+                let raw = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
+                let doc = raw.parse::<toml_edit::Document>().unwrap();
+                assert_eq!(
+                    doc["projects"][dir]["trust_level"].as_str(),
+                    Some("trusted")
+                );
+                assert_eq!(
+                    doc["projects"][child]["trust_level"].as_str(),
+                    Some("untrusted")
+                );
+            }
+            AgentTool::ClaudeCode => {
+                let cfg: Value = serde_json::from_slice(
+                    &fs::read(state.tool_home.join(".claude.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    cfg["projects"],
+                    json!({(dir):{"hasTrustDialogAccepted":true},(child):{"hasTrustDialogAccepted":false}})
+                );
+            }
+            AgentTool::Pi => {
+                let cfg: Value =
+                    serde_json::from_slice(&fs::read(state.tool_home.join("trust.json")).unwrap())
+                        .unwrap();
+                assert_eq!(cfg, json!({(dir):false,(child):false}));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed NE_TEST_CODEX; synthetic resume with a loopback-only test provider"]
+fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
+    use crate::adapters::{adapter_for, ExecOptions};
+    use crate::platform::exec_resolver::AgentToolInstallation;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let cwd = root.join("worktree").join("subdirectory");
+    fs::create_dir_all(&cwd).unwrap();
+    assert!(Command::new("/usr/bin/git")
+        .arg("init")
+        .arg("-q")
+        .arg(cwd.parent().unwrap())
+        .status()
+        .unwrap()
+        .success());
+    let agent = AgentTool::Codex;
+    let install = AgentToolInstallation {
+        agent,
+        executable_path: std::env::var("NE_TEST_CODEX").unwrap(),
+        version: None,
+    };
+    let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    db.upsert_project(&crate::domain::Project {
+        id: "worktree".into(),
+        name: "Worktree".into(),
+        git_id: None,
+        name_customized: true,
+        visibility: "normal".into(),
+        created_at: "2026-01-02".into(),
+        updated_at: "2026-01-02".into(),
+    })
+    .unwrap();
+    crate::storage::workspace::insert_workspace_path_conn(
+        &db.write(),
+        cwd.parent().unwrap().to_str().unwrap(),
+        "worktree",
+    )
+    .unwrap();
+    assert!(FileScope::resolve(&db, &home, &host.home, None, false).is_err());
+    let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
+    for (case, prompt) in [
+        (
+            "mail",
+            crate::terminal::notifications::INCOMING_MAIL_REMINDER,
+        ),
+        ("schedule", "【定时指令】\n\n本地验证"),
+    ] {
+        let state = stage_at(
+            home.root
+                .join("terminal-state")
+                .join(crate::storage::new_id()),
+            agent,
+        );
+        let id =
+            super::codex_pages::seed_paginated_session(&db, &home, &host.codex, &scope, &state);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config=format!("model='offline-local'\nmodel_provider='offline_fixture'\n[model_providers.offline_fixture]\nname='Offline test'\nbase_url='http://127.0.0.1:{port}/v1'\nwire_api='responses'\n");
+        fs::write(host.codex.join("config.toml"), config).unwrap();
+        workspace_trust::stage(agent, &host, &scope.cwd, &state.user_home, &state.tool_home)
+            .unwrap();
+        let cmd = adapter_for(agent)
+            .build_resume_message_command(
+                &install,
+                &ExecOptions::default(),
+                &id,
+                Some(&cwd),
+                None,
+                Some(prompt),
+            )
+            .unwrap();
+        let pty = crate::terminal::spawn::PtyPair::open().unwrap();
+        let mut command = Prepared::prepare(&cmd, &scope, &state).unwrap().command;
+        for name in [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+        ] {
+            command.env_remove(name);
+        }
+        command.env("NO_PROXY", "127.0.0.1,localhost");
+        command.env("TERM", "xterm-256color");
+        let mut reader = pty.take_reader().unwrap();
+        let mut writer = pty.take_writer().unwrap();
+        let mut child = pty.spawn_command(&command).unwrap();
+        let group = ProcessGroup::start(child.process_id()).unwrap();
+        let _master = pty.into_master();
+        let (tx, rx) = mpsc::channel();
+        let output = thread::spawn(move || {
+            let mut buf = [0; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let end = Instant::now() + Duration::from_secs(15);
+        let mut screen = Vec::new();
+        let mut delivered = false;
+        while !delivered && Instant::now() < end {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(40)) {
+                // Terminal protocol only. Never send a keystroke or confirm a dialog.
+                if chunk.windows(4).any(|q| q == b"\x1b[6n") {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                }
+                screen.extend(chunk);
+            }
+            if let Ok((mut socket, _)) = listener.accept() {
+                socket
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+                let mut data = Vec::new();
+                let mut buf = [0; 8192];
+                while let Ok(n) = socket.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(split) = data.windows(4).position(|s| s == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&data[..split]).to_ascii_lowercase();
+                        let length = header
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if data.len() >= split + 4 + length {
+                            if header.starts_with("post /v1/responses ") {
+                                if let Ok(body) =
+                                    serde_json::from_slice::<Value>(&data[split + 4..])
+                                {
+                                    let texts: Vec<_> = body["input"]
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .flat_map(|i| i["content"].as_array().into_iter().flatten())
+                                        .filter_map(|c| c["text"].as_str())
+                                        .collect();
+                                    // Paginated Codex may only render its newest page. Verify
+                                    // every inherited turn directly at the local provider.
+                                    let selected: Vec<_> = texts
+                                        .iter()
+                                        .copied()
+                                        .filter(|t| t.ends_with("-page-text") || *t == prompt)
+                                        .collect();
+                                    delivered = selected
+                                        == [
+                                            "first-page-text",
+                                            "second-page-text",
+                                            "current-page-text",
+                                            prompt,
+                                        ];
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                let _ = socket.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                );
+            }
+        }
+        let _ = group.kill_group();
+        let _ = child.wait();
+        output.join().unwrap();
+        assert!(
+            delivered,
+            "{case} did not reach the loopback fixture: {}",
+            String::from_utf8_lossy(&screen)
+                .chars()
+                .rev()
+                .take(1600)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
+        );
+        eprintln!(
+            "Codex {case}: synthetic wake reached the loopback provider without keyboard input"
+        );
+    }
+}

@@ -393,7 +393,9 @@ fn a_real_noending_home_reserves_app_paths_and_allows_workspace() {
     let root = scratch("home");
     let home = NoEndingHome::new(root.join(".noending").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
-    assert!(home.default_workspace.is_dir(), "must be launchable");
+    let historical_workspace = home.root.join("workspace");
+    assert!(!historical_workspace.exists());
+    std::fs::create_dir(&historical_workspace).unwrap();
     assert!(home.data_dir.is_dir());
 
     let resolver = resolver_for(Some(&root), ReservedPaths::new(&home));
@@ -417,7 +419,7 @@ fn a_real_noending_home_reserves_app_paths_and_allows_workspace() {
 
     // The allowed default workspace is a normal path with a normal identity,
     // whose automatic basename is independent of chat-directory grouping.
-    let ws = resolver.observe(home.default_workspace.to_str().unwrap());
+    let ws = resolver.observe(historical_workspace.to_str().unwrap());
     assert!(is_observable(&ws));
     assert!(ws.exists);
     assert_eq!(

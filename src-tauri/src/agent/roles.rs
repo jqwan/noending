@@ -91,7 +91,7 @@ pub(super) fn name(text: &str, label: &str) -> Result<String> {
     Ok(value)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredRole {
     pub(super) id: Uuid,
@@ -229,7 +229,7 @@ pub(super) fn write_toml(
 }
 
 pub(super) fn template_directory(home: &Path) -> PathBuf {
-    home.join(TEMPLATE_DIRECTORY)
+    crate::workspace::vault::physical(home, Path::new(TEMPLATE_DIRECTORY))
 }
 
 fn template_filename(id: Uuid) -> String {

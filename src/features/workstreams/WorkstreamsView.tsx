@@ -311,11 +311,6 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                             <span>{p.name}</span>
                           </span>
                         ))}
-                        {c.agents?.map(agent => (
-                          <span key={`agent-${agent.id}`} title={agent.name} className="task-list-project">
-                            <Icon name="spark" /><span>{agent.name}</span>
-                          </span>
-                        ))}
                         <span title={c.last_activity_at ?? c.updated_at}>
                           {timeAgo(c.last_activity_at ?? c.updated_at)}
                         </span>

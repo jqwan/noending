@@ -56,6 +56,22 @@ impl Snapshot {
             regenerate,
         })
     }
+    /// Reading task materials must grant no more access to raw messages than
+    /// reading each included run through the room API. An incremental snapshot
+    /// can legitimately begin after rounds the caller did not participate in.
+    pub(super) fn readable_by(&self, conn: &Connection, session: &str) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT NOT EXISTS (
+                SELECT 1 FROM collaboration_messages m JOIN collaboration_rooms r ON r.id=m.room_id
+                WHERE r.task_id=?1 AND m.seq>?2 AND m.seq<=?3
+                  AND NOT EXISTS (SELECT 1 FROM collaboration_run_members p
+                     JOIN collaboration_runs run ON run.id=p.run_id
+                     WHERE p.run_id=m.run_id AND run.room_id=r.id AND p.session_id=?4)
+            )",
+            params![self.id, self.from, self.through, session],
+            |row| row.get(0),
+        )?)
+    }
     pub(super) fn validate(&self, conn: &Connection) -> Result<()> {
         if guard(conn, &self.id)? != self.guard {
             return Err(stale());

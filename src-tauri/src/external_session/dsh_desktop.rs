@@ -15,8 +15,32 @@ const SOURCE: &str = include_str!("../../../integrations/deepseek-harness/sessio
 const ENTRY: &str =
     "- insert:\n  - id: noending-session-bridge\n    name: ./noending-session-bridge.mjs\n";
 
-pub(crate) fn prepare_config() -> CliResult<()> {
-    ensure_bridge(&runtime_home()?.join("profiles/desktop"))
+pub(crate) fn prepare_config(
+    home: &crate::workspace::home::NoEndingHome,
+    executable: &Path,
+) -> CliResult<()> {
+    let profile = runtime_home()?.join("profiles/desktop");
+    ensure_endpoint(&profile, executable, &home.root_str())
+}
+
+fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> CliResult<()> {
+    let path = profile.join("noending-connector.json");
+    let expected = serde_json::json!({"home":home,"executable":executable});
+    let before = read_optional(&path)?;
+    if path.is_symlink()
+        || (!before.is_empty()
+            && serde_json::from_str::<serde_json::Value>(&before).ok() != Some(expected.clone()))
+    {
+        return Err(CliError::new(
+            "dsh_bridge_conflict",
+            "DeepSeek Harness 已连接其他 NoEnding 目录",
+        ));
+    }
+    ensure_bridge(profile)?;
+    if before.is_empty() {
+        write_private_atomic(&path, &expected.to_string())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn runtime_home() -> CliResult<PathBuf> {
@@ -166,6 +190,27 @@ mod tests {
             changed
         );
         fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn bridge_binds_one_home_and_cannot_be_retargeted_by_a_second_workspace() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path();
+        let executable = Path::new("/qa/data/desktop-connector/ne");
+        ensure_endpoint(path, executable, "/qa").unwrap();
+        let original = fs::read(path.join("noending-connector.json")).unwrap();
+        ensure_endpoint(path, executable, "/qa").unwrap();
+        assert_eq!(
+            ensure_endpoint(path, Path::new("/other/ne"), "/other")
+                .unwrap_err()
+                .code,
+            "dsh_bridge_conflict"
+        );
+        assert_eq!(
+            fs::read(path.join("noending-connector.json")).unwrap(),
+            original
+        );
+        assert!(!SOURCE.contains("LAUNCH_KEY"));
     }
 
     fn tempfile_home() -> PathBuf {

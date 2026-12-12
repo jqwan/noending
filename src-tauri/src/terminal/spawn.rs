@@ -148,7 +148,7 @@ pub(crate) fn wrapped_command(
         let dir = shell_quote(&cwd.to_string_lossy());
         if require_cwd {
             script.push_str(&format!(
-                "cd {dir} 2>/dev/null || {{ printf 'NoEnding: 档案目录不可用: %s\\n' {dir}; exit 1; }}\n",
+                "cd {dir} 2>/dev/null || {{ printf 'NoEnding: 工作目录不可用: %s\\n' {dir}; exit 1; }}\n",
             ));
         } else {
             script.push_str(&format!(
@@ -188,7 +188,7 @@ pub(crate) fn wrapped_command(
         let dir = ps_quote(&cwd.to_string_lossy());
         if require_cwd {
             script.push_str(&format!(
-                "try {{ Set-Location -LiteralPath {dir} -ErrorAction Stop }} catch {{ Write-Host ('NoEnding: 档案目录不可用: ' + {dir}); exit 1 }}\n",
+                "try {{ Set-Location -LiteralPath {dir} -ErrorAction Stop }} catch {{ Write-Host ('NoEnding: 工作目录不可用: ' + {dir}); exit 1 }}\n",
             ));
         } else {
             script.push_str(&format!(
@@ -291,7 +291,7 @@ mod tests {
         let missing = run();
         assert!(!missing.status.success());
         let output = String::from_utf8_lossy(&missing.stdout);
-        assert!(output.contains("档案目录不可用"));
+        assert!(output.contains("工作目录不可用"));
         assert!(!output.contains(content));
     }
 

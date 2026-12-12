@@ -1,8 +1,9 @@
 //! Native desktop MCP connectors use macOS process evidence at the socket boundary.
-//! A launch is valid only for the lifetime of the app started by this desktop.
+//! No launch secret. Each application must prove its live transport and publisher.
 mod apps;
 use super::mcp_config::{config_conflict, managed_server_matches};
-pub(crate) mod supervisor;
+pub(super) use apps::managed_profile;
+mod installation;
 
 use super::{trusted_launch, ExternalHost};
 use crate::{
@@ -36,7 +37,11 @@ use uuid::Uuid;
 const PLUGIN_NAME: &str = "noending-session-mailbox";
 const LEGACY_SERVER: &str = "noending_session_mailbox";
 const SOCKET: &str = "mcp.sock";
-const OWNER: &str = "desktop.lock";
+// An endpoint from another Home must fail before the connector transmits data.
+// Never obtain the expected lock location from the discovery record itself.
+fn owner_path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
+    installation::directory(home).join(format!("{}.lock", host.connector_name()))
+}
 const LIMIT: usize = 4 * 1024 * 1024;
 const SERVER_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -57,7 +62,11 @@ unsafe extern "C" {
         pipes: bool,
     ) -> bool;
     fn noending_native_desktop_file_hash(path: *const libc::c_char, hash: *mut u8) -> bool;
-    fn noending_native_desktop_live_hash(pid: libc::pid_t, hash: *mut u8) -> bool;
+    fn noending_native_desktop_live_hash(
+        pid: libc::pid_t,
+        hash: *mut u8,
+        require_runtime: bool,
+    ) -> bool;
 }
 
 pub(super) fn available(host: ExternalHost) -> bool {
@@ -140,7 +149,7 @@ fn hardened_file(path: &Path) -> Option<CodeHash> {
 
 fn hardened_process(identity: &ProcessIdentity) -> Option<CodeHash> {
     let mut hash = CodeHash::default();
-    (unsafe { noending_native_desktop_live_hash(identity.pid() as _, hash.as_mut_ptr()) }
+    (unsafe { noending_native_desktop_live_hash(identity.pid() as _, hash.as_mut_ptr(), true) }
         && identity.is_live())
     .then_some(hash)
 }
@@ -151,11 +160,6 @@ fn peer(stream: &UnixStream) -> Option<ProcessIdentity> {
         .ok()
         .filter(|pid| *pid > 1)
         .and_then(ProcessIdentity::for_pid)
-}
-
-fn same_group(left: &ProcessIdentity, right: &ProcessIdentity) -> bool {
-    let group = unsafe { libc::getpgid(left.pid() as _) };
-    group > 0 && unsafe { libc::getpgid(right.pid() as _) } == group
 }
 
 fn for_lock(path: &Path, create: bool) -> io::Result<File> {
@@ -223,11 +227,14 @@ struct Socket {
 }
 
 impl Socket {
-    fn bind() -> CliResult<Self> {
+    fn bind(owner_path: &Path) -> CliResult<Self> {
         let directory = tempfile::Builder::new()
             .prefix("noending-native-")
             .tempdir_in("/tmp")?;
-        let owner = for_lock(&directory.path().join(OWNER), true)?;
+        let owner = match for_lock(owner_path, true) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => for_lock(owner_path, false)?,
+            result => result?,
+        };
         track_connector(&owner)?;
         let listener = UnixListener::bind(directory.path().join(SOCKET))?;
         listener.set_nonblocking(true)?;
@@ -239,181 +246,170 @@ impl Socket {
     }
 }
 
-struct Launch {
-    runtime: supervisor::Runtime,
-    app: PathBuf,
-    profile: &'static AppSpec,
-    connector: PathBuf,
-    connector_hash: CodeHash,
-    socket: Socket,
-    connected: bool,
+fn paired_stdio(connector: &ProcessIdentity, agent: &ProcessIdentity, profile: &AppSpec) -> bool {
+    unsafe {
+        noending_native_desktop_match_stdio(
+            connector.pid() as _,
+            agent.pid() as _,
+            profile.uses_pipes,
+        )
+    }
 }
 
-impl Launch {
-    fn is_live(&self) -> bool {
-        self.runtime.is_live()
+/// Require the GUI registered with Launch Services, not just a command-line
+/// invocation of an otherwise valid Electron binary running as Node.
+fn gui_for_connector(host: ExternalHost, connector: &ProcessIdentity) -> Option<ProcessIdentity> {
+    use objc2_app_kit::NSRunningApplication;
+    use objc2_foundation::NSString;
+    let profile = spec(host)?;
+    let app = Path::new(profile.bundle);
+    let agent = connector.parent()?;
+    if !paired_stdio(connector, &agent, profile) {
+        return None;
     }
+    let mut worker = agent.clone();
+    for expected in profile.workers {
+        if !signed_process(
+            &worker,
+            &app.join(expected.executable),
+            &profile.requirement(expected),
+        ) {
+            return None;
+        }
+        worker = worker.parent()?;
+    }
+    // ChatGPT runs the backend either directly or via its signed helper.
+    if host == ExternalHost::Codex && process_path(&worker)? != app.join(profile.gui.executable) {
+        let helper = &apps::CODEX_HELPER;
+        let path = app.join(helper.executable).canonicalize().ok()?;
+        if !path.starts_with(app) || !signed_process(&worker, &path, &profile.requirement(helper)) {
+            return None;
+        }
+        worker = worker.parent()?;
+    }
+    if !signed_process(
+        &worker,
+        &app.join(profile.gui.executable),
+        &profile.requirement(&profile.gui),
+    ) {
+        return None;
+    }
+    let running = objc2::rc::autoreleasepool(|_| {
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+            profile.gui.identifier,
+        ))
+        .iter()
+        .any(|app| !app.isTerminated() && app.processIdentifier() == worker.pid() as i32)
+    });
+    (running && worker.is_live() && connector.parent().as_ref() == Some(&agent)).then_some(worker)
+}
 
-    fn verify_origin(&self, connector: &ProcessIdentity) -> bool {
-        if process_path(connector).as_deref() != Some(&self.connector) {
-            return false;
-        }
-        if hardened_process(connector) != Some(self.connector_hash) {
-            return false;
-        }
-        let Some(agent) = connector.parent() else {
-            return false;
-        };
-        if !same_group(connector, &agent)
-            || !unsafe {
-                noending_native_desktop_match_stdio(
-                    connector.pid() as _,
-                    agent.pid() as _,
-                    self.profile.uses_pipes,
-                )
-            }
+struct Listener {
+    connector: installation::Connector,
+    socket: Socket,
+    verified_gui: Option<ProcessIdentity>,
+}
+
+impl Listener {
+    fn verify_origin(&mut self, host: ExternalHost, connector: &ProcessIdentity) -> bool {
+        if process_path(connector).as_ref() != Some(&self.connector.executable)
+            || hardened_process(connector) != Some(self.connector.hash)
         {
             return false;
         }
-        let mut worker = agent.clone();
-        for expected in self.profile.workers {
-            if !signed_process(
-                &worker,
-                &self.app.join(expected.executable),
-                &self.profile.requirement(expected),
-            ) {
-                return false;
-            }
-            let Some(parent) = worker.parent() else {
+        let Some(gui) = gui_for_connector(host, connector) else {
+            return false;
+        };
+        if self.verified_gui.as_ref() != Some(&gui) {
+            let Some(profile) = spec(host) else {
                 return false;
             };
-            worker = parent;
+            if verified_bundle(host, profile).is_err()
+                || gui_for_connector(host, connector).as_ref() != Some(&gui)
+            {
+                return false;
+            }
+            self.verified_gui = Some(gui);
         }
-        worker == self.runtime.gui
-            && signed_process(
-                &self.runtime.gui,
-                &self.app.join(self.profile.gui.executable),
-                &self.profile.requirement(&self.profile.gui),
-            )
-            && connector.parent().as_ref() == Some(&agent)
+        true
     }
 }
 
 #[derive(Default)]
 pub(super) struct Desktop {
-    launches: Mutex<HashMap<ExternalHost, Launch>>,
+    listeners: Mutex<HashMap<ExternalHost, Listener>>,
+    setup: Mutex<()>,
 }
 
 impl Desktop {
     pub(super) fn connected(&self, host: ExternalHost) -> bool {
-        self.launches
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get_mut(&host)
-            .is_some_and(|launch| launch.connected && launch.is_live())
-    }
-
-    pub(super) fn revoke(&self, home: &NoEndingHome, host: ExternalHost) {
-        let mut state = self.launches.lock().unwrap_or_else(|err| err.into_inner());
-        state.remove(&host);
-        let _ = fs::remove_file(discovery(home, host));
-        if let Ok(connector) = cli::executable().and_then(|path| Ok(path.canonicalize()?)) {
-            supervisor::Runtime::revoke(home, host, &connector);
-        }
+        let Ok(state) = self.listeners.try_lock() else {
+            return false;
+        };
+        state
+            .get(&host)
+            .and_then(|l| l.verified_gui.as_ref())
+            .is_some_and(ProcessIdentity::is_live)
     }
 
     pub(super) fn detach(&self, home: &NoEndingHome) {
-        let mut state = self.launches.lock().unwrap_or_else(|err| err.into_inner());
+        let mut state = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
         for host in state.drain().map(|(host, _)| host) {
             let _ = fs::remove_file(discovery(home, host));
         }
     }
 
-    pub(super) fn restore(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
-        if !trusted_launch::LaunchAuthorization::load(home, host)?.enabled {
-            return Ok(());
+    pub(super) fn prepare(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
+        let _setup = self.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if !available(host) {
+            return Err(host.access_required());
         }
-        let mut state = self.launches.lock().unwrap_or_else(|err| err.into_inner());
-        let connector = cli::executable()?.canonicalize()?;
-        let Some(runtime) = supervisor::Runtime::restore(home, host, &connector) else {
-            return Ok(());
-        };
-        let denied = || host.access_required();
-        let profile = spec(host).ok_or_else(denied)?;
-        let app = verified_bundle(host, profile)?;
-        let connector_hash = hardened_file(&connector).ok_or_else(denied)?;
-        let launch = Self::publish(home, host, runtime, app, connector, connector_hash, profile)?;
-        state.insert(host, launch);
+        let connector = installation::install(home)?;
+        // Keep existing trusted application commands stable across the vault
+        // move. Verification above still compares the physical executable.
+        let command =
+            crate::workspace::vault::logical(&home.root.canonicalize()?, &connector.executable);
+        apps::prepare_config(host, home, &command)?;
+        self.publish(home, host, connector)
+    }
+
+    pub(super) fn restore(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
+        if let Some(connector) = installation::installed(home) {
+            self.publish(home, host, connector)?;
+        }
         Ok(())
     }
 
     fn publish(
-        home: &NoEndingHome,
-        host: ExternalHost,
-        runtime: supervisor::Runtime,
-        app: PathBuf,
-        connector: PathBuf,
-        connector_hash: CodeHash,
-        profile: &'static AppSpec,
-    ) -> CliResult<Launch> {
-        let socket = Socket::bind()?;
-        trusted_launch::write_private_atomic(
-            &discovery(home, host),
-            &serde_json::to_string(socket.directory.path())?,
-        )?;
-        Ok(Launch {
-            runtime,
-            app,
-            profile,
-            connector,
-            connector_hash,
-            socket,
-            connected: false,
-        })
-    }
-
-    pub(crate) fn open(
         &self,
         home: &NoEndingHome,
         host: ExternalHost,
-        uri: &str,
-    ) -> CliResult<Option<bool>> {
-        use objc2_app_kit::NSRunningApplication;
-        use objc2_foundation::NSString;
-
-        let mut state = self.launches.lock().unwrap_or_else(|err| err.into_inner());
+        connector: installation::Connector,
+    ) -> CliResult<()> {
+        let mut state = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
         if !trusted_launch::LaunchAuthorization::load(home, host)?.enabled {
-            return Ok(None);
+            return Ok(());
         }
-        if state.get(&host).is_some_and(Launch::is_live) {
-            return Ok(Some(false));
+        if let Some(active) = state.get_mut(&host) {
+            active.connector = connector;
+            return Ok(());
         }
-        let denied = || host.access_required();
-        let profile = spec(host).ok_or_else(denied)?;
-        if NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
-            profile.gui.identifier,
-        ))
-        .iter()
-        .any(|app| !app.isTerminated())
-        {
-            return Ok(None);
-        }
-        let app = verified_bundle(host, profile)?;
-        let connector = cli::executable()?.canonicalize()?;
-        let signing_required = || {
-            CliError::new(
-                "native_desktop_signing_required",
-                "桌面授权需要启用 Hardened Runtime 的 NoEnding 桌面和连接器。",
-            )
-        };
-        let desktop = ProcessIdentity::for_pid(std::process::id()).ok_or_else(signing_required)?;
-        hardened_process(&desktop).ok_or_else(signing_required)?;
-        let connector_hash = hardened_file(&connector).ok_or_else(signing_required)?;
-        apps::prepare_config(host, home, &connector)?;
-        let runtime = supervisor::Runtime::start(home, host, app.clone(), &connector, uri)?;
-        let launch = Self::publish(home, host, runtime, app, connector, connector_hash, profile)?;
-        state.insert(host, launch);
-        Ok(Some(true))
+        let socket = Socket::bind(&owner_path(home, host))?;
+        let endpoint = installation::Endpoint::current(socket.directory.path().to_owned())
+            .ok_or_else(|| host.access_required())?;
+        trusted_launch::write_private_atomic(
+            &discovery(home, host),
+            &serde_json::to_string(&endpoint)?,
+        )?;
+        state.insert(
+            host,
+            Listener {
+                socket,
+                connector,
+                verified_gui: None,
+            },
+        );
+        Ok(())
     }
 
     pub(super) fn serve_pending(
@@ -422,18 +418,13 @@ impl Desktop {
         host: ExternalHost,
         dispatch: impl FnOnce(String, Command, Option<String>) -> CliResult<Value>,
     ) {
-        let Ok(mut state) = self.launches.try_lock() else {
+        let Ok(mut state) = self.listeners.try_lock() else {
             return;
         };
-        let Some(launch) = state.get_mut(&host) else {
+        let Some(listener) = state.get_mut(&host) else {
             return;
         };
-        if !launch.is_live() {
-            state.remove(&host);
-            let _ = fs::remove_file(discovery(home, host));
-            return;
-        }
-        let Ok((mut stream, _)) = launch.socket.listener.accept() else {
+        let Ok((mut stream, _)) = listener.socket.listener.accept() else {
             return;
         };
         if stream.set_nonblocking(false).is_err()
@@ -445,9 +436,6 @@ impl Desktop {
         let denied = || host.access_required();
         let result = (|| {
             let identity = peer(&stream).ok_or_else(denied)?;
-            if !launch.verify_origin(&identity) {
-                return Err(denied());
-            }
             let request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
             if request.host != host {
                 return Err(denied());
@@ -456,13 +444,15 @@ impl Desktop {
                 for_lock(&connector_lock(home, host, request.lock), false).map_err(|_| denied())?;
             if peer(&stream).as_ref() != Some(&identity)
                 || connector_owner(&file).as_ref() != Some(&identity)
-                || !launch.is_live()
+                || !listener.verify_origin(host, &identity)
             {
                 return Err(denied());
             }
-            launch.connected = true;
-            dispatch(request.native_id, request.command, request.request_id)
+            Ok(request)
         })();
+        drop(state);
+        let result = result
+            .and_then(|request| dispatch(request.native_id, request.command, request.request_id));
         let _ = write_frame(&mut stream, cli::envelope(result).to_string().as_bytes());
     }
 }
@@ -476,23 +466,15 @@ pub(super) fn call(
 ) -> CliResult<Value> {
     let denied = || host.access_required();
     let endpoint = fs::read(discovery(home, host)).map_err(|_| denied())?;
-    let directory: PathBuf = serde_json::from_slice(&endpoint).map_err(|_| denied())?;
-    let owner_file = for_lock(&directory.join(OWNER), false).map_err(|_| denied())?;
+    let endpoint: installation::Endpoint =
+        serde_json::from_slice(&endpoint).map_err(|_| denied())?;
+    let directory = &endpoint.directory;
+    let owner_file = for_lock(&owner_path(home, host), false).map_err(|_| denied())?;
     let mut stream = UnixStream::connect(directory.join(SOCKET)).map_err(|_| denied())?;
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let server = peer(&stream).ok_or_else(denied)?;
-    let executable = std::env::current_exe()?.canonicalize()?;
-    let Some(server_path) = process_path(&server) else {
-        return Err(denied());
-    };
-    if connector_owner(&owner_file).as_ref() != Some(&server)
-        || (server_path != executable && server_path != executable.with_file_name("noending"))
-    {
-        return Err(denied());
-    }
-    let expected_server = hardened_file(&server_path).ok_or_else(denied)?;
-    if hardened_process(&server) != Some(expected_server) {
+    if connector_owner(&owner_file).as_ref() != Some(&server) || !endpoint.matches(&server) {
         return Err(denied());
     }
     cli::transport::private_dir(&lock_dir(home, host))?;
@@ -682,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the four official Apple Silicon applications in /Applications"]
+    #[ignore = "requires the six official Apple Silicon applications in /Applications"]
     fn installed_native_hosts_pass_publisher_and_resource_verification() {
         for host in ExternalHost::NATIVE {
             let profile = spec(host).unwrap();
@@ -693,8 +675,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set NOENDING_TEST_CODEX_CONNECTOR_PID to an existing ChatGPT stdio connector"]
+    fn live_chatgpt_connector_requires_both_signed_backend_and_matched_pipes() {
+        let pid = std::env::var("NOENDING_TEST_CODEX_CONNECTOR_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let connector = ProcessIdentity::for_pid(pid).unwrap();
+        let gui = gui_for_connector(ExternalHost::Codex, &connector).expect("signed ChatGPT GUI");
+        assert!(!paired_stdio(
+            &connector,
+            &gui,
+            spec(ExternalHost::Codex).unwrap()
+        ));
+        assert!(gui_for_connector(ExternalHost::Dsh, &connector).is_none());
+        assert!(
+            gui_for_connector(ExternalHost::Codex, &ProcessIdentity::current().unwrap()).is_none()
+        );
+    }
+
+    #[test]
     fn unix_connection_returns_kernel_identity_at_both_ends() {
-        let socket = Socket::bind().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let socket = Socket::bind(&home.path().join("owner")).unwrap();
         let client = UnixStream::connect(socket.directory.path().join(SOCKET)).unwrap();
         let (server, _) = socket.listener.accept().unwrap();
         let identity = ProcessIdentity::for_pid(std::process::id()).unwrap();
@@ -704,7 +707,8 @@ mod tests {
 
     #[test]
     fn native_socket_discovery_cannot_survive_the_desktop_endpoint() {
-        let socket = Socket::bind().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let socket = Socket::bind(&home.path().join("owner")).unwrap();
         let address = socket.directory.path().join(SOCKET);
         assert!(UnixStream::connect(&address).is_ok());
         drop(socket);

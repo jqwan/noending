@@ -85,7 +85,7 @@ bool noending_native_desktop_resource_sealed(const unsigned char *bytes, size_t 
     return sealed;
 }
 
-static bool hardened_hash(SecCodeRef code, unsigned char hash[20]) {
+static bool signing_hash(SecCodeRef code, unsigned char hash[20], bool require_runtime) {
     CFDictionaryRef info = NULL;
     if (SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) != errSecSuccess ||
         !info) return false;
@@ -109,7 +109,7 @@ static bool hardened_hash(SecCodeRef code, unsigned char hash[20]) {
     int32_t flags = 0;
     bool valid = restricted && number &&
         CFNumberGetValue(number, kCFNumberSInt32Type, &flags) &&
-        (flags & kSecCodeSignatureRuntime) && cdhash && CFDataGetLength(cdhash) == 20;
+        (!require_runtime || (flags & kSecCodeSignatureRuntime)) && cdhash && CFDataGetLength(cdhash) == 20;
     if (valid) memcpy(hash, CFDataGetBytePtr(cdhash), 20);
     CFRelease(info);
     return valid;
@@ -122,16 +122,16 @@ bool noending_native_desktop_file_hash(const char *path, unsigned char hash[20])
     SecStaticCodeRef code = NULL;
     bool valid = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code) == errSecSuccess &&
         SecStaticCodeCheckValidity(code, kSecCSStrictValidate, NULL) == errSecSuccess &&
-        hardened_hash((SecCodeRef)code, hash);
+        signing_hash((SecCodeRef)code, hash, true);
     if (code) CFRelease(code);
     CFRelease(url);
     return valid;
 }
 
-bool noending_native_desktop_live_hash(int pid, unsigned char hash[20]) {
+bool noending_native_desktop_live_hash(int pid, unsigned char hash[20], bool require_runtime) {
     SecCodeRef guest = copy_guest(pid);
     bool valid = guest && SecCodeCheckValidity(guest, kSecCSDefaultFlags, NULL) == errSecSuccess &&
-        hardened_hash(guest, hash);
+        signing_hash(guest, hash, require_runtime);
     if (guest) CFRelease(guest);
     return valid;
 }

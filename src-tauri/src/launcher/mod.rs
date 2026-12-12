@@ -4,17 +4,18 @@
 //! synchronizes or injects Context: a launch carries only launch facts (agent tool,
 //! cwd, runtime) and an optional first user turn for New.
 //! Context is consumed on demand from the Session / Workstream pages.
-//! Interactive terminal sessions use each agent tool’s full-access launch mode.
 //!
 //! Working directory: every launch resolves
 //! its directory through `resolve_new_cwd` / `resolve_resume_cwd`, which read
-//! the explicit cwd and NoEnding Home's default workspace. The
+//! the selected or recorded directory. The
 //! answer, including *which tier*
 //! produced it, is carried on the PreparedLaunch and hashed into its state
 //! fingerprint, so Preview-Launch Identity covers the directory as well as the
 //! runtime intent.
 
 pub mod availability;
+#[cfg(all(test, target_os = "macos"))]
+mod reconnect_tests;
 
 use std::path::PathBuf;
 
@@ -37,10 +38,7 @@ pub enum CwdSource {
     /// Resume: the Session's own recorded cwd, which stays authoritative
     /// whenever it is a real directory ("Sessions keep their own cwd").
     SessionCwd,
-    /// NoEnding Home's default workspace (`<home>/workspace`).
-    DefaultWorkspace,
-    /// Nothing resolved: the agent tool starts in the terminal's own default
-    /// directory. Honest, never implied.
+    /// Desktop continuation may have no working directory.
     #[default]
     Unresolved,
 }
@@ -50,7 +48,6 @@ impl CwdSource {
         match self {
             Self::Explicit => "explicit",
             Self::SessionCwd => "session_cwd",
-            Self::DefaultWorkspace => "default_workspace",
             Self::Unresolved => "unresolved",
         }
     }
@@ -75,19 +72,9 @@ pub struct CwdResolution {
 
 impl CwdResolution {
     fn explicit(cwd: String) -> Self {
-        // The user named this directory, so it is launched in even when it is
-        // not there yet — silently substituting another tier would override
-        // explicit intent. It is *annotated*, because macOS would cd to $HOME
-        // after a failed `cd`, and the user deserves to know that.
-        let note = if is_usable_directory(&cwd) {
-            None
-        } else {
-            Some("指定的目录当前不是一个可用的目录，运行工具 可能落在终端默认目录".into())
-        };
         Self {
             source: CwdSource::Explicit,
             cwd: Some(cwd),
-            note,
             ..Default::default()
         }
     }
@@ -112,25 +99,16 @@ impl CwdResolution {
     }
 }
 
-/// The non-database facts a launch needs.
-///
-/// Today that is exactly one thing: NoEnding Home's default workspace, which is
-/// a *filesystem/Home* fact — no DB row holds it, so a DB-only fingerprint
-/// can never notice it moving. Production passes one built from the managed
-/// [`crate::workspace::home::NoEndingHome`]; tests pass literals, which is what
-/// keeps ("no test may resolve the real Home") true here.
+/// Home used to prepare this launch. Changing it invalidates the preview.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchWorkspace {
-    /// `<home>/workspace`. `None` means "not known to this launcher", which
-    /// removes tier 3 from the chain rather than guessing at a directory.
-    pub default_workspace: Option<String>,
+    pub home_root: Option<String>,
 }
 
 impl LaunchWorkspace {
-    /// Production shape: the Home's default workspace, as a string.
     pub fn from_home(home: &crate::workspace::home::NoEndingHome) -> Self {
         Self {
-            default_workspace: Some(home.default_workspace_str()),
+            home_root: Some(home.root_str()),
         }
     }
 }
@@ -175,6 +153,8 @@ pub struct LaunchResult {
 pub struct EmbeddedSpawn<'a> {
     pub registry: &'a crate::terminal::TerminalRegistry,
     pub reconnect: Option<&'a crate::terminal::TerminalSummary>,
+    /// Set only by verified, direct users. Scheduled and agent requests leave it false.
+    pub user_initiated: bool,
     pub spawn: fn(
         &AgentToolCommand,
         &crate::terminal::EmbeddedTarget,
@@ -192,8 +172,7 @@ impl SessionLauncher {
     /// does NOT write any file, and does NOT touch Context.
     ///
     /// `cwd` is the caller's explicit directory: when present it IS the launch
-    /// directory and nothing below it is consulted. Otherwise the
-    /// NoEnding default workspace is used.
+    /// directory. The launcher requires an existing project directory.
     pub fn prepare_new_in(
         &self,
         db: &Db,
@@ -217,7 +196,7 @@ impl SessionLauncher {
                 "该 运行工具 已关闭用于新建会话，请在 运行工具 设置中启用",
             ));
         }
-        let resolution = resolve_new_cwd(cwd, workspace)?;
+        let resolution = resolve_new_cwd(cwd)?;
         let runtime = resolve_launch_runtime(db, agent, runtime_override)?;
         let (fingerprint, _) = compute_state_fingerprint_with_runtime(
             db,
@@ -280,7 +259,7 @@ impl SessionLauncher {
             return Err(other("会话已在已归档，无法继续；请先恢复会话"));
         }
 
-        let resolution = resolve_resume_cwd(db, session_id, workspace)?;
+        let resolution = resolve_resume_cwd(&session)?;
         // The Continue route rides on the session's SOURCE FORMAT: it tells
         // whether the agent tool's CLI can resume at all and how
         // (`AgentAdapter::continue_route`). A refusal is stated HERE, at
@@ -337,7 +316,7 @@ impl SessionLauncher {
     ///    re-resolving).
     /// 3. Launching does not write or inject Context or sync history.
     ///
-    /// The default workspace is a Home fact the fingerprint has to re-read from
+    /// The data root is a Home fact the fingerprint has to re-read from
     /// *now*: if the Home moved after Preview, the prepared launch must abort,
     /// not start the agent tool in a directory the user never saw.
     pub fn launch_prepared_in(
@@ -376,7 +355,10 @@ impl SessionLauncher {
         open: fn(&str) -> Result<()>,
         embedded: Option<&EmbeddedSpawn<'_>>,
     ) -> Result<LaunchResult> {
-        let resolution = recompute_launch_cwd(db, prepared, workspace)?;
+        let resolution = recompute_launch_cwd(db, prepared)?;
+        if prepared.desktop_open.is_none() && resolution.cwd.is_none() {
+            return Err(other("该会话没有记录工作目录，无法在终端续接"));
+        }
         let (current_fingerprint, launch_agent_id) = compute_state_fingerprint_with_runtime(
             db,
             &prepared.mode,
@@ -441,9 +423,10 @@ impl SessionLauncher {
                     &cmd,
                     &crate::terminal::EmbeddedTarget {
                         registry: embedded.registry,
+                        user_initiated: embedded.user_initiated,
                         session_id: None,
                         launch_agent_id,
-                        require_cwd: launch_agent_id.is_some(),
+                        require_cwd: true,
                         root_native_session_id: expected_root_session_id.as_deref(),
                         agent: prepared.agent,
                     },
@@ -549,9 +532,10 @@ impl SessionLauncher {
                     &cmd,
                     &crate::terminal::EmbeddedTarget {
                         registry: embedded.registry,
+                        user_initiated: embedded.user_initiated,
                         session_id: Some(session_id),
                         launch_agent_id: None,
-                        require_cwd: false,
+                        require_cwd: true,
                         root_native_session_id: Some(&session.root_native_session_id),
                         agent: session.agent,
                     },
@@ -591,7 +575,7 @@ impl SessionLauncher {
 ///
 /// * the agent tool runtime override intent;
 /// * the resolved launch directory and the tier that produced it;
-/// * NoEnding Home's default workspace, which is not in the DB at all;
+/// * the active NoEnding Home;
 /// * in resume mode: whether the Session still exists, its `last_activity_at`,
 ///   its source cursor, its **`workspace_path_id`**, its native identity and
 ///   its launch identity.
@@ -646,7 +630,23 @@ fn compute_state_fingerprint_with_runtime(
         return Err(other("该 运行工具 已关闭用于新建会话"));
     }
     let archive_project = if mode == "new" {
-        archive_launch_identity(db, resolution.cwd.as_deref())?
+        let logical = workspace
+            .home_root
+            .as_deref()
+            .zip(resolution.cwd.as_deref())
+            .map(|(root, cwd)| {
+                crate::workspace::vault::logical(
+                    std::path::Path::new(root),
+                    std::path::Path::new(cwd),
+                )
+            });
+        archive_launch_identity(
+            db,
+            logical
+                .as_deref()
+                .and_then(std::path::Path::to_str)
+                .or(resolution.cwd.as_deref()),
+        )?
     } else {
         None
     };
@@ -663,12 +663,9 @@ fn compute_state_fingerprint_with_runtime(
     hasher.update(runtime.intent_summary().as_bytes());
     hasher.update(b"|");
 
-    // tier 3: the Home's default workspace. It lives outside the database,
-    // so a DB-only fingerprint could never see it move — which would let a
-    // preview made under one Home launch under another.
-    hasher.update(b"default_ws:");
-    if let Some(dir) = &workspace.default_workspace {
-        hasher.update(dir.as_bytes());
+    hasher.update(b"home:");
+    if let Some(root) = &workspace.home_root {
+        hasher.update(root.as_bytes());
     }
     hasher.update(b"|");
 
@@ -749,6 +746,11 @@ fn archive_launch_identity(db: &Db, cwd: Option<&str>) -> Result<Option<(uuid::U
     let directory = std::path::Path::new(cwd);
     if !directory.parent().is_some_and(|parent| {
         std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir())
+            || parent.parent().is_some_and(|root| {
+                parent.ends_with("agents")
+                    && crate::workspace::vault::physical(root, std::path::Path::new("agents"))
+                        == root.join("vault/agents")
+            })
     }) || !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
     {
         return Err(other("智能体档案目录不可用，请先在详情页修复"));
@@ -797,89 +799,36 @@ pub fn is_usable_directory(path: &str) -> bool {
     !path.trim().is_empty() && std::path::Path::new(path).is_dir()
 }
 
-/// The default workspace is a directory NoEnding owns, so the
-/// launcher may create it if Home bootstrap did not. This is the only
-/// filesystem effect a launch resolution has, it is idempotent, and it creates
-/// no domain fact. Preparation
-/// integrity is about *storage*.
-fn ensure_default_workspace(dir: &str) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    Ok(())
+/// New terminal launches always name an existing absolute directory.
+pub fn resolve_new_cwd(explicit: Option<&str>) -> Result<CwdResolution> {
+    let raw = explicit
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| other("请先选择项目的工作目录"))?;
+    let cwd = expand_tilde(raw);
+    if !std::path::Path::new(&cwd).is_absolute() || !is_usable_directory(&cwd) {
+        return Err(other(format!("指定的工作目录不存在或当前不可用（{cwd}）")));
+    }
+    Ok(CwdResolution::explicit(cwd))
 }
 
-/// tier 3 — the default workspace, or `None` when this launcher was not
-/// given one.
-fn default_workspace_resolution(workspace: &LaunchWorkspace) -> Result<Option<CwdResolution>> {
-    let Some(dir) = workspace.default_workspace.as_deref().map(str::trim) else {
-        return Ok(None);
-    };
-    if dir.is_empty() {
-        return Ok(None);
-    }
-    let dir = expand_tilde(dir);
-    ensure_default_workspace(&dir)?;
-    Ok(Some(CwdResolution {
-        source: CwdSource::DefaultWorkspace,
-        cwd: Some(dir),
-        ..Default::default()
-    }))
-}
-
-/// New sessions use the explicitly selected directory or NoEnding's default.
-/// Task directory order never determines a launch directory.
-pub fn resolve_new_cwd(
-    explicit: Option<&str>,
-    workspace: &LaunchWorkspace,
-) -> Result<CwdResolution> {
-    if let Some(c) = explicit {
-        return Ok(CwdResolution::explicit(expand_tilde(c)));
-    }
-    if let Some(resolution) = default_workspace_resolution(workspace)? {
-        return Ok(resolution);
-    }
-    Ok(CwdResolution {
-        source: CwdSource::Unresolved,
-        note: Some("没有可解析的工作目录，运行工具 将在终端默认目录启动".into()),
-        ..Default::default()
-    })
-}
-
-/// Resume uses the Session's own directory when usable. If the Session has a
-/// recorded directory that is no longer usable, resume is refused with an
-/// explicit error rather than falling back. Sessions with no recorded directory
-/// fall back to NoEnding's default workspace. Task paths do not override the
-/// Session's directory, regardless of their display order.
-pub fn resolve_resume_cwd(
-    db: &Db,
-    session_id: &str,
-    workspace: &LaunchWorkspace,
-) -> Result<CwdResolution> {
-    let session = db.get_session(session_id)?;
-    let Some(session) = session else {
-        return Ok(CwdResolution {
-            source: CwdSource::Unresolved,
-            note: Some("Session 已不存在".into()),
-            ..Default::default()
-        });
-    };
-    if let Some(cwd) = session.cwd.as_deref().filter(|c| !c.trim().is_empty()) {
-        if is_usable_directory(cwd) {
-            return Ok(CwdResolution {
-                source: CwdSource::SessionCwd,
-                cwd: Some(cwd.to_string()),
-                ..Default::default()
-            });
+fn resolve_resume_cwd(session: &crate::domain::Session) -> Result<CwdResolution> {
+    let Some(cwd) = session.cwd.as_deref().filter(|c| !c.trim().is_empty()) else {
+        if matches!(
+            crate::adapters::adapter_for(session.agent).continue_route(session),
+            crate::adapters::ResumeRoute::Desktop(_) | crate::adapters::ResumeRoute::Refused(_)
+        ) {
+            return Ok(CwdResolution::default());
         }
+        return Err(other("该会话没有记录工作目录，无法在终端续接"));
+    };
+    if !std::path::Path::new(cwd).is_absolute() || !is_usable_directory(cwd) {
         return Err(other(format!(
             "原工作目录不存在或当前不可用（{cwd}），无法继续该会话"
         )));
     }
-    if let Some(resolution) = default_workspace_resolution(workspace)? {
-        return Ok(resolution);
-    }
     Ok(CwdResolution {
-        source: CwdSource::Unresolved,
-        note: Some("没有可解析的工作目录，运行工具 将在终端默认目录启动".into()),
+        source: CwdSource::SessionCwd,
+        cwd: Some(cwd.to_owned()),
         ..Default::default()
     })
 }
@@ -887,21 +836,12 @@ pub fn resolve_resume_cwd(
 /// Re-resolve what a prepared launch resolved, from the state that exists at
 /// launch time; the agent tool still starts in `prepared.cwd`, so a difference
 /// here is a refusal, never a silent change.
-fn recompute_launch_cwd(
-    db: &Db,
-    prepared: &PreparedLaunch,
-    workspace: &LaunchWorkspace,
-) -> Result<CwdResolution> {
-    if prepared.mode != "new" {
-        let Some(sid) = prepared.session_id.as_deref() else {
-            return Ok(CwdResolution::default());
-        };
-        return resolve_resume_cwd(db, sid, workspace);
+fn recompute_launch_cwd(db: &Db, prepared: &PreparedLaunch) -> Result<CwdResolution> {
+    if let Some(session) = prepared.session_id.as_deref() {
+        let session = db
+            .get_session(session)?
+            .ok_or_else(|| other("会话不存在"))?;
+        return resolve_resume_cwd(&session);
     }
-    if prepared.cwd_resolution.source == CwdSource::Explicit {
-        // A directory the user named in the form is a literal, not a derivation:
-        // there is nothing in the database for it to drift against.
-        return Ok(prepared.cwd_resolution.clone());
-    }
-    resolve_new_cwd(None, workspace)
+    resolve_new_cwd(prepared.cwd.as_deref())
 }

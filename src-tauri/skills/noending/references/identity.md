@@ -6,12 +6,6 @@
 
 先核对访问入口的 Home，需要自身身份时按以下顺序获取：
 
-1. 通过当前运行工具的执行入口运行 `ne session identity`，使用返回的 `data.session_id`。无需自行读取环境变量或筛选终端列表。
-2. 返回 `terminal_context_missing`，或只有 MCP 而无执行工具时，使用宿主明确提供的当前原生会话 ID，调用 `ne session resolve --tool TOOL --native-id NATIVE_ID` / `session_resolve {tool,native_id}`，使用返回的 `id`。该查询只做精确转换，不扫描、不自动同步；未命中先核对 Home。
-3. 仍无法定位时，请用户提供“自己在 NoEnding 中对应的会话 ID”。用 `ne session show ID` / `object_get {kind:"session",id:ID}` 核对记录。会话 ID 可用于查询和指定收件方。使用自己的信箱时，后端还会验证内嵌凭证或外部会话配对。
-
-`sender_unbound` 表示内嵌终端尚未绑定，等待摄入后重试；`desktop_unavailable` 表示同一 Home 的桌面控制不可用，`sender_unavailable` 表示来源终端已失效。这些错误不能通过手工指定其他会话来绕过。
-
-`session identity` 必须由当前会话自行执行，共享 MCP 服务的环境不能代表调用会话。宿主身份也必须明确属于当前调用方，例如 Codex 的 `CODEX_THREAD_ID`，或 zcode 当前上下文中的 `session_<id>`；不假定所有宿主都提供同样的信息。
-
-身份仍未知时，只暂停发信、标记自身信箱、参加协作等依赖自身身份的操作，其他已授权工作继续。不按目录、标题、最近活动或对话相似度猜测，不扫描历史日志推断身份。
+1. 内嵌终端运行 `ne session identity`，从 `data.session_id` 取得本会话的 NoEnding ID。桌面会话通过受信宿主的 `session_identity {}` 核验身份。
+2. 已有受信身份时，可用 `ne session resolve --tool TOOL --native-id NATIVE_ID` 或 `session_resolve {tool,native_id}` 把可见记录的原生 ID 转为 NoEnding ID。用户提供的 NoEnding ID 也可指定查询目标或收件人。调用者始终由 NoEnding 核验。
+3. `sender_unbound` 表示等待内嵌终端绑定，`desktop_unavailable` 表示同一 Home 的后台服务不可用，`sender_unavailable` 表示来源终端已失效。外部会话缺少连接时检查对应运行工具的桌面授权和数据目录。macOS 确认应用已加载受管连接器，Windows 从 NoEnding 的「在桌面应用中继续」打开。只需要产品帮助时仍可用 `ne --help`、`ne status`、`ne runtime list`。

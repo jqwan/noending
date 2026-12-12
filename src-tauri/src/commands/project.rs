@@ -14,7 +14,7 @@ use crate::storage::Db;
 use crate::workspace::project::{
     project_detail, project_kind, ProjectDeletion, ProjectDetail, WorkspacePolicy,
 };
-use crate::workspace::wiring::WorkspaceLayer;
+use crate::workspace::{home::NoEndingHome, wiring::WorkspaceLayer};
 
 use super::workstream::later_ts;
 use super::{noending_home, run_on_blocking_worker, with_db, AppState};
@@ -40,7 +40,7 @@ pub struct ProjectCardData {
     pub path_count: i64,
     /// Paths last observed as gone from disk; the card's "有目录缺失" signal.
     pub missing_path_count: i64,
-    /// Linked project tasks, or followed tasks on the agent board.
+    /// Linked project tasks, or tasks assigned by current appointments on the agent board.
     pub workstream_count: i64,
     /// Associated sessions including archived sessions.
     pub session_count: i64,
@@ -57,7 +57,11 @@ pub struct ProjectCardData {
 
 /// Compose the whole Board in one call. Also the testable core of
 /// `list_project_cards`, mirroring `workstream_cards`.
-pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<ProjectCardData>> {
+pub fn project_cards(
+    db: &Db,
+    policy: &dyn WorkspacePolicy,
+    home: &NoEndingHome,
+) -> Result<Vec<ProjectCardData>> {
     let projects = db.list_projects()?;
     let conn = db.read();
 
@@ -110,8 +114,7 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
     let mut workstream_count: BTreeMap<String, i64> = BTreeMap::new();
     {
         let mut st = conn
-            .prepare("SELECT project_id,COUNT(*) FROM workstream_projects WHERE project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY project_id
-                UNION ALL SELECT a.project_id,COUNT(*) FROM workstream_agents w JOIN project_agents a ON a.agent_id=w.agent_id GROUP BY a.project_id")?;
+            .prepare("SELECT project_id,COUNT(*) FROM workstream_projects WHERE project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY project_id")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for row in rows {
             let (id, count) = row?;
@@ -121,12 +124,18 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
 
     let agent_projects = {
         let mut st = conn.prepare(
-            "SELECT a.project_id, CASE WHEN a.agent_id = (SELECT value FROM settings WHERE key=?1)
+            "SELECT a.project_id, a.agent_id, CASE WHEN a.agent_id = (SELECT value FROM settings WHERE key=?1)
                  AND wp.exists_on_disk = 1 THEN wp.canonical_path END
              FROM project_agents a JOIN workspace_paths wp ON wp.id=a.workspace_path_id",
         )?;
         let rows = st.query_map([crate::agent::MORA_PRESET_ID], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    crate::storage::agent_profiles::read_agent_id(row, 1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ),
+            ))
         })?;
         rows.collect::<std::result::Result<BTreeMap<_, _>, _>>()?
     };
@@ -158,8 +167,7 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
     let mut workstream_activity: BTreeMap<String, Option<String>> = BTreeMap::new();
     {
         let mut st = conn.prepare(
-            "SELECT wsp.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_projects wsp ON wsp.workstream_id=w.id WHERE wsp.project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY wsp.project_id
-             UNION ALL SELECT a.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_agents wa ON wa.workstream_id=w.id JOIN project_agents a ON a.agent_id=wa.agent_id GROUP BY a.project_id",
+            "SELECT wsp.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_projects wsp ON wsp.workstream_id=w.id WHERE wsp.project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY wsp.project_id",
         )?;
         let rows = st.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -170,6 +178,20 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
         }
     }
 
+    drop(conn);
+    if !agent_projects.is_empty() {
+        let assignments = crate::agent::responsibility_tasks(db, home, None)?;
+        for (project, (agent, _)) in &agent_projects {
+            if let Some(tasks) = assignments.get(agent) {
+                workstream_count.insert(project.clone(), tasks.len() as i64);
+                workstream_activity.insert(
+                    project.clone(),
+                    tasks.first().map(|task| task.updated_at.clone()),
+                );
+            }
+        }
+    }
+
     let cards = projects
         .into_iter()
         .map(|p| {
@@ -177,11 +199,14 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
             let workstream_activity = workstream_activity.get(&p.id).cloned().flatten();
             ProjectCardData {
                 purpose: crate::workspace::project::project_purpose(
+                    &p.id,
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),
                     policy,
                 ),
                 is_agent: agent_projects.contains_key(&p.id),
-                default_session_directory: agent_projects.get(&p.id).cloned().flatten(),
+                default_session_directory: agent_projects
+                    .get(&p.id)
+                    .and_then(|(_, path)| path.clone()),
                 kind: project_kind(
                     &p,
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),
@@ -208,10 +233,13 @@ pub fn project_cards(db: &Db, policy: &dyn WorkspacePolicy) -> Result<Vec<Projec
 
 #[tauri::command]
 pub fn list_project_cards(
+    home: State<NoEndingHome>,
     state: State<AppState>,
     layer: State<'_, Arc<WorkspaceLayer>>,
 ) -> Result<Vec<ProjectCardData>> {
-    with_db(&state, |db| project_cards(db, layer.projection().policy()))
+    with_db(&state, |db| {
+        project_cards(db, layer.projection().policy(), &home)
+    })
 }
 
 /// Every registered project, including archived projects.
@@ -226,14 +254,113 @@ pub fn list_projects(state: State<AppState>) -> Result<Vec<Project>> {
 /// Sessions all come through the registry.
 #[tauri::command]
 pub fn get_project_detail(
+    home: State<NoEndingHome>,
     state: State<AppState>,
     layer: State<'_, Arc<WorkspaceLayer>>,
     project_id: String,
 ) -> Result<ProjectDetail> {
     with_db(&state, |db| {
-        project_detail(db, &project_id, layer.projection().policy())?
+        project_detail(db, &project_id, layer.projection().policy(), &home)?
             .ok_or_else(|| other(format!("Project {project_id} 不存在")))
     })
+}
+
+/// Only the desktop detail page can change these grants. Never expose a
+/// setter through the terminal broker, CLI or MCP.
+#[tauri::command]
+pub async fn set_project_file_permissions(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    expected: crate::workspace::file_permissions::ProjectFilePermissions,
+    permissions: crate::workspace::file_permissions::ProjectFilePermissions,
+) -> Result<()> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::file_permissions::save(&db, &home, &project_id, expected, permissions)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn get_project_file_roots(
+    state: State<'_, AppState>,
+    layer: State<'_, Arc<WorkspaceLayer>>,
+    project_id: String,
+) -> Result<Option<crate::workspace::files::ProjectFileRoots>> {
+    let db = state.db.clone();
+    let layer = layer.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::roots(&db, &project_id, layer.projection().policy())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn list_project_files(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    root_id: String,
+    path: Vec<String>,
+    cursor: Option<String>,
+) -> Result<crate::workspace::files::DirectoryPage> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::list(&db, &home, &project_id, &root_id, &path, cursor.as_deref())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn read_project_file(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    root_id: String,
+    path: Vec<String>,
+) -> Result<crate::workspace::files::FilePreview> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::read(&db, &home, &project_id, &root_id, &path)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn get_project_file_revision(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    root_id: String,
+    path: Vec<String>,
+) -> Result<String> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::revision(&db, &home, &project_id, &root_id, &path)
+    })
+    .await?
+}
+
+/// Locate a pasted or terminal path without reading file contents.
+#[tauri::command]
+pub async fn locate_project_file(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    path: String,
+    cwd: Option<String>,
+) -> Result<Vec<crate::workspace::files::FileLocation>> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::locate(&db, &home, &project_id, &path, cwd.as_deref())
+    })
+    .await?
 }
 
 #[derive(Serialize)]
@@ -309,7 +436,8 @@ pub fn add_project_path(
         return Err(other("目录路径不能为空"));
     }
     let projection = layer.projection();
-    let observation = projection.observer().observe(raw);
+    let observation = crate::workspace::archive_paths::observation(projection.policy(), raw)
+        .unwrap_or_else(|| projection.observer().observe(raw));
     let outcome = with_db(&state, |db| {
         crate::workspace::project::ensure_workspace_path_outcome(
             db,

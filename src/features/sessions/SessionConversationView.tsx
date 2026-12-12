@@ -1,3 +1,4 @@
+import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import { removedTargets } from "../../app/removedTargets";
 import {
   Fragment,
@@ -172,6 +173,7 @@ export default function SessionConversationView({
     () => (initialTitle ? null : sessionDetailCache.get(sessionId)?.session ?? null),
   );
   const [detail, setDetail] = useState<SessionDetail | null>(() => sessionDetailCache.get(sessionId) ?? null);
+  const fileContext = useSessionFiles(sessionId, sessionFilesProjectId(detail), detail?.session.cwd);
   const detailRequest = useRef(0);
   const appliedDetailRequest = useRef(0);
   const [messages, setMessages] = useState<SessionWindowMessage[]>([]);
@@ -594,7 +596,7 @@ export default function SessionConversationView({
   }
 
   return (
-    <DetailPanelProvider kind="session"><div className="main fill detail-page">
+    <DetailPanelProvider kind="session" fileContext={fileContext}><div className="main fill detail-page">
       <PageHeader
         title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
         navigation={<SessionSubpageTabs

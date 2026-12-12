@@ -1,13 +1,4 @@
-//! NoEnding Home — the on-disk data root, its bootstrap pointer, and the
-//! default workspace.
-//!
-//! ```text
-//! ~/.noending/            (Windows: %USERPROFILE%\.noending\)
-//! ├─ data/                noending.db            ┐
-//! ├─ runtime/                                    ├ reserved: never a WorkspacePath
-//! ├─ logs/                                        ┘
-//! └─ workspace/          ← the default working directory, a NORMAL path
-//! ```
+//! NoEnding Home — persistent application storage and its bootstrap pointer.
 //!
 //! Resolution order: `$NOENDING_HOME` → bootstrap.current_home → `~/.noending`.
 //! The bootstrap pointer lives outside the Home
@@ -24,9 +15,8 @@
 //! ```
 //!
 //! Never switch the live process over to a copied database — that leaves the old
-//! process writing to a diverged file. `workspace/` is NOT moved: the old
-//! default workspace becomes an ordinary WorkspacePath and the new one is
-//! `<new-home>/workspace`. A failed move must leave `current_home` untouched.
+//! process writing to a diverged file. Legacy workspace files stay in place so
+//! their recorded paths continue to work. A failed move leaves the pointer intact.
 //!
 //! Every entry point takes the resolution inputs explicitly — `explicit`
 //! (`$NOENDING_HOME`), `bootstrap` path, and `home` — because `std::env::set_var`
@@ -51,8 +41,8 @@ pub const DATA_DIR_NAME: &str = "data";
 pub const RUNTIME_DIR_NAME: &str = "runtime";
 /// Reserved: log output.
 pub const LOGS_DIR_NAME: &str = "logs";
-/// NOT reserved: the default working directory, an ordinary WorkspacePath.
-pub const WORKSPACE_DIR_NAME: &str = "workspace";
+/// Stored in older Homes and kept at its original path during relocation.
+const LEGACY_WORKSPACE_DIR: &str = "workspace";
 pub const DB_FILE_NAME: &str = "noending.db";
 pub const BOOTSTRAP_FILE_NAME: &str = "home.json";
 
@@ -112,11 +102,6 @@ pub struct NoEndingHome {
     pub data_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub logs_dir: PathBuf,
-    /// `<root>/workspace` — the default working directory for sessions with no
-    /// Workstream path. Must exist before it is ever used as a `cwd`: on macOS a
-    /// failed `cd` in the launch script falls back to `$HOME`, which is exactly
-    /// the dotfiles-repository directory that must never become a Project.
-    pub default_workspace: PathBuf,
     pub db_path: PathBuf,
 }
 
@@ -160,7 +145,6 @@ impl NoEndingHome {
             data_dir: PathBuf::from(&data),
             runtime_dir: PathBuf::from(child(RUNTIME_DIR_NAME)),
             logs_dir: PathBuf::from(child(LOGS_DIR_NAME)),
-            default_workspace: PathBuf::from(child(WORKSPACE_DIR_NAME)),
             db_path: PathBuf::from(data).join(DB_FILE_NAME),
         })
     }
@@ -230,17 +214,13 @@ impl NoEndingHome {
         })
     }
 
-    /// Create `<root>`, `data/`, `runtime/`, `logs/` and `workspace/`.
-    ///
-    /// `workspace/` is not optional: it is handed to Agents as a
-    /// `cwd`, and a missing directory silently becomes `$HOME` on macOS.
+    /// Create the application storage directories. Session working directories belong to projects.
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [
             self.root.as_path(),
             self.data_dir.as_path(),
             self.runtime_dir.as_path(),
             self.logs_dir.as_path(),
-            self.default_workspace.as_path(),
         ] {
             std::fs::create_dir_all(dir)?;
         }
@@ -254,10 +234,6 @@ impl NoEndingHome {
 
     pub fn root_str(&self) -> String {
         self.root.to_string_lossy().to_string()
-    }
-
-    pub fn default_workspace_str(&self) -> String {
-        self.default_workspace.to_string_lossy().to_string()
     }
 
     pub fn db_path_str(&self) -> String {
@@ -305,14 +281,13 @@ pub fn resolve_explicit_override() -> Option<PathBuf> {
 
 // Reserved app paths
 
-/// Paths that can never be a WorkspacePath: NoEnding Home itself and the three
-/// app-owned directories under it.
+/// Paths excluded from ordinary Git discovery and assigned by storage policy.
 ///
 /// Two different relations, deliberately not collapsed into one list:
 /// * the Home **root** is reserved by *equality* only — its non-reserved
 ///   children (`workspace/`) are ordinary paths, so treating the root as a
 ///   container would reserve the whole Home and contradict that;
-/// * `data/`, `runtime/`, `logs/`, `.access/` are reserved by *containment*, segment-wise via
+/// * `vault/`, `data/`, `runtime/`, `logs/`, `.access/` are reserved by *containment*, segment-wise via
 ///   [`identity::is_within`], so `~/.noending/datax` is an ordinary directory
 ///   and `~/.noending/data/noending.db` is not.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -327,6 +302,10 @@ impl ReservedPaths {
             home_root: Some(home.root.to_string_lossy().to_string()),
             app_dirs: vec![
                 home.data_dir.to_string_lossy().to_string(),
+                home.root
+                    .join(super::vault::NAME)
+                    .to_string_lossy()
+                    .to_string(),
                 home.runtime_dir.to_string_lossy().to_string(),
                 home.logs_dir.to_string_lossy().to_string(),
                 home.root.join(".access").to_string_lossy().to_string(),
@@ -617,6 +596,12 @@ pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport
         }
     }
 
+    if identity::is_within(
+        &to,
+        &from_home.root.join(super::vault::NAME).to_string_lossy(),
+    ) {
+        return Err(other("新的 NoEnding Home 不能放在现有档案目录内。"));
+    }
     std::fs::create_dir_all(&to_home.root)?;
     let _source_access = if from_home.root.is_dir() {
         Some(
@@ -635,6 +620,8 @@ pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport
                 "目标数据目录仍被桌面应用或 CLI 使用，迁移未执行：{e}"
             ))
         })?;
+    #[cfg(target_os = "macos")]
+    super::vault::mac::before_move(&from_home, &to_home)?;
     for dir in MIGRATABLE_DIRS {
         let (outcome, note) = relocate_dir(&from_home.root, &to_home.root, dir)?;
         report.dirs.push((dir.to_string(), outcome));
@@ -643,13 +630,12 @@ pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport
         }
     }
 
-    // The old default workspace keeps its user files and becomes an
-    // ordinary WorkspacePath. Say so in the report so nobody hunts for them.
-    let old_workspace = from_home.default_workspace;
+    // Preserve the recorded directory of older sessions across relocation.
+    let old_workspace = from_home.root.join(LEGACY_WORKSPACE_DIR);
     if old_workspace.is_dir() {
         report.workspace_left_behind = Some(old_workspace.to_string_lossy().to_string());
         report.notes.push(format!(
-            "旧默认工作目录未移动，已作为普通工作路径保留: {}",
+            "旧工作目录及其文件保留在原处: {}",
             old_workspace.display()
         ));
     }
@@ -788,7 +774,6 @@ impl StartupOutcome {
     pub fn settings(&self) -> WorkspaceSettings {
         WorkspaceSettings {
             noending_home: self.home.root_str(),
-            default_workspace: self.home.default_workspace_str(),
             pending_home: self.pending_home.clone(),
             restart_required: self.restart_required,
             db_path: self.home.db_path_str(),
@@ -801,7 +786,6 @@ impl StartupOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceSettings {
     pub noending_home: String,
-    pub default_workspace: String,
     pub pending_home: Option<String>,
     pub restart_required: bool,
     pub db_path: String,
@@ -907,7 +891,10 @@ pub fn prepare_home(inputs: &StartupInputs) -> Result<StartupOutcome> {
         }
     }
 
-    // 2. `default_workspace` must exist before it is a `cwd`.
+    #[cfg(target_os = "macos")]
+    if let Some(note) = super::vault::mac::prepare(&home)? {
+        notes.push(note.to_owned());
+    }
     if let Err(e) = home.ensure_dirs() {
         notes.push(format!(
             "无法创建 NoEnding Home 目录 {root}: {e}",
@@ -1036,6 +1023,8 @@ mod tests {
         let reserved = home.reserved();
         assert!(reserved.contains("/Users/me/.noending"), "the Home itself");
         assert!(reserved.contains("/Users/me/.noending/data"));
+        assert!(reserved.contains("/Users/me/.noending/vault/data/noending.db"));
+        assert!(!reserved.contains("/Users/me/.noending/vault-backup"));
         assert!(reserved.contains("/Users/me/.noending/data/noending.db"));
         assert!(reserved.contains("/Users/me/.noending/runtime/context-bundles"));
         assert!(reserved.contains("/Users/me/.noending/logs"));
@@ -1309,9 +1298,9 @@ mod tests {
             std::fs::create_dir_all(from.join(dir)).unwrap();
             std::fs::write(from.join(dir).join("f.txt"), dir).unwrap();
         }
-        std::fs::create_dir_all(from.join(WORKSPACE_DIR_NAME)).unwrap();
+        std::fs::create_dir_all(from.join(LEGACY_WORKSPACE_DIR)).unwrap();
         std::fs::write(
-            from.join(WORKSPACE_DIR_NAME).join("user-work.md"),
+            from.join(LEGACY_WORKSPACE_DIR).join("user-work.md"),
             b"keep me",
         )
         .unwrap();
@@ -1336,9 +1325,15 @@ mod tests {
             assert!(to.join(dir).join("f.txt").is_file(), "{dir} moved");
         }
         // user files are never relocated without being asked.
-        assert!(from.join(WORKSPACE_DIR_NAME).join("user-work.md").is_file());
-        assert!(!to.join(WORKSPACE_DIR_NAME).exists());
-        let left_behind = from.join(WORKSPACE_DIR_NAME).to_string_lossy().to_string();
+        assert!(from
+            .join(LEGACY_WORKSPACE_DIR)
+            .join("user-work.md")
+            .is_file());
+        assert!(!to.join(LEGACY_WORKSPACE_DIR).exists());
+        let left_behind = from
+            .join(LEGACY_WORKSPACE_DIR)
+            .to_string_lossy()
+            .to_string();
         assert_eq!(
             report.workspace_left_behind.as_deref(),
             Some(left_behind.as_str())
@@ -1435,8 +1430,8 @@ mod tests {
         let new = base.join("new");
         std::fs::create_dir_all(old.join(DATA_DIR_NAME)).unwrap();
         std::fs::write(old.join(DATA_DIR_NAME).join("payload"), b"p").unwrap();
-        std::fs::create_dir_all(old.join(WORKSPACE_DIR_NAME)).unwrap();
-        std::fs::write(old.join(WORKSPACE_DIR_NAME).join("work.txt"), b"w").unwrap();
+        std::fs::create_dir_all(old.join(LEGACY_WORKSPACE_DIR)).unwrap();
+        std::fs::write(old.join(LEGACY_WORKSPACE_DIR).join("work.txt"), b"w").unwrap();
         let pointer_path = base.join(BOOTSTRAP_FILE_NAME);
         BootstrapPointer {
             current_home: Some(old.to_string_lossy().to_string()),
@@ -1457,11 +1452,10 @@ mod tests {
         assert!(outcome.pending_home.is_none());
         assert_eq!(outcome.reports.len(), 1);
         assert!(outcome.notes.iter().any(|n| n.contains("workspace")));
-        // the new default workspace exists as a directory.
-        assert!(outcome.home.default_workspace.is_dir());
+        assert!(!outcome.home.root.join(LEGACY_WORKSPACE_DIR).exists());
         assert!(outcome.home.logs_dir.is_dir());
         assert!(new.join(DATA_DIR_NAME).join("payload").is_file());
-        assert!(old.join(WORKSPACE_DIR_NAME).join("work.txt").is_file());
+        assert!(old.join(LEGACY_WORKSPACE_DIR).join("work.txt").is_file());
         // The pointer now says the new Home is current.
         assert_eq!(
             BootstrapPointer::load(&pointer_path).0.current_home,
@@ -1506,12 +1500,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_dirs_creates_the_default_workspace() {
+    fn ensure_dirs_only_creates_storage_directories() {
         let base = unique_temp_dir("ensure");
         let home = NoEndingHome::new(base.join("h").to_str().unwrap(), None).unwrap();
-        assert!(!home.default_workspace.exists());
+        assert!(!home.root.join(LEGACY_WORKSPACE_DIR).exists());
         home.ensure_dirs().unwrap();
-        assert!(home.default_workspace.is_dir());
+        assert!(!home.root.join(LEGACY_WORKSPACE_DIR).exists());
         assert!(home.data_dir.is_dir());
         assert!(home.runtime_dir.is_dir());
         assert!(home.logs_dir.is_dir());
@@ -1548,8 +1542,8 @@ mod tests {
             .iter()
             .any(|n| n.contains("$NOENDING_HOME") && n.contains("未改写")));
         assert!(
-            outcome.home.default_workspace.is_dir(),
-            "default workspace exists"
+            !outcome.home.root.join(LEGACY_WORKSPACE_DIR).exists(),
+            "selecting a Home never creates a working directory"
         );
 
         let (pointer, _) = BootstrapPointer::load(&pointer_path);

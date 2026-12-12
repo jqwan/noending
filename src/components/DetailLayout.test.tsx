@@ -95,3 +95,33 @@ it("resizes within bounds, remembers each page type's width and restores the def
   fireEvent.doubleClick(screen.getByRole("separator", { name: "详情栏宽度" }));
   expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("360");
 });
+
+it("opens file links over a closed sidebar and keeps the original terminal and mailbox inputs", () => {
+  const project = { project: { id: "project" } as import("../types").Project, workspace_paths: [] };
+  const fileContext = { project, scopeKey: "session:one" };
+  const request = { sequence: 1, text: "src/app.ts:12" };
+  function TerminalPage({ jump = false }) {
+    return <DetailPanelProvider kind="terminal" fileContext={fileContext} fileRequest={jump ? request : null}>
+      <PageHeader title="终端" />
+      <DetailLayout panel={<textarea aria-label="信箱草稿" />}>
+        <div className="xterm"><textarea aria-label="终端输入" /></div>
+      </DetailLayout>
+    </DetailPanelProvider>;
+  }
+  const page = render(<TerminalPage />);
+  const mailbox = screen.getByRole("textbox", { name: "信箱草稿" });
+  const terminal = screen.getByRole("textbox", { name: "终端输入" });
+  fireEvent.change(mailbox, { target: { value: "待发送的消息" } });
+  fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
+  terminal.focus();
+  page.rerender(<TerminalPage jump />);
+  const close = screen.getByRole("button", { name: "关闭文件预览" });
+  expect(screen.getByRole("button", { name: "固定" })).toBeTruthy();
+  fireEvent.keyDown(close, { key: "Escape" });
+  expect(document.activeElement).toBe(terminal);
+  expect(screen.queryByRole("complementary")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
+  expect(screen.getByRole("textbox", { name: "信箱草稿" })).toBe(mailbox);
+  expect(mailbox).toHaveProperty("value", "待发送的消息");
+  expect(screen.getByRole("textbox", { name: "终端输入" })).toBe(terminal);
+});

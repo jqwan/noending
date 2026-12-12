@@ -205,12 +205,15 @@
 .remote-devices-heading, .remote-ticket, .remote-code-actions, .remote-address-link {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm);
 }
-.remote-start-option {
+.background-settings h3 { display: flex; align-items: center; gap: var(--space-sm); }
+.background-settings p { margin: var(--space-2xs) 0 0; }
+.settings-start-option .settings-row-hint { display: block; }
+.settings-start-option {
   display: grid; grid-template-columns: auto 1fr var(--control-height-sm); align-items: center;
   gap: var(--space-sm); padding-block: var(--space-sm); cursor: pointer;
   font-size: var(--font-size-base); color: var(--text-primary);
 }
-.remote-start-option input { justify-self: center; margin: 0; accent-color: var(--accent); }
+.settings-start-option input { justify-self: center; margin: 0; accent-color: var(--accent); }
 .remote-devices-heading, .remote-ticket {
   border-top: 1px solid var(--border-subtle); margin-top: var(--space-md); padding-top: var(--space-md);
 }

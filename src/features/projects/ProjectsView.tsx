@@ -23,7 +23,7 @@ import { EVT_SYNCED, type Route } from "../../app/routes";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import ProjectLifecycleActions, { BulkProjectDeleteAction, invalidateProjectLifecycleCaches, ProjectDeleteModal, type LifecycleProject } from "./ProjectLifecycleActions";
 import type { ProjectCardData, ProjectKind } from "../../types";
-import { projectKindLabels, isDirectoryGroupProject, isProjectAllPathsMissing } from "./projectKind";
+import { projectKindLabels, offersNewSession, isProjectAllPathsMissing } from "./projectKind";
 
 /**
  * Projects Board：Projects 是一等浏览页面——物理工作空间，由工作目录自动派生。
@@ -427,7 +427,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
                 </button>
                 <div className="project-list-actions">
                   <ProjectLifecycleActions project={c} onChanged={refresh} onRequestDelete={setDeleteTarget} />
-                  {c.visibility !== "archived" && !isDirectoryGroupProject(c) && (
+                  {c.visibility !== "archived" && offersNewSession(c) && (
                     <NewProjectSessionButton projectId={c.id} navigate={navigate} preferArchive={agentOnly} />
                   )}
                 </div>
@@ -499,7 +499,7 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
         <span className="muted small">{agentOnly && `${card.session_count} 会话 · `}{timeAgo(card.last_activity_at ?? card.updated_at)}</span>
         <div className="ws-card-actions" onClick={(e) => e.stopPropagation()}>
           <ProjectLifecycleActions project={card} onChanged={onChanged} onRequestDelete={onRequestDelete} />
-          {card.visibility !== "archived" && !isDirectoryGroupProject(card) && (
+          {card.visibility !== "archived" && offersNewSession(card) && (
             <NewProjectSessionButton projectId={card.id} navigate={navigate} preferArchive={agentOnly} />
           )}
         </div>

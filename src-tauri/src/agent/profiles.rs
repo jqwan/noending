@@ -42,7 +42,10 @@ fn registered_path_conn(
 fn ensure_profile_parent(home: &NoEndingHome) -> Result<()> {
     fs::create_dir_all(directory(home))?;
     let actual = fs::canonicalize(directory(home))?;
-    let expected = fs::canonicalize(&home.root)?.join(ARCHIVE_DIRECTORY_NAME);
+    let expected = crate::workspace::vault::physical(
+        &fs::canonicalize(&home.root)?,
+        Path::new(ARCHIVE_DIRECTORY_NAME),
+    );
     if crate::workspace::path_identity_of(&actual.to_string_lossy())
         != crate::workspace::path_identity_of(&expected.to_string_lossy())
     {
@@ -210,7 +213,10 @@ fn validated_archive_root(home: &NoEndingHome, expected: &Path) -> Result<PathBu
     }
     let canonical = fs::canonicalize(expected)?;
     let parent = fs::canonicalize(directory(home))?;
-    let home_parent = fs::canonicalize(&home.root)?.join(ARCHIVE_DIRECTORY_NAME);
+    let home_parent = crate::workspace::vault::physical(
+        &fs::canonicalize(&home.root)?,
+        Path::new(ARCHIVE_DIRECTORY_NAME),
+    );
     if crate::workspace::path_identity_of(&parent.to_string_lossy())
         != crate::workspace::path_identity_of(&home_parent.to_string_lossy())
         || canonical.parent() != Some(parent.as_path())
@@ -401,7 +407,7 @@ pub fn prepare_preset_profiles(
         }
     }
     let member = project.map(|_| id);
-    super::teams::prepare_workspace_steward_locked(home, member)
+    super::teams::prepare_workspace_team_locked(db, home, member)
 }
 
 fn create_profile_locked(
@@ -442,7 +448,7 @@ fn create_profile_locked(
     let projection = layer.projection();
     let observation = projection.observer().observe(&root.to_string_lossy());
     let registered = db.tx(|tx| {
-        let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?.path;
+        let path = project::create_profile_directory_conn(tx, &observation)?;
         let project = crate::storage::workspace::rename_project_conn(tx, &path.project_id, name)?;
         repo::register(tx, agent_id, &path)?;
         if let Some(key) = preset_key {
@@ -588,7 +594,8 @@ pub(crate) fn resolve_archive(
     project_id: &str,
     path: &str,
 ) -> Result<Option<uuid::Uuid>> {
-    let Some(path_id) = crate::workspace::path_identity_of(path) else {
+    let logical = crate::workspace::vault::logical(&home.root, Path::new(path));
+    let Some(path_id) = crate::workspace::path_identity_of(&logical.to_string_lossy()) else {
         return Ok(None);
     };
     let conn = db.read();
@@ -635,8 +642,8 @@ mod tests {
         fs::create_dir_all(&archive).unwrap();
         let observation = projection.observer().observe(&archive.to_string_lossy());
         db.tx(|tx| {
-            let path = project::ensure_workspace_path_conn(tx, &observation, projection.policy())?;
-            Ok(repo::register(tx, id, &path.path)?)
+            let path = project::create_profile_directory_conn(tx, &observation)?;
+            Ok(repo::register(tx, id, &path)?)
         })
         .unwrap();
         let guide = archive.join("AGENTS.md");
@@ -779,11 +786,16 @@ mod tests {
 
         let default_heartbeat = files::STANDARD_HEARTBEAT;
         assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
-        let previous_heartbeat =
-            default_heartbeat.replace("查收本次会话的未读来信。", "查看智能体信箱中待接手的来信。");
-        fs::write(&heartbeat, previous_heartbeat).unwrap();
-        refresh_archive_files(&db, &home).unwrap();
-        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
+        let previous_heartbeat = "# 心跳\n\n- 查收本次会话的未读来信。核对发件人和用户授权，处理范围内的请求。\n- 复查自己跟进的未归档任务。先看任务事项和最近进展，继续已经授权且条件已满足的下一步。\n- 有新进展或需要用户决定时简要报告。没有需要处理的事项时结束本轮。\n";
+        for previous in [
+            previous_heartbeat.to_owned(),
+            previous_heartbeat
+                .replace("查收本次会话的未读来信。", "查看智能体信箱中待接手的来信。"),
+        ] {
+            fs::write(&heartbeat, previous).unwrap();
+            refresh_archive_files(&db, &home).unwrap();
+            assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
+        }
         let personal = archive.join("personal");
         let personal_index = personal.join("README.md");
         assert_eq!(

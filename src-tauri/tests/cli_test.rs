@@ -13,6 +13,8 @@ struct Fixture {
     root: PathBuf,
     home: NoEndingHome,
     db: Option<Arc<Db>>,
+    actor: Option<String>,
+    host: Option<noending::session_control::DesktopHost>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -27,10 +29,19 @@ impl Fixture {
             root,
             home,
             db: Some(db),
+            actor: None,
+            host: None,
         }
     }
+    fn managed() -> Self {
+        let mut fixture = Self::new();
+        support::workspace_manager(fixture.db.as_ref().unwrap(), &fixture.home, "chief");
+        fixture.host = Some(support::session_desktop(&fixture.home, &["chief"]));
+        fixture.actor = Some("chief".into());
+        fixture
+    }
     fn run(&self, exe: &Path, args: &[&str]) -> (bool, Value) {
-        self.run_as(exe, args, None)
+        self.run_as(exe, args, self.actor.as_deref())
     }
     fn run_as(&self, exe: &Path, args: &[&str], session: Option<&str>) -> (bool, Value) {
         let mut command = Command::new(exe);
@@ -55,6 +66,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        drop(self.host.take());
         drop(self.db.take());
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -70,7 +82,7 @@ fn installed_command(directory: &Path, name: &str) -> Command {
 }
 #[test]
 fn console_and_desktop_entries_share_json_contract_without_starting_another_app() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     for exe in [env!("CARGO_BIN_EXE_ne"), env!("CARGO_BIN_EXE_noending")] {
         let (success, help) = f.run(Path::new(exe), &["--help"]);
         assert!(success);
@@ -85,9 +97,8 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
             .iter()
             .any(|capability| capability == "room"));
         let (success, freshness) = f.run(Path::new(exe), &["freshness"]);
-        assert!(success);
-        assert_eq!(freshness["data"]["sessions"]["total"], 0);
-        assert!(freshness["data"]["all_sources"]["checked_at"].is_null());
+        assert!(success, "{freshness}");
+        assert_eq!(freshness["data"]["id"], "chief");
         let (success, error) = f.run(Path::new(exe), &["session", "delete", "unknown"]);
         assert!(!success);
         assert_eq!(error["ok"], false);
@@ -184,20 +195,14 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
 }
 #[test]
 fn task_project_options_preserve_multiple_projects_and_reject_ambiguous_filters() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let mut projects = Vec::new();
     for name in ["first", "second"] {
         let path = f.root.join(name);
         std::fs::create_dir_all(&path).unwrap();
-        let (ok, registered) = f.run(exe, &["path", "register", "--path", path.to_str().unwrap()]);
-        assert!(ok, "{registered}");
-        projects.push(
-            registered["data"]["project"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string(),
-        );
+        let registered = support::register_directory(f.db.as_ref().unwrap(), &f.home, &path);
+        projects.push(registered.project_id);
     }
     let (ok, created) = f.run(
         exe,
@@ -418,7 +423,7 @@ fn development_desktop_launchers_ignore_a_stale_sibling_console() {
 
 #[test]
 fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
-    let mut f = Fixture::new();
+    let mut f = Fixture::managed();
     let directory = f.root.join("assistant's tools with spaces");
     cli::install_workspace_entry(
         &directory,
@@ -465,7 +470,9 @@ fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
     directories.extend(entries.iter().map(|entry| entry.parent().unwrap()));
     for directory in directories {
         for name in ["ne", "noending"] {
-            let output = installed_command(&directory, name)
+            let mut command = installed_command(&directory, name);
+            support::session_credentials(&mut command, "chief");
+            let output = command
                 .args([
                     "task",
                     "create",
@@ -494,6 +501,7 @@ fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
     let relocated =
         NoEndingHome::new(f.root.join("relocated home").to_str().unwrap(), None).unwrap();
     relocated.ensure_dirs().unwrap();
+    drop(f.host.take());
     drop(f.db.take());
     std::fs::remove_dir(&relocated.data_dir).unwrap();
     std::fs::rename(&f.home.data_dir, &relocated.data_dir).unwrap();
@@ -528,9 +536,34 @@ fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
 fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes() {
     let f = Fixture::new();
     let home = f.root.join("fresh home");
-    let children: Vec<_> = (0..6)
+    let first_reads: Vec<_> = (0..4)
         .map(|_| {
             Command::new(env!("CARGO_BIN_EXE_ne"))
+                .arg("--home")
+                .arg(&home)
+                .arg("status")
+                .env_remove("NOENDING_TERMINAL_ID")
+                .env_remove("NOENDING_SESSION_ACCESS")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in first_reads {
+        let output = child.wait_with_output().unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{result}");
+        assert_eq!(result["data"]["connected"], true);
+    }
+    let isolated = NoEndingHome::new(home.to_str().unwrap(), None).unwrap();
+    isolated.ensure_dirs().unwrap();
+    support::workspace_manager(&Db::open(&isolated.db_path).unwrap(), &isolated, "chief");
+    let _host = support::session_desktop(&isolated, &["chief"]);
+    let mut f = f;
+    f.actor = Some("chief".into());
+    let children: Vec<_> = (0..6)
+        .map(|_| {
+            support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
                 .arg("--home")
                 .arg(&home)
                 .args([
@@ -616,51 +649,49 @@ fn explicit_sync_ingests_only_the_selected_source_then_refreshes_one_session() {
             .add_ingest_source(AgentTool::Codex, root.to_str().unwrap())
             .unwrap();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (_, before) = f.run(exe, &["session", "list"]);
-    assert_eq!(before["data"]["items"], json!([]));
-    let (success, sources) = f.run(exe, &["source", "list"]);
-    assert!(success);
-    assert!(sources["data"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s["id"] == source.id));
-    let (success, synced) = f.run(exe, &["sync", "--source", &source.id]);
-    assert!(success, "{synced}");
-    assert_eq!(synced["data"]["messages"], 1);
-    let (_, sessions) = f.run(exe, &["session", "list"]);
-    let sessions = sessions["data"]["items"].as_array().unwrap();
-    assert_eq!(sessions.len(), 1);
-    let sid = sessions[0]["id"].as_str().unwrap();
-    let (_, view) = f.run(exe, &["session", "show", sid]);
+    let db = f.db.as_ref().unwrap();
+    let (_, denied) = f.run(exe, &["sync", "--source", &source.id]);
+    assert!(!denied["ok"].as_bool().unwrap());
+    assert!(db.list_sessions(Default::default()).unwrap().is_empty());
+    let (_, messages) = noending::ingestion::reconcile_source(db, &source, &|_| {}).unwrap();
+    assert_eq!(messages, 1);
+    let session = db.list_sessions(Default::default()).unwrap().pop().unwrap();
+    let sid = &session.id;
+    let project = support::register_directory(db, &f.home, &cwd);
+    db.tx(|tx| {
+        noending::storage::session_paths::attach_session_workspace_path_conn(
+            tx,
+            sid,
+            Some(&project.id),
+        )
+    })
+    .unwrap();
+    let _host = support::session_desktop(&f.home, &[sid]);
+    let (_, view) = f.run_as(exe, &["session", "show", sid], Some(sid));
     assert_eq!(view["data"]["working_directory"], cwd.to_str().unwrap());
-    assert!(view["data"]["project_id"].is_string());
+    assert_eq!(view["data"]["project_id"], project.project_id);
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&transcript)
         .unwrap();
     writeln!(file, "{}", message("m2", "New memory")).unwrap();
     drop(file);
-    let (_, old) = f.run(exe, &["session", "messages", sid]);
+    let (_, old) = f.run_as(exe, &["session", "messages", sid], Some(sid));
     assert_eq!(old["data"]["through_sequence"], 1);
-    let (success, synced) = f.run(exe, &["sync", "--session", sid]);
-    assert!(success, "{synced}");
-    assert_eq!(synced["data"]["messages"], 1);
-    let (_, latest) = f.run(exe, &["session", "messages", sid]);
+    assert_eq!(noending::ingestion::refresh_session(db, sid).unwrap(), 1);
+    let (_, latest) = f.run_as(exe, &["session", "messages", sid], Some(sid));
     assert_eq!(latest["data"]["through_sequence"], 2);
     assert_eq!(latest["data"]["messages"][1]["content"], "New memory");
-    let (success, missing) = f.run(exe, &["sync", "--source", "missing-source"]);
-    assert!(!success);
-    assert_eq!(missing["error"]["code"], "not_found");
 }
 
 #[test]
 fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database() {
     use std::time::Duration;
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let (send, receive) = std::sync::mpsc::channel();
     let db = f.db.as_ref().unwrap().clone();
-    let watcher = cli::watch_changes(db.clone(), move || {
+    let catalog = serde_json::to_value(noending::agent::list_teams(&db, &f.home).unwrap()).unwrap();
+    let watcher = cli::watch_changes(db.clone(), &f.home, move || {
         send.send(()).unwrap();
     });
     db.set_setting("local-change", "desktop").unwrap();
@@ -677,6 +708,22 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
         db.list_workstreams(None).unwrap()[0].title,
         "Visible outside the CLI"
     );
+    noending::agent::change_team(
+        &db,
+        &f.home,
+        serde_json::from_value(catalog["teams"][0].clone()).unwrap(),
+        noending::agent::TeamEdit::Update {
+            input: noending::agent::TeamInput {
+                name: "Renamed workspace team".into(),
+                description: String::new(),
+                guidelines: String::new(),
+            },
+        },
+    )
+    .unwrap();
+    receive
+        .recv_timeout(Duration::from_secs(5))
+        .expect("desktop refresh after a file-only team update");
     watcher.shutdown();
     let other = f.root.join("unsupported-home");
     std::fs::create_dir_all(other.join("data")).unwrap();
@@ -715,7 +762,7 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
 fn runtime_probe_and_summary_configuration_do_not_start_a_model() {
     use std::os::unix::fs::PermissionsExt;
 
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let bin = f.root.join("agent-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let agent = bin.join("codex");
@@ -737,7 +784,7 @@ exit 1
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(paths).unwrap();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
             .args(args)
             .env("NOENDING_HOME", &f.home.root)
             .env("PATH", &path)
@@ -772,36 +819,34 @@ exit 1
         "--effort",
         "high",
     ]);
-    assert!(success, "{configured}");
+    assert!(!success, "{configured}");
+    assert_eq!(configured["error"]["code"], "permission_denied");
     let (success, configuration) = run(&["summary", "config", "show"]);
-    assert!(success, "{configuration}");
-    assert_eq!(
-        configuration["data"]["runtime"],
-        serde_json::json!({"model":"protocol-model","provider":null,"effort":"high"})
-    );
+    assert!(!success, "{configuration}");
+    assert_eq!(configuration["error"]["code"], "permission_denied");
+    assert!(f
+        .db
+        .as_ref()
+        .unwrap()
+        .get_setting("context.extraction")
+        .unwrap()
+        .is_none());
 
     assert!(!model_started.exists());
 }
 
 #[test]
 fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_records() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let outer = f.root.join("outer");
     let inner = outer.join("inner");
     let nested = inner.join("src/components");
     std::fs::create_dir_all(&nested).unwrap();
-    let (success, first) = f.run(
-        exe,
-        &["path", "register", "--path", outer.to_str().unwrap()],
-    );
-    assert!(success, "{first}");
-    let (success, second) = f.run(
-        exe,
-        &["path", "register", "--path", inner.to_str().unwrap()],
-    );
-    assert!(success, "{second}");
-    let pid = second["data"]["project"]["id"].as_str().unwrap();
+    let db = f.db.as_ref().unwrap();
+    support::register_directory(db, &f.home, &outer);
+    let second = support::register_directory(db, &f.home, &inner);
+    let pid = second.project_id.as_str();
     let (success, exact) = f.run(
         exe,
         &["project", "resolve", "--path", inner.to_str().unwrap()],
@@ -809,7 +854,7 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     assert!(success, "{exact}");
     assert_eq!(exact["data"]["project"]["id"], pid);
     assert_eq!(exact["data"]["matched_by"], "exact_path");
-    let output = Command::new(exe)
+    let output = support::command_as(exe, "chief")
         .args(["project", "resolve"])
         .current_dir(&nested)
         .env("NOENDING_HOME", &f.home.root)
@@ -830,8 +875,7 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     assert_eq!(result["data"]["project"]["id"], pid);
     assert_eq!(result["data"]["matched_path"], inner.to_str().unwrap());
     assert_eq!(result["data"]["matched_by"], "ancestor_path");
-    let (success, _) = f.run(exe, &["project", "archive", pid]);
-    assert!(success);
+    noending::workspace::project::set_project_archived(db, pid, true).unwrap();
     let (_, archived) = f.run(
         exe,
         &["project", "resolve", "--path", nested.to_str().unwrap()],
@@ -859,7 +903,7 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     );
     assert!(success);
     assert_eq!(reserved["data"]["found"], false);
-    assert_eq!(reserved["data"]["reason"], "reserved");
+    assert_eq!(reserved["data"]["reason"], "not_registered");
     let (success, missing) = f.run(
         exe,
         &[
@@ -872,20 +916,18 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     assert!(!success);
     assert_eq!(missing["error"]["code"], "invalid_arguments");
     let (_, projects) = f.run(exe, &["project", "list", "--scope", "all"]);
-    assert_eq!(projects["data"]["items"].as_array().unwrap().len(), 2);
+    assert!(projects["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|project| project["id"] == pid));
     #[cfg(unix)]
     {
         let alias = f.root.join("registered-alias");
         let query = f.root.join("query-alias");
         std::os::unix::fs::symlink(&inner, &alias).unwrap();
         std::os::unix::fs::symlink(&inner, &query).unwrap();
-        assert!(
-            f.run(
-                exe,
-                &["path", "register", "--path", alias.to_str().unwrap()]
-            )
-            .0
-        );
+        support::register_directory(db, &f.home, &alias);
         let (_, ambiguous) = f.run(
             exe,
             &["project", "resolve", "--path", query.to_str().unwrap()],
@@ -904,7 +946,7 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
 /// against real local Git state without authentication or a network remote.
 #[test]
 fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let git = noending::platform::exec_resolver::resolve_executable("git")
         .expect("Git is required for repository boundary tests");
@@ -924,13 +966,8 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     let repository = parent.join("repo");
     let deep = repository.join("src");
     std::fs::create_dir_all(&deep).unwrap();
-    assert!(
-        f.run(
-            exe,
-            &["path", "register", "--path", parent.to_str().unwrap()]
-        )
-        .0
-    );
+    let db = f.db.as_ref().unwrap();
+    support::register_directory(db, &f.home, &parent);
     run_git(&repository, &["init"]);
     let (success, blocked) = f.run(
         exe,
@@ -939,12 +976,8 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     assert!(success, "{blocked}");
     assert_eq!(blocked["data"]["found"], false);
     assert_eq!(blocked["data"]["reason"], "unregistered_repository");
-    let (success, registered) = f.run(
-        exe,
-        &["path", "register", "--path", repository.to_str().unwrap()],
-    );
-    assert!(success, "{registered}");
-    let pid = registered["data"]["project"]["id"].as_str().unwrap();
+    let registered = support::register_directory(db, &f.home, &repository);
+    let pid = registered.project_id.as_str();
     run_git(
         &repository,
         &[
@@ -1003,15 +1036,22 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
 fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
     use noending::session_control::{ControlCommand, DesktopHost};
     use serde_json::json;
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     f.db.as_ref().unwrap().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('bound-session','codex','bound-native','jsonl','/bound'),('other-session','codex','other-native','jsonl','/other'),('target','codex','target-native','jsonl','/target')").unwrap();
+    support::workspace_manager(f.db.as_ref().unwrap(), &f.home, "bound-session");
+    support::register_directory(
+        f.db.as_ref().unwrap(),
+        &f.home,
+        &f.root.canonicalize().unwrap(),
+    );
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (ok, missing) = f.run(exe, &["session", "terminals"]);
+    let (ok, missing) = f.run_as(exe, &["session", "terminals"], Some("bound-terminal"));
     assert!(!ok);
     assert_eq!(missing["error"]["code"], "desktop_unavailable");
     let (ok, missing_context) = f.run(exe, &["session", "identity"]);
     assert!(!ok);
     assert_eq!(missing_context["error"]["code"], "terminal_context_missing");
+    f.actor = Some("bound-terminal".into());
     // This fixture stands in for desktop business dispatch; process arguments,
     // Home routing and durable exactly-once launch receipts cross real IPC.
     let (submitted_tx, submitted_rx) = std::sync::mpsc::channel();
@@ -1049,7 +1089,9 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
                 }),
             }
         }
-        ControlCommand::VerifyAgentProfile { .. }
+        ControlCommand::Resume { .. }
+        | ControlCommand::VerifyAgentProfile { .. }
+        | ControlCommand::VerifyTerminalIdentity { .. }
         | ControlCommand::RegisterCodexLaunch { .. }
         | ControlCommand::CallExternalSession { .. } => {
             unreachable!()
@@ -1069,9 +1111,9 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         for (terminal, expected) in [
             ("bound-terminal", None),
             ("pending-terminal", Some("sender_unbound")),
-            ("closed-terminal", Some("sender_unavailable")),
+            ("closed-terminal", Some("session_access_denied")),
         ] {
-            let output = Command::new(executable)
+            let output = support::command_as(executable, terminal)
                 .args(["session", "identity"])
                 .env("NOENDING_HOME", &f.home.root)
                 .env("NOENDING_TERMINAL_ID", terminal)
@@ -1129,9 +1171,9 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         assert!(!ok);
         assert_eq!(rejected["error"]["code"], "invalid_arguments");
     }
-    let (ok, list) = f.run(exe, &["session", "terminals", "--session", "session-a"]);
+    let (ok, list) = f.run(exe, &["session", "terminals", "--session", "bound-session"]);
     assert!(ok, "{list}");
-    assert_eq!(list["data"]["session"], "session-a");
+    assert_eq!(list["data"]["session"], "bound-session");
     let (ok, literal_option) = f.run(
         exe,
         &[
@@ -1139,6 +1181,8 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             "new",
             "--tool",
             "codex",
+            "--cwd",
+            f.root.to_str().unwrap(),
             "--message",
             "--model is message text",
         ],
@@ -1184,15 +1228,16 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         "new",
         "--tool",
         "codex",
+        "--cwd",
+        f.root.to_str().unwrap(),
         "--message",
         "disconnect fixture",
         "--request-id",
         "disconnected-launch",
     ];
-    let mut disconnected = Command::new(exe)
+    let mut disconnected = support::command_as(exe, "bound-terminal")
         .args(disconnect_args)
         .env("NOENDING_HOME", &f.home.root)
-        .env_remove("NOENDING_TERMINAL_ID")
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -1208,7 +1253,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         "disconnecting the client must not repeat the desktop action"
     );
     let other = Fixture::new();
-    let (ok, wrong_home) = other.run(exe, &["session", "terminals"]);
+    let (ok, wrong_home) = other.run_as(exe, &["session", "terminals"], Some("bound-terminal"));
     assert!(!ok);
     assert_eq!(wrong_home["error"]["code"], "desktop_unavailable");
     drop(host);
@@ -1358,6 +1403,118 @@ fn child_stdout(child: &mut std::process::Child) -> String {
         .read_to_string(&mut text)
         .unwrap();
     text
+}
+
+#[cfg(unix)]
+#[test]
+fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
+    let f = Fixture::new();
+    let db = f.db.as_ref().unwrap();
+    support::workspace_manager(db, &f.home, "chief");
+    db.write()
+        .execute_batch(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+        VALUES('target','codex','target-native','jsonl','/target')",
+        )
+        .unwrap();
+    let host = support::session_desktop(&f.home, &["chief", "target"]);
+    let exe = env!("CARGO_BIN_EXE_ne");
+
+    #[cfg(target_os = "macos")]
+    {
+        let credential = f.home.root.join("credentials").join("test-secret");
+        std::fs::create_dir(credential.parent().unwrap()).unwrap();
+        std::fs::write(&credential, "fixture-value").unwrap();
+        for file in [
+            &f.home.db_path,
+            &f.home.runtime_dir.join("desktop-control.json"),
+            &credential,
+        ] {
+            assert!(file.is_file());
+            let probe = support::deny_home_file_access(&f.home, "/bin/cat")
+                .arg(file)
+                .output()
+                .unwrap();
+            assert!(!probe.status.success());
+            assert!(probe.stdout.is_empty());
+        }
+    }
+
+    let run = |args: &[&str], session: &str| {
+        let output = support::restricted_session_command(&f.home, &host, exe, session)
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let home = f.home.root.to_str().unwrap();
+    let created = run(
+        &["--home", home, "task", "create", "--title", "受限终端任务"],
+        "chief",
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(created["data"]["task"]["title"], "受限终端任务");
+    let listed = run(&["task", "list"], "chief");
+    assert_eq!(
+        listed["data"]["items"][0]["id"],
+        created["data"]["task"]["id"]
+    );
+    assert_eq!(
+        run(&["session", "identity"], "chief")["data"]["session_id"],
+        "chief"
+    );
+    assert_eq!(
+        run(&["mailbox", "list", "--session", "target"], "chief")["error"]["code"],
+        "identity_mismatch"
+    );
+    assert_eq!(
+        run(&["--home", "/wrong-home", "status"], "chief")["error"]["code"],
+        "identity_mismatch"
+    );
+
+    let mut waiter = support::restricted_session_command(&f.home, &host, exe, "target")
+        .args(["mailbox", "wait", "--session", "target", "--timeout", "10"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(waiter.try_wait().unwrap().is_none());
+    let (changed, changed_event) = std::sync::mpsc::channel();
+    let _watcher = cli::watch_changes(db.clone(), &f.home, move || {
+        let _ = changed.send(());
+    });
+    let args = [
+        "mailbox",
+        "send",
+        "--session",
+        "target",
+        "--message",
+        "通过桌面转交",
+        "--request-id",
+        "terminal-rpc-send",
+    ];
+    let sent = run(&args, "chief");
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(run(&args, "chief")["data"], sent["data"]);
+    assert!(wait_for_exit(&mut waiter, std::time::Duration::from_secs(5)).success());
+    let received: Value = serde_json::from_str(&child_stdout(&mut waiter)).unwrap();
+    assert_eq!(received["data"]["items"][0]["sender_session_id"], "chief");
+    assert_eq!(received["data"]["items"].as_array().unwrap().len(), 1);
+    changed_event
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("desktop did not observe the proxied mail write");
+
+    let denied = support::restricted_session_command(&f.home, &host, exe, "chief")
+        .env("NOENDING_SESSION_ACCESS", "wrong-proof")
+        .arg("status")
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&denied.stdout).unwrap()["error"]["code"],
+        "session_access_denied"
+    );
+    assert!(!f.home.root.join("wrong-home").exists());
 }
 
 #[test]
@@ -1543,7 +1700,7 @@ fn mailbox_wait_fails_clearly_when_the_recipient_session_is_deleted_mid_wait() {
 
 #[test]
 fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let (_, created) = f.run(
         exe,
@@ -1554,9 +1711,10 @@ fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() 
     let timestamp = noending::storage::now();
     db.write().execute("INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at) VALUES(?1,?1,'[]',?2,?2)",rusqlite::params![id,timestamp]).unwrap();
     db.write().execute("INSERT INTO collaboration_runs(id,room_id,status,started_at) VALUES(?1,?1,'stopped',?2)",rusqlite::params![id,timestamp]).unwrap();
+    db.write().execute("INSERT INTO collaboration_run_members(run_id,session_id,wake_method) VALUES(?1,'chief','desktop')",[id]).unwrap();
     db.write().execute("INSERT INTO collaboration_messages(id,room_id,run_id,seq,kind,body,created_at) VALUES('message',?1,?1,1,'text','Members agreed on the protocol',?2)",rusqlite::params![id,timestamp]).unwrap();
-    let (ok, _) = f.run(exe, &["summary", "config", "set", "--tool", "none"]);
-    assert!(ok);
+    db.set_setting("context.extraction", r#"{"tool":"none"}"#)
+        .unwrap();
     let (ok, c) = f.run(
         exe,
         &["summary", "context", "task", id, "--mode", "regenerate"],
@@ -1602,7 +1760,7 @@ fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() 
     incomplete.extend(["--from-session", "missing-session"]);
     let (ok, rejected) = f.run(exe, &incomplete);
     assert!(!ok);
-    assert_eq!(rejected["error"]["code"], "session_access_required");
+    assert_eq!(rejected["error"]["code"], "identity_mismatch");
     let (ok, out) = f.run(exe, &args);
     assert!(ok, "{out}");
     assert_eq!(out["data"]["status"], "updated");
@@ -1621,7 +1779,7 @@ fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() 
 
 #[test]
 fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existing_progress() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let db = f.db.as_ref().unwrap();
     let task =
         noending::workspace::workstream::create_workstream(db, "CLI notes", "goal", &[]).unwrap();
@@ -1677,7 +1835,7 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let (ok, missing) = f.run(exe, &["room", "resolve", "--task", "missing"]);
     assert!(!ok);
-    assert_eq!(missing["error"]["code"], "not_found");
+    assert_eq!(missing["error"]["code"], "session_access_required");
     let db = f.db.as_ref().unwrap();
     db.write()
         .execute_batch(
@@ -1713,13 +1871,14 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     let room = started.room.id.clone();
     let run = started.run.id.clone();
 
-    let (ok, view) = f.run(exe, &["room", "show", &room]);
+    let _host = support::session_desktop(&f.home, &["coord", "peer", "outsider"]);
+    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
     assert!(ok, "{view}");
     assert_eq!(view["data"]["run"]["status"], "starting");
     assert_eq!(view["data"]["members"].as_array().unwrap().len(), 2);
     assert_eq!(view["data"]["members"][0]["session_id"], "coord");
     assert_eq!(view["data"]["members"][0]["wake_method"], "desktop");
-    let _host = support::session_desktop(&f.home, &["coord", "peer", "outsider"]);
+
     let (ok, inbox) = f.run_as(
         exe,
         &["mailbox", "list", "--session", "coord", "--state", "unread"],
@@ -1734,7 +1893,11 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
         "the invitation can be read in the member's mailbox: {inbox}"
     );
 
-    let (ok, page) = f.run(exe, &["room", "messages", &room, "--run", &run]);
+    let (ok, page) = f.run_as(
+        exe,
+        &["room", "messages", &room, "--run", &run],
+        Some("peer"),
+    );
     assert!(ok, "{page}");
     let items = page["data"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "start notice + first user message");
@@ -1797,7 +1960,7 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
     let (ok, stopped) = f.run_as(exe, &["room", "stop", &room, "--run", &run], Some("coord"));
     assert!(ok, "{stopped}");
     assert_eq!(stopped["data"]["run"]["status"], "stopped");
-    let (ok, page) = f.run(exe, &["room", "messages", &room]);
+    let (ok, page) = f.run_as(exe, &["room", "messages", &room], Some("peer"));
     assert!(ok, "{page}");
     let last = page["data"]["items"].as_array().unwrap().last().unwrap();
     assert_eq!(last["kind"], "stop");
@@ -1885,7 +2048,7 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     );
 
     // The lease is live right after joining (heartbeat written at claim).
-    let (ok, view) = f.run(exe, &["room", "show", &room]);
+    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
     assert!(ok, "{view}");
     let member = view["data"]["members"]
         .as_array()
@@ -1902,7 +2065,7 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let (ok, current) = f.run(exe, &["room", "show", &room]);
+        let (ok, current) = f.run_as(exe, &["room", "show", &room], Some("peer"));
         assert!(ok, "{current}");
         let peer = current["data"]["members"]
             .as_array()
@@ -1927,7 +2090,7 @@ fn collaboration_participation_survives_across_real_cli_processes() {
             [chrono_now_minus(31)],
         )
         .unwrap();
-    let (ok, view) = f.run(exe, &["room", "show", &room]);
+    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
     assert!(ok, "{view}");
     let member = view["data"]["members"]
         .as_array()
@@ -1992,7 +2155,7 @@ fn collaboration_participation_survives_across_real_cli_processes() {
     assert!(ok, "{acked}");
     let (ok, left) = f.run_as(exe, &["room", "leave", &room, "--run", &run], Some("peer"));
     assert!(ok, "{left}");
-    let (ok, view) = f.run(exe, &["room", "show", &room]);
+    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
     assert!(ok, "{view}");
     let member = view["data"]["members"]
         .as_array()
@@ -2032,16 +2195,39 @@ fn chrono_now_minus(seconds: i64) -> String {
 fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
     use noending::session_control::{ControlCommand, DesktopHost};
 
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    support::workspace_manager(f.db.as_ref().unwrap(), &f.home, "chief");
+    support::register_directory(
+        f.db.as_ref().unwrap(),
+        &f.home,
+        &f.root.canonicalize().unwrap(),
+    );
+    f.actor = Some("chief".into());
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let cwd = f.root.to_str().unwrap();
+    let (success, missing) = f.run(exe, &["session", "new", "--tool", "pi"]);
+    assert!(!success);
+    assert_eq!(missing["error"]["code"], "invalid_arguments");
+    assert!(missing["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("cwd"));
     let (success, unsupported) = f.run(exe, &["assistant", "list"]);
     assert!(!success, "{unsupported}");
     assert_eq!(unsupported["error"]["code"], "invalid_arguments");
 
     let (success, unsupported) = f.run(
         exe,
-        &["session", "new", "--agent-id", "project-id", "--tool", "pi"],
+        &[
+            "session",
+            "new",
+            "--agent-id",
+            "project-id",
+            "--tool",
+            "pi",
+            "--cwd",
+            cwd,
+        ],
     );
     assert!(!success, "{unsupported}");
     assert_eq!(unsupported["error"]["code"], "invalid_arguments");
@@ -2052,7 +2238,9 @@ fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
 
     let (success, unsupported) = f.run(
         exe,
-        &["session", "new", "--tool", "pi", "--task", "task-id"],
+        &[
+            "session", "new", "--tool", "pi", "--task", "task-id", "--cwd", cwd,
+        ],
     );
     assert!(!success, "{unsupported}");
     assert_eq!(unsupported["error"]["code"], "invalid_arguments");
@@ -2061,7 +2249,12 @@ fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
         .unwrap()
         .contains("task"));
 
-    let _host = DesktopHost::start(&f.home, |command, _| match command {
+    let _host = DesktopHost::start(&f.home, |command, caller| match command {
+        ControlCommand::VerifyAgentSession { access }
+            if caller.as_deref() == Some("chief") && access == "test-access-chief" =>
+        {
+            Ok(serde_json::json!({"session_id":"chief","identity_revision":0,"agent_id":null}))
+        }
         ControlCommand::Start(options) => Ok(serde_json::to_value(options).unwrap()),
         _ => panic!("unexpected control request"),
     })
@@ -2080,7 +2273,10 @@ fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
         ],
     );
     assert!(success, "{started}");
-    assert_eq!(started["data"]["cwd"], cwd);
+    assert_eq!(
+        started["data"]["cwd"],
+        noending_lib::workspace::resolver::physical_directory(cwd).unwrap()
+    );
     assert_eq!(started["data"]["tool"], "pi");
     assert_eq!(started["data"]["runtime"]["model"], "one-time-model");
 }

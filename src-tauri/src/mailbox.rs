@@ -66,6 +66,75 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
     Ok(())
 }
 
+/// Resolve appointments at read time so recipients can evaluate a request against
+/// the current division of work. Local mail includes user letters and room invites.
+pub(crate) fn read_with_context(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    message_id: &str,
+) -> CliResult<serde_json::Value> {
+    use serde_json::json;
+    let mut message = db.mailbox_read_with_sender(session, message_id)?;
+    let authority = match message.sender_session_id.as_deref() {
+        None => json!({"kind":"workspace"}),
+        Some(id) => {
+            let access = crate::cli::access::Access::load(db, home, session);
+            if !access
+                .as_ref()
+                .is_ok_and(|scope| scope.session_summary_read(id))
+            {
+                message.sender = None;
+            }
+            access
+                .and_then(|scope| sender_authority(db, home, id, &scope))
+                .unwrap_or_else(|_| json!({"kind":"unavailable", "session_id":id}))
+        }
+    };
+    let mut value = serde_json::to_value(message)?;
+    value["sender_authority"] = authority;
+    Ok(value)
+}
+
+fn sender_authority(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    recipient: &crate::cli::access::Access,
+) -> CliResult<serde_json::Value> {
+    use serde_json::json;
+    let Some(agent) = crate::agent::session_agent_id(db, session)? else {
+        return Ok(json!({"kind":"session","session_id":session,"current_positions":[]}));
+    };
+    let team = crate::agent::list_teams(db, home)?
+        .teams
+        .into_iter()
+        .next()
+        .ok_or_else(|| crate::error::other("无法读取工作区团队"))?;
+    let sender = db
+        .get_session(session)?
+        .ok_or_else(crate::cli::access::denied)?;
+    let active = crate::agent::position_authority_active(db, &sender, agent)?;
+    let positions: Vec<_> = team
+        .positions
+        .iter()
+        .filter(|position| active && position.members.contains(&agent))
+        .filter(|position| crate::cli::team::position_visible(recipient, position))
+        .map(|position| {
+            json!({
+                "position_id":position.role.version.id,
+                "kind":position.kind,
+                "target_id":position.target_id,
+                "name":position.role.content.name,
+                "description":position.role.content.description,
+                "prompt":position.role.content.prompt,
+            })
+        })
+        .collect();
+    Ok(json!({"kind":"agent","session_id":session,"agent_id":agent,
+              "current_positions":positions,"team_guidelines":team.content.guidelines}))
+}
+
 pub(crate) fn send_as(
     db: &Db,
     home: &NoEndingHome,

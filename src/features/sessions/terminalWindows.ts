@@ -1,3 +1,4 @@
+import { focusTerminalPage } from "./terminalKeyboard";
 import type { Terminal } from "@xterm/xterm";
 
 export const isWindowsTerminal = () => /Win/.test(navigator.platform);
@@ -136,7 +137,7 @@ export function connectWindowsClipboard(term: Terminal, clipboard: {
     // F6 provides a way out without taking Tab/Escape away from the AgentTool.
     if (event.key === "F6" && !event.isComposing) {
       event.preventDefault();
-      element.closest(".main")?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+      focusTerminalPage(element);
     }
     // Prevent NoEnding's window-level navigation/palette shortcuts from also
     // executing after xterm has delivered the same key to the AgentTool.

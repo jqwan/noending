@@ -64,7 +64,7 @@ export default function ProjectPickerModal({
   }, [passedProjects, onProjectsChange]);
 
   const sortedProjects = useMemo(() => {
-    return projects.filter(p => !p.is_agent || initialSelectedIds.includes(p.id)).sort((a, b) => {
+    return projects.filter(p => (!p.is_agent || initialSelectedIds.includes(p.id))).sort((a, b) => {
       const aTime = a.last_activity_at || a.updated_at || a.created_at || "";
       const bTime = b.last_activity_at || b.updated_at || b.created_at || "";
       const cmp = bTime.localeCompare(aTime);
@@ -89,8 +89,9 @@ export default function ProjectPickerModal({
       if (!path) return;
       const result = await api.addProjectPath(Array.isArray(path) ? path[0] : path);
       const nextProjects = await api.listProjectCards();
-      if (nextProjects.some(p => p.id === result.project_id && p.is_agent)) {
-        setError("这是智能体的档案目录，请通过关联智能体添加。");
+      const project = nextProjects.find(p => p.id === result.project_id);
+      if (!project || project.is_agent) {
+        setError("任务只能关联普通项目，请选择其他目录。");
         return;
       }
       setProjects(nextProjects);

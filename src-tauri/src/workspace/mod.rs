@@ -33,11 +33,14 @@
 //! * Losing `.git` changes `WorkspacePath.git_state` and nothing else — not the
 //!   path's Project, not the Project's `git_id`.
 //! * Discovering a worktree adds a `WorkspacePath`, never a task association.
-//! * A Home-level Git repository is not evidence, and the reserved app
-//!   paths under NoEnding Home never become a WorkspacePath.
+//! * A Home-level Git repository is not evidence. Registered archives own
+//!   their descendants. Storage paths otherwise have ordinary project identities.
 //! * Git detection runs *after* the database opens, in Workspace Reconcile —
 //!   never inside schema initialization, and never while holding the DB mutex.
 
+pub(crate) mod archive_paths;
+pub mod file_permissions;
+pub mod files;
 pub mod home;
 pub mod identity;
 pub mod probe;
@@ -45,6 +48,7 @@ pub mod project;
 pub mod resolver;
 pub mod session;
 pub mod task_items;
+pub(crate) mod vault;
 pub mod wiring;
 pub mod workstream;
 

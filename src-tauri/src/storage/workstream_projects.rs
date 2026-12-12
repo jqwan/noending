@@ -21,7 +21,7 @@ pub fn set_projects_conn(conn: &Connection, id: &str, projects: &[String]) -> Re
         if !previous.contains(project)
             && super::agent_profiles::path_for_project(conn, project)?.is_some()
         {
-            return Err(other("请选择普通项目；智能体请通过关联智能体添加"));
+            return Err(other("任务只能关联普通项目"));
         }
         if super::workspace::get_project_conn(conn, project)?.is_none() {
             return Err(other("项目不存在"));
@@ -55,13 +55,4 @@ pub fn workstreams_for_project(conn: &Connection, id: &str) -> Result<Vec<Workst
 pub fn purge_workstream_data_conn(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM workstreams WHERE id=?1", [id])?;
     Ok(())
-}
-
-pub fn workstreams_for_agent(conn: &Connection, agent_id: uuid::Uuid) -> Result<Vec<Workstream>> {
-    let mut stmt = conn.prepare(
-        "SELECT w.* FROM workstreams w JOIN workstream_agents a ON a.workstream_id=w.id
-        WHERE a.agent_id=? ORDER BY w.updated_at DESC,w.id",
-    )?;
-    let rows = stmt.query_map([agent_id.to_string()], super::row_workstream)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

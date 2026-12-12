@@ -129,6 +129,28 @@ pub fn message_identity_hash(
 /// own (native) title may keep renaming the session, so it writes through;
 /// the text-derived fallback is fixed at the conversation's beginning, so it
 /// only ever fills an EMPTY slot — it never overwrites anything.
+#[cfg(target_os = "macos")]
+pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(conn.path()?);
+    let data = path.parent()?;
+    if path.file_name()? != crate::workspace::home::DB_FILE_NAME
+        || data.file_name()? != crate::workspace::home::DATA_DIR_NAME
+    {
+        return None;
+    }
+    // SQLite may report the resolved path through data -> vault/data.
+    // Admission records intentionally remain under the stable Home.
+    let parent = data.parent()?;
+    let root = parent
+        .parent()
+        .filter(|base| {
+            parent.ends_with(crate::workspace::vault::NAME)
+                && crate::workspace::vault::physical(base, std::path::Path::new("data")) == data
+        })
+        .unwrap_or(parent);
+    Some(root.join("terminal-state"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn upsert_logical_session_conn(
     conn: &Connection,
@@ -153,6 +175,23 @@ fn upsert_logical_session_conn(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    #[cfg(target_os = "macos")]
+    if let Some(admission) = isolated_ingest_root(conn).and_then(|root| {
+        crate::terminal::isolated_transcript(&root, std::path::Path::new(source_path))
+    }) {
+        let admission = admission?;
+        if !admission.accepts(agent, root_native_session_id, cwd) {
+            return Err(other("隔离终端的会话 ID 或工作目录不匹配。"));
+        }
+        let previous: Option<(String, String)> = conn.query_row(
+            "SELECT id, source_path FROM sessions WHERE agent_tool = ?1 AND root_native_session_id = ?2",
+            params![agent.as_str(), root_native_session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        if previous.is_some_and(|(id, path)| !admission.permits_previous(&id, &path)) {
+            return Err(other("隔离终端不能接管其他会话的原生记录。"));
+        }
+    }
     if let Some((id, previous_activity)) = existing {
         let activity = later_timestamp(previous_activity.as_deref(), last_activity_at);
         conn.execute(
@@ -1756,7 +1795,7 @@ fn row_project(r: &Row) -> rusqlite::Result<Project> {
     })
 }
 
-fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
+pub(crate) fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
     Ok(Workstream {
         id: r.get("id")?,
         title: r.get("title")?,

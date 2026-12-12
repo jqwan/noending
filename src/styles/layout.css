@@ -1022,3 +1022,16 @@ button.sidebar-pinned-header,
   .detail-panel { position: absolute; z-index: 5; right: 0; top: 0; bottom: 0; width: min(var(--detail-panel-width), calc(100% - 24px)); box-shadow: var(--shadow-lg); }
   .detail-panel-resizer { display: none; }
 }
+
+.detail-panel-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); border-bottom: 1px solid var(--border-subtle); }
+.detail-panel-tools .settings-seg { margin-right: auto; }
+.detail-panel-scroll[hidden], .detail-panel-footer[hidden] { display: none; }
+.detail-panel-overlay { position: absolute; z-index: 5; inset: 0 0 0 auto; width: min(max(420px, var(--detail-panel-width)), 100%); box-shadow: var(--shadow-lg); }
+.detail-panel-focus { width: 100%; }
+.detail-panel-focus > .detail-panel-resizer { display: none; }
+.detail-panel-placeholder, .detail-panel-files:not(.detail-panel-overlay) { max-width: max(55%, calc(100% - 320px)); }
+.detail-panel-placeholder { flex: 0 0 var(--detail-panel-width); }
+@container detail-workspace (max-width: 900px) {
+  .detail-panel-placeholder, .detail-file-pin { display: none; }
+  .detail-panel-files:not(.detail-panel-overlay) { max-width: 100%; }
+}

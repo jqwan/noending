@@ -39,9 +39,41 @@ pub(super) fn spec(host: ExternalHost) -> Option<&'static AppSpec> {
         ExternalHost::QoderCn => Some(&QODER_CN),
         ExternalHost::Antigravity => Some(&ANTIGRAVITY),
         ExternalHost::WorkBuddy => Some(&WORKBUDDY),
-        _ => None,
+        ExternalHost::Codex => Some(&CODEX),
+        ExternalHost::Dsh => Some(&DSH),
     }
 }
+
+pub(super) const CODEX_HELPER: ProcessSpec = ProcessSpec {
+    executable:"Contents/Frameworks/Codex Framework.framework/Versions/Current/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)",
+    identifier:"com.openai.codex.helper",
+};
+const CODEX: AppSpec = AppSpec {
+    bundle: "/Applications/ChatGPT.app",
+    gui: ProcessSpec {
+        executable: "Contents/MacOS/ChatGPT",
+        identifier: "com.openai.codex",
+    },
+    team: "2DC432GLL2",
+    workers: &[ProcessSpec {
+        executable: "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        identifier: "codex",
+    }],
+    uses_pipes: true,
+    identity_resources: &["Resources/app.asar"],
+};
+const DSH_PROCESS: ProcessSpec = ProcessSpec {
+    executable: "Contents/MacOS/DeepSeek Harness",
+    identifier: "com.deepseek.dsh",
+};
+const DSH: AppSpec = AppSpec {
+    bundle: "/Applications/DeepSeek Harness.app",
+    gui: DSH_PROCESS,
+    team: "NAN929V4UM",
+    workers: &[DSH_PROCESS],
+    uses_pipes: false,
+    identity_resources: &["Resources/app.asar"],
+};
 
 const ZCODE_HELPER: ProcessSpec = ProcessSpec {
     executable: "Contents/Frameworks/ZCode Helper.app/Contents/MacOS/ZCode Helper",
@@ -116,6 +148,12 @@ pub(super) fn prepare_config(
     home: &NoEndingHome,
     executable: &Path,
 ) -> CliResult<()> {
+    if host == ExternalHost::Codex {
+        return super::trusted_launch::prepare_codex_config(home, executable);
+    }
+    if host == ExternalHost::Dsh {
+        return crate::external_session::dsh_desktop::prepare_config(home, executable);
+    }
     if host == ExternalHost::ZCode {
         let profile = paths::resolve_agent_data_dir(AgentTool::ZCode)
             .ok_or_else(|| CliError::new("missing_zcode_profile", "找不到 ZCode 用户配置目录"))?;
@@ -129,4 +167,31 @@ pub(super) fn prepare_config(
     let path = config_path(host)
         .ok_or_else(|| CliError::new("missing_mcp_profile", "找不到桌面应用的 MCP 配置目录"))?;
     update_servers(&path, host, home, executable)
+}
+
+pub(in crate::external_session) fn managed_profile(
+    home: &NoEndingHome,
+    host: ExternalHost,
+) -> bool {
+    let path = match host {
+        ExternalHost::Codex => {
+            paths::resolve_agent_data_dir(AgentTool::Codex).map(|root| root.join("config.toml"))
+        }
+        ExternalHost::Dsh => {
+            return crate::external_session::dsh_desktop::runtime_home().is_ok_and(|path| {
+                path.join("profiles/desktop/noending-connector.json")
+                    .is_file()
+            })
+        }
+        ExternalHost::ZCode => return home.data_dir.join("zcode-mailbox-plugin").is_dir(),
+        _ => config_path(host),
+    };
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|text| {
+            text.contains(if host == ExternalHost::Codex {
+                "noending_mailbox"
+            } else {
+                "noending_session_mailbox"
+            })
+        })
 }

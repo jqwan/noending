@@ -1,5 +1,7 @@
 //! Standalone console commands sharing the desktop business modules.
+pub(crate) mod access;
 mod arguments;
+pub(crate) mod authority;
 pub(crate) mod extraction_settings;
 mod installation;
 pub(crate) mod messages;
@@ -8,11 +10,13 @@ mod runtimes;
 mod search;
 pub(crate) mod service;
 mod summaries;
+pub(crate) mod team;
 pub(crate) mod transport;
 mod watcher;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+pub(crate) use watcher::watch_with_tick;
 pub use watcher::{watch_changes, ChangeWatcher};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,12 +120,6 @@ pub(crate) fn resolve_home(
     Ok(home)
 }
 pub fn run(args: Vec<String>) -> i32 {
-    #[cfg(target_os = "macos")]
-    if args.first().map(String::as_str)
-        == Some(crate::external_session::native_desktop::supervisor::ENTRY)
-    {
-        return crate::external_session::native_desktop::supervisor::run(&args[1..]);
-    }
     // A stdio server owns stdout for the lifetime of its connection; never
     // print the one-shot CLI envelope after it closes, including on errors.
     let invocation = crate::platform::cancellation::install()
@@ -159,6 +157,22 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
                 if let Some(connection) = connection {
                     return transport::request(&connection, command);
                 }
+                #[cfg(unix)]
+                if let Some(client) =
+                    crate::session_control::terminal_rpc::Client::from_environment(
+                        home.as_deref(),
+                        false,
+                    )?
+                {
+                    return client.call(serde_json::from_value(command)?);
+                }
+                #[cfg(not(unix))]
+                if std::env::var_os(crate::session_control::TERMINAL_RPC_SOCKET_ENV).is_some() {
+                    return Err(CliError::new(
+                        "desktop_unavailable",
+                        "此平台不支持受限终端会话工具",
+                    ));
+                }
                 let home = resolve_home(home.as_deref())?;
                 let service = service::Service::open(home)?;
                 service.dispatch(serde_json::from_value(command)?)
@@ -185,7 +199,7 @@ pub fn run_if_requested() -> Option<i32> {
         .ok()
         .and_then(|p| p.file_stem().map(|s| s == "ne"))
         .unwrap_or(false);
-    if args.is_empty() && !short {
+    if !short && (args.is_empty() || args == [crate::platform::login::ARG]) {
         return None;
     }
     if args.first().is_some_and(|a| a == "--cli") {

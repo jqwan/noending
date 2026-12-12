@@ -98,9 +98,9 @@ fn seed_installation(db: &Db, agent: AgentTool) {
     .unwrap();
 }
 
-fn workspace(default_workspace: Option<&str>) -> LaunchWorkspace {
+fn workspace(home_root: Option<&str>) -> LaunchWorkspace {
     LaunchWorkspace {
-        default_workspace: default_workspace.map(|s| s.to_string()),
+        home_root: home_root.map(|s| s.to_string()),
     }
 }
 
@@ -164,10 +164,9 @@ fn is_stale(err: &str) -> bool {
 
 // staleness of paths
 
-/// The default workspace is part of the frozen launch: if Home moves between
-/// preview and launch, the previewed directory is no longer the one to start.
+/// An explicitly selected working directory does not make a preview portable across Homes.
 #[test]
-fn a_default_workspace_change_makes_a_prepared_launch_stale() {
+fn a_home_change_makes_a_prepared_launch_stale() {
     let db = open_db("default-ws");
     seed_installation(&db, AgentTool::Codex);
     let launcher = SessionLauncher;
@@ -175,7 +174,12 @@ fn a_default_workspace_change_makes_a_prepared_launch_stale() {
     let after = real_dir("default-ws", "home-b/workspace");
 
     let prepared = launcher
-        .prepare_new_in(&db, AgentTool::Codex, None, &workspace(Some(&before)))
+        .prepare_new_in(
+            &db,
+            AgentTool::Codex,
+            Some(&before),
+            &workspace(Some(&before)),
+        )
         .unwrap();
     assert_eq!(prepared.cwd.as_deref(), Some(before.as_str()));
 
@@ -184,7 +188,7 @@ fn a_default_workspace_change_makes_a_prepared_launch_stale() {
         .expect_err("the Home moved: the previewed directory is not the one to launch");
     assert!(is_stale(&err.to_string()), "got: {err}");
 
-    // Losing the default workspace entirely is a change too, never an accident.
+    // A launcher with no Home cannot consume a Home-bound preview.
     let err = launcher
         .launch_prepared_in(&db, &prepared, &LaunchWorkspace::default(), None)
         .expect_err("a launcher with no Home must not launch a Home-bound preview");
@@ -293,20 +297,21 @@ fn a_cwd_drift_after_preview_makes_a_resume_plan_stale() {
     assert!(result.command_line.ends_with(&moved));
 }
 
-/// A session with no recorded cwd at all uses NoEnding's default workspace.
+/// A missing recorded directory must never become a different terminal workspace.
 #[test]
-fn a_resume_with_no_recorded_cwd_uses_default_workspace() {
+fn terminal_resume_requires_a_recorded_cwd() {
     let db = open_db("resume-no-cwd");
     seed_installation(&db, AgentTool::Codex);
     let s = session_row(&db, None, None);
-    let default_dir = real_dir("resume-no-cwd", "default");
-    let workspace = LaunchWorkspace {
-        default_workspace: Some(default_dir.clone()),
-    };
-    let launcher = SessionLauncher;
-    let prepared = launcher.prepare_resume_in(&db, &s.id, &workspace).unwrap();
-    assert_eq!(prepared.cwd.as_deref(), Some(default_dir.as_str()));
-    assert_eq!(prepared.cwd_resolution.source, CwdSource::DefaultWorkspace);
+    let err = SessionLauncher
+        .prepare_resume_in(&db, &s.id, &LaunchWorkspace::default())
+        .unwrap_err();
+    assert!(err.to_string().contains("没有记录工作目录"));
+    assert!(
+        !noending::launcher::availability::terminal_resume_states(&db, &[s.id.clone()]).unwrap()
+            [&s.id]
+            .available
+    );
 }
 
 /// "Session cwd/path change" is a stale input on the *identity* side as
@@ -415,65 +420,31 @@ fn the_prepared_payload_names_its_tier_for_every_flow() {
     let db = open_db("payload");
     seed_installation(&db, AgentTool::Codex);
     let primary = real_dir("payload", "primary");
-    let default_ws = missing_dir("payload", "workspace");
     let launcher = SessionLauncher;
-    let home = workspace(Some(&default_ws));
-    let no_home = LaunchWorkspace::default();
-
-    let alias = format!("{primary}/.");
-    let cases = [
-        (
-            &home,
-            Some(primary.as_str()),
-            CwdSource::Explicit,
-            Some(primary.as_str()),
-        ),
-        (
-            &home,
-            Some(alias.as_str()),
-            CwdSource::Explicit,
-            Some(alias.as_str()),
-        ),
-        (
-            &home,
-            None,
-            CwdSource::DefaultWorkspace,
-            Some(default_ws.as_str()),
-        ),
-        (&no_home, None, CwdSource::Unresolved, None),
-    ];
-    let missing = missing_dir("explicit", "unavailable");
-    let prepared = launcher
-        .prepare_new_in(&db, AgentTool::Codex, Some(&missing), &home)
-        .unwrap();
-    assert_eq!(prepared.cwd.as_deref(), Some(missing.as_str()));
-    assert_eq!(prepared.cwd_resolution.source, CwdSource::Explicit);
-    assert!(prepared.cwd_resolution.note.is_some());
-
-    for (at_launch, explicit, source, expected_cwd) in cases {
-        let prepared = launcher
-            .prepare_new_in(&db, AgentTool::Codex, explicit, at_launch)
-            .unwrap();
-        assert_eq!(prepared.cwd_resolution.source, source);
-        assert!(!prepared.cwd_resolution.fallback);
-        assert_eq!(prepared.cwd.as_deref(), expected_cwd);
-        assert_eq!(prepared.cwd_resolution.cwd.as_deref(), expected_cwd);
-        if source == CwdSource::Unresolved {
-            assert!(prepared.cwd_resolution.note.is_some());
-        }
-        let result = launcher
-            .launch_prepared_with_in(&db, &prepared, at_launch, fake_spawn, fake_open, None)
-            .unwrap_or_else(|e| panic!("{source:?} preview must launch: {e}"));
-        match expected_cwd {
-            Some(dir) => assert!(
-                result.command_line.ends_with(dir),
-                "the spawn must receive the previewed directory, got {}",
-                result.command_line
-            ),
-            None => assert!(result.command_line.ends_with("<none>")),
-        }
+    let workspace = LaunchWorkspace::default();
+    for path in [
+        None,
+        Some(""),
+        Some("relative"),
+        Some(missing_dir("payload", "missing").as_str()),
+    ] {
+        assert!(launcher
+            .prepare_new_in(&db, AgentTool::Codex, path, &workspace)
+            .is_err());
     }
-    assert!(std::path::Path::new(&default_ws).is_dir());
+    let prepared = launcher
+        .prepare_new_in(&db, AgentTool::Codex, Some(&primary), &workspace)
+        .unwrap();
+    assert_eq!(prepared.cwd_resolution.source, CwdSource::Explicit);
+    assert_eq!(prepared.cwd.as_deref(), Some(primary.as_str()));
+    let result = launcher
+        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
+        .unwrap();
+    assert!(result.command_line.ends_with(&primary));
+    std::fs::remove_dir(&primary).unwrap();
+    assert!(launcher
+        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
+        .is_err());
 }
 
 #[test]
@@ -484,7 +455,8 @@ fn one_time_runtime_reaches_spawn_without_mutating_saved_settings() {
     let db = open_db("one-time-runtime");
     seed_installation(&db, AgentTool::Codex);
     let l = SessionLauncher;
-    let ws = workspace(Some(&real_dir("one-time-runtime", "cwd")));
+    let cwd = real_dir("one-time-runtime", "cwd");
+    let ws = LaunchWorkspace::default();
     let saved = AgentRuntimeOverrides {
         model: Some("saved".into()),
         ..Default::default()
@@ -496,7 +468,7 @@ fn one_time_runtime_reaches_spawn_without_mutating_saved_settings() {
         provider: None,
     };
     let prepared = l
-        .prepare_new_with_runtime_in(&db, AgentTool::Codex, None, &ws, Some(&custom))
+        .prepare_new_with_runtime_in(&db, AgentTool::Codex, Some(&cwd), &ws, Some(&custom))
         .unwrap();
     assert_eq!(
         get_runtime_overrides(&db, AgentTool::Codex)
@@ -529,7 +501,7 @@ fn one_time_runtime_reaches_spawn_without_mutating_saved_settings() {
         .prepare_new_with_runtime_in(
             &db,
             AgentTool::Codex,
-            None,
+            Some(&cwd),
             &ws,
             Some(&AgentRuntimeOverrides::default()),
         )
@@ -560,12 +532,16 @@ fn disabling_new_launches_rejects_new_and_prepared_new_but_allows_resume() {
     let cwd = real_dir("launch-preference", "cwd");
     let ws = workspace(Some(&cwd));
     let l = SessionLauncher;
-    let prepared = l.prepare_new_in(&db, AgentTool::Codex, None, &ws).unwrap();
+    let prepared = l
+        .prepare_new_in(&db, AgentTool::Codex, Some(&cwd), &ws)
+        .unwrap();
     let session = session_row(&db, Some(&cwd), None);
     set_launch_enabled(&db, AgentTool::Codex, false).unwrap();
     assert!(!launch_enabled(&db, AgentTool::Codex).unwrap());
     assert!(db.get_installation(AgentTool::Codex).unwrap().is_some());
-    assert!(l.prepare_new_in(&db, AgentTool::Codex, None, &ws).is_err());
+    assert!(l
+        .prepare_new_in(&db, AgentTool::Codex, Some(&cwd), &ws)
+        .is_err());
     assert!(l
         .launch_prepared_with_in(&db, &prepared, &ws, fake_spawn, fake_open, None)
         .is_err());
@@ -573,7 +549,9 @@ fn disabling_new_launches_rejects_new_and_prepared_new_but_allows_resume() {
     l.launch_prepared_with_in(&db, &resume, &ws, fake_spawn, fake_open, None)
         .unwrap();
     set_launch_enabled(&db, AgentTool::Codex, true).unwrap();
-    assert!(l.prepare_new_in(&db, AgentTool::Codex, None, &ws).is_ok());
+    assert!(l
+        .prepare_new_in(&db, AgentTool::Codex, Some(&cwd), &ws)
+        .is_ok());
     assert!(set_launch_enabled(&db, AgentTool::Dsh, true).is_err());
 }
 

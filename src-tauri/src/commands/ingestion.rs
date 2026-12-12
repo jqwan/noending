@@ -6,6 +6,7 @@
 //!
 //! Triggers:
 //! * App startup → `ReconcileAll`
+//! * Windowless background service → periodic freshness check
 //! * Return to foreground past the freshness threshold → `ReconcileAll`
 //! * New native user input → incremental refresh of the bound Session
 //! * Lifecycle/identity and turn completion notifications → exact native root

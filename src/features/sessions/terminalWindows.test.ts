@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ILink } from "@xterm/xterm";
+import { connectTerminalFileLinks } from "./terminalFileLinks";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { connectWindowsClipboard } from "./terminalWindows";
 import { connectTerminalLinks } from "./terminalLinks";
@@ -140,6 +141,40 @@ it("opens only HTTP(S) with Ctrl, leaving selections and TUI mouse interaction a
   activate(new MouseEvent("click", { ctrlKey: true }), "https://example.com/path");
   expect(open.mock.calls).toEqual([["https://example.com/path"]]);
   stopLinks();
+});
+
+it.each([true, false])("opens a wrapped file location only with its platform modifier (mac=%s)", async mac => {
+  term.resize(16, 12);
+  await write("错    src/main.ts:12:7");
+  const registration = vi.spyOn(term, "registerLinkProvider");
+  const open = vi.fn();
+  const dispose = connectTerminalFileLinks(term, mac, open);
+  const provider = registration.mock.calls[0][0];
+  const getLinks = (row: number) => new Promise<ILink[] | undefined>(done => provider.provideLinks(row, done));
+  const [link] = (await getLinks(2))!;
+  expect(link.text).toBe("src/main.ts:12:7");
+  expect(link.range).toEqual({ start: { x: 7, y: 1 }, end: { x: 6, y: 2 } });
+  const click = (modifiers?: MouseEventInit) => link.activate(new MouseEvent("click", modifiers), link.text);
+  const modifier = mac ? { metaKey: true } : { ctrlKey: true };
+  click();
+  click(mac ? { ctrlKey: true } : { metaKey: true });
+  click({ ...modifier, altKey: true });
+  click(modifier);
+  term.select(0, 0, 2);
+  click(modifier);
+  term.clearSelection();
+  await write("\x1b[?1000h");
+  click(modifier);
+  expect(open.mock.calls).toEqual([["src/main.ts:12:7"]]);
+  expect(data).toEqual([]);
+
+  await write("\r\n\"src/a b.ts\":31:4 C:\\code\\run.ts:8 https://host:90");
+  const references = new Set<string>();
+  for (let row = 3; row <= term.buffer.active.cursorY + 1; row++) {
+    for (const candidate of await getLinks(row) ?? []) references.add(candidate.text);
+  }
+  expect([...references]).toEqual(["src/a b.ts:31:4", "C:\\code\\run.ts:8"]);
+  dispose();
 });
 
 it("parses coalesced split UTF-8 and VT bytes with modern emoji cell widths", async () => {

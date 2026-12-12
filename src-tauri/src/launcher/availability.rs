@@ -22,13 +22,6 @@ pub(crate) fn validate_resume_session(session: &Session) -> Result<()> {
             ))
         }
     }
-    if let Some(cwd) = session.cwd.as_deref().filter(|c| !c.trim().is_empty()) {
-        if !super::is_usable_directory(cwd) {
-            return Err(other(format!(
-                "原工作目录不存在或当前不可用（{cwd}），无法继续该会话"
-            )));
-        }
-    }
     Ok(())
 }
 
@@ -63,6 +56,7 @@ pub fn terminal_resume_states(
                 return Err(other("该会话格式不支持在终端中继续"));
             }
             validate_resume_session(&session)?;
+            super::resolve_resume_cwd(&session)?;
             let install = installations
                 .entry(session.agent.as_str())
                 .or_insert_with(|| {

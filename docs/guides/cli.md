@@ -1,6 +1,6 @@
 # NoEnding CLI
 
-数据命令独立打开 NoEnding 数据库，复用桌面应用的业务模块，无需启动桌面应用；会话终端控制需同一 Home 的桌面应用正在运行。普通命令完成后退出，不自动扫描会话、技能或项目；协作室 `room join` 会维持本次参与的心跳进程，退出参与或协作停止后结束。`ne` 是短命令，`noending` 保留完整名称，子命令不使用缩写。输出为 JSON，日志不写入标准输出。
+CLI 通过同一 Home 的[后台服务](background.md)核验当前会话，按所属项目和现任职位查询或编辑数据。帮助、接入状态和运行工具基础信息可直接查看。普通命令完成后退出，不自动扫描会话、技能或项目；协作室 `room join` 会维持本次参与的心跳进程，退出参与或协作停止后结束。`ne` 是短命令，`noending` 保留完整名称，子命令不使用缩写。输出为 JSON，日志不写入标准输出。
 
 会话也可以使用 `ne mcp serve [--home PATH]` 启动 stdio MCP 服务，直接调用同一业务能力。该服务保持连接期间运行，标准输出专供 MCP 协议；配置及工具见 [MCP 使用说明](mcp.md)。
 
@@ -37,7 +37,17 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 应用更新只维护内置定义、操作参考及访问入口，保留其他支持文件；项目／用户级停用和删除源文件的卸载不会在重启时被恢复。存储位置变更后保留现有技能源和加载链接，更新它们访问的 Home。同名、未经应用管理的目录会保留，不自动覆盖。
 
-通过 NoEnding 新建或继续的终端会话，默认使用各自的完全访问模式：Codex 使用 `--dangerously-bypass-approvals-and-sandbox`；Claude Code 使用 `--dangerously-skip-permissions`，并在支持沙箱的非 Windows 平台通过本次启动的 `--settings` 关闭沙箱；Antigravity 使用 `--dangerously-skip-permissions --sandbox=false`。Pi 原生按当前系统账户权限执行工具，无需额外权限参数。这些启动参数适用于本次终端会话。后台摘要提取采用独立的权限策略。
+macOS 内嵌终端中的 Codex、Claude Code、Pi、Antigravity 及其子进程沿用工具本身的访问设置。NoEnding 按项目控制[NoEnding 档案权限](agent-roles.md#终端文件权限)，普通项目和工具数据目录按本机权限访问。内嵌终端中的 `ne` 和 MCP 通过桌面端的本地连接访问工作区，桌面端逐次核验会话身份和当前操作权限。
+
+启动时，NoEnding 只在本次终端的隔离配置里信任已通过权限检查的工作目录，方便来信和定时指令自动唤醒会话。运行工具中明确拒绝信任的设置仍然有效。登录和独立的风险确认仍由用户完成。
+
+Codex 和 Claude Code 续接时共享所选会话当前可写的 JSONL 文件，要求该文件与 NoEnding 存储目录位于同一磁盘卷。对于分段的 Codex 历史，NoEnding 只向终端提供当前版本实际继承的旧内容。旧版本原件保持不变。历史版本缺失、引用循环或无法确定当前版本时，NoEnding 会停止接续并提示原因。
+
+首次从独立的隔离 Codex 会话点击「在桌面应用中继续」，NoEnding 会为同一份记录建立原生入口。已有两份独立记录时保留双方内容，界面会说明实际打开了哪一份。Claude Code 仍从内嵌终端续接。
+
+每个内嵌 Pi 终端绑定一条会话。请从 NoEnding 新建或切换会话；在 Pi 内换到另一条原生会话时，原终端授权会随之结束。新建会话使用独立的会话目录。续接时根据已登记的会话 ID 和工作目录核对 JSONL 文件，只共享选中的一份记录；共享要求源文件和 NoEnding 位于同一磁盘卷。终端在启动时读取 Pi 已有的模型配置和登录凭据。要让以后新开的终端也沿用账号，请在系统终端的 Pi 中登录。内嵌终端里的配置和凭据副本随终端关闭清理。
+
+Antigravity CLI 续接时，临时工具目录里只载入所选会话的数据库及其索引条目。Antigravity 使用独立的临时用户目录，登录状态以工具实际提示为准。NoEnding 不再限制运行工具使用本机代理的端口。
 
 参数依据：[Codex CLI](https://developers.openai.com/codex/cli/reference)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 与[沙箱说明](https://code.claude.com/docs/en/sandboxing)、[Antigravity CLI 权限](https://www.antigravity.google/docs/permissions?tab=cli)、[Pi 安全模型](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md)。
 
@@ -77,6 +87,8 @@ ne project show <id>
 ne project summary <id>
 ```
 
+项目和任务详情的 `responsible_agent` 给出现任负责人的 `id` 和 `name`。空缺时返回 `null`，智能体档案项目没有项目负责人席位，也返回 `null`。MCP 的 `object_get` 返回相同字段。
+
 各命令支持 `--help`。列表支持 `--cursor` 和 `--limit`，默认每页 20 项、最多 50 项，按 ID 排序；会话和任务默认查询未归档项，也可选择 `archived` 或 `all`。
 
 `count` 使用对应列表的筛选条件，一次返回完整的 `count` 和统计范围 `scope`。项目总数包含智能体项目，`agent_count` 单列同一范围内的智能体项目数。
@@ -85,7 +97,7 @@ ne project summary <id>
 
 `ne search` 跨会话搜索标题、关联背景和当前历史消息，复用 FTS5 及无匹配时的字面子串回退。支持 --project、--tool 和 --scope（默认 unarchived）。返回 session_id，消息命中还包含 message_id 对应的 ref_id 和当前 sequence，可用 session messages --from/--to 读取上下文。分页按相关度及稳定 ID 排序，使用 next_cursor 时保持过滤条件。搜索结果随数据库变化，不是固定快照；阅读固定消息历史仍使用下面的消息分页。
 
-`session messages` 默认返回最近 8 条已同步消息，可用 `--limit` 指定每页条数（1～50）。每页内按消息编号从旧到新排列，下一页是更早的消息。指定 `--from` 或 `--to` 时，按编号范围从旧到新分页，包含指定端点。未指定的起点和终点分别是 1 和查询时的最新编号。提供当前 Home 中的 NoEnding 会话 ID 即可查询。
+`session messages` 默认返回最近 8 条已同步消息，可用 `--limit` 指定每页条数（1～50）。每页内按消息编号从旧到新排列，下一页是更早的消息。指定 `--from` 或 `--to` 时，按编号范围从旧到新分页，包含指定端点。未指定的起点和终点分别是 1 和查询时的最新编号。查询对象须在调用会话的历史可读范围内。
 
 `data.messages` 中每条消息有 `sequence`（当前编号）、`message_id`、`role`、`timestamp` 和 `content`。正文每次最多返回 2,000 个 Unicode 字符。出现 `truncated=true` 时，使用 `--content-cursor` 传入该条的 `next_content_cursor`，从 `data.message.content` 继续拼接，直到 `next_content_cursor` 为 null。
 
@@ -95,7 +107,7 @@ ne project summary <id>
 
 `ne project resolve` 使用命令进程的当前目录，`--path` 可指定其他已存在的绝对目录。依次匹配当前目录和最近的已登记父目录；相同物理目录的路径别名也可识别，不修改数据库里的路径标识。遇到独立 Git 仓库边界时不继续归入外层项目；未登记的 worktree 可通过已有 Git common dir 身份找到项目，不按项目名称或远程 URL 猜测。
 
-返回 `found`、`query_path`、`project`、`matched_path`、`matched_by` 和 `reason`。`matched_by` 为 `exact_path`、`physical_path`、`ancestor_path` 或 `git_family`。项目包含归档状态，已归档项目也可定位。未匹配时 `found=false`，包括未登记、未知仓库边界或物理路径映射到多个不同项目等情况；不存在的目录返回参数错误。查询不注册目录、创建项目、发现并摄入会话或改写归属，需要注册时显式执行 `ne path register`。命中登记的智能体档案目录时，返回 `agent.id` 和 `agent.archive_directory`。智能体标识来自档案目录 UUID，项目和任务操作仍使用各自的 ID。
+返回 `found`、`query_path`、`project`、`matched_path`、`matched_by` 和 `reason`。`matched_by` 为 `exact_path`、`physical_path`、`ancestor_path` 或 `git_family`。项目包含归档状态，已归档项目也可定位。未匹配时 `found=false`，包括未登记、未知仓库边界或物理路径映射到多个不同项目等情况；不存在的目录返回参数错误。查询不注册目录、创建项目、发现并摄入会话或改写归属，需要登记目录时由用户在桌面操作。命中登记的智能体档案目录时，返回 `agent.id` 和 `agent.archive_directory`。智能体标识来自档案目录 UUID，项目和任务操作仍使用各自的 ID。
 
 ## 运行工具可用性与提取配置
 
@@ -103,70 +115,53 @@ ne project summary <id>
 
 ```sh
 ne runtime list
-ne summary config show
-ne summary config set --tool codex --model gpt-6-luna --effort high
-ne summary config set --tool pi --provider lmstudio --model local-model
-ne summary config set --model ""
-ne summary config set --tool none
 ```
 
 `runtime list` 单独查询当前机器，返回各运行工具的 `supports_cli`、`cli_available`、可执行文件路径、可读取的版本、`supports_extraction` 和可覆盖的运行字段。`supports_cli` 表示 NoEnding 提供可调用的 CLI 入口；有些适配器仅摄入历史，不提供这个入口。`cli_available` 仅表示本机找到可执行文件，不证明已登录、模型可用或远程请求会成功；查询只做本地版本探测，不调用模型，不改写检测缓存或提取配置。
 
-`summary config show/set` 对应设置页的独立后台提取配置。`set` 只修改提供的字段；切换运行工具时先清除旧运行工具的运行参数，再应用本次参数，同一运行工具的别名不视为切换。模型、provider 和 effort 传空字符串恢复运行工具默认值。`--tool none` 停用独立后台提取，且不能同时设置非空运行参数。独立提取支持 Codex、Claude Code、Pi 和 Antigravity（`agy`），参数字段遵守各自能力约束。允许预先保存尚未安装的运行工具配置，不自动选择其他运行工具；实际提取仍会重新检查 CLI 并报告调用结果。保存配置本身不触发同步或提取。
+后台摘要的运行工具、模型、provider 和推理参数由用户在「设置 → 摘要」管理。
 
-Antigravity 后台提取使用已登录的 `agy`，通过其终端沙箱调用 NoEnding CLI。平台要求见 [Antigravity CLI 沙箱说明](https://antigravity.google/docs/sandbox?tab=cli)。
+## 按原生会话 ID 定位
 
-`session resolve --tool TOOL --native-id NATIVE_ID` 按运行工具与原生主会话／线程 ID 精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding 会话 ID）、`native_id`、`tool`、标题、项目 `project_id` 及会话时间等元数据。后续操作指定会话时使用返回的 `id`。运行工具名称与 `runtime list` 一致，接受已有别名，例如 `claude`。
-
-此查询无需桌面在线，不扫描、不启动终端，也不自动同步；尚未摄入或 Home 不匹配时返回 `not_found`。应由调用方明确传入自己的原生身份，不读取 MCP 服务进程的会话环境来猜测调用者，也不按目录、标题或最新活动推断。Codex 使用线程 ID，文件名中回退版本的后缀 ID 不是独立会话身份；内部子智能体 的 ID 不自动映射为主会话。
+`ne session resolve --tool TOOL --native-id NATIVE_ID` 查询当前 Home 中可见的已入库会话，包括已归档记录。返回的 `id` 是后续操作使用的 NoEnding 会话 ID，同时返回原生 ID、项目、标题及时间。Codex 使用原生主线程 ID；转录文件的版本后缀和内部子智能体 ID 均不标识该主线程。传入原生 ID 仅指定目标，调用者身份由桌面端核验。
 
 ## 编辑与归档
 
 ```sh
 ne task create --title "任务名称" --description "说明" --project <项目id>
-# 在有智能体身份凭证的会话中记录和查看自己的跟进承诺
-ne task create --follow-up --title "复查试用反馈" --description "收到试用记录后核对验收条件"
-ne task list --follow-up
-ne task follow <任务id>
-ne task unfollow <任务id>
+# 按本人当前的项目和任务负责人任命查看未归档任务
+ne task list --assigned
+ne task count --assigned
 ne task update <任务id> --title "新标题"
 ne task update <任务id> --description "新说明"
-ne task archive <任务id>
-ne task unarchive <任务id>
-ne session archive <会话id>
-ne session unarchive <会话id>
 ne project rename <项目id> --name "新名称"
-ne project archive <项目id>
-ne project unarchive <项目id>
-ne path register --path /absolute/existing/directory
 ne task project list <任务id>
 ne task project set <任务id> --project <项目id1> --project <项目id2>
 ```
 
-任务创建可重复传入 `--project` 关联多个已有项目。
+总负责人、总务处可管理普通项目及任务。项目负责人能管理全部关联项目均由自己负责的任务。任务负责人可更新所负责任务的内容与事项。任务创建可重复传入 `--project` 关联多个已有项目。
 
 task update 只更改提供的字段，保留归档状态及关联。至少提供 title 或 description，可同时提供；标题不能为空，`--description ""` 清空说明。任务及项目改名同步更新搜索索引，项目名称会标记为用户自定义，不被后续自动命名覆盖。
 
-archive/unarchive 复用界面的归档规则，保留摘要、历史消息和目录关联。归档任务会停止正在进行的协作。归档会话不能通过应用继续。会话重复执行相同状态的转换会被拒绝；脚本重试使用同一个 request_id 获取原结果。
+对象归档与恢复、目录登记由用户在桌面管理。任务可关联多个普通项目。`--assigned` 按当前任命汇总并去重，在任务列表和计数中与项目、归档范围共同生效。task project set 替换任务的完整项目列表，空列表解除所有项目关联。任务的 --path 查询匹配其关联项目当前的所有目录。
 
-path register 要求目录已存在且为绝对路径，不创建磁盘目录，也不扫描摄入目录下的会话。项目按目录和 Git/worktree 规则派生。任务可关联多个普通项目和多个智能体。普通创建只发布任务；添加 `--follow-up` 会在同一事务中登记自己的跟进关系。follow 和 unfollow 仅修改当前已验证智能体的关联。task project set 替换任务的完整项目列表，空列表解除所有项目关联。任务的 --path 查询匹配其关联项目当前的所有目录。
-
-桌面应用运行时会观察这些写操作的数据库提交并刷新。CLI 不提供原始消息编辑、原生会话标题改写、项目身份修改或永久删除。
+后台服务会观察这些写操作的数据库提交并刷新。CLI 不提供原始消息编辑、原生会话标题改写、项目身份修改或永久删除。
 
 ## 会话终端控制
 
-这些命令需要同一 Home 的桌面应用运行，只控制 NoEnding 内嵌终端：
+总负责人和总务处可在已登记的普通项目目录启动会话，也可续接已有会话。项目负责人限自己负责的项目。向已运行终端直接输入由用户在界面操作。
 
 ```sh
 ne session new --tool codex --cwd /absolute/project --message "开始工作"
 ne session new --tool pi --cwd /absolute/project --file prompt.txt
+ne session resume SESSION_ID
 ne session identity
 ne session terminals --session SESSION_ID
 ```
 
 可用 `--model`、`--provider`、`--effort` 覆盖运行参数。省略消息只打开 TUI。新建先返回终端 ID、`session_id=null` 和 `binding=pending`；原生会话被摄入后通过 terminals 查询实际绑定，不猜测 ID。一个会话最多一个有效的 NoEnding 运行终端。
 
-`ne session identity` 只查询当前命令继承的 NoEnding 终端身份，返回 `data.session_id`，不接收显式身份参数，不需要自行读取环境变量或筛选终端列表。缺少终端上下文返回 `terminal_context_missing`，外部会话再用宿主提供的原生 ID 执行 `session resolve`；尚未绑定返回 `sender_unbound`，等待摄入后重试。桌面不可用返回 `desktop_unavailable`，终端失效返回 `sender_unavailable`，不回退到其他会话。此查询不启动、同步或修改会话，也不需要请求编号。
+`ne session identity` 只查询当前命令继承的 NoEnding 终端身份，返回 `data.session_id`，不接收显式身份参数，不需要自行读取环境变量或筛选终端列表。缺少终端上下文返回 `terminal_context_missing`，外部会话通过受信桌面连接器调用 `session_identity`；尚未绑定返回 `sender_unbound`，等待摄入后重试。后台服务不可用返回 `desktop_unavailable`，终端失效返回 `sender_unavailable`，不回退到其他会话。此查询不启动、同步或修改会话，也不需要请求编号。
 
 ## 会话信箱
 
@@ -183,11 +178,11 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 `list` 可用 `unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 
-`wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待期间桌面端保持运行，返回消息前会重新验证身份。其他进程仍可写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
+`wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待期间后台服务需保持运行，返回消息前会重新验证身份。其他进程仍可写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
 
-桌面和移动端界面以用户身份发信。普通会话和智能体档案会话都凭经验证的会话身份使用信箱，发件 ID 由 NoEnding 填写。内嵌终端可用 `session identity` 查找自己的会话 ID。外部 Codex 会话通过[配对后的 MCP](mcp.md#外部-codex-会话发信)使用信箱。
+桌面和移动端界面以用户身份发信。普通会话和智能体档案会话都凭经验证的会话身份使用信箱，发件 ID 由 NoEnding 填写。内嵌终端可用 `session identity` 查找自己的会话 ID。外部会话通过已授权的运行工具使用信箱。见[桌面会话授权](mcp.md#桌面会话授权)。
 
-会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。消息含 `sender_session_id`（为空表示用户）、`body`、`created_at`、`read_at` 和 `revision`。向来源会话回复使用它的 sender_session_id，不解析正文前缀。
+会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。单条读取返回 `body`、`sender_session_id`、`sender_authority`、服务端时间及阅读版本。向来源会话回复使用 `sender_session_id`。工作区投递可以来自用户界面或协作服务。发件人有智能体身份时，`sender_authority` 附读取时的当前职位，可用来判断本次派工的范围。
 
 桌面运行期间，新信可以在后台继续支持恢复的 TUI 会话。新终端开启自动托管，并带上首条 `【来信提醒】`。会话按 NoEnding Skill 的约定查信。已有终端通过标题栏的「开启自动托管」和「接管终端」切换输入权。托管时，指令和来信提醒在空闲、上一轮完成或状态未知时使用运行工具的原生排队方式提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。开启托管时会检查已有未读来信。用户也可以在终端右侧栏输入消息直接提交（不写入信箱），选择运行工具的原生排队发送或立即插队，等待授权时无法使用该操作。信箱右上角的「写信」仍保存来信。
 
@@ -197,7 +192,7 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 ## 智能体名录与身份
 
-桌面端「新建会话」优先沿用指定的项目或上次选择。首次使用时默认选中预置 Mora 的档案目录。若 Mora 已归档或删除，可选择其他项目或新增项目。也可在「智能体」看板打开 Mora，直接从其档案目录新建会话。Mora 可以解答产品用法、查询工作区、接续工作、整理摘要，以及设计和调校智能体与团队。桌面端为每个 Home 初始化一次 Mora 的档案。
+新建内嵌终端必须指定项目工作目录；CLI 使用 `--cwd`，MCP 使用 `cwd`。续接终端使用会话记录的原目录。桌面端「新建会话」优先沿用指定的项目或上次选择。首次使用时默认选中预置 Mora 的档案目录。若 Mora 已归档或删除，可选择其他项目或新增项目。也可在「智能体」看板打开 Mora，直接从其档案目录新建会话。Mora 可以解答产品用法、查询工作区、接续工作、整理摘要，以及设计和调校智能体与团队。桌面端为每个 Home 初始化一次 Mora 的档案。
 
 ```sh
 ne agent create --name "交付协调员"
@@ -214,17 +209,30 @@ ne agent self
 {"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。"}
 ```
 
-仅名称必填。公开介绍 `intro` 最多 200 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。创建可以离线完成，档案使用默认运行指南和 NoEnding Skill。
+总负责人和总务处可按用户要求创建智能体，仅名称必填。公开介绍 `intro` 最多 200 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。新档案使用默认运行指南和 NoEnding Skill。
 
-`ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片无需会话凭证。
+`ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片向每个已核验的会话开放。
 
-`ne agent self` 需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。内嵌和外置会话从本地文件读取私有档案和团队任命，具体位置见[智能体档案、团队与职位](agent-roles.md)。
+`ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，团队任命用 `ne team show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 智能体项目的重命名、归档和恢复由桌面端执行。联系智能体时，选择它的具体会话并使用[会话信箱](#会话信箱)。
 
+## 工作区团队与任免
+
+`ne team show` 返回团队协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。
+
+```sh
+ne team show
+ne team appoint POSITION_ID --agent AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
+ne team dismiss POSITION_ID --agent AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
+ne team transfer TO_POSITION_ID --from-position FROM_ID_1 --from-position FROM_ID_2 --agent AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
+```
+
+在用户授权的范围内调用。任命要求席位空缺，罢免须指定现任者；调任将列明的一人从一个或多个原席位迁入一个空缺席位。后端按已验证调用者的当前职位核验每个涉及席位、成员、层级互斥和团队版本，并一次保存。重试用相同参数和请求编号查询或重放回执。职责和任免层级见[工作区团队](agent-roles.md#工作区团队)。
+
 ## 协作室
 
-每个任务至多一个协作室，消息单份存储、成员各自维护阅读位置。查询可以独立使用。加入、等消息、发言、标记已读、退出和停止由桌面端验证当前内嵌会话，NoEnding 自动填写操作者。
+每个任务至多一个协作室，消息单份存储、成员各自维护阅读位置。房间视图限已选成员，按轮次查询历史限该轮成员。加入、等消息、发言、标记已读、退出和停止由桌面端验证当前内嵌会话，NoEnding 自动填写操作者。
 
 ```sh
 ne room resolve --task TASK
@@ -273,21 +281,19 @@ ne task item list TASK_ID
 ne task item create TASK_ID --file item.json
 ne task item note TASK_ID --item-id ITEM_ID --text "已修复重复摄入，历史数据保持完整" --request-id note-1
 ne task item update TASK_ID --item-id ITEM_ID --revision 2 --file progress.json
-ne task item delete TASK_ID --item-id ITEM_ID --revision 3
 ```
 
 创建文件只接受 `{ "title": "修复同步", "description": "重复同步不产生重复消息" }`，描述可省略。新事项的进展细则为空。更新文件可包含 `title`、`description`、`details`，省略字段保持原值。`details` 替换该事项的全部进展细则。删除会永久移除该事项。
 
 每个任务事项包含 `id`、`task_id`、`title`、`description`、`details`、`revision`、`created_at`、`updated_at`。列表返回全部事项。桌面任务详情按最近更新排序，支持新增、编辑和二次确认删除，外部修改自动刷新。任务归档保留事项，永久删除任务时一并删除。
 
-完整编辑和删除使用该任务事项的 revision（note 无需版本），不使用摘要版本或事项序号。版本冲突先重新读取；相同写操作重试保持 request-id 和全部参数。不会改动摘要、消息消费位置或其他任务事项，不启动会话或发送通知。
+会话按管理权限编辑事项。永久删除由用户在桌面操作。完整编辑使用该任务事项的 revision（note 无需版本），不使用摘要版本或事项序号。版本冲突先重新读取；相同写操作重试保持 request-id 和全部参数。不会改动摘要、消息消费位置或其他任务事项，不启动会话或发送通知。
 
 ## 记忆更新状态
 
-`ne freshness` 读取全部已登记来源和本机已入库会话的检查状态；`--session`、`--task`、`--project` 三选一，查询对应范围及摘要覆盖。查询不扫描文件、不调用模型，包含已归档会话。项目返回所有来源的扫描状态，因为新会话可能来自尚无该项目记录的运行工具；会话返回自身所属来源。任务范围返回协作摘要覆盖。未登记来源的会话仍可查询单会话状态。
+`ne freshness` 默认返回本会话的检查状态。也可指定 `--session`、`--task` 或 `--project` 查询该对象的可见统计及摘要覆盖情况。查询只读入库结果，时间未知时返回 `null`。
 
-- `all_sources` 是最近一次全部来源同步的观察；`sources[].check` 是各来源扫描状态；`session_check` 只在单会话查询中提供。单会话同步不更新来源或全部来源时间，单来源同步不更新全部来源时间。
-- `started_at` / `finished_at` 记录最近已结束检查；`outcome` 为 `success`、`partial`、`failed`、`missing`、`cancelled` 或未知。`checked_at` 是最近成功检查的起始时间，采用保守观察边界；成功但无新消息也推进，失败保留之前的成功时间。它不保证之后源文件没有继续变化。未安装运行工具的默认路径可显示 `missing`，全部来源因此可为 `partial`，不代表已经摄入的数据丢失。
+- `started_at` / `finished_at` 记录最近已结束检查；`outcome` 为 `success`、`partial`、`failed`、`missing`、`cancelled` 或未知。`checked_at` 是最近成功检查的起始时间，采用保守观察边界；成功但无新消息也推进，失败保留之前的成功时间。它不保证之后源文件没有继续变化。来源缺失时，已有入库材料仍可在权限范围内查阅。
 - `sessions` 汇总范围内会话数量、曾成功检查数、从未成功检查数、最近检查失败／来源缺失数，以及成功检查时间的最早／最晚值；这些计数可交叉，曾成功检查的会话也可能最近失败。查询不验证当前磁盘状态。
 - `summary` 与普通摘要读取返回的 `freshness` 含义相同。`refreshed_at` 是最近成功提取并提交的时间（含保留摘要但确认材料已处理的跳过结果）；`updated_at` 表示摘要记录的更新时间，覆盖状态仍需结合消费位置判断。
 - `pending_messages` 是已入库、尚未被目标摘要消费的 user/assistant 消息数，按会话去重，不是长消息分页块数或工具事件数。协作摘要统计房间消息；项目按自身消费位置计算，单独刷新子会话摘要不会将项目计数归零。新关联会话的未覆盖消息也计入，因此它不等同于按时间统计“刚刚新产生”的消息。
@@ -297,16 +303,7 @@ ne task item delete TASK_ID --item-id ITEM_ID --revision 3
 
 ## 会话同步
 
-查询只读取已入库的数据。需要读取源文件中的最新消息时，显式调用：
-
-```sh
-ne source list
-ne sync
-ne sync --source <来源id>
-ne sync --session <会话id>
-```
-
-`sync` 增量同步全部已注册来源，`--source` 只同步指定来源，`--session` 只刷新指定会话，后二者互斥。命令等待同步完成，返回 `discovered`、`messages` 和 `failures`；全部来源有部分失败时返回 `sync_partial_failure`，统计放在 `error.details` 中。同步不触发摘要提取。桌面同时运行时会观察数据库提交并刷新显示。
+全工作区的来源枚举、同步和配置由用户在桌面操作。会话通过 `freshness` 核对已摄入材料的覆盖时间。
 
 Codex 以转录头声明的线程 ID 识别会话；回退产生的文件版本仍归属同一会话，显示当前有效转录文件路径。同步会按历史引用的截止位置读取前序消息，再接入当前文件；真正具有独立线程 ID 的分叉保留为独立会话。普通和压缩转录都适用。无法确认当前版本或历史引用不完整时报告同步失败，保留已入库内容。
 
@@ -333,7 +330,7 @@ ne request show create-task-1
 
 ## 当前会话自主提取
 
-启用 `noending` 后，当前会话可自行完成提取，不调用设置中的其他运行工具，桌面应用无需运行：
+当前会话可在可读范围内自行提取，在有保存权限的目标上提交。每次读写都会核对同一 Home 的桌面会话身份。
 
 ```sh
 ne summary context session <id> --mode update

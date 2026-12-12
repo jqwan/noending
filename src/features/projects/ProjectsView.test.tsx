@@ -110,9 +110,9 @@ describe("Projects Board", () => {
       { id: "archive-b", project_id: "two", intro: "", warning: null },
     ]);
     vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
-      id: "team", name: "发布组", revision: "1", description: "", guidelines: "", project_ids: [],
+      id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
       positions: [{ id: "p", name: "验收", revision: "1", description: "", prompt: "", template: null,
-        customized: false, members: ["archive-a"] }],
+        customized: false, kind: "specialist", target_id: null, members: ["archive-a"] }],
     }], unreadable_teams: [] });
     render(<ProjectsView navigate={navigate} agentOnly />);
     await screen.findByText("验收员");
@@ -352,18 +352,23 @@ describe("Projects Board", () => {
     expect(navigate).toHaveBeenCalledWith({ view: "new-session", projectId: "p-123" });
   });
 
-  it("does not render new-session actions for any chat-directory project in card and list view", async () => {
+  it("allows ordinary operations for former storage projects and keeps chat groups history-only", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
-      card({ id: "p-agent", name: "Codex Chat", kind: "directory_group" }),
-      card({ id: "p-qoder", name: "Qoder Chat", kind: "directory_group" }),
+      card({ id: "p-agent", name: "Codex Chat", kind: "directory_group", purpose: "chat" }),
+      card({ id: "noending-system", name: ".noending", kind: "single_directory" }),
     ]);
     render(<ProjectsView navigate={navigate} />);
-    await screen.findByText("Codex Chat");
-
-    expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
-    expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
+    await screen.findByText(".noending");
+    for (const mode of ["卡片视图", "列表视图"]) {
+      fireEvent.click(screen.getByRole("button", { name: mode }));
+      const system = within(screen.getByText(".noending").closest("article")!);
+      expect(system.getByRole("button", { name: "归档项目" })).toBeTruthy();
+      fireEvent.click(system.getByRole("button", { name: "新建会话" }));
+      expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "noending-system" });
+      const chat = within(screen.getByText("Codex Chat").closest("article")!);
+      expect(chat.queryByRole("button", { name: "新建会话" })).toBeNull();
+      expect(chat.getByRole("button", { name: "归档项目" })).toBeTruthy();
+    }
   });
 
   it("archive moves the project to the archive scope and restoration brings it back", async () => {

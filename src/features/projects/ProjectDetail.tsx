@@ -1,7 +1,6 @@
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { recentFirst } from "../../components/detailOrder";
-import { DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
-import { ReadFailure } from "../../components/ActionDialog";
+import { DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import CompactPath from "../../components/CompactPath";
 import DialogActions from "../../components/DialogActions";
 import { removedTargets } from "../../app/removedTargets";
@@ -14,6 +13,7 @@ import { GitStateBadge, MissingBadge, PathError } from "../workstreams/Workspace
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
+import ProjectPermissions from "./ProjectPermissions";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -22,12 +22,11 @@ import SessionMiniList from "../sessions/SessionMiniList";
 import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
-import { teamCatalogResource } from "../teams/teamResources";
-import { useResourceRead } from "../../hooks/useResourceRead";
+import TargetAppointmentSection from "../teams/TargetAppointmentSection";
 import { clearWorkstreamCardsCache } from "../workstreams/useWorkstreamCards";
 import { notifyDataChanged } from "../../app/routes";
 import { httpsRemoteUrl } from "./remoteUrl";
-import { projectKindLabels, projectPurposeLabels, isDirectoryGroupProject } from "./projectKind";
+import { projectKindLabels, projectPurposeLabels, offersNewSession } from "./projectKind";
 import {
   type AgentFileName,
   type ProjectAgent,
@@ -140,6 +139,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const agent = detail?.agent;
   const agentView = entry === "agent" && Boolean(agent);
   const relatedTasks = (agentView ? detail?.agent_workstreams : detail?.workstreams) ?? [];
+  const taskSectionTitle = agentView ? "负责的任务" : "关联任务";
   const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
   const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
   const onAgentSaved = (updated: ProjectAgent, file: AgentFileName) => {
@@ -154,7 +154,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     clearProjectCardsCache();
     notifyDataChanged(["projects"]);
   };
-  useEffect(() => setNewTaskOpen(false), [projectId, entry]);
+  useEffect(() => {
+    setNewTaskOpen(false);
+  }, [projectId, entry]);
 
   const sortedWorkspacePaths = useMemo(() => {
     if (!detail) return [];
@@ -310,7 +312,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   };
 
   return (
-    <DetailPanelProvider kind="project"><div className="main project-detail detail-page">
+    <DetailPanelProvider kind="project" fileContext={project.id === projectId
+      ? { project: detail, scopeKey: `project:${projectId}` } : null}><div className="main project-detail detail-page">
       <PageHeader
         title={project.name} icon={<Icon name={icon} />}
         navigation={agent && <div className="settings-seg icon-seg" role="group" aria-label="项目子页">
@@ -391,7 +394,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailFields>
           </DetailSection>
         )}
-        {!agent && <ProjectTeams projectId={projectId} navigate={navigate} />}
+        {!agent && <TargetAppointmentSection key={projectId} kind="project_lead" targetId={projectId} navigate={navigate} />}
         {agentView && agent ? (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
             actions={canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
@@ -447,24 +450,34 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailList>
           </DetailSection>
         )}
+        {project.id === projectId && <ProjectPermissions
+          key={JSON.stringify([projectId, detail.file_permissions])}
+          projectId={projectId} agent={Boolean(agent)} value={detail.file_permissions} onRefresh={refresh}
+          onSaved={permissions => {
+            if (removedTargets.projects.has(projectId)) return;
+            projectDetailCache.delete(projectId);
+            if (currentProjectId.current !== projectId) return;
+            ++seqRef.current;
+            setData(current => current?.project.id === projectId ? { ...current, file_permissions: permissions } : current);
+            notifyDataChanged(["projects"]);
+          }} />}
           {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
             archived={project.visibility === "archived"} sessions={displayedSessions} />}
           <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
         {!agentView && <ProjectSummary key={projectId} projectId={projectId} sessions={detail.sessions} />}
-          <DetailSection sectionId="tasks" label={agentView ? "任务" : "关联任务"} title={<>
+          <DetailSection sectionId="tasks" label={taskSectionTitle} title={<>
                 <Icon name="tasks" />
-                <span>{agentView ? "任务" : "关联任务"}（{relatedTasks.length}）</span>
-              </>} actions={(!agent || agentView) && <button type="button" className="btn ghost icon-button small"
-                title="新建任务"
-                aria-label="新建任务" disabled={Boolean(agent) && project.visibility === "archived"} onClick={() => setNewTaskOpen(true)}>
+                <span>{taskSectionTitle}（{relatedTasks.length}）</span>
+              </>} actions={!agent && <button type="button" className="btn ghost icon-button small"
+                title="新建任务" aria-label="新建任务" onClick={() => setNewTaskOpen(true)}>
                 <Icon name="plus" />
               </button>}>
             {relatedTasks.length === 0 ? (
-              <div className="detail-empty">未关联任何任务</div>
+              <div className="detail-empty">{agentView ? "暂无分工范围内的任务。" : "未关联任何任务"}</div>
             ) : (
-              <DetailList label="关联任务列表">
+              <DetailList label={`${taskSectionTitle}列表`}>
                 {recentFirst(relatedTasks, row => row.workstream.updated_at).map(({ workstream: w }) => (
                   <DetailListRow key={w.id} icon={<Icon name="tasks" />}
                     title={w.title} titleHint={w.title}
@@ -478,7 +491,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
           <DetailSection sectionId="sessions" label="会话" className="project-sessions-section" title={<>
                 <Icon name="chat" />
                 <span>会话（{displayedSessions.length}）</span>
-              </>} actions={project.visibility !== "archived" && !isDirectoryGroupProject(detail) && (
+              </>} actions={project.visibility !== "archived" && offersNewSession(detail) && (
                 <NewProjectSessionButton projectId={project.id} navigate={navigate} preferArchive={agentView} />
               )}>
             <SessionMiniList sessions={displayedSessions}
@@ -493,8 +506,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       {newTaskOpen && (
         <WorkstreamFormModal
           key={projectId}
-          initialProjectId={agent ? undefined : projectId}
-          agents={agent ? [{id:agent.id,name:project.name,project_id:projectId,archived:project.visibility === "archived"}] : []}
+          initialProjectId={projectId}
           onClose={() => setNewTaskOpen(false)}
           onCreated={() => {
             clearProjectCardsCache();
@@ -532,20 +544,4 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       </Modal>}
     </div></DetailPanelProvider>
   );
-}
-
-function ProjectTeams({ projectId, navigate }: { projectId: string; navigate: (route: Route) => void }) {
-  const { value, error, retry } = useResourceRead(teamCatalogResource, "catalog");
-  useRefreshSignal(retry);
-  const teams = value?.teams.filter(team => team.project_ids.includes(projectId)) ?? [];
-  return <DetailSection sectionId="teams" label="关联团队"
-    title={<><Icon name="team" /><span>{teams.length ? `关联团队（${teams.length}）` : "关联团队"}</span></>}>
-    {error && <ReadFailure message={`读取团队失败。${error}`} retry={retry} />}
-    {!value && !error && <DetailLoading>正在读取团队…</DetailLoading>}
-    {value && (teams.length ? <DetailList label="关联团队列表">
-      {teams.map(team => <DetailListRow key={team.id} icon={<Icon name="team" />}
-        title={team.name} description={team.description}
-        onOpen={() => navigate({ view: "team", teamId: team.id, initialTitle: team.name })} />)}
-    </DetailList> : <p className="detail-empty">尚未关联团队。</p>)}
-  </DetailSection>;
 }

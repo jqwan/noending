@@ -55,9 +55,6 @@ fn save(file: &mut File, receipt: &Receipt) -> CliResult<()> {
     file.sync_all()?;
     Ok(())
 }
-pub(super) fn show(home: &NoEndingHome, id: &str) -> CliResult<Value> {
-    show_for(home, id, None)
-}
 pub(crate) fn show_for(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<Value> {
     show_at(id, &path(home, id, session)?)
 }
@@ -84,14 +81,6 @@ pub(crate) fn show_at(id: &str, path: &std::path::Path) -> CliResult<Value> {
     Ok(
         json!({"request_id":id,"status":if receipt.result.is_some(){"completed"}else{"interrupted"},"response":receipt.result.map(super::envelope)}),
     )
-}
-pub(crate) fn execute(
-    home: &NoEndingHome,
-    id: &str,
-    command: &[u8],
-    run: impl FnOnce() -> CliResult<Value>,
-) -> CliResult<Value> {
-    execute_for(home, id, None, command, run)
 }
 pub(crate) fn execute_for(
     home: &NoEndingHome,

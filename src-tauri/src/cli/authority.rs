@@ -1,0 +1,221 @@
+//! Action checks for the CLI, MCP and trusted desktop callers. The GUI is the
+//! user authority. A request from a session cannot assume that authority.
+use super::{
+    access::Access,
+    service::{Command, Service},
+    CliError, CliResult,
+};
+use crate::{session_control::ControlCommand, storage::Db, workspace::home::NoEndingHome};
+
+fn require(allowed: bool) -> CliResult<()> {
+    if allowed {
+        Ok(())
+    } else {
+        Err(CliError::new(
+            "permission_denied",
+            "当前职位对该对象没有此操作权限",
+        ))
+    }
+}
+
+fn manages_projects(db: &Db, access: &Access, projects: &[String]) -> CliResult<bool> {
+    if projects.is_empty() {
+        return Ok(access.is_office());
+    }
+    let conn = db.read();
+    for id in projects {
+        if !(access.is_office() || access.leads_project(id))
+            || crate::storage::agent_profiles::path_for_project(&conn, id)?.is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn manages_task(db: &Db, access: &Access, task: &str) -> CliResult<bool> {
+    if !access.task_read(task) {
+        return Ok(false);
+    }
+    if access.leads_task(task) || access.is_office() {
+        return Ok(true);
+    }
+    let projects =
+        crate::storage::workstream_projects::project_ids_for_workstream(&db.read(), task)?;
+    manages_projects(db, access, &projects)
+}
+
+pub(crate) fn authorized_launch_directory(
+    db: &Db,
+    home: &NoEndingHome,
+    access: &Access,
+    cwd: &str,
+) -> CliResult<String> {
+    let path = std::path::Path::new(cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(CliError::new(
+            "invalid_arguments",
+            "启动目录必须是已存在的绝对路径",
+        ));
+    }
+    let physical = crate::workspace::resolver::physical_directory(&path.to_string_lossy())
+        .ok_or_else(|| CliError::new("invalid_arguments", "启动目录不存在或不可访问"))?;
+    let layer = crate::workspace::wiring::WorkspaceLayer::new(home);
+    let projection = layer.projection();
+    let resolved = crate::workspace::probe::resolve_project(
+        db,
+        projection.observer(),
+        projection.policy(),
+        &physical,
+    )?;
+    if !matches!(resolved.matched_by, Some("physical_path" | "exact_path")) {
+        return Err(CliError::new(
+            "permission_denied",
+            "会话只能启动在已登记的普通项目目录",
+        ));
+    }
+    let project = resolved.project.ok_or_else(super::access::denied)?;
+    require(manages_projects(db, access, &[project.id])?)?;
+    Ok(physical)
+}
+
+pub(crate) fn check_resume(
+    db: &Db,
+    home: &NoEndingHome,
+    access: &Access,
+    session: &str,
+) -> CliResult<()> {
+    let target = db
+        .get_session(session)?
+        .ok_or_else(|| CliError::new("permission_denied", "无法恢复目标会话"))?;
+    let project = target
+        .project_id
+        .ok_or_else(|| CliError::new("permission_denied", "会话没有归属的普通项目"))?;
+    require(
+        target.archived_at.is_none()
+            && manages_projects(db, access, std::slice::from_ref(&project))?,
+    )?;
+    // The launcher uses the recorded directory.
+    // A moved directory must still belong to the session's authorized project.
+    let cwd = target
+        .cwd
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .map(std::path::Path::new)
+        .ok_or_else(|| {
+            CliError::new(
+                "invalid_arguments",
+                "该会话没有记录工作目录，无法在终端续接",
+            )
+        })?;
+    let physical = crate::workspace::resolver::physical_directory(&cwd.to_string_lossy())
+        .ok_or_else(super::access::denied)?;
+    let layer = crate::workspace::wiring::WorkspaceLayer::new(home);
+    let projection = layer.projection();
+    let resolved = crate::workspace::probe::resolve_project(
+        db,
+        projection.observer(),
+        projection.policy(),
+        &physical,
+    )?;
+    require(resolved.project.is_some_and(|p| p.id == project))
+}
+
+impl Service {
+    pub(super) fn authorize(&self, command: &Command) -> CliResult<()> {
+        use Command::*;
+        match command {
+            Status
+            | RuntimeList
+            | AgentSelf
+            | SessionControl {
+                command: ControlCommand::Identity { .. },
+            } => return Ok(()),
+            ExecuteOnce { .. } => return Err(CliError::new("invalid_arguments", "不能嵌套写请求")),
+            // These operations already bind their own session (including wakes and waits).
+            MailboxList(_)
+            | MailboxRead(_)
+            | MailboxMark(_)
+            | MailboxSend(_)
+            | MailboxWait(_)
+            | Receipt { .. }
+            | RoomJoin { .. }
+            | RoomWait { .. }
+            | RoomAck { .. }
+            | RoomLeave { .. }
+            | RoomListen { .. }
+            | RoomSend(_) => return Ok(()),
+            _ => {}
+        }
+        let access = self.access()?;
+        access.check_read(&self.db, &self.home, command)?;
+        match command {
+            AgentCreate(_) => require(access.is_office()),
+            CreateTask { projects, .. } => require(manages_projects(&self.db, &access, projects)?),
+            UpdateTask { id, .. }
+            | CreateTaskItem { task: id, .. }
+            | UpdateTaskItem { task: id, .. }
+            | AppendTaskItemNote { task: id, .. } => require(manages_task(&self.db, &access, id)?),
+            SetTaskProjects { id, projects } => {
+                let current = crate::storage::workstream_projects::project_ids_for_workstream(
+                    &self.db.read(),
+                    id,
+                )?;
+                require(
+                    manages_projects(&self.db, &access, &current)?
+                        && manages_projects(&self.db, &access, projects)?,
+                )
+            }
+            RenameProject { id, .. } => require(manages_projects(
+                &self.db,
+                &access,
+                std::slice::from_ref(id),
+            )?),
+            Archive { .. }
+            | RegisterPath { .. }
+            | ConfigureExtraction { .. }
+            | Sync { .. }
+            | Sources
+            | ExtractionSettings
+            | DeleteTaskItem { .. } => require(false),
+            SessionControl {
+                command: ControlCommand::Resume { session },
+            } => check_resume(&self.db, &self.home, &access, session),
+            SessionControl {
+                command: ControlCommand::Start(start),
+            } => authorized_launch_directory(&self.db, &self.home, &access, &start.cwd).map(|_| ()),
+            SessionControl {
+                command: ControlCommand::List { session },
+            } => require(session.as_ref().is_none_or(|id| access.session_read(id))),
+            SessionControl { .. } => require(false),
+            // Other operations check scoped reads above, one-seat appointments in
+            // the team writer, extraction at submission, and room stops in the room service.
+            TeamAppoint(_)
+            | TeamDismiss(_)
+            | TeamTransfer(_)
+            | RoomStop(_)
+            | SubmitExtraction { .. } => Ok(()),
+            AgentList { .. }
+            | AgentGet { .. }
+            | TeamShow
+            | RoomResolve { .. }
+            | RoomShow { .. }
+            | RoomMessages { .. }
+            | Freshness { .. }
+            | ResolveProject { .. }
+            | ResolveSession { .. }
+            | ExtractionContext { .. }
+            | ReadExtraction { .. }
+            | List { .. }
+            | Count { .. }
+            | Search { .. }
+            | Show { .. }
+            | Messages(_)
+            | Summary { .. }
+            | SearchSummaries { .. }
+            | TaskItems { .. }
+            | TaskProjects { .. } => Ok(()),
+            _ => Err(super::access::denied()),
+        }
+    }
+}

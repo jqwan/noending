@@ -151,6 +151,12 @@ function connectWebkitIme(term: Terminal) {
   };
 }
 
+/** The shared session header may sit outside the terminal's immediate page. */
+export function focusTerminalPage(element: HTMLElement) {
+  const page = element.closest(".session-page-shell") ?? element.closest(".main");
+  page?.querySelector<HTMLElement>(".page-head button:not(:disabled)")?.focus();
+}
+
 /** Clipboard text always enters xterm.paste, including native menu events.
  * This preserves newline normalization and the application's bracketed-paste
  * mode instead of pretending a paste is a series of typed commands. */
@@ -175,7 +181,15 @@ export function connectTerminalKeyboard(term: Terminal, options: {
   };
   const clipboardPaste = () => enqueuePaste(options.readClipboard());
   term.attachCustomKeyEventHandler(event => {
-    if (disposed || !options.writable()) return false;
+    if (disposed) return false;
+    if (event.key === "F6" && !event.isComposing && event.keyCode !== 229) {
+      if (event.type === "keydown" && term.element) {
+        event.preventDefault();
+        focusTerminalPage(term.element);
+      }
+      return false;
+    }
+    if (!options.writable()) return false;
     if (ime?.key(event) === false) return false;
     if (event.type !== "keydown" || event.isComposing) return true;
     const key = event.key.toLowerCase();

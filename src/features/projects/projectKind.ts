@@ -10,8 +10,8 @@ export const projectPurposeLabels: Record<ProjectPurpose, string> = {
   chat: "聊天",
 };
 
-export function isDirectoryGroupProject(project: { kind?: ProjectKind }): boolean {
-  return project.kind === "directory_group";
+export function offersNewSession(project: { kind: ProjectKind; purpose?: ProjectPurpose | null }): boolean {
+  return project.kind !== "directory_group";
 }
 
 export function isProjectAllPathsMissing(project: {

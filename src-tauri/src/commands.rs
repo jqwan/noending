@@ -45,12 +45,7 @@ pub(crate) fn noending_home(app: &AppHandle) -> Option<crate::workspace::home::N
         .map(|h| h.inner().clone())
 }
 
-/// tier 3 — the non-database fact a launch needs.
-///
-/// Prepare and Launch must resolve this from the *same* Home, so both go through
-/// here rather than one of them defaulting. `None` (Home never initialized)
-/// removes the default-workspace tier from the chain instead of guessing a
-/// directory, per [`crate::launcher::LaunchWorkspace`].
+/// Bind prepare and launch to the same data root.
 pub(crate) fn launch_workspace(app: &AppHandle) -> crate::launcher::LaunchWorkspace {
     noending_home(app)
         .map(|h| crate::launcher::LaunchWorkspace::from_home(&h))
@@ -297,7 +292,6 @@ pub fn open_path(path: String) -> Result<()> {
 
 #[derive(Serialize)]
 pub struct WorkstreamContext {
-    pub(crate) agents: Vec<crate::agent::TeamAgent>,
     pub workstream: Workstream,
     pub projects: Vec<crate::workspace::workstream::WorkstreamProject>,
 }
@@ -309,7 +303,6 @@ pub fn get_workstream_context(
 ) -> Result<WorkstreamContext> {
     with_db(&state, |db| {
         Ok(WorkstreamContext {
-            agents: crate::workspace::workstream::agents_for_workstream(db, &workstream_id)?,
             workstream: db
                 .get_workstream(&workstream_id)?
                 .ok_or_else(|| other("任务不存在"))?,
@@ -352,11 +345,11 @@ pub fn preview_new_session(
 pub async fn continue_session_desktop(
     app: AppHandle,
     window: tauri::WebviewWindow,
+    on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
     state: State<'_, AppState>,
     session_id: String,
-    on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<Option<crate::adapters::DesktopResume>> {
-    let (agent, route) = with_db(&state, |db| {
+    let (session, route) = with_db(&state, |db| {
         let session = db
             .get_session(&session_id)?
             .ok_or_else(|| other("Session 不存在"))?;
@@ -370,15 +363,32 @@ pub async fn continue_session_desktop(
                 )));
             }
         }
-        Ok((
-            session.agent,
-            crate::adapters::adapter_for(session.agent).desktop_resume_route(&session),
-        ))
+        let route = crate::adapters::adapter_for(session.agent).desktop_resume_route(&session);
+        Ok((session, route))
     })?;
     match route {
         crate::adapters::ResumeRoute::Desktop(open) => {
+            let agent = session.agent;
+            #[cfg(target_os = "macos")]
+            let handoff_note = {
+                let home = app
+                    .state::<crate::workspace::home::NoEndingHome>()
+                    .inner()
+                    .clone();
+                run_on_blocking_worker(move || {
+                    crate::terminal::native_history::prepare_desktop(&home, &session)
+                })
+                .await??
+            };
             let opened =
-                open_desktop_session(&app, &window, agent, open, on_restart_prompt).await?;
+                open_desktop_session(&app, &window, on_restart_prompt, agent, open).await?;
+            #[cfg(target_os = "macos")]
+            let opened = opened.map(|mut result| {
+                if let Some(note) = handoff_note {
+                    result.note = format!("{} {note}", result.note);
+                }
+                result
+            });
             if opened.is_some() {
                 ingestion::enqueue(&app, ingestion::IngestScope::RefreshSession(session_id));
             }
@@ -392,167 +402,35 @@ pub async fn continue_session_desktop(
 async fn open_desktop_session(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
+    on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
     agent: AgentTool,
     open: crate::adapters::DesktopResume,
-    on_restart_prompt: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<Option<crate::adapters::DesktopResume>> {
     #[cfg(target_os = "macos")]
     if let Ok(runtime) = crate::external_session::ExternalHost::for_tool(agent) {
-        use crate::{
-            platform::{
-                desktop_restart::{self, RestartChoice},
-                trusted_desktop,
-            },
-            session_control::DesktopHost,
-        };
-
+        use crate::{platform::desktop_restart, session_control::DesktopHost};
         let _opening = desktop_restart::begin_open(runtime)?;
-        let host = app.state::<DesktopHost>();
-        let status = host
-            .desktop_launch_status(agent)
-            .map_err(|error| other(error.message))?;
-        let name = runtime.app_name();
-        let open_without_authorization = |error: crate::error::AppError| {
-            crate::platform::launcher::open_uri(&open.uri)?;
-            Ok(Some(crate::adapters::DesktopResume {
-                uri: open.uri.clone(),
-                note: format!("已正常打开 {name}。桌面会话授权未建立。{error}"),
-            }))
-        };
-        if runtime.uses_native_launch() {
-            if !runtime.accepts_native_uri(&open.uri) {
-                crate::platform::launcher::open_uri(&open.uri)?;
-                return Ok(Some(open));
-            }
-            let handle = app.clone();
-            let uri = open.uri.clone();
-            let launched = run_on_blocking_worker(move || {
-                objc2::rc::autoreleasepool(|_| {
-                    handle
-                        .state::<DesktopHost>()
-                        .open_native_desktop(runtime, &uri)
-                        .map_err(|error| other(error.message))
-                })
-            })
-            .await?;
-            let launched = match launched {
-                Ok(launched) => launched,
-                Err(error) => return open_without_authorization(error),
-            };
-            if launched != Some(true) {
-                crate::platform::launcher::open_uri(&open.uri)?;
-            }
-            let note = match (status.enabled, launched) {
-                (true, Some(_)) => {
-                    format!("{}。首次调用 {name} 信箱工具时核验会话授权", open.note)
-                }
-                (true, None) => {
-                    format!("已打开 {name}。请先正常退出 {name}，再从 NoEnding 打开以建立会话授权")
-                }
-                _ => open.note,
-            };
-            return Ok(Some(crate::adapters::DesktopResume { note, ..open }));
-        }
-        if status.restart_needed {
-            let target_uri = open.uri.clone();
-            let candidate = run_on_blocking_worker(move || {
-                objc2::rc::autoreleasepool(|_| {
-                    trusted_desktop::restart_candidate(runtime, &target_uri)
-                })
-            })
-            .await??;
-            if let Some(candidate) = candidate.filter(|app| {
-                !app.isTerminated()
-                    && host
-                        .desktop_launch_status(agent)
-                        .is_ok_and(|status| status.restart_needed)
-            }) {
-                match desktop_restart::confirm_restart(runtime, window, &on_restart_prompt).await {
-                    RestartChoice::Cancel => return Ok(None),
-                    RestartChoice::Continue => {}
-                    RestartChoice::Restart => {
-                        if host
-                            .desktop_launch_status(agent)
-                            .map_err(|error| other(error.message))?
-                            .restart_needed
-                        {
-                            let home = app
-                                .state::<crate::workspace::home::NoEndingHome>()
-                                .inner()
-                                .clone();
-                            if let Err(error) = run_on_blocking_worker(move || {
-                                runtime.prepare_mailbox_config(&home)
-                            })
-                            .await?
-                            {
-                                return open_without_authorization(error);
-                            }
-                            trusted_desktop::quit_if_current(runtime, &candidate).await?;
-                        }
-                    }
-                }
-            }
-        }
         let handle = app.clone();
-        let uri = open.uri.clone();
-        let launch_result = run_on_blocking_worker(move || {
-            let host = handle.state::<DesktopHost>();
-            let launch = host
+        let mut result = open;
+        if runtime.accepts_native_uri(&result.uri)
+            && app
+                .state::<DesktopHost>()
                 .desktop_launch_status(agent)
-                .map_err(|error| other(error.message))?;
-            objc2::rc::autoreleasepool(|_| {
-                trusted_desktop::open(
-                    runtime,
-                    &uri,
-                    &handle.state::<crate::workspace::home::NoEndingHome>(),
-                    launch.enabled.then_some(|| {
-                        host.issue_desktop_launch_key(agent)
-                            .map_err(|error| other(error.message))
-                    }),
-                )
+                .map_err(|e| other(e.message))?
+                .enabled
+        {
+            if let Err(err) = run_on_blocking_worker(move || {
+                handle
+                    .state::<DesktopHost>()
+                    .prepare_native_desktop(runtime)
             })
-        })
-        .await?;
-        let (key, result) = match launch_result {
-            Ok(launch) => launch,
-            Err(error) if status.enabled => return open_without_authorization(error),
-            Err(error) => return Err(error),
-        };
-        let opened = result
-            .await
-            .unwrap_or_else(|_| Err(other("未收到 macOS 的打开结果")));
-        if let Err(error) = opened {
-            if let Some(key) = &key {
-                host.discard_desktop_launch_key(agent, key)
-                    .map_err(|cleanup| {
-                        other(format!("{error}。清理启动凭证失败：{}", cleanup.message))
-                    })?;
+            .await?
+            {
+                result.note = format!("{}。桌面会话授权未建立。{}", result.note, err.message);
             }
-            return Err(error);
         }
-        let note = host
-            .desktop_launch_status(agent)
-            .ok()
-            .filter(|launch| launch.enabled)
-            .map(|launch| {
-                let name = runtime.app_name();
-                let opened = if launch.connected {
-                    format!("已打开 {name}，已有连接器完成登记")
-                } else if key.is_some() {
-                    format!("已打开 {name}，连接器将在首次使用 NoEnding 功能时登记会话授权")
-                } else {
-                    format!("已在 {name} 中打开")
-                };
-                if runtime != crate::external_session::ExternalHost::Codex {
-                    format!("{opened}。请在应用中选择要继续的会话")
-                } else {
-                    opened
-                }
-            });
-        return Ok(Some(crate::adapters::DesktopResume {
-            note: note.unwrap_or(open.note),
-            ..open
-        }));
+        crate::platform::launcher::open_uri(&result.uri)?;
+        return Ok(Some(result));
     }
     #[cfg(windows)]
     if agent == AgentTool::Codex || (agent == AgentTool::Qoder && open.uri == "qoder://") {
@@ -598,7 +476,7 @@ async fn open_desktop_session(
             OpenResult::Prompt(_) => return Err(other("应用实例已更换，请重新选择是否重启")),
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     let _ = (app, window, agent, on_restart_prompt);
     crate::platform::launcher::open_uri(&open.uri)?;
     Ok(Some(open))
@@ -611,6 +489,16 @@ pub fn launch_embedded_resume(
     state: State<AppState>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
     session_id: String,
+) -> Result<crate::launcher::LaunchResult> {
+    launch_embedded_resume_with_origin(app, state, terminal, session_id, true)
+}
+
+pub(crate) fn launch_embedded_resume_with_origin(
+    app: AppHandle,
+    state: State<AppState>,
+    terminal: State<'_, crate::terminal::TerminalRegistry>,
+    session_id: String,
+    user_initiated: bool,
 ) -> Result<crate::launcher::LaunchResult> {
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(&app);
@@ -628,6 +516,7 @@ pub fn launch_embedded_resume(
     prepared.embedded = true;
 
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated,
         reconnect: None,
         registry: &terminal,
         spawn: crate::terminal::spawn_embedded,
@@ -656,6 +545,28 @@ pub fn launch_embedded_new(
     initial_message: Option<String>,
     runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
 ) -> Result<crate::launcher::LaunchResult> {
+    launch_embedded_new_with_origin(
+        app,
+        state,
+        terminal,
+        agent,
+        cwd,
+        initial_message,
+        runtime,
+        true,
+    )
+}
+
+pub(crate) fn launch_embedded_new_with_origin(
+    app: AppHandle,
+    state: State<AppState>,
+    terminal: State<'_, crate::terminal::TerminalRegistry>,
+    agent: String,
+    cwd: Option<String>,
+    initial_message: Option<String>,
+    runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
+    user_initiated: bool,
+) -> Result<crate::launcher::LaunchResult> {
     let agent = agent_of(&agent)?;
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(&app);
@@ -672,6 +583,7 @@ pub fn launch_embedded_new(
     prepared.initial_message = initial_message.filter(|message| !message.trim().is_empty());
 
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated,
         reconnect: None,
         registry: &terminal,
         spawn: crate::terminal::spawn_embedded,
@@ -767,6 +679,7 @@ pub(crate) fn resume_in_background(
     prepared.embedded = true;
     prepared.initial_message = prompt.map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated: false,
         registry: &terminal,
         reconnect: None,
         spawn: if managed_on_start {
@@ -806,6 +719,7 @@ pub fn terminal_reconnect(
         prepared.desktop_open = None;
         prepared.embedded = true;
         let embedded = crate::launcher::EmbeddedSpawn {
+            user_initiated: true,
             registry: &terminal,
             reconnect: Some(&expected),
             spawn: crate::terminal::spawn_embedded,

@@ -46,40 +46,51 @@ const DOCUMENTS: &str = r#"
 WITH documents AS (
  SELECT 'session' kind,s.id,COALESCE(s.title,'') title,CASE WHEN s.archived_at IS NULL THEN 'normal' ELSE 'archived' END visibility,c.revision,c.summary
  FROM session_contexts c JOIN sessions s ON s.id=c.session_id
- WHERE (?2 IS NULL OR EXISTS(SELECT 1 FROM workspace_paths p WHERE p.id=s.workspace_path_id AND p.project_id=?2))
+ WHERE s.id IN (SELECT value FROM json_each(?4, '$.session'))
+ AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workspace_paths p WHERE p.id=s.workspace_path_id AND p.project_id=?2))
  UNION ALL
  SELECT 'task',w.id,w.title,w.visibility,c.context_revision,c.summary
  FROM workstream_context_state c JOIN workstreams w ON w.id=c.workstream_id
- WHERE (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id=?2))
+ WHERE w.id IN (SELECT value FROM json_each(?4, '$.task'))
+ AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id=?2))
  UNION ALL
  SELECT 'project',p.id,p.name,p.visibility,c.context_revision,c.summary
- FROM project_context_state c JOIN projects p ON p.id=c.project_id WHERE (?2 IS NULL OR p.id=?2)
+ FROM project_context_state c JOIN projects p ON p.id=c.project_id
+ WHERE p.id IN (SELECT value FROM json_each(?4, '$.project')) AND (?2 IS NULL OR p.id=?2)
 ), scoped AS (
  SELECT * FROM documents WHERE (?1 IS NULL OR kind=?1)
  AND (?3='all' OR (?3='archived' AND visibility='archived') OR (?3='unarchived' AND visibility='normal'))
 )
 "#;
 
-pub fn fingerprint(conn: &Connection, filter: &SummaryFilter) -> Result<String> {
+pub(crate) fn fingerprint(
+    conn: &Connection,
+    filter: &SummaryFilter,
+    allowed: &str,
+) -> Result<String> {
     filter.validate()?;
     let mut stmt = conn.prepare(&format!(
         "{DOCUMENTS} SELECT kind,id,revision FROM scoped ORDER BY kind,id"
     ))?;
     let rows = stmt
-        .query_map(params![filter.kind, filter.project, filter.scope], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?
+        .query_map(
+            params![filter.kind, filter.project, filter.scope, allowed],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&rows)?)))
 }
 
-pub fn search_page(
+pub(crate) fn search_page(
     conn: &Connection,
     query: &str,
+    allowed: &str,
     filter: &SummaryFilter,
     offset: usize,
     limit: usize,
@@ -92,10 +103,10 @@ pub fn search_page(
         r#"{DOCUMENTS}
  SELECT d.kind,d.id,d.title,d.revision,CAST(i.key AS INTEGER)+1,i.value
  FROM scoped d,json_each(d.summary,'$.items') i
- WHERE instr(lower(json_extract(i.value,'$.title')),lower(?4))>0
-    OR instr(lower(json_extract(i.value,'$.description')),lower(?4))>0
-    OR EXISTS(SELECT 1 FROM json_each(i.value,'$.details') detail WHERE instr(lower(detail.value),lower(?4))>0)
- ORDER BY d.kind,d.id,CAST(i.key AS INTEGER) LIMIT ?5 OFFSET ?6"#
+ WHERE instr(lower(json_extract(i.value,'$.title')),lower(?5))>0
+    OR instr(lower(json_extract(i.value,'$.description')),lower(?5))>0
+    OR EXISTS(SELECT 1 FROM json_each(i.value,'$.details') detail WHERE instr(lower(detail.value),lower(?5))>0)
+ ORDER BY d.kind,d.id,CAST(i.key AS INTEGER) LIMIT ?6 OFFSET ?7"#
     );
     let mut stmt = conn.prepare(&sql)?;
     let raw = stmt
@@ -104,6 +115,7 @@ pub fn search_page(
                 filter.kind,
                 filter.project,
                 filter.scope,
+                allowed,
                 query.trim(),
                 limit as i64,
                 offset as i64

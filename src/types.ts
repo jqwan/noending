@@ -131,6 +131,24 @@ export interface WorkspacePath {
   exists: boolean;
 }
 
+export interface ProjectFileEntry {
+  name: string;
+  kind: "directory" | "file" | "unavailable";
+}
+
+export interface ProjectFileListing {
+  entries: ProjectFileEntry[];
+  next_cursor: string | null;
+}
+
+export interface ProjectFilePreview {
+  revision: string;
+  kind: "text" | "binary";
+  text: string | null;
+  size: number;
+  truncated: boolean;
+}
+
 export interface AddProjectPathResult {
   path: WorkspacePath;
   project_id: string;
@@ -172,10 +190,18 @@ export interface RecentWorkspacePath {
   last_used_at: string | null;
 }
 
+export interface BackgroundStatus {
+  keep_running: boolean;
+  start_on_login: boolean;
+  login_configurable: boolean;
+  development: boolean;
+  version: string;
+  pid: number;
+}
+
 /** Workspace settings surface (backend: get_workspace_settings). */
 export interface WorkspaceSettings {
   noending_home: string;
-  default_workspace: string;
   pending_home: string | null;
   restart_required: boolean;
   db_path: string;
@@ -183,8 +209,11 @@ export interface WorkspaceSettings {
   home_source: string;
 }
 
+export interface ProjectFilePermissions { vault: boolean }
+
 /** Project detail (backend: get_project_detail). */
 export interface ProjectDetailData {
+  file_permissions?: ProjectFilePermissions;
   project: Project;
   kind: ProjectKind;
   purpose?: ProjectPurpose | null;
@@ -192,12 +221,16 @@ export interface ProjectDetailData {
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
+  /** Tasks assigned directly or through ordinary projects the agent leads. */
   agent_workstreams?: ProjectWorkstreamRow[];
   sessions: SessionListItem[];
   /** 链接仓库的远程 URL（origin 优先），随 git 身份的最近一次观察刷新；
    *  目录项目或无 remote 的仓库为 `null`。URL 已剥除内嵌凭据。 */
   remote_url: string | null;
 }
+
+/** File browsing requires only this projection of the project. */
+export type ProjectFileRoots = Pick<ProjectDetailData, "project" | "purpose" | "workspace_paths">;
 
 /** A task associated with a Project through any working path. */
 interface ProjectWorkstreamRow {
@@ -220,7 +253,6 @@ export interface Workstream {
 
 /** Card view for Home / Workstreams pages (backend: list_workstream_cards). */
 export interface WorkstreamCardData {
-  agents?: TeamAgent[];
   id: string;
   projects: WorkstreamProject[];
   title: string;
@@ -356,7 +388,6 @@ export interface IngestSource {
 }
 
 export interface WorkstreamContext {
-  agents?: TeamAgent[];
   workstream: Workstream;
   projects: WorkstreamProject[];
 }
@@ -515,6 +546,15 @@ export interface SessionDetail {
   forked_from: Session | null;
 }
 
+export interface SessionPermissions {
+  session_id: string;
+  agent_id: string | null;
+  project_id: string | null;
+  positions: Pick<TeamPosition, "id" | "kind" | "name" | "target_id">[];
+  history_scope: "workspace" | "assigned" | "project" | "self";
+  summary_workspace: boolean;
+}
+
 /** 会话消息 + 它在当前会话里的投影序号。会话的顺序就是这个序号：读取方按它排序、
  *  去重，渲染顺序就永远不会取决于分页请求的先后。 */
 export type SessionWindowMessage = SessionMessage & { ordinal: number; turn?: SessionTurnSummary };
@@ -567,7 +607,6 @@ export interface SessionMessageWindow {
 type CwdSource =
   | "explicit"
   | "session_cwd"
-  | "default_workspace"
   | "unresolved";
 
 /** 启动前显示的工作目录及其解析来源。 */
@@ -901,17 +940,24 @@ export interface AgentBoardProfile {
   warning: string | null;
 }
 export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean }
-export interface TeamPosition extends TeamRole { members: string[] }
-export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[]; project_ids: string[] }
+export type TeamPositionKind = "chief" | "office" | "specialist" | "project_lead" | "task_lead";
+export type CustomTeamPositionKind = Extract<TeamPositionKind, "office" | "specialist">;
+export type TargetTeamPositionKind = Extract<TeamPositionKind, "project_lead" | "task_lead">;
+export interface TeamPosition extends TeamRole {
+  kind: TeamPositionKind;
+  target_id: string | null;
+  members: string[];
+}
+export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
 export type TeamEdit =
   | { action: "update"; input: TeamInput }
-  | { action: "set_projects"; project_ids: string[] }
-  | { action: "create_position"; input: RoleContent; template: RoleVersion | null }
+  | { action: "create_position"; kind: CustomTeamPositionKind; input: RoleContent; template: RoleVersion | null }
   | { action: "update_position"; position_id: string; input: RoleContent }
   | { action: "restore_position"; position_id: string; template: RoleVersion }
   | { action: "delete_position"; position_id: string }
-  | { action: "set_members"; position_id: string; members: string[] };
+  | { action: "appoint" | "dismiss"; position_id: string; agent_id: string }
+  | { action: "transfer"; agent_id: string; from_position_ids: string[]; to_position_id: string };
 
 export interface RoleTemplateApplyResult {
   write_failures: string[];

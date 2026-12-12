@@ -13,9 +13,12 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 vi.mock("../../api", () => ({
   api: {
+    backgroundStatus: vi.fn(),
+    backgroundSetKeepRunning: vi.fn().mockResolvedValue(undefined),
+    backgroundSetStartOnLogin: vi.fn().mockResolvedValue(undefined),
+    backgroundQuit: vi.fn().mockResolvedValue(undefined),
     getWorkspaceSettings: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
-      default_workspace: "/tmp/noending/workspace",
       pending_home: null,
       restart_required: false,
       db_path: "/tmp/noending/data/noending.db",
@@ -23,7 +26,6 @@ vi.mock("../../api", () => ({
     }),
     setNoendingHome: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
-      default_workspace: "/tmp/noending/workspace",
       pending_home: "/custom/storage/dir",
       restart_required: true,
       db_path: "/tmp/noending/data/noending.db",
@@ -38,7 +40,6 @@ vi.mock("../../api", () => ({
     setExtractionSettings: vi.fn(),
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
-    codexLaunchStatus: vi.fn(),
     desktopLaunchStatus: vi.fn(),
   },
 }));
@@ -77,13 +78,19 @@ it("opens modal to change data storage directory and can submit new path", async
 });
 
 beforeEach(() => {
+  vi.mocked(api.backgroundStatus).mockReset().mockResolvedValue({
+    keep_running: true, start_on_login: false, login_configurable: true,
+    development: false, version: "0.1.0", pid: 123,
+  });
+  vi.mocked(api.backgroundSetKeepRunning).mockClear();
+  vi.mocked(api.backgroundSetStartOnLogin).mockClear();
+  vi.mocked(api.backgroundQuit).mockClear();
   clearReadResources();
   viewState.clear(); localStorage.clear(); clearRuntimeCatalog();
   vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "codex", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.setExtractionSettings).mockReset();
   vi.mocked(api.getToolRuntimeSettings).mockReset().mockImplementation(async agent => runtimeFixture(agent));
   vi.mocked(api.refreshToolRuntimeOptions).mockReset().mockRejectedValue(new Error("catalog unavailable"));
-  vi.mocked(api.codexLaunchStatus).mockReset().mockResolvedValue({ supported: true, enabled: true, connected: false });
   vi.mocked(api.desktopLaunchStatus).mockReset().mockResolvedValue({ supported: true, enabled: true, connected: false });
 });
 
@@ -92,7 +99,6 @@ it("keeps desktop session authorization off the global settings page", async () 
   await screen.findByText("/tmp/noending/data/noending.db");
   expect(screen.queryByRole("checkbox", { name: /桌面会话授权/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /桌面会话授权/ })).toBeNull();
-  expect(api.codexLaunchStatus).not.toHaveBeenCalled();
   expect(api.desktopLaunchStatus).not.toHaveBeenCalled();
 });
 
@@ -127,4 +133,44 @@ it("saves extraction settings immediately on selection and handles disable extra
   await waitFor(() => expect(api.setExtractionSettings).toHaveBeenCalledWith(noneExpected));
   expect(screen.queryByRole("button", { name: "模型与推理设置" })).toBeNull();
   expect(screen.getByText(/已停用后台提取/)).toBeTruthy();
+});
+
+it("controls window close and OS login separately, and confirms the full shutdown", async () => {
+  render(<SettingsView />);
+  await screen.findByText(/当前后台由正式版/);
+  const keep = screen.getByRole("checkbox", { name: "关闭窗口后继续运行" }) as HTMLInputElement;
+  const login = screen.getByRole("checkbox", { name: "登录系统时启动后台" }) as HTMLInputElement;
+  expect(keep.checked).toBe(true);
+  expect(login.checked).toBe(false);
+  fireEvent.click(login);
+  await waitFor(() => expect(login.checked).toBe(true));
+  expect(api.backgroundSetStartOnLogin).toHaveBeenCalledWith(true);
+  fireEvent.click(keep);
+  await waitFor(() => expect(keep.checked).toBe(false));
+  expect(api.backgroundSetKeepRunning).toHaveBeenCalledWith(false);
+  expect(login.checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(api.backgroundQuit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认退出" }));
+  expect(api.backgroundQuit).toHaveBeenCalledTimes(1);
+});
+
+it("shows the resident build, preserves login registration and leaves a failed change unchecked", async () => {
+  vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
+    keep_running: false, start_on_login: true, login_configurable: false,
+    development: true, version: "0.1.0", pid: 321,
+  });
+  vi.mocked(api.backgroundSetKeepRunning).mockRejectedValueOnce("无法保存后台设置");
+  render(<SettingsView />);
+  await screen.findByText(/当前后台由开发版/);
+  const login = screen.getByRole("checkbox", { name: "登录系统时启动后台" }) as HTMLInputElement;
+  expect(login.checked).toBe(true);
+  expect(login.disabled).toBe(true);
+  const keep = screen.getByRole("checkbox", { name: "关闭窗口后继续运行" }) as HTMLInputElement;
+  fireEvent.click(keep);
+  await screen.findByText("无法保存后台设置");
+  expect(keep.checked).toBe(false);
+  expect(api.backgroundSetStartOnLogin).not.toHaveBeenCalled();
 });

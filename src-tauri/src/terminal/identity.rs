@@ -133,6 +133,16 @@ pub fn prepare(
     prepare_at(command, agent, terminal_id, root.as_deref())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn prepare_isolated(
+    command: &AgentToolCommand,
+    agent: AgentTool,
+    terminal_id: &str,
+    native_root: &Path,
+) -> Result<Option<PreparedIdentityBridge>> {
+    prepare_at(command, agent, terminal_id, Some(native_root))
+}
+
 fn prepare_at(
     command: &AgentToolCommand,
     agent: AgentTool,

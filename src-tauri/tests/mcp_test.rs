@@ -34,6 +34,11 @@ impl Fixture {
             .env_remove("NOENDING_SESSION_ACCESS");
         command
     }
+    fn manager(&self) -> noending_lib::session_control::DesktopHost {
+        let db = Db::open(&self.home.db_path).unwrap();
+        support::workspace_manager(&db, &self.home, "chief");
+        support::session_desktop(&self.home, &["chief"])
+    }
     fn start(&self) -> Client {
         Client::start(self.command(env!("CARGO_BIN_EXE_ne")))
     }
@@ -49,6 +54,73 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn restricted_terminal_mcp_keeps_tools_and_wait_usable_with_home_files_denied() {
+    let fixture = Fixture::new();
+    let db = Db::open(&fixture.home.db_path).unwrap();
+    support::workspace_manager(&db, &fixture.home, "chief");
+    db.write()
+        .execute_batch(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+        VALUES('reply','codex','reply-native','jsonl','/reply')",
+        )
+        .unwrap();
+    let host = support::session_desktop(&fixture.home, &["chief", "reply"]);
+    let command = |session| {
+        let mut command = support::restricted_session_command(
+            &fixture.home,
+            &host,
+            env!("CARGO_BIN_EXE_ne"),
+            session,
+        );
+        command.args([
+            "--home",
+            fixture.home.root.to_str().unwrap(),
+            "mcp",
+            "serve",
+        ]);
+        command
+    };
+    let mut chief = Client::start(command("chief"));
+    let mut reply = Client::start(command("reply"));
+    assert_eq!(
+        chief.ok("session_identity", json!({}))["session_id"],
+        "chief"
+    );
+    assert_eq!(
+        chief.call("mailbox_list", json!({"session":"reply"}))["error"]["code"],
+        "identity_mismatch"
+    );
+    let task = chief.ok("task_create", json!({"title":"代理任务"}));
+    let pending = chief.begin(
+        "tools/call",
+        json!({"name":"mailbox_wait", "arguments":{"session":"chief", "timeout_seconds":10}}),
+    );
+    assert_eq!(
+        chief.ok("task_items", json!({"task":task["task"]["id"]}))["items"],
+        json!([])
+    );
+    let sent = reply.ok(
+        "mailbox_send",
+        json!({"session":"chief", "message":"已核对任务"}),
+    );
+    let waited = chief.response(pending);
+    let waited = &waited["result"]["structuredContent"]["data"];
+    assert_eq!(waited["status"], "messages");
+    let message = waited["items"][0]["id"].as_str().unwrap();
+    let read = chief.ok(
+        "mailbox_read",
+        json!({"session":"chief", "message_id":message}),
+    );
+    assert_eq!(read["sender_session_id"], "reply");
+    assert_eq!(read["body"], "已核对任务");
+    assert_eq!(sent["message_id"], message);
+    chief.finish();
+    reply.finish();
+    assert!(!fixture.home.root.join("wrong-home").exists());
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
@@ -56,6 +128,10 @@ fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
     command.env("NOENDING_EXTERNAL_HOST", "zcode");
     let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+    assert!(
+        !fixture.home.db_path.exists(),
+        "external connectors must not open or migrate SQLite"
+    );
     let args = json!({});
     let metadata = |session, scoped| {
         Some(json!({
@@ -306,12 +382,28 @@ impl Drop for Client {
 }
 
 #[test]
-fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_dependency() {
+fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
     let f = Fixture::new();
     for exe in [env!("CARGO_BIN_EXE_ne"), env!("CARGO_BIN_EXE_noending")] {
         let mut client = Client::start(f.command(exe));
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
+        // WorkBuddy rejects the entire tools/list if any input property is a boolean schema.
+        for tool in tools {
+            if let Some(properties) = tool["inputSchema"]["properties"].as_object() {
+                for (name, schema) in properties {
+                    assert!(schema.is_object(), "{}.{name}: {schema}", tool["name"]);
+                }
+            }
+        }
+        let submit = tools
+            .iter()
+            .find(|t| t["name"] == "summary_submit")
+            .unwrap();
+        assert_eq!(
+            submit["inputSchema"]["properties"]["reply"]["type"],
+            "object"
+        );
         assert!(!tools.iter().any(|tool| tool["name"] == "summary_update"));
         let retired = client.request(
             "tools/call",
@@ -375,7 +467,14 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
             .iter()
             .find(|tool| tool["name"] == "session_start")
             .unwrap();
-        assert!(start["inputSchema"]["properties"].get("cwd").is_some());
+        assert!(start["inputSchema"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cwd")));
+        assert_eq!(
+            client.call("session_start", json!({"tool":"pi"}))["error"]["code"],
+            "invalid_arguments"
+        );
         assert!(start["inputSchema"]["properties"].get("agent_id").is_none());
         assert_eq!(
             client.call(
@@ -407,7 +506,7 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
         }
         assert_eq!(
             client.call("session_terminals", json!({}))["error"]["code"],
-            "desktop_unavailable"
+            "session_access_required"
         );
         let resolve = tools
             .iter()
@@ -424,16 +523,10 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
             native["inputSchema"]["required"],
             json!(["tool", "native_id"])
         );
-        for arguments in [
-            json!({"tool":"codex"}),
-            json!({"tool":"codex","native_id":" "}),
-            json!({"tool":"unknown","native_id":"id"}),
-        ] {
-            assert_eq!(
-                client.call("session_resolve", arguments)["error"]["code"],
-                "invalid_arguments"
-            );
-        }
+        assert_eq!(
+            client.call("session_resolve", json!({"tool":"codex"}))["error"]["code"],
+            "invalid_arguments"
+        );
         let add = tools
             .iter()
             .find(|tool| tool["name"] == "task_create")
@@ -443,19 +536,20 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
             add["inputSchema"]["properties"]["request_id"]["type"],
             "string"
         );
+        assert!(tools
+            .iter()
+            .all(|tool| !matches!(tool["name"].as_str(), Some("task_follow" | "task_unfollow"))));
         for name in ["task_create", "object_list", "object_count"] {
-            let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
-            assert_eq!(schema["properties"]["follow_up"]["type"], "boolean");
-            assert!(!schema["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("follow_up")));
-            let mut args = if name == "task_create" {
-                json!({"title":"无效参数"})
+            let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"]
+                ["properties"];
+            assert!(schema.get("follow_up").is_none());
+            let args = if name == "task_create" {
+                assert!(schema.get("assigned").is_none());
+                json!({"title":"Retired parameter","follow_up":true})
             } else {
-                json!({"kind":"task"})
+                assert_eq!(schema["assigned"]["type"], "boolean");
+                json!({"kind":"task","follow_up":true})
             };
-            args["follow_up"] = json!("self");
             assert_eq!(
                 client.call(name, args)["error"]["code"],
                 "invalid_arguments"
@@ -464,12 +558,12 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
         let status = client.ok("status", json!({}));
         assert_eq!(status["home"], f.home.root.to_str().unwrap());
         assert_eq!(status["connected"], true);
-        let freshness = client.ok("freshness", json!({}));
-        assert_eq!(freshness["sessions"]["total"], 0);
-        assert!(freshness["all_sources"]["checked_at"].is_null());
-        assert!(freshness["summary"].is_null());
+        assert_eq!(
+            client.call("freshness", json!({}))["error"]["code"],
+            "session_access_required"
+        );
         let invalid = client.call("freshness", json!({"kind":"session"}));
-        assert_eq!(invalid["error"]["code"], "invalid_arguments");
+        assert_eq!(invalid["error"]["code"], "session_access_required");
         assert_eq!(
             client.call("project_resolve", json!({}))["error"]["code"],
             "invalid_arguments"
@@ -481,8 +575,8 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
         let unknown = client.request("tools/call", json!({"name":"terminal_send","arguments":{}}));
         assert!(unknown.get("error").is_some(), "{unknown}");
         assert_eq!(
-            client.ok("object_list", json!({"kind":"session"}))["items"],
-            json!([])
+            client.call("object_list", json!({"kind":"session"}))["error"]["code"],
+            "session_access_required"
         );
         client.finish();
     }
@@ -503,23 +597,13 @@ fn stdio_data_tools_work_without_desktop_and_session_controls_report_the_depende
 #[test]
 fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_arguments() {
     let f = Fixture::new();
-    let legacy_settings = json!({
-        "tool": "codex", "runtime": {"model":"summary-model","effort":"high"},
-        "agent_id": "00000000-0000-4000-8000-000000000001",
-        "session": {"project_id":"desktop-project","session_id":"desktop-session"}
-    });
-    Db::open(&f.home.db_path)
-        .unwrap()
-        .set_setting("context.extraction", &legacy_settings.to_string())
-        .unwrap();
+    let _host = f.manager();
+    let db = Db::open(&f.home.db_path).unwrap();
     let project_dir = f.root.join("project");
     std::fs::create_dir_all(project_dir.join("src")).unwrap();
-    let mut client = f.start();
-    let project = client.ok(
-        "path_register",
-        json!({"path":project_dir,"request_id":"register-project"}),
-    )["project"]["id"]
-        .clone();
+    let mut client = f.start_as("chief");
+    let registered = support::register_directory(&db, &f.home, &project_dir);
+    let project = json!(registered.project_id);
     assert_eq!(
         client.ok("project_resolve", json!({"path":project_dir.join("src")}))["project"]["id"],
         project
@@ -551,7 +635,7 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     );
     assert_eq!(
         client.call("sync", json!({"source":"source","session":"session"}))["error"]["code"],
-        "invalid_arguments"
+        "permission_denied"
     );
     let db = Db::open(&f.home.db_path).unwrap();
     let summary = support::summary::seed_summary(
@@ -598,18 +682,15 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         )["error"]["code"],
         "invalid_arguments"
     );
-    let initial = client.ok("summary_config_get", json!({}));
-    assert_eq!(initial["tool"], "codex");
-    assert_eq!(initial["runtime"]["model"], "summary-model");
-    assert_eq!(initial["runtime"]["effort"], "high");
-    assert!(initial.get("session").is_none() && initial.get("agent_id").is_none());
-    let configured = client.ok(
-        "summary_config_set",
-        json!({"tool":"pi","provider":"local","model":"test-model"}),
+    assert_eq!(
+        client.call(
+            "summary_config_set",
+            json!({"tool":"pi","model":"test-model"})
+        )["error"]["code"],
+        "permission_denied"
     );
-    assert!(configured.get("session").is_none());
     client.finish();
-    let mut next = f.start();
+    let mut next = f.start_as("chief");
     assert_eq!(next.ok("task_create", task_args)["task"]["id"], task);
     assert_eq!(
         next.ok("summary_get", json!({"kind":"task","id":task}))["summary"],
@@ -619,13 +700,11 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         next.ok("task_items", json!({"task":task}))["items"],
         json!([updated])
     );
-    let configured = next.ok("summary_config_get", json!({}));
-    assert_eq!(configured["runtime"]["model"], "test-model");
-    assert!(configured.get("session").is_none());
-    let db = Db::open(&f.home.db_path).unwrap();
-    let stored: Value =
-        serde_json::from_str(&db.get_setting("context.extraction").unwrap().unwrap()).unwrap();
-    assert_eq!(stored, configured);
+    assert!(Db::open(&f.home.db_path)
+        .unwrap()
+        .get_setting("context.extraction")
+        .unwrap()
+        .is_none());
     assert_eq!(next.ok("task_item_create", create_args)["id"], item["id"]);
     assert_eq!(next.ok("task_item_update", update_args)["revision"], 2);
     let note = "保留旧结论并补充验证";
@@ -635,7 +714,7 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     assert_eq!(noted["revision"], 3);
     assert_eq!(noted["details"], json!(["Protocol checks passed", note]));
     assert_eq!(next.ok("task_item_note", args)["revision"], 3);
-    let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
         .args([
             "--home",
             f.home.root.to_str().unwrap(),
@@ -672,19 +751,29 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     );
     let delete =
         json!({"task":task,"item_id":item["id"],"revision":3,"request_id":"delete-work-item"});
-    next.ok("task_item_delete", delete.clone());
-    next.ok("task_item_delete", delete);
     assert_eq!(
-        next.ok("task_items", json!({"task":task}))["items"],
-        json!([])
+        next.call("task_item_delete", delete)["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        next.ok("task_items", json!({"task":task}))["items"][0]["revision"],
+        3
     );
     let after = next.ok("summary_get", json!({"kind":"task","id":task}));
     assert_eq!(after["revision"], 1);
     assert_eq!(after["summary"], summary);
-    next.ok(
-        "object_archive",
-        json!({"kind":"task","id":task,"archived":true}),
+    assert_eq!(
+        next.call(
+            "object_archive",
+            json!({"kind":"task","id":task,"archived":true})
+        )["error"]["code"],
+        "permission_denied"
     );
+    noending_lib::workspace::workstream::archive_workstream(
+        &Db::open(&f.home.db_path).unwrap(),
+        task.as_str().unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         next.ok("object_list", json!({"kind":"task"}))["items"],
         json!([])
@@ -694,7 +783,7 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         task
     );
     next.finish();
-    let receipt = Command::new(env!("CARGO_BIN_EXE_ne"))
+    let receipt = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
         .args(["request", "show", "create-task"])
         .env("NOENDING_HOME", &f.home.root)
         .output()
@@ -728,25 +817,30 @@ fn source_queries_do_not_scan_and_explicit_sync_exposes_paginated_history_and_ev
     let source = db
         .add_ingest_source(AgentTool::Codex, source_dir.to_str().unwrap())
         .unwrap();
-    drop(db);
-    let mut client = f.start();
-    assert!(client.ok("source_list", json!({}))["items"]
-        .as_array()
+    let mut public = f.start();
+    assert_eq!(
+        public.call("sync", json!({"source": source.id}))["error"]["code"],
+        "session_access_required"
+    );
+    assert!(db.list_sessions(Default::default()).unwrap().is_empty());
+    noending_lib::ingestion::reconcile_source(&db, &source, &|_| {}).unwrap();
+    let sid = db
+        .list_sessions(Default::default())
         .unwrap()
-        .iter()
-        .any(|s| s["id"] == source.id));
-    assert_eq!(
-        client.call(
-            "session_resolve",
-            json!({"tool":"codex","native_id":"mcp-native-session"})
-        )["error"]["code"],
-        "not_found"
-    );
-    assert_eq!(
-        client.ok("object_list", json!({"kind":"session"}))["items"],
-        json!([])
-    );
-    client.ok("sync", json!({"source":source.id}));
+        .pop()
+        .unwrap()
+        .id;
+    let project = support::register_directory(&db, &f.home, &cwd);
+    db.tx(|tx| {
+        noending_lib::storage::session_paths::attach_session_workspace_path_conn(
+            tx,
+            &sid,
+            Some(&project.id),
+        )
+    })
+    .unwrap();
+    let _host = support::session_desktop(&f.home, &[&sid]);
+    let mut client = f.start_as(&sid);
     let sessions = client.ok("object_list", json!({"kind":"session"}));
     let id = sessions["items"][0]["id"].clone();
     let resolved = client.ok(
@@ -794,10 +888,24 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender-native','jsonl','/sender'),('target','codex','target-native','jsonl','/target')").unwrap();
+    support::workspace_manager(&db, &f.home, "sender");
+    let own = support::register_directory(&db, &f.home, &f.root.canonicalize().unwrap());
+    let outside = f.root.join("other-project");
+    std::fs::create_dir(&outside).unwrap();
+    let other = support::register_directory(&db, &f.home, &outside.canonicalize().unwrap());
+    db.write()
+        .execute(
+            "UPDATE sessions SET workspace_path_id=?1,cwd=?2 WHERE id='target'",
+            [&own.id, &own.canonical_path],
+        )
+        .unwrap();
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id) VALUES('other','codex','other-native','jsonl','/other',?1)",[&other.id]).unwrap();
     let _host=DesktopHost::start(&f.home,move|command,sender_terminal|match command {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
-        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}
+        ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
+        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
         |ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
             Ok(json!({"session_id":"sender"}))
@@ -806,11 +914,11 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         },
     }).unwrap();
     let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
-    command.env("NOENDING_TERMINAL_ID", "caller-terminal");
+    support::session_credentials(&mut command, "caller-terminal");
     let mut client = Client::start(command);
     assert_eq!(
-        client.ok("session_terminals", json!({"session":"a"}))["session"],
-        "a"
+        client.ok("session_terminals", json!({"session":"sender"}))["session"],
+        "sender"
     );
     let cwd = f.root.to_str().unwrap();
     let arguments = json!({
@@ -823,8 +931,11 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     let replay = client.ok("session_start", arguments);
     assert_eq!(start["terminal_id"], replay["terminal_id"]);
     assert_eq!(start["caller_terminal"], "caller-terminal");
-    assert_eq!(start["options"]["cwd"], cwd);
-    let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+    assert_eq!(
+        start["options"]["cwd"],
+        noending_lib::workspace::resolver::physical_directory(cwd).unwrap()
+    );
+    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "caller-terminal")
         .env("NOENDING_HOME", &f.home.root)
         .args(["request", "show", "mcp-start"])
         .output()
@@ -835,7 +946,386 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         receipt["data"]["response"]["data"]["terminal_id"],
         start["terminal_id"]
     );
+    // The chief also holds the preset specialist seat. After dismissal it grants
+    // access to read a project but cannot authorize terminal or task writes.
+    let change = |kind: &str, target: Option<&str>, appoint: bool| {
+        use noending_lib::agent::{self, TeamEdit};
+        let team = serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"]
+            [0]
+        .clone();
+        let seat = team["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && p["target_id"].as_str() == target)
+            .unwrap();
+        let position_id = serde_json::from_value(seat["id"].clone()).unwrap();
+        let agent_id = db
+            .get_setting("agent.preset.mora.id")
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let edit = if appoint {
+            TeamEdit::Appoint {
+                position_id,
+                agent_id,
+            }
+        } else {
+            TeamEdit::Dismiss {
+                position_id,
+                agent_id,
+            }
+        };
+        agent::change_team(&db, &f.home, serde_json::from_value(team).unwrap(), edit).unwrap();
+    };
+    let profile_project = db
+        .get_session("sender")
+        .unwrap()
+        .unwrap()
+        .project_id
+        .unwrap();
+    db.write()
+        .execute(
+            "UPDATE projects SET visibility='archived' WHERE id=?1",
+            [&profile_project],
+        )
+        .unwrap();
+    assert_eq!(
+        client.call("task_create", json!({"title":"Archived manager"}))["error"]["code"],
+        "permission_denied"
+    );
+    db.write()
+        .execute(
+            "UPDATE projects SET visibility='normal' WHERE id=?1",
+            [&profile_project],
+        )
+        .unwrap();
+    db.write()
+        .execute(
+            "UPDATE sessions SET archived_at='now' WHERE id='sender'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        client.call("task_create", json!({"title":"Archived caller"}))["error"]["code"],
+        "permission_denied"
+    );
+    db.write()
+        .execute("UPDATE sessions SET archived_at=NULL WHERE id='sender'", [])
+        .unwrap();
+    let cross = client.ok(
+        "task_create",
+        json!({"title":"Cross project","projects":[own.project_id,other.project_id]}),
+    );
+    let cross_id = &cross["task"]["id"];
+    change("chief", None, false);
+    assert_eq!(
+        client.call("session_resume", json!({"id":"target"}))["error"]["code"],
+        "permission_denied"
+    );
+    let create = json!({"title":"Lead task","projects":[own.project_id]});
+    assert_eq!(
+        client.call("task_create", create.clone())["error"]["code"],
+        "permission_denied"
+    );
+    change("project_lead", Some(&own.project_id), true);
+    assert_eq!(
+        client.ok("session_resume", json!({"id":"target"}))["session"],
+        "target"
+    );
+    assert_eq!(
+        client.call("session_resume", json!({"id":"other"}))["error"]["code"],
+        "permission_denied"
+    );
+    // Membership alone cannot authorize a terminal in a different working directory.
+    db.write()
+        .execute(
+            "UPDATE sessions SET cwd=?1 WHERE id='target'",
+            [&other.canonical_path],
+        )
+        .unwrap();
+    assert_eq!(
+        client.call("session_resume", json!({"id":"target"}))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        client.ok("object_list", json!({"kind":"task","assigned":true}))["items"],
+        json!([cross["task"]])
+    );
+    let local = client.ok("task_create", create);
+    let local_id = local["task"]["id"].as_str().unwrap();
+    client.ok(
+        "task_update",
+        json!({"id":local_id,"title":"Revised by project lead"}),
+    );
+    for (tool, args) in [
+        ("task_create", json!({"title":"Unassigned"})),
+        (
+            "task_create",
+            json!({"title":"Other project","projects":[other.project_id]}),
+        ),
+        (
+            "task_update",
+            json!({"id":cross_id,"title":"Attempted overwrite"}),
+        ),
+        (
+            "task_projects_set",
+            json!({"id":local_id,"projects":[own.project_id,other.project_id]}),
+        ),
+        (
+            "task_projects_set",
+            json!({"id":cross_id,"projects":[own.project_id]}),
+        ),
+    ] {
+        assert_eq!(
+            client.call(tool, args)["error"]["code"],
+            "permission_denied",
+            "{tool}"
+        );
+    }
+    let first = client.ok(
+        "object_list",
+        json!({"kind":"task","assigned":true,"limit":1}),
+    );
+    let cursor = first["next_cursor"].as_str().unwrap();
+    change("project_lead", Some(&own.project_id), false);
+    assert_eq!(
+        client.ok(
+            "object_list",
+            json!({"kind":"task","assigned":true,"limit":1,"cursor":cursor})
+        )["items"],
+        json!([])
+    );
+    change("task_lead", Some(cross_id.as_str().unwrap()), true);
+    client.ok(
+        "task_update",
+        json!({"id":cross_id,"title":"Revised by cross-project task lead"}),
+    );
+    assert_eq!(
+        client.call(
+            "task_update",
+            json!({"id":local_id,"title":"Attempted overwrite"})
+        )["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        client.call("task_projects_set", json!({"id":cross_id,"projects":[]}))["error"]["code"],
+        "permission_denied"
+    );
     client.finish();
+}
+
+/// Give one test session the real preset chief identity and create two vacant specialist seats.
+fn chief_and_seats(db: &Db, f: &Fixture, session: &str) -> (String, String, String) {
+    use noending_lib::agent;
+    support::workspace_manager(db, &f.home, session);
+    let team =
+        serde_json::to_value(agent::list_teams(db, &f.home).unwrap()).unwrap()["teams"][0].clone();
+    let mora = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let create_specialist = |name: &str, team: &Value| {
+        serde_json::to_value(
+            agent::change_team(
+                db,
+                &f.home,
+                serde_json::from_value(team.clone()).unwrap(),
+                agent::TeamEdit::CreatePosition {
+                    kind: agent::TeamPositionKind::Specialist,
+                    input: agent::RoleContent {
+                        name: name.into(),
+                        description: String::new(),
+                        prompt: String::new(),
+                    },
+                    template: None,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let one = create_specialist("甲席", &team);
+    let two = create_specialist("乙席", &one);
+    let id = |name: &str| {
+        two["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    (mora, id("甲席"), id("乙席"))
+}
+
+#[test]
+fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    let session = |name: &str| {
+        db.upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            name,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let manager = session("manager");
+    let peer = session("peer");
+    let (mora, from, to) = chief_and_seats(&db, &f, &manager);
+    let _host = support::session_desktop(&f.home, &[&manager, &peer]);
+    let mut authorized = f.start_as(&manager);
+    let mut other = f.start_as(&peer);
+    let mut public = f.start();
+    let team = authorized.ok("team_show", json!({}));
+    assert!(team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|seat| seat["members"].as_array().is_some_and(|ids| ids.len() <= 1)));
+    let revision = team["revision"].as_str().unwrap();
+    let args = json!({"position_id":from,"agent_id":mora,"revision":revision,"request_id":"seat"});
+    assert!(other
+        .call("team_appoint", args.clone())
+        .get("error")
+        .is_some());
+    assert_eq!(
+        public.call("team_appoint", args.clone())["error"]["code"],
+        "session_access_required"
+    );
+    let cli = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ne"));
+        command
+            .args(["--home", f.home.root.to_str().unwrap(), "team"])
+            .args(args);
+        support::session_credentials(&mut command, &manager);
+        let response = command.output().unwrap();
+        serde_json::from_slice::<Value>(&response.stdout).unwrap()
+    };
+    assert_eq!(
+        cli(&["appoint", &from, "--agent", &mora])["error"]["code"],
+        "invalid_arguments"
+    );
+    let appointed = cli(&[
+        "appoint",
+        &from,
+        "--agent",
+        &mora,
+        "--revision",
+        revision,
+        "--request-id",
+        "seat",
+    ]);
+    assert_eq!(appointed["ok"], true, "{appointed}");
+    let replay = authorized.ok("team_appoint", args);
+    assert_eq!(replay["position_id"], appointed["data"]["position_id"]);
+    assert_eq!(replay["agent_id"], mora);
+    assert_eq!(replay["action"], "appoint");
+    assert!(authorized
+        .call(
+            "team_dismiss",
+            json!({"position_id":from,"agent_id":mora,"revision":revision})
+        )
+        .get("error")
+        .is_some());
+    let revision = authorized.ok("team_show", json!({}))["revision"].clone();
+    authorized.ok(
+        "team_transfer",
+        json!({"agent_id":mora,"from_position_ids":[from],"to_position_id":to,"revision":revision}),
+    );
+    let current = authorized.ok("team_show", json!({}));
+    let members = |id: &str, view: &Value| {
+        view["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()["members"]
+            .clone()
+    };
+    assert_eq!(members(&from, &current), json!([]));
+    assert_eq!(members(&to, &current), json!([mora]));
+    authorized.ok(
+        "team_dismiss",
+        json!({"position_id":to,"agent_id":mora,"revision":current["revision"]}),
+    );
+    assert_eq!(
+        members(&to, &authorized.ok("team_show", json!({}))),
+        json!([])
+    );
+}
+
+#[test]
+fn mailbox_sender_positions_follow_recipient_visibility_and_preserve_the_reply_address() {
+    use noending_lib::agent::{change_team, list_teams, TeamEdit};
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "sender");
+    db.write().execute_batch(
+        "INSERT INTO projects(id,name,created_at,updated_at) VALUES ('project-a','仅本项目标题','now','now');
+         INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('path-a','/a','project-a');
+         INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+             VALUES ('a-reader','codex','a-native','jsonl','/a/chat','path-a'),('other-reader','codex','other-native','jsonl','/else',NULL);
+         UPDATE sessions SET title='智能体私有对话标题' WHERE id='sender';"
+    ).unwrap();
+    let catalog = serde_json::to_value(list_teams(&db, &f.home).unwrap()).unwrap();
+    let team = &catalog["teams"][0];
+    let by_kind = |kind: &str| {
+        team["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind)
+            .unwrap()
+    };
+    let chief = by_kind("chief");
+    let lead = by_kind("project_lead");
+    change_team(
+        &db,
+        &f.home,
+        serde_json::from_value(team.clone()).unwrap(),
+        TeamEdit::Transfer {
+            agent_id: serde_json::from_value(chief["members"][0].clone()).unwrap(),
+            from_position_ids: vec![serde_json::from_value(chief["id"].clone()).unwrap()],
+            to_position_id: serde_json::from_value(lead["id"].clone()).unwrap(),
+        },
+    )
+    .unwrap();
+    let _host = support::session_desktop(&f.home, &["sender", "a-reader", "other-reader"]);
+    let mut sender = f.start_as("sender");
+    let letters = ["a-reader", "other-reader"].map(|recipient| {
+        let mut reader = f.start_as(recipient);
+        let message = sender.ok(
+            "mailbox_send",
+            json!({"session":recipient,"message":"请核对交付"}),
+        );
+        reader.ok(
+            "mailbox_read",
+            json!({"session":recipient,"message_id":message["message_id"]}),
+        )
+    });
+    let scope = |letter: &Value| {
+        letter["sender_authority"]["current_positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["target_id"] == "project-a")
+    };
+    assert!(scope(&letters[0]));
+    assert!(!scope(&letters[1]));
+    assert!(!letters[1].to_string().contains("仅本项目标题"));
+    for mail in letters {
+        assert!(!mail.to_string().contains("智能体私有对话标题"));
+        assert_eq!(mail["sender_session_id"], "sender");
+        assert_eq!(mail["body"], "请核对交付");
+    }
 }
 
 #[test]
@@ -910,7 +1400,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     );
     assert_eq!(
         public.call("request_get", json!({"id":"mailbox-once"}))["error"]["code"],
-        "not_found"
+        "session_access_required"
     );
     let read = json!({"session":"target","message_id":mid});
     assert_eq!(
@@ -919,6 +1409,8 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     );
     let mail = recipient.ok("mailbox_read", read.clone());
     assert_eq!(mail["sender_session_id"], "sender");
+    assert_eq!(mail["sender_authority"]["kind"], "session");
+    assert_eq!(mail["sender_authority"]["session_id"], "sender");
     assert_eq!(mail["body"], "persisted text");
     assert!(mail["read_at"].is_null());
     let mark =
@@ -1045,7 +1537,8 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
 #[test]
 fn current_session_extraction_uses_scoped_mcp_pages_and_commits_without_an_agent() {
     let f = Fixture::new();
-    let mut client = f.start();
+    let _host = f.manager();
+    let mut client = f.start_as("chief");
     let created = client.call(
         "task_create",
         json!({"title":"MCP extraction","description":"Goal"}),
@@ -1055,9 +1548,10 @@ fn current_session_extraction_uses_scoped_mcp_pages_and_commits_without_an_agent
     let timestamp = noending_lib::storage::now();
     db.write().execute("INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at) VALUES(?1,?1,'[]',?2,?2)",rusqlite::params![id,timestamp]).unwrap();
     db.write().execute("INSERT INTO collaboration_runs(id,room_id,status,started_at) VALUES(?1,?1,'stopped',?2)",rusqlite::params![id,timestamp]).unwrap();
+    db.write().execute("INSERT INTO collaboration_run_members(run_id,session_id,wake_method) VALUES(?1,'chief','desktop')",[id]).unwrap();
     db.write().execute("INSERT INTO collaboration_messages(id,room_id,run_id,seq,kind,body,created_at) VALUES('message',?1,?1,1,'text','MCP collaboration decision',?2)",rusqlite::params![id,timestamp]).unwrap();
-    let disabled = client.call("summary_config_set", json!({"tool":"none"}));
-    assert_eq!(disabled["ok"], true);
+    db.set_setting("context.extraction", r#"{"tool":"none"}"#)
+        .unwrap();
     let c = client.call(
         "summary_context",
         json!({"kind":"task","id":id,"mode":"regenerate"}),
@@ -1108,6 +1602,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
             "Decision",
         )],
     );
+    support::workspace_manager(&db, &f.home, "chief");
     let mail = format!(
         "summary-mail-{:x}-update-{}",
         Sha256::digest(format!("project/{}", project.id)),
@@ -1115,7 +1610,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     );
     db.write().execute(
         "INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at) VALUES(?1,?2,'请更新项目摘要',?3)",
-        rusqlite::params![mail, session.id, project.created_at],
+        rusqlite::params![mail, "chief", project.created_at],
     ).unwrap();
     db.tx(|tx| {
         let path = noending_lib::storage::workspace::insert_workspace_path_conn(
@@ -1131,7 +1626,8 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     })
     .unwrap();
     drop(db);
-    let mut client = f.start();
+    let _host = support::session_desktop(&f.home, &["chief"]);
+    let mut client = f.start_as("chief");
     let plan = client.ok("summary_context", json!({"kind":"project","id":project.id}));
     let pending = &plan["pending_sessions"][0];
     assert_eq!(pending["session_id"], session.id);
@@ -1148,8 +1644,15 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     assert_eq!(receipt["revision"], 1);
     client.finish();
 
-    let _host = support::session_desktop(&f.home, &[&session.id]);
-    let mut client = f.start_as(&session.id);
+    #[cfg(unix)]
+    let mut client = {
+        let mut command =
+            support::restricted_session_command(&f.home, &_host, env!("CARGO_BIN_EXE_ne"), "chief");
+        command.args(["mcp", "serve"]);
+        Client::start(command)
+    };
+    #[cfg(not(unix))]
+    let mut client = f.start_as("chief");
     let prior = client.ok("summary_get", json!({"kind":"project","id":project.id}));
     assert!(prior["summary"].is_null());
     let next = client.ok("summary_context", json!({"kind":"project","id":project.id}));
@@ -1163,7 +1666,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
         "Saved decision"
     );
     let receipt = client.ok("summary_submit", json!({
-        "context_id":next["context_id"], "delegation":mail, "from_session":session.id, "reply":{"status":"completed"},
+        "context_id":next["context_id"], "delegation":mail, "from_session":"chief", "reply":{"status":"completed"},
         "results":{format!("project-{}",project.id):{"summary":{"items":[{"title":"Project decision","description":"","details":[]}]}}}
     }));
     assert_eq!(receipt["context_revision"], 1);
@@ -1187,8 +1690,10 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
              INSERT INTO workstream_projects(workstream_id,project_id) VALUES ('task1','room-project');",
         )
         .unwrap();
+    let _host = support::session_desktop(&f.home, &["peer", "coord", "outsider"]);
+    let mut viewer = f.start_as("coord");
     let mut c = f.start();
-    let empty = c.ok("room_resolve", json!({"task":"task1"}));
+    let empty = viewer.ok("room_resolve", json!({"task":"task1"}));
     assert!(empty["room"].is_null());
 
     use noending_lib::storage::collaboration::SelectedMember;
@@ -1214,10 +1719,10 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
     let room = started.room.id.clone();
     let run = started.run.id.clone();
 
-    let view = c.ok("room_show", json!({"room":room}));
+    let view = viewer.ok("room_show", json!({"room":room}));
     assert_eq!(view["run"]["status"], "starting");
     assert_eq!(view["members"].as_array().unwrap().len(), 2);
-    let _host = support::session_desktop(&f.home, &["peer", "coord", "outsider"]);
+
     let mut peer = f.start_as("peer");
     let inbox = peer.ok("mailbox_list", json!({"session":"peer","state":"unread"}));
 
@@ -1225,7 +1730,7 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
     assert_eq!(inbox["items"][0]["recipient_session_id"], "peer");
     assert!(invitation.contains(&run));
 
-    let page = c.ok("room_messages", json!({"room":room,"run":run}));
+    let page = viewer.ok("room_messages", json!({"room":room,"run":run}));
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
 
     let own = json!({"room":room,"run":run});
@@ -1291,7 +1796,7 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
         peer.call("request_get", json!({"id":"coordinator-stop"}))["error"]["code"],
         "not_found"
     );
-    let page = c.ok("room_messages", json!({"room":room}));
+    let page = viewer.ok("room_messages", json!({"room":room}));
     let last = page["items"].as_array().unwrap().last().unwrap();
     assert_eq!(last["kind"], "stop");
     assert_eq!(last["sender_session_id"], "coord");
@@ -1301,7 +1806,7 @@ fn collaboration_room_tools_query_send_and_enforce_coordinator_stop() {
         json!({"room":room,"run":run,"message":"停后发言"}),
     );
     assert_eq!(closed["error"]["code"], "run_inactive");
-    let view = c.ok("room_resolve", json!({"task":"task1"}));
+    let view = viewer.ok("room_resolve", json!({"task":"task1"}));
     assert_eq!(view["run"]["status"], "stopped");
     outsider.finish();
     coordinator.finish();
@@ -1542,7 +2047,8 @@ fn object_count_uses_the_list_filters_without_a_page_limit() {
          SELECT 'task-' || n,'Delivery',CASE WHEN n>52 THEN 'archived' ELSE 'normal' END,'now','now' FROM seq;
          INSERT INTO workstream_projects(workstream_id,project_id) SELECT id,'work' FROM workstreams WHERE id<>'task-1';",
     ).unwrap();
-    let mut client = f.start();
+    let _host = f.manager();
+    let mut client = f.start_as("chief");
     let filter = json!({"kind":"task","project":"work","title":"delivery"});
     let page = client.ok("object_list", filter.clone());
     assert_eq!(page["items"].as_array().unwrap().len(), 20);
@@ -1575,7 +2081,8 @@ fn object_count_uses_the_list_filters_without_a_page_limit() {
 #[test]
 fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() {
     let f = Fixture::new();
-    let mut client = f.start();
+    let _host = f.manager();
+    let mut client = f.start_as("chief");
     let introduction = "字".repeat(200);
     let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "intro":introduction});
     let mut args = profile.clone();
@@ -1591,7 +2098,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     assert!(!root.join("ROLE.toml").exists());
 
     let cli = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
             .args(["--home", f.home.root.to_str().unwrap(), "agent"])
             .args(args)
             .output()
@@ -1630,7 +2137,10 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
         assert_eq!(error["ok"], false);
         assert_eq!(error["error"]["message"], "自我展示不能超过 200 字");
     }
-    assert_eq!(client.ok("agent_list", json!({})), json!([created]));
+    assert_eq!(
+        client.ok("agent_list", json!({"name":"档案设计师"})),
+        json!([created])
+    );
     assert_eq!(
         cli(&["create", "--name", "新同事"])["data"]["name"],
         "新同事"
@@ -1654,7 +2164,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
 }
 
 #[test]
-fn agent_directory_finds_active_recipients_without_session_credentials() {
+fn agent_directory_finds_active_recipients_with_a_verified_session() {
     use noending_lib::{agent, workspace};
 
     let f = Fixture::new();
@@ -1702,15 +2212,32 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
         {"id":first,"name":duplicate_name},
         {"id":second,"name":duplicate_name}
     ]);
-    let mut client = f.start();
-    assert_eq!(
-        client.ok("object_count", json!({"kind":"project"})),
-        json!({"kind":"project","scope":"unarchived","count":4,"agent_count":3})
-    );
-    assert_eq!(
-        client.ok("object_count", json!({"kind":"project","scope":"archived"})),
-        json!({"kind":"project","scope":"archived","count":1,"agent_count":1})
-    );
+    let mut public = f.start();
+    for (tool, args) in [
+        ("agent_list", json!({})),
+        ("agent_get", json!({"id":first})),
+        ("object_count", json!({"kind":"project"})),
+    ] {
+        assert_eq!(
+            public.call(tool, args)["error"]["code"],
+            "session_access_required"
+        );
+    }
+    let session = db
+        .upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            "directory-reader",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let _host = support::session_desktop(&f.home, &[&session]);
+    let mut client = f.start_as(&session);
     assert_eq!(
         client.ok("agent_list", json!({})),
         json!([
@@ -1730,7 +2257,7 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
     );
     client.finish();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_ne"))
+    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &session)
         .args([
             "--home",
             f.home.root.to_str().unwrap(),
@@ -1739,8 +2266,6 @@ fn agent_directory_finds_active_recipients_without_session_credentials() {
             "--name",
             "交付",
         ])
-        .env_remove("NOENDING_TERMINAL_ID")
-        .env_remove("NOENDING_SESSION_ACCESS")
         .output()
         .unwrap();
     let listing: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1784,23 +2309,30 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "agent_self",
-            "mailbox_list",
-            "mailbox_mark",
-            "mailbox_read",
-            "mailbox_send",
-            "request_get",
-            "session_identity"
-        ]
-        .into_iter()
-        .collect()
-    );
+    for tool in [
+        "agent_self",
+        "mailbox_list",
+        "mailbox_mark",
+        "mailbox_read",
+        "mailbox_send",
+        "request_get",
+        "session_identity",
+        "team_show",
+        "team_appoint",
+        "team_dismiss",
+        "team_transfer",
+    ] {
+        assert!(names.contains(tool), "{tool}");
+    }
+    assert!(!names.contains("team_delegations"));
     for (tool, arguments) in [
         ("session_identity", json!({})),
         ("mailbox_list", json!({"session":session})),
+        ("team_show", json!({})),
+        (
+            "team_appoint",
+            json!({"position_id":"position","agent_id":"agent","revision":"revision"}),
+        ),
         (
             "mailbox_send",
             json!({"session":session,"message":"untrusted"}),
@@ -1817,489 +2349,93 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
-fn windows_desktop_authorization_defaults_on_and_preserves_each_tools_choice_after_restart() {
+fn desktop_support_is_automatic_for_new_and_previously_disabled_tools() {
     use noending_lib::session_control::DesktopHost;
-    use std::sync::Arc;
-
     let f = Fixture::new();
-    let start = || {
-        let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-        DesktopHost::start_with_external_sessions(&f.home, db, |_, _| unreachable!(), || {})
-            .unwrap()
-    };
-    let host = start();
-    for tool in [AgentTool::Codex, AgentTool::Qoder] {
-        let status = host.desktop_launch_status(tool).unwrap();
-        assert!(status.enabled);
-        assert!(!status.connected);
-    }
-    host.set_desktop_launch_enabled(AgentTool::Qoder, false)
-        .unwrap();
-    drop(host);
-
-    let host = start();
-    assert!(
-        !host
-            .desktop_launch_status(AgentTool::Qoder)
-            .unwrap()
-            .enabled
-    );
-    assert!(host.codex_launch_status().unwrap().enabled);
-    host.set_codex_launch_enabled(false).unwrap();
-    host.set_desktop_launch_enabled(AgentTool::Qoder, true)
-        .unwrap();
-    drop(host);
-
-    let host = start();
-    assert!(!host.codex_launch_status().unwrap().enabled);
-    assert!(
-        host.desktop_launch_status(AgentTool::Qoder)
-            .unwrap()
-            .enabled
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_their_own_namespace() {
-    use noending_lib::session_control::DesktopHost;
-    use std::sync::Arc;
-
-    let f = Fixture::new();
-    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-    let native_id = "same-native-id";
-    let session = |tool| {
-        db.upsert_logical_session_unchecked(tool, native_id, None, None, None, None, None, None)
-            .unwrap()
-            .0
-    };
-    let codex_session = session(AgentTool::Codex);
-    let dsh_session = session(AgentTool::Dsh);
-    let host = DesktopHost::start_with_external_sessions(&f.home, db, |_, _| unreachable!(), || {})
-        .unwrap();
-    for agent in [AgentTool::Codex, AgentTool::Dsh] {
-        let status = host.desktop_launch_status(agent).unwrap();
-        assert!(status.enabled);
-        assert!(!status.connected);
-    }
-    let codex_key = host.issue_codex_launch_key().unwrap().unwrap();
-    let dsh_key = host
-        .issue_desktop_launch_key(AgentTool::Dsh)
-        .unwrap()
-        .unwrap();
-
-    let connector = |tool: AgentTool, key: &str| {
-        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
-        command
-            .env("NOENDING_EXTERNAL_HOST", tool.as_str())
-            .env_remove("NOENDING_DSH_LAUNCH_KEY")
-            .env(
-                match tool {
-                    AgentTool::Codex => "NOENDING_CODEX_LAUNCH_KEY",
-                    AgentTool::Dsh => "NOENDING_DSH_LAUNCH_KEY",
-                    _ => unreachable!(),
-                },
-                key,
-            );
-        Client::start_with_guidance(command, &["NoEnding"])
-    };
-    let identity = |client: &mut Client, key: &str| {
-        let mut meta = serde_json::Map::new();
-        meta.insert(key.into(), json!(native_id));
-        client.call_with_meta("session_identity", json!({}), Some(Value::Object(meta)))
-    };
-    let mut cross_codex = connector(AgentTool::Codex, &dsh_key);
-    let mut cross_dsh = connector(AgentTool::Dsh, &codex_key);
-    assert_eq!(
-        identity(&mut cross_codex, "threadId")["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
-        identity(&mut cross_dsh, "sessionId")["error"]["code"],
-        "session_access_required"
-    );
-
-    let mut codex = connector(AgentTool::Codex, &codex_key);
-    let mut dsh = connector(AgentTool::Dsh, &dsh_key);
-    assert_eq!(
-        dsh.request("tools/list", json!({}))["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .len(),
-        7
-    );
-    assert_eq!(
-        identity(&mut dsh, "threadId")["error"]["code"],
-        "session_context_missing"
-    );
-    assert_eq!(
-        identity(&mut dsh, "sessionId")["data"]["session_id"],
-        dsh_session
-    );
-    assert_eq!(
-        identity(&mut codex, "threadId")["data"]["session_id"],
-        codex_session
-    );
-    let dsh_call = |client: &mut Client, tool, args| {
-        client.call_with_meta(tool, args, Some(json!({"sessionId":native_id})))
-    };
-    let inbound = codex.call_with_meta(
-        "mailbox_send",
-        json!({"session":dsh_session,"message":"From Codex"}),
-        Some(json!({"threadId":native_id})),
-    );
-    assert_eq!(inbound["ok"], true, "{inbound}");
-    assert_eq!(
-        dsh_call(&mut dsh, "mailbox_list", json!({"session":dsh_session}))["data"]["unread"],
-        1
-    );
-    assert_eq!(
-        dsh_call(&mut dsh, "mailbox_list", json!({"session":codex_session}))["error"]["code"],
-        "identity_mismatch"
-    );
-    let message_id = &inbound["data"]["message_id"];
-    let letter = dsh_call(
-        &mut dsh,
-        "mailbox_read",
-        json!({"session":dsh_session,"message_id":message_id}),
-    );
-    assert_eq!(letter["data"]["body"], "From Codex");
-    assert_eq!(
-        dsh_call(
-            &mut dsh,
-            "mailbox_mark",
-            json!({"session":dsh_session,"message_id":message_id,"revision":letter["data"]["revision"],"state":"read"}),
-        )["ok"],
-        true
-    );
-    let reply = dsh_call(
-        &mut dsh,
-        "mailbox_send",
-        json!({"session":codex_session,"message":"From DeepSeek Harness","request_id":"dsh-reply"}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    let received = codex.call_with_meta(
-        "mailbox_read",
-        json!({"session":codex_session,"message_id":reply["data"]["message_id"]}),
-        Some(json!({"threadId":native_id})),
-    );
-    assert_eq!(received["data"]["sender_session_id"], dsh_session);
-    assert_eq!(received["data"]["body"], "From DeepSeek Harness");
-    dsh.finish();
-    assert!(
-        host.desktop_launch_status(AgentTool::Dsh)
-            .unwrap()
-            .connected
-    );
-    let mut dsh = connector(AgentTool::Dsh, &dsh_key);
-
-    host.set_desktop_launch_enabled(AgentTool::Dsh, false)
-        .unwrap();
-    assert!(!host.desktop_launch_status(AgentTool::Dsh).unwrap().enabled);
-    assert!(host
-        .issue_desktop_launch_key(AgentTool::Dsh)
-        .unwrap()
-        .is_none());
-    assert_eq!(
-        identity(&mut dsh, "sessionId")["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
-        identity(&mut codex, "threadId")["data"]["session_id"],
-        codex_session
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn trusted_codex_backend_verifies_each_threads_mailbox_access_across_connectors() {
-    use noending_lib::session_control::DesktopHost;
-    use std::sync::Arc;
-
-    let f = Fixture::new();
-    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-    let session = |native| {
-        db.upsert_logical_session_unchecked(
-            AgentTool::Codex,
-            native,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .0
-    };
-    let owner = session("native-one");
-    let other = session("native-two");
-    let (wake_tx, wake_rx) = mpsc::channel();
-    let start_host = || {
-        let notify = wake_tx.clone();
-        let db_at_notification = db.clone();
-        let recipient = other.clone();
-        DesktopHost::start_with_external_sessions(
+    let db = std::sync::Arc::new(Db::open(&f.home.db_path).unwrap());
+    #[cfg(target_os = "macos")]
+    let tools = [
+        (AgentTool::Codex, "codex-desktop-mailbox"),
+        (AgentTool::Qoder, "qoder-cn-native-session"),
+        (AgentTool::Dsh, "dsh-desktop-session"),
+        (AgentTool::ZCode, "zcode-native-session"),
+        (AgentTool::Antigravity, "antigravity-native-session"),
+        (AgentTool::WorkBuddy, "workbuddy-native-session"),
+    ];
+    #[cfg(windows)]
+    let tools = [
+        (AgentTool::Codex, "codex-windows-desktop-mailbox"),
+        (AgentTool::Qoder, "qoder-windows-desktop-mailbox"),
+    ];
+    for legacy in [false, true] {
+        if legacy {
+            for (_, name) in tools {
+                std::fs::write(
+                    f.home.data_dir.join(format!("{name}.json")),
+                    r#"{"enabled":false,"tickets":[],"active":null,"excluded_sessions":["blocked"]}"#,
+                )
+                .unwrap();
+            }
+        }
+        let host = DesktopHost::start_with_external_sessions(
             &f.home,
             db.clone(),
             |_, _| unreachable!(),
-            move || {
-                notify
-                    .send(db_at_notification.mailbox_unread(&recipient).unwrap())
-                    .unwrap();
-            },
+            || {},
         )
-        .unwrap()
-    };
-    let host = start_host();
-    let connector = |key: Option<&str>, another_backend: bool| {
-        let exe = env!("CARGO_BIN_EXE_ne");
-        let mut command = if another_backend {
-            let mut shell = Command::new("/bin/sh");
-            shell
-                .args([
-                    "-c",
-                    "exec 3<&0; \"$@\" <&3 3<&- & wait \"$!\"",
-                    "fixture",
-                    exe,
-                ])
-                .arg("--home")
-                .arg(&f.home.root)
-                .args(["mcp", "serve"])
-                .env_remove("NOENDING_TERMINAL_ID")
-                .env_remove("NOENDING_SESSION_ACCESS");
-            shell
-        } else {
-            f.command(exe)
-        };
-        command
-            .env("NOENDING_EXTERNAL_HOST", "codex")
-            .env_remove("NOENDING_CODEX_LAUNCH_KEY");
-        if let Some(key) = key {
-            command.env("NOENDING_CODEX_LAUNCH_KEY", key);
+        .unwrap();
+        for (tool, _) in tools {
+            let status = host.desktop_launch_status(tool).unwrap();
+            assert!(status.enabled, "{tool:?}, legacy={legacy}");
+            assert!(!status.connected);
         }
-        Client::start(command)
-    };
-    let send = |client: &mut Client, thread: &str, recipient: &str, message: &str| {
-        client.call_with_meta(
-            "mailbox_send",
-            json!({"session":recipient,"message":message}),
-            Some(json!({"threadId":thread})),
-        )
-    };
-    host.set_codex_launch_enabled(false).unwrap();
-    let mut existing = connector(None, false);
-    assert!(!host.codex_launch_status().unwrap().enabled);
-    host.set_codex_launch_enabled(true).unwrap();
-    let key = host.issue_codex_launch_key().unwrap().unwrap();
-    assert_eq!(
-        send(&mut existing, "native-one", &other, "untrusted reused host")["error"]["code"],
-        "session_access_required"
-    );
-    // Catalog discovery may use a short-lived connector, which should leave
-    // the launch credential available for the first actual tool call.
-    let mut discovery = connector(Some(&key), false);
-    let catalog = discovery.request("tools/list", json!({}));
-    assert!(catalog["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|tool| tool["name"] == "mailbox_send"));
-    assert!(!host.codex_launch_status().unwrap().connected);
-    discovery.finish();
-    let mut trusted = connector(Some(&key), false);
-    let call = |client: &mut Client, thread: &str, tool, args| {
-        client.call_with_meta(tool, args, Some(json!({"threadId":thread})))
-    };
-    assert_eq!(
-        call(&mut trusted, "native-one", "session_identity", json!({}))["data"]["session_id"],
-        owner
-    );
-    assert!(host.codex_launch_status().unwrap().connected);
-    let first_request =
-        json!({"session":other,"message":"first trusted letter","request_id":"trusted-wake"});
-    let first = trusted.call_with_meta(
-        "mailbox_send",
-        first_request.clone(),
-        Some(json!({"threadId":"native-one"})),
-    );
-    assert_eq!(first["ok"], true, "{first}");
-    assert_eq!(wake_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
-    assert_eq!(
-        trusted.call_with_meta(
-            "mailbox_send",
-            first_request,
-            Some(json!({"threadId":"native-one"})),
-        ),
-        first
-    );
-    assert!(wake_rx.try_recv().is_err());
-    assert!(host.codex_launch_status().unwrap().connected);
+    }
+}
 
-    let message_id = first["data"]["message_id"].as_str().unwrap();
-    let read = json!({"session":other,"message_id":message_id});
-    let letter = call(&mut trusted, "native-two", "mailbox_read", read.clone());
-    assert_eq!(letter["data"]["body"], "first trusted letter");
-    assert!(letter["data"]["read_at"].is_null());
-    let mark = json!({"session":other,"message_id":message_id,"revision":letter["data"]["revision"],"state":"read"});
-    for (tool, args) in [
-        ("mailbox_list", json!({"session":other})),
-        ("mailbox_read", read),
-        ("mailbox_mark", mark.clone()),
+#[cfg(target_os = "macos")]
+#[test]
+fn legacy_launch_keys_and_matching_metadata_cannot_grant_macos_access() {
+    use noending_lib::session_control::DesktopHost;
+    use std::sync::Arc;
+    let f = Fixture::new();
+    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
+    let host = DesktopHost::start_with_external_sessions(
+        &f.home,
+        db.clone(),
+        |_, _| unreachable!(),
+        || {},
+    )
+    .unwrap();
+    for (agent, key, metadata) in [
+        (
+            AgentTool::Codex,
+            "NOENDING_CODEX_LAUNCH_KEY",
+            json!({"threadId":"same-id"}),
+        ),
+        (
+            AgentTool::Dsh,
+            "NOENDING_DSH_LAUNCH_KEY",
+            json!({"sessionId":"same-id"}),
+        ),
     ] {
+        db.upsert_logical_session_unchecked(agent, "same-id", None, None, None, None, None, None)
+            .unwrap();
+        assert!(host.issue_desktop_launch_key(agent).unwrap().is_none());
+        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+        command
+            .env("NOENDING_EXTERNAL_HOST", agent.as_str())
+            .env(key, "A".repeat(43));
+        let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+        let status = host.desktop_launch_status(agent).unwrap();
+        assert!(status.enabled);
+        assert!(!status.connected);
         assert_eq!(
-            call(&mut trusted, "native-one", tool, args)["error"]["code"],
-            "identity_mismatch"
+            client.call_with_meta("session_identity", json!({}), Some(metadata))["error"]["code"],
+            "session_access_required"
         );
     }
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-two",
-            "mailbox_list",
-            json!({"session":other})
-        )["data"]["unread"],
-        1
-    );
-    let marked = call(&mut trusted, "native-two", "mailbox_mark", mark);
-    assert_eq!(marked["ok"], true, "{marked}");
-    assert_eq!(db.mailbox_unread(&other).unwrap(), 0);
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-one",
-            "request_get",
-            json!({"id":"trusted-wake"})
-        )["data"]["response"]["data"]["message_id"],
-        message_id
-    );
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-two",
-            "request_get",
-            json!({"id":"trusted-wake"})
-        )["error"]["code"],
-        "not_found"
-    );
-    noending_lib::lifecycle::archive_session(&db, &other).unwrap();
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-two",
-            "mailbox_list",
-            json!({"session":other})
-        )["error"]["code"],
-        "permission_denied"
-    );
-    noending_lib::lifecycle::restore_session(&db, &other).unwrap();
-    assert_eq!(
-        call(&mut trusted, "native-two", "session_identity", json!({}))["data"]["session_id"],
-        other
-    );
-
-    let mut unrelated = connector(Some(&key), true);
-    assert_eq!(
-        send(
-            &mut unrelated,
-            "native-one",
-            &other,
-            "different backend cannot use the bound launch key"
-        )["error"]["code"],
-        "session_access_required"
-    );
-    unrelated.finish();
-    assert_eq!(
-        send(
-            &mut trusted,
-            "unregistered-native",
-            &other,
-            "unknown origin"
-        )["error"]["code"],
-        "not_found"
-    );
-    assert_eq!(
-        trusted.call(
-            "mailbox_send",
-            json!({"session":other,"message":"missing origin"})
-        )["error"]["code"],
-        "session_context_missing"
-    );
-
-    let mut sibling = connector(Some(&key), false);
-    let second = send(&mut sibling, "native-two", &owner, "concurrent connector");
-    assert_eq!(second["ok"], true, "{second}");
-    drop(host);
-    let host = start_host();
-    assert!(host.codex_launch_status().unwrap().connected);
-    let recovered = send(
-        &mut trusted,
-        "native-two",
-        &owner,
-        "reused authenticated host",
-    );
-    assert_eq!(recovered["ok"], true, "{recovered}");
-    trusted.finish();
-    sibling.finish();
-    assert!(!host.codex_launch_status().unwrap().connected);
-    let mut replacement = connector(Some(&key), false);
-    assert_eq!(
-        call(
-            &mut replacement,
-            "native-two",
-            "mailbox_list",
-            json!({"session":other,"state":"all"})
-        )["data"]["total"],
-        1
-    );
-    let third = send(
-        &mut replacement,
-        "native-two",
-        &owner,
-        "replacement connector",
-    );
-    assert_eq!(third["ok"], true, "{third}");
-    for (source, recipient, message) in [
-        (&owner, &other, first),
-        (&other, &owner, second),
-        (&other, &owner, recovered),
-        (&other, &owner, third),
-    ] {
-        let saved = db
-            .mailbox_read(recipient, message["data"]["message_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(saved.sender_session_id.as_deref(), Some(source.as_str()));
-    }
-
-    let retired_key = host.issue_codex_launch_key().unwrap().unwrap();
-    let mut short_lived_backend = connector(Some(&retired_key), true);
-    let sent = send(
-        &mut short_lived_backend,
-        "native-two",
-        &owner,
-        "separately authorized backend",
-    );
-    assert_eq!(sent["ok"], true, "{sent}");
-    short_lived_backend.finish();
-    let mut reused_retired_key = connector(Some(&retired_key), false);
-    assert_eq!(
-        send(
-            &mut reused_retired_key,
-            "native-two",
-            &owner,
-            "retired backend cannot be replaced with a different one",
-        )["error"]["code"],
-        "session_access_required"
-    );
-    host.set_codex_launch_enabled(false).unwrap();
-    assert_eq!(
-        send(&mut replacement, "native-one", &other, "revoked launch")["error"]["code"],
-        "session_access_required"
-    );
-    assert!(!host.codex_launch_status().unwrap().connected);
-    assert_eq!(db.mailbox_list(&other, "all", None, 10).unwrap().total, 1);
 }
 
 #[test]
@@ -2354,16 +2490,8 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     };
     let (project_id, archive, recipient) = create("交付协调员");
     let (_, sender_archive, sender_agent) = create("发布顾问");
-    let team = noending_lib::agent::create_team(
-        &f.home,
-        noending_lib::agent::TeamInput {
-            name: "发布组".into(),
-            description: String::new(),
-            guidelines: "提交验收证据。".into(),
-        },
-    )
-    .unwrap();
-    let team = serde_json::to_value(team).unwrap();
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
     let version = |team: &Value| noending_lib::agent::RoleVersion {
         id: team["id"].as_str().unwrap().into(),
         revision: team["revision"].as_str().unwrap().into(),
@@ -2373,6 +2501,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         &f.home,
         version(&team),
         noending_lib::agent::TeamEdit::CreatePosition {
+            kind: noending_lib::agent::TeamPositionKind::Specialist,
             input: noending_lib::agent::RoleContent {
                 name: "核对交付".into(),
                 description: String::new(),
@@ -2387,9 +2516,18 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         &db,
         &f.home,
         version(&team),
-        noending_lib::agent::TeamEdit::SetMembers {
-            position_id: serde_json::from_value(team["positions"][0]["id"].clone()).unwrap(),
-            members: vec![recipient.parse().unwrap()],
+        noending_lib::agent::TeamEdit::Appoint {
+            position_id: serde_json::from_value(
+                team["positions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|role| role["name"] == "核对交付")
+                    .unwrap()["id"]
+                    .clone(),
+            )
+            .unwrap(),
+            agent_id: recipient.parse().unwrap(),
         },
     )
     .unwrap();
@@ -2472,9 +2610,10 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
             .env("NOENDING_SESSION_ACCESS", credential);
         Client::start(command)
     };
+    let mut manager_client = bound("manager", "manager-test-access");
     let mut public = f.start();
     assert_eq!(
-        public.ok("agent_get", json!({"id":recipient})),
+        manager_client.ok("agent_get", json!({"id":recipient})),
         json!({"id":recipient,"name":"交付协调员","intro":"我可以核对交付。"})
     );
     assert_eq!(
@@ -2494,21 +2633,21 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     );
     assert_eq!(
         public.call("project_rename", json!({"id":project_id,"name":"不应改名"}))["error"]["code"],
-        "permission_denied"
+        "session_access_required"
     );
     assert_eq!(
         public.call(
             "object_archive",
             json!({"kind":"project","id":project_id,"archived":true})
         )["error"]["code"],
-        "permission_denied"
+        "session_access_required"
     );
     assert_eq!(
         public.call(
             "session_start",
             json!({"tool":"codex","cwd":archive.canonical_path})
         )["error"]["code"],
-        "permission_denied"
+        "session_access_required"
     );
     let mut wrong = bound("manager", "not-the-access");
     assert_eq!(
@@ -2578,7 +2717,6 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let shown = sender_client.ok("request_get", json!({"id":"delivery"}));
     assert_eq!(shown["response"]["data"]["message_id"], letter);
 
-    let mut manager_client = bound("manager", "manager-test-access");
     assert_eq!(manager_client.ok("agent_self", json!({})), identity);
     assert_eq!(
         manager_client.call("request_get", json!({"id":"delivery"}))["error"]["code"],
@@ -2593,6 +2731,57 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     );
     assert_eq!(envelope["sender_session_id"], sender);
     assert!(envelope["read_at"].is_null());
+    assert_eq!(envelope["sender_authority"]["agent_id"], sender_agent);
+    assert_eq!(envelope["sender_authority"]["current_positions"], json!([]));
+
+    // Read the same persisted letter after an appointment changes.
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
+    let position = team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|position| position["name"] == "核对交付")
+        .unwrap();
+    let position_id = serde_json::from_value(position["id"].clone()).unwrap();
+    let team = agent::change_team(
+        &db,
+        &f.home,
+        version(&team),
+        agent::TeamEdit::Dismiss {
+            position_id,
+            agent_id: recipient.parse().unwrap(),
+        },
+    )
+    .unwrap();
+    agent::change_team(
+        &db,
+        &f.home,
+        version(&serde_json::to_value(team).unwrap()),
+        agent::TeamEdit::Appoint {
+            position_id,
+            agent_id: sender_agent.parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let current = manager_client.ok(
+        "mailbox_read",
+        json!({"session":manager,"message_id":letter}),
+    );
+    let seats = current["sender_authority"]["current_positions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(seats.len(), 1);
+    assert_eq!(seats[0]["position_id"], position["id"]);
+    assert_eq!(seats[0]["kind"], "specialist");
+    assert_eq!(seats[0]["prompt"], "检查测试记录。");
+    assert_eq!(current["revision"], envelope["revision"]);
+    let local = db.mailbox_send(&manager, None, "用户从工作区写信").unwrap();
+    let local = manager_client.ok(
+        "mailbox_read",
+        json!({"session":manager,"message_id":local.id}),
+    );
+    assert_eq!(local["sender_authority"], json!({"kind":"workspace"}));
     let mut peer_client = bound("peer", "peer-test-access");
     assert_eq!(
         peer_client.call(
@@ -2601,110 +2790,134 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         )["error"]["code"],
         "identity_mismatch"
     );
-    let followup = json!({"title":"复核试用反馈","follow_up":true,"request_id":"review-feedback"});
-    let mine = json!({"kind":"task","follow_up":true});
-    assert_eq!(
-        public.call("task_create", followup.clone())["error"]["code"],
-        "session_access_required"
-    );
-    assert!(manager_client
-        .call(
-            "task_create",
-            json!({"title":"无效项目关联","projects":[project_id]})
-        )
-        .get("error")
-        .is_some());
-    let ordinary = public.ok(
-        "task_create",
-        json!({"title":"发布但不跟进","follow_up":false,"request_id":"ordinary"}),
-    );
-    assert_eq!(
-        public.ok(
-            "task_create",
-            json!({"title":"发布但不跟进","request_id":"ordinary"})
-        ),
-        ordinary
-    );
-    for tool in ["object_list", "object_count"] {
-        assert_eq!(
-            public.ok(tool, json!({"kind":"task","follow_up":false})),
-            public.ok(tool, json!({"kind":"task"}))
-        );
-    }
-    let ordinary_id = &ordinary["task"]["id"];
-    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 0);
-    assert_eq!(
-        peer_client.ok("task_follow", json!({"id":ordinary_id}))["agent_id"],
-        recipient
-    );
-    manager_client.ok("task_unfollow", json!({"id":ordinary_id}));
-
-    let tracked = manager_client.ok("task_create", followup.clone());
-    let task_id = tracked["task"]["id"].as_str().unwrap();
-    assert_eq!(peer_client.ok("task_create", followup.clone()), tracked);
-    assert_eq!(
-        sender_client.call("task_create", followup)["error"]["code"],
-        "request_conflict"
-    );
-    assert_eq!(
-        peer_client.ok("object_list", mine.clone())["items"],
-        json!([tracked["task"]])
-    );
-    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 0);
-    let info = peer_client.ok("object_get", json!({"kind":"task","id":task_id}));
-    assert_eq!(info["agents"][0]["id"], recipient);
-    assert_eq!(info["projects"], json!([]));
-    assert_eq!(
-        public.call("task_follow", json!({"id":task_id}))["error"]["code"],
-        "session_access_required"
-    );
-    for _ in 0..2 {
-        sender_client.ok("task_follow", json!({"id":task_id}));
-    }
-    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 1);
-    let together = peer_client.ok("object_get", json!({"kind":"task","id":task_id}));
-    assert_eq!(together["agents"].as_array().unwrap().len(), 2);
-    assert!(together["agents"]
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
+    let chief = team["positions"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|a| a["id"] == sender_agent));
-    sender_client.ok("task_unfollow", json!({"id":task_id}));
-    assert_eq!(sender_client.ok("object_count", mine.clone())["count"], 0);
-
-    peer_client.ok("task_projects_set", json!({"id":task_id,"projects":[]}));
+        .find(|p| p["kind"] == "chief")
+        .unwrap();
+    agent::change_team(
+        &db,
+        &f.home,
+        version(&team),
+        agent::TeamEdit::Appoint {
+            position_id: serde_json::from_value(chief["id"].clone()).unwrap(),
+            agent_id: recipient.parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let create = json!({"title":"复核试用反馈","request_id":"review-feedback"});
+    let mine = json!({"kind":"task","assigned":true});
+    assert_eq!(
+        public.call("task_create", create.clone())["error"]["code"],
+        "session_access_required"
+    );
+    let task = manager_client.ok("task_create", create.clone());
+    let id = task["task"]["id"].as_str().unwrap();
+    assert_eq!(manager_client.ok("task_create", create.clone()), task);
+    assert_eq!(
+        peer_client.call("request_get", json!({"id":"review-feedback"}))["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        sender_client.call("task_create", create)["error"]["code"],
+        "permission_denied"
+    );
+    let target = json!({"kind":"task","id":id});
+    let vacant = peer_client.ok("object_get", target.clone());
+    assert!(vacant["responsible_agent"].is_null());
+    assert!(vacant.get("agents").is_none());
+    assert_eq!(peer_client.ok("object_count", mine.clone())["count"], 0);
+    assert_eq!(
+        sender_client.ok("object_list", mine.clone())["items"],
+        json!([])
+    );
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
+    let seat = team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "task_lead" && p["target_id"] == id)
+        .unwrap();
+    agent::change_team(
+        &db,
+        &f.home,
+        version(&team),
+        agent::TeamEdit::Appoint {
+            position_id: serde_json::from_value(seat["id"].clone()).unwrap(),
+            agent_id: sender_agent.parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let assigned = sender_client.ok("object_get", target);
+    assert_eq!(assigned["responsible_agent"]["id"], sender_agent);
+    assert_eq!(
+        sender_client.ok("object_list", mine.clone())["items"],
+        json!([task["task"]])
+    );
+    assert_eq!(manager_client.ok("object_count", mine.clone())["count"], 0);
     let cli_task = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_ne"))
             .arg("--home")
             .arg(&f.home.root)
             .arg("task")
             .args(args)
-            .env("NOENDING_TERMINAL_ID", "peer")
-            .env("NOENDING_SESSION_ACCESS", "peer-test-access")
+            .env("NOENDING_TERMINAL_ID", "sender")
+            .env("NOENDING_SESSION_ACCESS", "sender-test-access")
             .output()
             .unwrap();
-        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(output.status.success(), "{args:?}: {result}");
-        result["data"].clone()
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    assert_eq!(cli_task(&["count", "--follow-up"])["count"], 1);
-    // Existing user schedules can still contain the previous CLI spelling.
-    assert_eq!(cli_task(&["count", "--follow-up", "self"])["count"], 1);
-    let created = cli_task(&["create", "--follow-up", "--title", "CLI 自建并跟进"]);
-    let list = cli_task(&["list", "--title", "CLI 自建并跟进", "--follow-up"]);
-    assert_eq!(list["items"], json!([created["task"]]));
-    peer_client.ok("task_unfollow", json!({"id":created["task"]["id"]}));
-    peer_client.ok(
-        "object_archive",
-        json!({"kind":"task","id":task_id,"archived":true}),
-    );
-    assert_eq!(peer_client.ok("object_list", mine)["items"], json!([]));
+    assert_eq!(cli_task(&["count", "--assigned"])["data"]["count"], 1);
     assert_eq!(
-        peer_client.ok(
+        cli_task(&["list", "--assigned", "--title", "复核"])["data"]["items"],
+        json!([task["task"]])
+    );
+    for args in [
+        vec!["follow", id],
+        vec!["unfollow", id],
+        vec!["list", "--follow-up"],
+        vec!["create", "--title", "无效", "--assigned"],
+    ] {
+        assert_eq!(cli_task(&args)["error"]["code"], "invalid_arguments");
+    }
+    assert_eq!(
+        sender_client.call("object_list", json!({"kind":"project","assigned":true}))["error"]
+            ["code"],
+        "invalid_arguments"
+    );
+    noending_lib::workspace::workstream::archive_workstream(&db, id).unwrap();
+    assert_eq!(sender_client.ok("object_list", mine)["items"], json!([]));
+    assert_eq!(
+        sender_client.ok(
             "object_count",
-            json!({"kind":"task","follow_up":true,"scope":"archived"})
+            json!({"kind":"task","assigned":true,"scope":"archived"})
         )["count"],
         1
+    );
+    let all_assigned = json!({"kind":"task","assigned":true,"scope":"all"});
+    for (archived, count) in [(true, 0), (false, 1)] {
+        noending_lib::workspace::project::set_project_archived(
+            &db,
+            &sender_archive.project_id,
+            archived,
+        )
+        .unwrap();
+        assert_eq!(
+            sender_client.ok("object_count", all_assigned.clone())["count"],
+            count
+        );
+    }
+    noending_lib::lifecycle::archive_session(&db, &sender).unwrap();
+    assert_eq!(
+        sender_client.ok(
+            "object_count",
+            json!({"kind":"task","assigned":true,"scope":"all"})
+        )["count"],
+        0
     );
 
     switched.store(true, Ordering::Release);
@@ -2716,4 +2929,414 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     manager_client.finish();
     sender_client.finish();
     public.finish();
+}
+
+#[test]
+fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismissal() {
+    use noending_lib::agent::{self, RoleVersion, TeamEdit};
+    use noending_lib::domain::SessionMessageRole;
+    use rusqlite::params;
+
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "manager");
+    db.write().execute_batch("
+        INSERT INTO projects(id,name,created_at,updated_at) VALUES
+            ('a','Project A','now','now'),('b','Project B','now','now'),('archive','Peer archive','now','now');
+        INSERT OR IGNORE INTO projects(id,name,created_at,updated_at) VALUES ('noending-system','系统项目','now','now');
+        INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES
+            ('a','/scope/a','a'),('b','/scope/b','b'),('archive','/scope/peer','archive'),('system-path','/scope/system','noending-system');
+        INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES
+            ('c3cb0ca1-e78e-4c61-8e8b-c97d80bb492c','archive','archive');
+    ").unwrap();
+    let conversation = |project: Option<&str>, native: &str| {
+        let (s, _) = support::seed_conversation(
+            &db,
+            AgentTool::Codex,
+            native,
+            &[support::parsed_message(
+                format!("{native}-msg"),
+                SessionMessageRole::User,
+                format!("needle {native}"),
+            )],
+        );
+        db.write()
+            .execute(
+                "UPDATE sessions SET workspace_path_id=?1 WHERE id=?2",
+                params![project, s.id],
+            )
+            .unwrap();
+        let summary = noending_lib::domain::Summary::single(format!("needle {native}"));
+        db.write().execute("INSERT INTO session_contexts(session_id,summary,revision,updated_at) VALUES(?1,?2,1,'now')",
+            params![s.id,serde_json::to_string(&summary).unwrap()]).unwrap();
+        s.id
+    };
+    let one = conversation(Some("a"), "A1");
+    let two = conversation(Some("a"), "A2");
+    let other = conversation(Some("b"), "B");
+    let peer = conversation(Some("archive"), "private-peer");
+    let system = conversation(Some("system-path"), "system-secret");
+    let alone = conversation(None, "unassigned");
+    let _host = support::session_desktop(&f.home, &[&one, &two, &alone, &system, "manager"]);
+    let mut ordinary = f.start_as(&one);
+    let mut manager = f.start_as("manager");
+    let mut unassigned = f.start_as(&alone);
+    let message = |id: &str| json!({"id":id});
+    let summary = |id: &str| json!({"kind":"session","id":id});
+    for hidden in [&other, &peer, &alone, &system] {
+        assert_eq!(
+            ordinary.call("session_messages", message(hidden))["error"]["code"],
+            "permission_denied"
+        );
+        assert_eq!(
+            ordinary.call("summary_get", summary(hidden))["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        ordinary.ok("session_messages", message(&two))["messages"][0]["content"],
+        "needle A2"
+    );
+    assert_eq!(
+        ordinary.ok("object_count", json!({"kind":"session"}))["count"],
+        2
+    );
+    assert_eq!(
+        unassigned.ok("object_count", json!({"kind":"session"}))["count"],
+        1
+    );
+    let mut expected = vec![one.clone(), two.clone()];
+    expected.sort();
+    for tool in ["object_list", "session_search", "summary_search"] {
+        let args = if tool == "object_list" {
+            json!({"kind":"session","limit":1})
+        } else {
+            json!({"query":"needle","limit":1})
+        };
+        let mut next = args.clone();
+        let mut ids = vec![];
+        loop {
+            let page = ordinary.ok(tool, next.clone());
+            for item in page["items"].as_array().unwrap() {
+                ids.push(
+                    item[if tool == "session_search" {
+                        "session_id"
+                    } else {
+                        "id"
+                    }]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                );
+            }
+            let Some(token) = page["next_cursor"].as_str() else {
+                break;
+            };
+            next = args.clone();
+            next["cursor"] = json!(token);
+        }
+        ids.sort();
+        assert_eq!(ids, expected, "{tool}");
+    }
+    let mut system_client = f.start_as(&system);
+    assert_eq!(
+        system_client.ok("session_messages", message(&system))["messages"][0]["content"],
+        "needle system-secret"
+    );
+    system_client.finish();
+    assert_eq!(
+        manager.ok("session_messages", message(&system))["messages"][0]["content"],
+        "needle system-secret"
+    );
+    assert_eq!(
+        manager.ok(
+            "object_get",
+            json!({"kind":"project", "id":"noending-system"})
+        )["project"]["id"],
+        "noending-system"
+    );
+    assert_eq!(
+        manager.ok("session_search", json!({"query":"system-secret"}))["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let context = |id: &str| json!({"kind":"session","id":id,"mode":"regenerate"});
+    let c = manager.ok("summary_context", context(&other));
+    let input = json!({"context_id":c["context_id"],"input":c["inputs"][0]["name"]});
+    assert!(manager.ok("summary_input", input.clone())["records"].is_array());
+    assert_eq!(
+        ordinary.call("summary_input", input.clone())["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.call("session_messages", message(&peer))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.call("summary_get", summary(&peer))["error"]["code"],
+        "permission_denied"
+    );
+    let team =
+        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
+    assert!(team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["target_id"] == "noending-system"));
+    let steward = team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "specialist")
+        .unwrap();
+    agent::change_team(
+        &db,
+        &f.home,
+        RoleVersion {
+            id: team["id"].as_str().unwrap().into(),
+            revision: team["revision"].as_str().unwrap().into(),
+        },
+        TeamEdit::Dismiss {
+            agent_id: serde_json::from_value(steward["members"][0].clone()).unwrap(),
+            position_id: serde_json::from_value(steward["id"].clone()).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        manager.call("summary_input", input)["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.call("session_messages", message(&other))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.ok("summary_get", summary(&other))["summary"]["items"][0]["title"],
+        "needle B"
+    );
+    let cli_read = |id: &str| {
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &one)
+            .arg("--home")
+            .arg(&f.home.root)
+            .args(["session", "messages", id])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(cli_read(&other)["error"]["code"], "permission_denied");
+    assert_eq!(
+        cli_read(&two)["data"]["messages"][0]["content"],
+        "needle A2"
+    );
+
+    db.write()
+        .execute_batch(
+            "
+        INSERT INTO workstreams(id,title,description,visibility,created_at,updated_at)
+          VALUES('release','Release','','normal','now','now');
+        INSERT INTO workstream_projects(workstream_id,project_id)
+          VALUES('release','a'),('release','b'),('release','archive');
+    ",
+        )
+        .unwrap();
+    assert_eq!(
+        ordinary.ok("object_count", json!({"kind":"task","assigned":true}))["count"],
+        0
+    );
+    let members = json!([{"session_id":one,"wake_method":"desktop"},{"session_id":peer,"wake_method":"desktop"}]);
+    db.write()
+        .execute(
+            "INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at)
+        VALUES('room','release',?1,'now','now')",
+            [members.to_string()],
+        )
+        .unwrap();
+    let mora = serde_json::from_value(steward["members"][0].clone()).unwrap();
+    let change_role = |kind: &str, target: Option<&str>, appoint: bool| {
+        let team = serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"]
+            [0]
+        .clone();
+        let position = team["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && p["target_id"].as_str() == target)
+            .unwrap();
+        let id = serde_json::from_value(position["id"].clone()).unwrap();
+        let edit = if appoint {
+            TeamEdit::Appoint {
+                agent_id: mora,
+                position_id: id,
+            }
+        } else {
+            TeamEdit::Dismiss {
+                agent_id: mora,
+                position_id: id,
+            }
+        };
+        agent::change_team(
+            &db,
+            &f.home,
+            RoleVersion {
+                id: team["id"].as_str().unwrap().into(),
+                revision: team["revision"].as_str().unwrap().into(),
+            },
+            edit,
+        )
+        .unwrap();
+    };
+    change_role("chief", None, false);
+    change_role("task_lead", Some("release"), true);
+    assert_eq!(
+        manager.ok("session_messages", message(&one))["messages"][0]["content"],
+        "needle A1"
+    );
+    for hidden in [&two, &other, &peer] {
+        assert_eq!(
+            manager.call("session_messages", message(hidden))["error"]["code"],
+            "permission_denied"
+        );
+        assert_eq!(
+            manager.call("summary_get", summary(hidden))["error"]["code"],
+            "permission_denied"
+        );
+    }
+    let task = manager.ok("object_get", json!({"kind":"task","id":"release"}));
+    let agent_card = manager.ok("agent_get", json!({"id":mora}));
+    let lead = json!({"id":mora,"name":agent_card["name"]});
+    assert!(lead["name"].is_string());
+    assert_eq!(task["responsible_agent"], lead);
+    assert!(task.get("agents").is_none());
+    assert_eq!(
+        task["projects"],
+        json!([{"id":"a","name":"Project A"},{"id":"b","name":"Project B"}])
+    );
+    assert_eq!(
+        manager.call("object_get", json!({"kind":"project","id":"a"}))["error"]["code"],
+        "permission_denied"
+    );
+    let first_member = json!([{"session_id":"manager","wake_method":"desktop"}]);
+    db.write()
+        .execute(
+            "UPDATE collaboration_rooms SET selected_members=?1 WHERE id='room'",
+            [first_member.to_string()],
+        )
+        .unwrap();
+    db.write()
+        .execute_batch(
+            "
+        INSERT INTO collaboration_runs(id,room_id,status,started_at)
+          VALUES('old','room','stopped','now'),('new','room','stopped','now');
+        INSERT INTO collaboration_messages(id,room_id,run_id,seq,kind,body,created_at)
+          VALUES('first','room','old',1,'text','older decision','now'),
+                ('second','room','new',2,'text','later decision','now');
+        INSERT INTO collaboration_run_members(run_id,session_id,wake_method)
+          VALUES('new','manager','desktop');
+    ",
+        )
+        .unwrap();
+    let extraction = json!({"kind":"task","id":"release","mode":"regenerate"});
+    assert_eq!(
+        manager.call("summary_context", extraction.clone())["error"]["code"],
+        "permission_denied"
+    );
+    db.write().execute("INSERT INTO collaboration_run_members(run_id,session_id,wake_method) VALUES('old','manager','desktop')",[]).unwrap();
+    let material = manager.ok("summary_context", extraction);
+    let records = manager.ok(
+        "summary_input",
+        json!({"context_id":material["context_id"],"input":material["inputs"][0]["name"]}),
+    );
+    assert_eq!(
+        records["records"][0]["record"]["projects"],
+        json!(["a", "b"])
+    );
+    assert_eq!(records["records"][1]["record"]["content"], "older decision");
+    db.write()
+        .execute(
+            "DELETE FROM collaboration_run_members WHERE run_id='old' AND session_id='manager'",
+            [],
+        )
+        .unwrap();
+    let id = material["context_id"].as_str().unwrap();
+    assert_eq!(
+        manager.call(
+            "summary_input",
+            json!({"context_id":id,"input":"task-release.jsonl","query":"older"})
+        )["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.call(
+            "summary_submit",
+            json!({"context_id":id,"reply":{"status":"skipped"},"results":{}})
+        )["error"]["code"],
+        "permission_denied"
+    );
+    db.write()
+        .execute(
+            "INSERT INTO workstream_context_state(workstream_id,processed_through_seq)
+        VALUES('release',1) ON CONFLICT(workstream_id) DO UPDATE SET processed_through_seq=1",
+            [],
+        )
+        .unwrap();
+    let incremental = manager.ok(
+        "summary_context",
+        json!({"kind":"task","id":"release","mode":"update"}),
+    );
+    let page = manager.ok(
+        "summary_input",
+        json!({"context_id":incremental["context_id"],"input":"task-release.jsonl"}),
+    );
+    assert_eq!(page["records"][1]["record"]["content"], "later decision");
+    assert!(!page.to_string().contains("older decision"));
+    for path in ["/scope/a", "/scope/peer"] {
+        assert_eq!(
+            manager.ok("object_count", json!({"kind":"task","path":path}))["count"],
+            0
+        );
+    }
+    change_role("task_lead", Some("release"), false);
+    change_role("project_lead", Some("b"), true);
+    assert_eq!(
+        manager.ok("session_messages", message(&other))["messages"][0]["content"],
+        "needle B"
+    );
+    assert_eq!(
+        manager.call("session_messages", message(&one))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.call("session_messages", message(&peer))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.ok("object_get", json!({"kind":"task","id":"release"}))["task"]["id"],
+        "release"
+    );
+    assert_eq!(
+        manager
+            .ok("object_get", json!({"kind":"task","id":"release"}))
+            .get("responsible_agent"),
+        Some(&Value::Null)
+    );
+    let project_detail = manager.ok("object_get", json!({"kind":"project","id":"b"}));
+    assert_eq!(project_detail["responsible_agent"], lead);
+    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "manager")
+        .arg("--home")
+        .arg(&f.home.root)
+        .args(["project", "show", "b"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(cli["data"]["responsible_agent"], lead);
+    manager.finish();
+    ordinary.finish();
+    unassigned.finish();
 }

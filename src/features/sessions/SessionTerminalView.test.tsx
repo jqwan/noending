@@ -28,6 +28,11 @@ vi.mock("../../api", () => ({
       session: { agent: "codex", source_kind: "codex", archived_at: null, title: "会话" },
       can_resume: true,
     }),
+    getProjectFileRoots: vi.fn(),
+    listProjectFiles: vi.fn().mockResolvedValue({ entries: [], next_cursor: null }),
+    locateProjectFile: vi.fn(),
+    readProjectFile: vi.fn(),
+    getProjectFileRevision: vi.fn().mockResolvedValue("first"),
     terminalAttach: vi.fn(),
     terminalInput: vi.fn().mockResolvedValue(undefined),
     terminalReconnect: vi.fn(),
@@ -62,7 +67,17 @@ const { FakeTerminal } = vi.hoisted(() => {
     cols = 80;
     rows = 24;
     modes = { mouseTrackingMode: "none" };
-    buffer = { active: { type: "normal" } };
+    fileLine = "";
+    fileProvider: import("@xterm/xterm").ILinkProvider | null = null;
+    registerLinkProvider(provider: import("@xterm/xterm").ILinkProvider) {
+      this.fileProvider = provider;
+      return { dispose: () => { this.fileProvider = null; } };
+    }
+    buffer = { active: { type: "normal", getLine: (y: number) => y === 0 ? {
+      isWrapped: false, length: this.fileLine.length, getCell: (x: number) => ({
+        getWidth: () => 1, getChars: () => this.fileLine[x],
+      }),
+    } : undefined } };
     options: import("@xterm/xterm").ITerminalOptions = {};
     parser = {
       registerCsiHandler: () => ({ dispose() {} }),
@@ -543,6 +558,55 @@ it("a bound snapshot shows the session-detail entry enabled from the start", asy
   const entry = screen.getByRole("button", { name: "会话详情" }) as HTMLButtonElement;
   expect(entry.disabled).toBe(false);
   await waitFor(() => expect(screen.getByText("已有身份")).toBeTruthy());
+});
+
+it("opens output locations in the bound project on each mount, and removes them when the terminal unbinds", async () => {
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
+  vi.mocked(api.getSessionDetail).mockResolvedValue({ ...detail("报错会话"),
+    workspace_path: { project_id: "diagnostics", canonical_path: "/tmp/work" },
+  } as never);
+  vi.mocked(api.getProjectFileRoots).mockResolvedValue({ project: { id: "diagnostics" },
+    workspace_paths: [{ id: "root", canonical_path: "/tmp/work", exists: true }],
+  } as never);
+  vi.mocked(api.locateProjectFile).mockImplementation(async (_project, path) => [{ rootId: "root", path: [path] }]);
+  vi.mocked(api.readProjectFile).mockImplementation(async (_project, _root, path) => ({
+    revision: "first", kind: "text", size: 7, truncated: false, text: path[0] + " marker",
+  }));
+  const openDiagnostic = async (name: string) => {
+    const terminal = FakeTerminal.last!;
+    terminal.fileLine = name + ":1";
+    const links = await new Promise<import("@xterm/xterm").ILink[] | undefined>(done =>
+      terminal.fileProvider!.provideLinks(1, done));
+    const link = links![0];
+    await act(async () => link.activate(new MouseEvent("click", { metaKey: true }), link.text));
+    expect(api.locateProjectFile).toHaveBeenCalledWith("diagnostics", name, "/tmp/work");
+    await waitFor(() => expect(screen.getByRole("region", { name: "预览内容" }).textContent).toContain(name + " marker"));
+  };
+  const view = renderView();
+  await screen.findByRole("button", { name: "浏览文件" });
+  const original = FakeTerminal.last!;
+  const mailbox = screen.getByRole("textbox", { name: "发送消息" });
+  fireEvent.change(mailbox, { target: { value: "待发草稿" } });
+  original.focus();
+  const leaveTerminal = new KeyboardEvent("keydown", { key: "F6", cancelable: true });
+  expect(original.keyHandler!(leaveTerminal)).toBe(false);
+  expect(document.activeElement?.closest(".page-head")).toBeTruthy();
+  original.focus();
+  await openDiagnostic("first.ts");
+  act(() => eventHandlers.get("terminal-output://t-1")!({ payload: { offset: 0, data: btoa("still-streaming") } }));
+  expect(original.written.some(chunk => new TextDecoder().decode(chunk as Uint8Array) === "still-streaming")).toBe(true);
+  fireEvent.keyDown(screen.getByRole("region", { name: "预览内容" }), { key: "Escape" });
+  expect(document.activeElement).toBe(original.textarea);
+  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("value", "待发草稿");
+  view.unmount();
+  expect(original.fileProvider).toBeNull();
+  renderView();
+  await waitFor(() => expect(original.fileProvider).toBeTruthy());
+  await openDiagnostic("second.ts");
+  expect(FakeTerminal.last).toBe(original);
+  act(() => pushIdentity(null, 2));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "浏览文件" })).toBeNull());
+  expect(original.fileProvider).toBeNull();
 });
 
 it("waits for identity, output and exit subscriptions before attaching", async () => {

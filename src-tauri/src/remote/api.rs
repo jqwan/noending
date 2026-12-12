@@ -219,6 +219,7 @@ fn resume_existing(
     prepared.embedded = true;
     prepared.initial_message = resume_prompt(db, id)?.map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
+        user_initiated: true,
         registry,
         reconnect: None,
         spawn: crate::terminal::spawn_embedded,

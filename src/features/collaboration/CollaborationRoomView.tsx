@@ -4,11 +4,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import { timeAgo, Field, useRefreshSignal } from "../../components/common";
 import { useResourceRead } from "../../hooks/useResourceRead";
-import { teamCatalogResource } from "../teams/teamResources";
+import { teamAgentsResource, teamCatalogResource } from "../teams/teamResources";
 import type {
   CollaborationMemberState,
   CollaborationStartedMember,
-  TeamAgent,
   WorkstreamProject,
 } from "../../types";
 import CollaborationSetupModal, { type CollaborationSelection } from "./CollaborationSetupModal";
@@ -65,7 +64,6 @@ export default function CollaborationRoomView({
   taskId,
   taskTitle,
   projects,
-  agents = [],
   archived = false,
   navigate,
   showChat = true,
@@ -75,7 +73,6 @@ export default function CollaborationRoomView({
   taskId: string;
   taskTitle: string;
   projects: WorkstreamProject[];
-  agents?: TeamAgent[];
   archived?: boolean;
   navigate: (route: Route) => void;
   showChat?: boolean;
@@ -86,9 +83,12 @@ export default function CollaborationRoomView({
     useCollaborationRoom(taskId, showChat);
   const [edited, setEdited] = useState<{ revision: number; value: CollaborationSelection } | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [setupError, setSetupError] = useState("");
   const { value: teamCatalog, error: teamsError, retry: retryTeams } =
-    useResourceRead(teamCatalogResource, "catalog", setupOpen && projects.length > 0);
-  useRefreshSignal(() => { if (setupOpen) retryTeams(); });
+    useResourceRead(teamCatalogResource, "catalog", setupOpen);
+  const roster = useResourceRead(teamAgentsResource, "agents", setupOpen);
+  const retrySources = () => { retryTeams(); roster.retry(); };
+  useRefreshSignal(() => { if (setupOpen) retrySources(); });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [waking, setWaking] = useState<string | null>(null);
@@ -114,26 +114,28 @@ export default function CollaborationRoomView({
   const saved = useMemo<CollaborationSelection>(() => {
     if (!config || !room) return EMPTY;
     return {
-      selected: room.members.map(({ session_id, wake_method, title, project_id, agent_id }) => ({ session_id, wake_method, title, project_id, agent_id })),
+      selected: room.members.map(({ session_id, wake_method, title }) => ({ session_id, wake_method, title })),
       coordinator: config.coordinator_session_id,
     };
   }, [config, room]);
-  const draftSelection = edited && edited.revision === revision ? edited.value : saved;
-  const projectIds = new Set(projects.map(project => project.id));
-  const teams = (teamCatalog?.teams ?? []).filter(team => team.project_ids.some(id => projectIds.has(id)));
-  const teamMemberIds = new Set(teams.flatMap(team => team.positions.flatMap(position => position.members)));
-  const selected = draftSelection.selected.filter(member =>
-    (member.project_id !== null && projectIds.has(member.project_id))
-    || (member.agent_id !== null && (teamMemberIds.has(member.agent_id) || agents.some(agent => agent.id === member.agent_id))),
-  );
-  const selection: CollaborationSelection = {
-    selected,
-    coordinator: selected.some(member => member.session_id === draftSelection.coordinator) ? draftSelection.coordinator : null,
+  const selection = edited && edited.revision === revision ? edited.value : saved;
+  // The roster only labels filter options. The candidates and start commands validate membership.
+  const profileProjects = new Set(roster.value?.map(agent => agent.project_id));
+  const sourceProjects = roster.value ? projects.filter(project => !profileProjects.has(project.id)) : [];
+  const projectIds = new Set(sourceProjects.map(project => project.id));
+  const leadIds = new Set((teamCatalog?.teams[0]?.positions ?? [])
+    .filter(position => (position.kind === "task_lead" && position.target_id === taskId)
+      || (position.kind === "project_lead" && position.target_id !== null && projectIds.has(position.target_id)))
+    .flatMap(position => position.members));
+  const sourceAgents = (roster.value ?? []).filter(agent => !agent.archived && leadIds.has(agent.id));
+  const setSelection = (value: CollaborationSelection) => {
+    setSetupError("");
+    setEdited({ revision, value });
   };
-  const setSelection = (value: CollaborationSelection) => setEdited({ revision, value });
   const openSetup = () => {
     if (roomLoading || busy || archived) return;
     if (!unconfirmed) setEdited(null);
+    setSetupError("");
     setSetupOpen(true);
   };
   useEffect(() => {
@@ -165,6 +167,15 @@ export default function CollaborationRoomView({
       setDraft(current => (current.trim() === (plan.initialMessage ?? "") ? "" : current));
       if (next.room?.id) await loadAll(next.room.id);
     } catch (e) {
+      const rejected = String(e).match(/成员 (\S+) 不是关联普通项目或相关负责人的会话/);
+      if (rejected) {
+        const name = selection.selected.find(member => member.session_id === rejected[1])?.title ?? rejected[1];
+        setUnconfirmed(null);
+        setSetupError(`「${name}」已不在当前候选范围。请移除该会话，再选择其他成员。`);
+        setSetupOpen(true);
+        void refreshRoom();
+        return;
+      }
       setUnconfirmed(plan);
       setActionError(`开启未确认：${String(e)}。重试会沿用同一次请求，不会重复写入首条消息。`);
       void refreshRoom();
@@ -333,8 +344,9 @@ export default function CollaborationRoomView({
         />
       </section> : <>{feedback}{children}</>}</DetailLayout>
     {setupOpen && !running && !archived && <CollaborationSetupModal
-      taskId={taskId} projects={projects} agents={agents} teams={teams} teamsError={teamsError} retryTeams={retryTeams}
-      selection={selection} firstMessage={draft.trim() || null}
+      taskId={taskId} projects={sourceProjects} agents={sourceAgents}
+      rosterError={teamsError || roster.error} retryRoster={retrySources}
+      selection={selection} firstMessage={draft.trim() || null} startError={setupError}
       navigate={navigate} onChange={setSelection} onClose={() => setSetupOpen(false)}
       onStart={() => void start(draft.trim() || null)} />}
   </>);

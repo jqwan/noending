@@ -322,7 +322,7 @@ export default function NewSessionView({
   const { preview, preparing, error, setError, refresh, clear: clearPreview } =
     useLaunchPreview(loadLaunchPreview);
 
-  const handleProjectChange = (next: string) => {
+  const handleProjectChange = (next: string, project = projects.find(p => p.id === next)) => {
     if (next === selectedProjectId) return;
     projectChanged.current = true;
     setProjectError("");
@@ -332,7 +332,7 @@ export default function NewSessionView({
     // 用户亲手挑过之后，项目就不再是"默认"的了。
     setProjectDefaulted(false);
     const preferences = readNewSessionPreferences();
-    setSelectedDirPath(preferences.directories[next] ?? "");
+    setSelectedDirPath(preferences.directories[next] ?? project?.default_session_directory ?? "");
     const unassignedDraft = !selectedProjectId ? preferences.drafts[""] : undefined;
     const draft = preferences.drafts[next] ?? unassignedDraft ?? "";
     setMessage(draft);
@@ -370,7 +370,7 @@ export default function NewSessionView({
       const fresh = await api.listProjectCards();
       setProjects(fresh.filter(p => p.visibility !== "archived"));
       if (res.project_id) {
-        handleProjectChange(res.project_id);
+        handleProjectChange(res.project_id, fresh.find(p => p.id === res.project_id));
         const directory = res.path.canonical_path || pickedPath;
         setSelectedDirPath(directory);
         updateNewSessionPreferences(current => ({ ...current, directories: { ...current.directories, [res.project_id!]: directory } }));

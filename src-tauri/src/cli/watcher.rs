@@ -1,5 +1,5 @@
-//! Desktop refresh after another process commits to the same SQLite database.
-use crate::storage::Db;
+//! Desktop refresh after a database commit or a workspace-team file change.
+use crate::{storage::Db, workspace::home::NoEndingHome};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -23,7 +23,27 @@ impl Drop for ChangeWatcher {
         self.shutdown();
     }
 }
-pub fn watch_changes(db: Arc<Db>, changed: impl Fn() + Send + 'static) -> ChangeWatcher {
+pub fn watch_changes(
+    db: Arc<Db>,
+    home: &NoEndingHome,
+    changed: impl Fn() + Send + 'static,
+) -> ChangeWatcher {
+    watch_with_tick(db, home, changed, || {})
+}
+
+pub(crate) fn watch_with_tick(
+    db: Arc<Db>,
+    home: &NoEndingHome,
+    changed: impl Fn() + Send + 'static,
+    mut tick: impl FnMut() + Send + 'static,
+) -> ChangeWatcher {
+    // Team edits and appointments are saved via atomic file replacement.
+    let team_file = crate::agent::workspace_team_path(home);
+    let team_stamp = move || {
+        let metadata = std::fs::metadata(&team_file).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    };
+    let mut previous_team = team_stamp();
     // Compare on the writer connection, so this process's own commits don't
     // cause duplicate UI notifications. No scan or connection file is needed.
     let version = || {
@@ -39,14 +59,19 @@ pub fn watch_changes(db: Arc<Db>, changed: impl Fn() + Send + 'static) -> Change
             if worker_stop.load(Ordering::Acquire) {
                 break;
             }
+            tick();
             let current = db
                 .write()
                 .pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));
+            let team = team_stamp();
+            let mut refresh = team != previous_team;
+            previous_team = team;
             if let Ok(current) = current {
-                if previous.is_some_and(|previous| previous != current) {
-                    changed();
-                }
+                refresh |= previous.is_some_and(|previous| previous != current);
                 previous = Some(current);
+            }
+            if refresh {
+                changed();
             }
         }
     });

@@ -167,12 +167,20 @@ impl crate::adapters::AgentAdapter for PiAdapter {
         let mut out = Vec::new();
         let mut stack: Vec<PathBuf> = roots.to_vec();
         while let Some(dir) = stack.pop() {
+            #[cfg(target_os = "macos")]
+            if !crate::terminal::native_source_is_physical(&dir) {
+                continue;
+            }
             let rd = match std::fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(_) => continue,
             };
             for entry in rd.filter_map(|e| e.ok()) {
                 let p = entry.path();
+                #[cfg(target_os = "macos")]
+                if !crate::terminal::native_source_is_physical(&p) {
+                    continue;
+                }
                 if p.is_dir() {
                     stack.push(p);
                     continue;

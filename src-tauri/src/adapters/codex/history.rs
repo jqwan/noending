@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct HistoryBase {
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct HistoryBase {
     pub thread_id: String,
     pub end_ordinal_exclusive: u64,
     pub end_byte_offset: Option<u64>,
@@ -32,9 +32,13 @@ pub(super) fn filename_ids(path: &Path) -> Option<(String, String)> {
     Some((thread.into(), rollout.into()))
 }
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::terminal::native_history::same_transcript(a, b) {
+        return true;
+    }
     a == b || matches!((std::fs::canonicalize(a),std::fs::canonicalize(b)),(Ok(a),Ok(b)) if a == b)
 }
-fn header(path: &Path) -> Result<Option<Value>> {
+pub(super) fn header(path: &Path) -> Result<Option<Value>> {
     let file = std::fs::File::open(path)?;
     let input: Box<dyn Read> = if is_compressed(path) {
         Box::new(zstd::stream::read::Decoder::new(file)?)
@@ -164,13 +168,22 @@ pub(super) fn active_paths(roots: &[PathBuf]) -> HashMap<String, PathBuf> {
             .collect();
         databases.sort_by(|a, b| b.0.cmp(&a.0));
         for (_, path) in databases {
+            #[cfg(target_os = "macos")]
+            if !crate::terminal::native_sqlite_is_physical(&path) {
+                continue;
+            }
+            let Ok(path) = path.canonicalize() else {
+                continue;
+            };
             let Ok(conn) = rusqlite::Connection::open_with_flags(
                 path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
             ) else {
                 continue;
             };
+            let _ = conn.execute_batch("PRAGMA trusted_schema=OFF");
             let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
             let Ok(mut stmt) = conn.prepare("SELECT id, rollout_path FROM threads") else {
                 continue;
@@ -197,10 +210,22 @@ pub(super) struct Catalog {
 }
 impl Catalog {
     pub fn load(roots: &[PathBuf]) -> Result<Self> {
+        Self::load_for(roots, None)
+    }
+
+    // A terminal handoff must not inspect other sessions or follow redirects.
+    pub(super) fn load_for(roots: &[PathBuf], thread: Option<&str>) -> Result<Self> {
         let mut rollouts = Vec::new();
         let mut stack = roots.to_vec();
         let mut seen = HashSet::new();
         while let Some(dir) = stack.pop() {
+            #[cfg(target_os = "macos")]
+            if !crate::terminal::native_source_is_physical(&dir) {
+                continue;
+            }
+            if thread.is_some() && std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
+                continue;
+            }
             let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
             if !seen.insert(canonical) {
                 continue;
@@ -211,7 +236,21 @@ impl Catalog {
                 Err(e) => return Err(e.into()),
             };
             for entry in entries {
-                let path = entry?.path();
+                let entry = entry?;
+                let path = entry.path();
+                if let Some(id) = thread {
+                    let kind = entry.file_type()?;
+                    if !kind.is_dir()
+                        && (!kind.is_file()
+                            || !filename_ids(&path).is_some_and(|(owner, _)| owner == id))
+                    {
+                        continue;
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if !crate::terminal::native_source_is_physical(&path) {
+                    continue;
+                }
                 if path.is_dir() {
                     stack.push(path);
                     continue;
@@ -219,12 +258,26 @@ impl Catalog {
                 if rollout_stem(&path).is_none() || resolve_rollout(&path) != path {
                     continue;
                 }
-                if let Some(rollout) = Rollout::open(path)? {
+                let rollout = Rollout::open(path)?;
+                if let Some(id) = thread {
+                    if !rollout.as_ref().is_some_and(|r| r.thread_id == id) {
+                        return Err(other("Codex 历史版本与当前会话的身份不符。"));
+                    }
+                }
+                if let Some(rollout) = rollout {
                     rollouts.push(rollout);
                 }
             }
         }
         rollouts.sort_by(|a, b| a.path.cmp(&b.path));
+        #[cfg(target_os = "macos")]
+        {
+            let mut physical = HashSet::new();
+            rollouts.retain(|r| {
+                let key = file_identity(&r.path);
+                key.is_empty() || physical.insert((r.rollout_id.clone(), r.thread_id.clone(), key))
+            });
+        }
         Ok(Self {
             rollouts,
             active: active_paths(roots),
@@ -282,7 +335,7 @@ impl Catalog {
         }
         Ok(found[0])
     }
-    fn dependencies(&self, head: &Rollout) -> Result<Vec<(&Rollout, HistoryBase)>> {
+    pub(super) fn dependencies(&self, head: &Rollout) -> Result<Vec<(&Rollout, HistoryBase)>> {
         let mut result = Vec::new();
         let mut visited = HashSet::from([head.rollout_id.clone()]);
         let mut next = head.base.clone();
