@@ -1,6 +1,6 @@
 //! Pi announces a new file before its first write. Only the already assigned
 //! session may confirm this launch. No event can select another session.
-use super::Binding;
+use super::{pin, Binding};
 use crate::{
     adapters::AgentToolCommand,
     error::{other, Result},
@@ -9,12 +9,10 @@ use crate::{
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Storage::FileSystem::*;
 
 enum State {
     Pending(Instant),
@@ -26,32 +24,6 @@ pub(super) struct Admission {
     _bridge: IdentityBridge,
     state: Arc<Mutex<State>>,
     new_file: std::sync::OnceLock<File>,
-}
-
-fn pin(path: &Path, directory: bool) -> Result<File> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (directory && !meta.is_dir())
-        || (!directory && !meta.is_file())
-    {
-        return Err(other("Pi 会话记录已重定向或类型不符。"));
-    }
-    if !directory {
-        use cap_fs_ext::MetadataExt;
-        if cap_std::fs::File::from_std(file.try_clone()?)
-            .metadata()?
-            .nlink()
-            != 1
-        {
-            return Err(other("Pi 会话记录存在其他链接。"));
-        }
-    }
-    Ok(file)
 }
 
 // Compare to the already resolved launch directory without opening a path
@@ -85,7 +57,7 @@ impl Admission {
         app: Option<tauri::AppHandle>,
     ) -> Result<(Self, AgentToolCommand)> {
         let invalid = || other("无法核实 Pi 会话选择器或记录位置。");
-        let id = binding.native_id.clone();
+        let id = binding.native_id.clone().ok_or_else(invalid)?;
         if uuid::Uuid::parse_str(&id)
             .ok()
             .is_none_or(|v| v.to_string() != id)
@@ -144,7 +116,7 @@ impl Admission {
                     && Path::new(path).parent() == Some(&directory) =>
             {
                 let file = pin(Path::new(path), false)?;
-                check_header(&file, &binding.native_id, &binding.cwd)?;
+                check_header(&file, &id, &binding.cwd)?;
                 Some((PathBuf::from(path), file))
             }
             _ => return Err(invalid()),
@@ -243,7 +215,10 @@ impl Admission {
         let Ok(file) = pin(path, false) else {
             return false;
         };
-        check_header(&file, &binding.native_id, &binding.cwd).is_ok()
+        binding
+            .native_id
+            .as_ref()
+            .is_some_and(|id| check_header(&file, id, &binding.cwd).is_ok())
             && self.new_file.set(file).is_ok()
     }
 

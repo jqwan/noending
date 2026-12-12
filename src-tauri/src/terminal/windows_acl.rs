@@ -8,6 +8,7 @@ use crate::{
     workspace::home::NoEndingHome,
 };
 use std::{path::PathBuf, sync::Arc};
+mod native;
 mod pi;
 use std::{
     fs::File,
@@ -28,6 +29,32 @@ use windows_sys::Win32::{
         ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
     },
 };
+
+fn pin(path: &Path, directory: bool) -> Result<File> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (directory && !meta.is_dir())
+        || (!directory && !meta.is_file())
+    {
+        return Err(other("原生会话记录已重定向或类型不符。"));
+    }
+    if !directory {
+        use cap_fs_ext::MetadataExt;
+        if cap_std::fs::File::from_std(file.try_clone()?)
+            .metadata()?
+            .nlink()
+            != 1
+        {
+            return Err(other("原生会话记录存在其他链接。"));
+        }
+    }
+    Ok(file)
+}
 
 /// Full denial for an ordinary project outside a disposable Home. A supplied
 /// path or environment variable alone can never enable ACL changes.
@@ -56,12 +83,13 @@ pub(super) struct Binding {
     home: crate::workspace::home::NoEndingHome,
     scope: super::isolation::FileScope,
     session: std::sync::OnceLock<BoundSession>,
-    native_id: String,
+    native_id: Option<String>,
     agent: crate::domain::AgentTool,
     cwd: std::path::PathBuf,
     user_initiated: bool,
     revoked: AtomicBool,
     pi: Option<pi::Admission>,
+    native: Option<native::Admission>,
     _boundary: Arc<Boundary>,
     launch_agent: Option<uuid::Uuid>,
 }
@@ -83,16 +111,35 @@ impl From<&crate::domain::Session> for BoundSession {
 }
 
 impl Binding {
+    fn expected(&self) -> Option<&str> {
+        self.native_id
+            .as_deref()
+            .or_else(|| self.native.as_ref()?.native_id())
+    }
+
+    pub(super) fn activate(self: &Arc<Self>) {
+        if let Some(native) = &self.native {
+            native.activate(Arc::downgrade(self));
+        }
+    }
+
+    pub(super) fn retry_native(&self) {
+        if let Some(native) = &self.native {
+            native.retry(self);
+        }
+    }
+
     pub fn admit(&self, session: &crate::domain::Session) -> bool {
         if self.session.get().is_some()
             || session.is_archived()
             || session.agent != self.agent
-            || session.root_native_session_id != self.native_id
+            || self.expected() != Some(session.root_native_session_id.as_str())
             || !self.scope.owns_project(session.project_id.as_deref())
-            || !self
-                .pi
-                .as_ref()
-                .is_some_and(|pi| pi.admit_source(&session.source_path, self))
+            || !match (&self.pi, &self.native) {
+                (Some(pi), None) => pi.admit_source(&session.source_path, self),
+                (None, Some(native)) => native.admits(session),
+                _ => false,
+            }
         {
             return false;
         }
@@ -119,7 +166,7 @@ impl Binding {
                     Some(bound) => self.db.get_session(&bound.id)?.is_some_and(|s| {
                         !s.is_archived()
                             && s.agent == self.agent
-                            && s.root_native_session_id == self.native_id
+                            && self.expected() == Some(s.root_native_session_id.as_str())
                             && s.workspace_path_id == bound.workspace
                             && s.source_path == bound.source
                     }),
@@ -143,12 +190,17 @@ impl Binding {
     }
 
     pub fn authorized(&self) -> bool {
-        self.valid() && self.pi.as_ref().is_none_or(pi::Admission::confirmed)
+        self.valid()
+            && self.pi.as_ref().is_none_or(pi::Admission::confirmed)
+            && self
+                .native
+                .as_ref()
+                .is_none_or(|native| self.session.get().is_some() && native.confirmed())
     }
 
     pub fn matches(&self, record: &super::TerminalRecord) -> bool {
         record.summary.session_id.as_ref() == self.session.get().map(|s| &s.id)
-            && record.root_native_session_id.as_ref() == Some(&self.native_id)
+            && record.root_native_session_id.as_deref() == self.expected()
             && record.summary.agent == self.agent
             && record.launch_agent_id == self.launch_agent
     }
@@ -368,8 +420,42 @@ impl<'a> HomeFence<'a> {
         host: &crate::session_control::DesktopHost,
         target: &super::EmbeddedTarget,
     ) -> crate::error::Result<crate::platform::launcher::LaunchOutcome> {
+        self.launch_with(tool, worker, host, target, None)
+    }
+
+    /// Exercise the native hook, file checks and RPC path in a disposable
+    /// Home. The caller supplies the same registry used by the test host.
+    pub fn launch_native(
+        &self,
+        tool: &crate::adapters::AgentToolCommand,
+        worker: &Path,
+        host: &crate::session_control::DesktopHost,
+        target: &super::EmbeddedTarget,
+        registry: &Arc<super::TerminalRegistry>,
+    ) -> Result<crate::platform::launcher::LaunchOutcome> {
+        if !std::ptr::eq(target.registry, registry.as_ref())
+            || !matches!(
+                target.agent,
+                AgentTool::Codex | AgentTool::ClaudeCode | AgentTool::Antigravity
+            )
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        self.launch_with(tool, worker, host, target, Some(Arc::downgrade(registry)))
+    }
+
+    fn launch_with(
+        &self,
+        tool: &crate::adapters::AgentToolCommand,
+        worker: &Path,
+        host: &crate::session_control::DesktopHost,
+        target: &super::EmbeddedTarget,
+        harness: Option<std::sync::Weak<super::TerminalRegistry>>,
+    ) -> Result<crate::platform::launcher::LaunchOutcome> {
         if target.registry.app.is_some()
-            || (target.session_id.is_none() && target.agent != crate::domain::AgentTool::Pi)
+            || (harness.is_none()
+                && target.session_id.is_none()
+                && target.agent != crate::domain::AgentTool::Pi)
         {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
@@ -398,6 +484,7 @@ impl<'a> HomeFence<'a> {
             home,
             self.boundary.clone(),
             Some(self.root.path()),
+            harness,
         )?;
         super::spawn_embedded_with_management(tool, target, false, Some(prepared))
     }
@@ -411,7 +498,10 @@ pub(super) fn desktop(
     target: &super::EmbeddedTarget,
 ) -> Result<Prepared> {
     use tauri::Manager;
-    if target.agent != AgentTool::Pi {
+    if !matches!(
+        target.agent,
+        AgentTool::Pi | AgentTool::Codex | AgentTool::ClaudeCode | AgentTool::Antigravity
+    ) {
         return Err(other(
             "当前工具或智能体档案尚无可核验的 Windows 终端隔离策略。",
         ));
@@ -440,9 +530,10 @@ pub(super) fn desktop(
             active
         }
     };
-    prepare(tool, &worker, &host, target, home, boundary, None)
+    prepare(tool, &worker, &host, target, home, boundary, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     tool: &crate::adapters::AgentToolCommand,
     worker: &Path,
@@ -451,6 +542,7 @@ fn prepare(
     home: NoEndingHome,
     boundary: Arc<Boundary>,
     sandbox: Option<&Path>,
+    harness: Option<std::sync::Weak<super::TerminalRegistry>>,
 ) -> Result<Prepared> {
     use super::isolation::FileScope;
     use crate::storage::Db;
@@ -474,18 +566,24 @@ fn prepare(
         return Err(other("终端启动身份与当前档案不符。"));
     }
     let layout = scope.windows_layout(&boundary.root, &boundary.previous)?;
-    let native_id = target
-        .root_native_session_id
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| crate::error::other("缺少原生会话编号。"))?;
+    let native_id = target.root_native_session_id;
+    if native_id.is_none_or(str::is_empty)
+        && !(native_id.is_none()
+            && target.session_id.is_none()
+            && matches!(target.agent, AgentTool::Codex | AgentTool::Antigravity))
+    {
+        return Err(other("缺少原生会话编号。"));
+    }
     let session = std::sync::OnceLock::new();
     if let Some(id) = target.session_id {
         let row = db
             .get_session(id)?
             .ok_or_else(|| crate::error::other("会话已失效"))?;
         session.get_or_init(|| BoundSession::from(&row));
-    } else if db
-        .find_session_by_root_native_id(target.agent, native_id)?
+    } else if native_id
+        .map(|id| db.find_session_by_root_native_id(target.agent, id))
+        .transpose()?
+        .flatten()
         .is_some()
     {
         return Err(crate::error::other("原生会话编号已绑定，无法用于新会话。"));
@@ -496,12 +594,13 @@ fn prepare(
         db,
         scope,
         session,
-        native_id: native_id.into(),
+        native_id: native_id.map(str::to_owned),
         agent: target.agent,
         cwd,
         user_initiated: target.user_initiated,
         revoked: AtomicBool::new(false),
         pi: None,
+        native: None,
         _boundary: boundary.clone(),
         launch_agent: target.launch_agent_id,
     };
@@ -509,6 +608,7 @@ fn prepare(
         return Err(crate::error::other("终端身份或档案权限已变更，无法启动。"));
     }
     let observed;
+    let mut environment = Vec::new();
     let runtime = if target.agent == crate::domain::AgentTool::Pi {
         let (admission, command) = pi::Admission::prepare(
             tool,
@@ -520,7 +620,22 @@ fn prepare(
         observed = command;
         binding.pi = Some(admission);
         &observed
+    } else if sandbox.is_none() || harness.is_some() {
+        let (admission, command, env) = native::Admission::prepare(
+            tool,
+            worker,
+            &terminal_id,
+            &binding,
+            sandbox,
+            target.registry.app.clone(),
+            harness,
+        )?;
+        observed = command;
+        environment = env;
+        binding.native = Some(admission);
+        &observed
     } else {
+        // Fixed-identity worker probes run only under HomeFence with no app.
         tool
     };
     let (marker, checks) = boundary.policy(layout)?;
@@ -574,6 +689,11 @@ fn prepare(
         )
         .map_err(crate::error::other)?,
     );
+    // The Windows hook script or Antigravity target is generated by this
+    // launch, never inherited from a shell or a previously active terminal.
+    for (key, value) in environment {
+        cmd.env(key, value);
+    }
     cmd.env("NOENDING_HOME", &binding.home.root);
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
     Ok(Prepared {

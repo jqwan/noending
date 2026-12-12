@@ -78,7 +78,7 @@ pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBu
         .map(|head| head.path.clone()))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use history::HistoryBase;
 
 #[cfg(target_os = "macos")]
@@ -158,7 +158,7 @@ fn thread_id_from_filename(path: &Path) -> Option<String> {
 /// rather than anything a person typed: a spawned subagent, its review thread,
 /// and the background pass that updates its memories. They never name a session
 /// and are never conversation.
-fn is_internal_source(thread_source: Option<&str>) -> bool {
+pub(crate) fn is_internal_source(thread_source: Option<&str>) -> bool {
     matches!(
         thread_source,
         Some("subagent") | Some("guardian_review") | Some("memory_consolidation")

@@ -478,6 +478,7 @@ mod tests {
             AgentTool::Antigravity,
             "terminal-a",
             Some(&store.0),
+            &std::env::current_exe().unwrap(),
         )
         .unwrap()
         .unwrap();
@@ -486,6 +487,7 @@ mod tests {
             AgentTool::Antigravity,
             "terminal-b",
             Some(&store.0),
+            &std::env::current_exe().unwrap(),
         )
         .unwrap()
         .unwrap();

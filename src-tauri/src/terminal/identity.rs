@@ -130,7 +130,13 @@ pub fn prepare(
                 .ok_or_else(|| other("无法定位 Antigravity CLI 配置目录"))
         })
         .transpose()?;
-    prepare_at(command, agent, terminal_id, root.as_deref())
+    prepare_at(
+        command,
+        agent,
+        terminal_id,
+        root.as_deref(),
+        &std::env::current_exe()?,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -140,14 +146,21 @@ pub(super) fn prepare_isolated(
     terminal_id: &str,
     native_root: &Path,
 ) -> Result<Option<PreparedIdentityBridge>> {
-    prepare_at(command, agent, terminal_id, Some(native_root))
+    prepare_at(
+        command,
+        agent,
+        terminal_id,
+        Some(native_root),
+        &std::env::current_exe()?,
+    )
 }
 
-fn prepare_at(
+pub(super) fn prepare_at(
     command: &AgentToolCommand,
     agent: AgentTool,
     terminal_id: &str,
     antigravity_root: Option<&Path>,
+    helper: &Path,
 ) -> Result<Option<PreparedIdentityBridge>> {
     if !matches!(
         agent,
@@ -171,7 +184,7 @@ fn prepare_at(
     let args = match agent {
         AgentTool::Antigravity => {
             let root = antigravity_root.ok_or_else(|| other("Antigravity CLI root missing"))?;
-            antigravity::install_plugin(root, &std::env::current_exe()?)?;
+            antigravity::install_plugin(root, helper)?;
             environment.push(antigravity::environment(
                 address,
                 &token,
@@ -197,7 +210,7 @@ fn prepare_at(
             // executable without the helper flag.
             let hook = serde_json::json!({
                 "type": "command",
-                "command": hook_command(address, &token, terminal_id, "claude_code", &bridge.resource_dir, &mut environment)?,
+                "command": hook_command(helper, address, &token, terminal_id, "claude_code", &bridge.resource_dir, &mut environment)?,
                 "timeout": 3
             });
             let hooks = serde_json::json!({ "hooks": {
@@ -227,6 +240,7 @@ fn prepare_at(
         }
         AgentTool::Codex => {
             let hook = hook_command(
+                helper,
                 address,
                 &token,
                 terminal_id,
@@ -369,6 +383,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn hook_command(
+    executable: &Path,
     address: SocketAddr,
     token: &str,
     terminal_id: &str,
@@ -376,7 +391,6 @@ fn hook_command(
     _resource_dir: &Path,
     _environment: &mut Vec<(String, String)>,
 ) -> Result<String> {
-    let executable = std::env::current_exe()?;
     let executable = executable.to_string_lossy();
     #[cfg(unix)]
     {

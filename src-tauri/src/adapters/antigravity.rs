@@ -472,6 +472,22 @@ fn parse_member(
     }))
 }
 
+/// A Windows PTY can only resume a root in the CLI store. Read the
+/// selected trajectory and its summary row, never the IDE or sibling sessions.
+#[cfg(any(windows, test))]
+pub(crate) fn terminal_root_cwd(store: &Path, id: &str) -> Result<Option<String>> {
+    if uuid::Uuid::parse_str(id).is_err() {
+        return Ok(None);
+    }
+    let summaries = open_read_only(&store.join("conversation_summaries.db"))?;
+    let source = store.join("conversations").join(format!("{id}.db"));
+    Ok(
+        parse_member(&source, Some(&summaries), "antigravity_conversation", None)?
+            .filter(|member| member.source_member_id == id && member.kind.is_logical_root())
+            .and_then(|member| member.cwd),
+    )
+}
+
 /// Native CortexStepStatus values, verified from the CLI protobuf descriptor:
 /// DONE=3, INVALID=4, CLEARED=5, CANCELED=6, ERROR=7, INTERRUPTED=12.
 /// Unspecified and unknown states are not assumed immutable.
@@ -1090,6 +1106,29 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn terminal_root_requires_the_cli_summary_and_rejects_child_conversations() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let id = "11111111-2222-4333-8444-555555555555";
+        store(root, id, &[]);
+        assert!(terminal_root_cwd(root, id).is_err());
+        summaries(root, &[(id, "root", "", "")]);
+        assert_eq!(
+            terminal_root_cwd(root, id).unwrap(),
+            workspace_path(repo_uri())
+        );
+        let connection = Connection::open(root.join("conversation_summaries.db")).unwrap();
+        connection
+            .execute(
+                "UPDATE conversation_summaries SET parent_conversation_id='parent'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(terminal_root_cwd(root, id).unwrap(), None);
+        assert_eq!(terminal_root_cwd(root, "../sibling").unwrap(), None);
     }
 
     fn root_session(db: &Path) -> Session {

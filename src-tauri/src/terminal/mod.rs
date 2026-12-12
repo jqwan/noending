@@ -16,6 +16,8 @@ mod activity;
 mod windows_acl;
 #[cfg(windows)]
 pub use windows_acl::HomeFence;
+#[cfg(any(windows, all(target_os = "macos", test)))]
+mod windows_native;
 #[cfg(windows)]
 mod windows_token;
 #[cfg(windows)]
@@ -39,6 +41,8 @@ pub mod messaging;
 pub(crate) mod native_history;
 pub mod notifications;
 pub mod spawn;
+#[cfg(any(target_os = "macos", windows))]
+mod transcript;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -1373,6 +1377,9 @@ impl TerminalRegistry {
         let wait_id = terminal_id;
         #[cfg(windows)]
         let watch = binding.map(|binding| {
+            if conflict.is_none() {
+                binding.activate();
+            }
             // Kill only the original worker via its process handle. Closing its
             // job terminates descendants even when no RPC is in flight.
             let mut killer = child.clone_killer();
@@ -1381,6 +1388,7 @@ impl TerminalRegistry {
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                     stopped.recv_timeout(std::time::Duration::from_millis(500))
                 {
+                    binding.retry_native();
                     if !binding.valid() && killer.kill().is_ok() {
                         break;
                     }
