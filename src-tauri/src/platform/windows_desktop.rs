@@ -161,6 +161,14 @@ pub(super) fn creation_time(pid: u32) -> Option<u64> {
     Some(Process::open(pid)?.created)
 }
 
+pub(crate) fn parent(pid: u32) -> Option<u32> {
+    processes()
+        .ok()?
+        .iter()
+        .find(|entry| entry.th32ProcessID == pid)
+        .map(|entry| entry.th32ParentProcessID)
+}
+
 fn processes() -> io::Result<Vec<PROCESSENTRY32W>> {
     unsafe {
         let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);

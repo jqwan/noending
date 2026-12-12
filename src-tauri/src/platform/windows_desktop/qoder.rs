@@ -1,6 +1,6 @@
 //! Qoder International sends session-scoped MCP calls over stdio owned by
 //! the GUI. The separate SDK/catalog connector does not identify a desktop caller.
-use super::{pipe_owner, processes, Process};
+use super::{parent, pipe_owner, Process};
 use crate::{
     cli::{CliError, CliResult},
     domain::Session,
@@ -243,14 +243,6 @@ pub(crate) fn launch(app: &Path) -> io::Result<ProcessIdentity> {
         .stderr(Stdio::null())
         .spawn()?;
     ProcessIdentity::for_pid(process.id()).ok_or_else(|| io::Error::other("Qoder 启动进程已退出"))
-}
-
-fn parent(pid: u32) -> Option<u32> {
-    processes()
-        .ok()?
-        .iter()
-        .find(|entry| entry.th32ProcessID == pid)
-        .map(|entry| entry.th32ParentProcessID)
 }
 
 pub(crate) fn parent_owns_stdio() -> bool {

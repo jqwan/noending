@@ -1,8 +1,8 @@
 //! Exercise the NTFS boundary with actual child processes. No path supplied
 //! by an application or the environment can opt a Home into this experiment.
-mod acl;
-mod token;
 use super::{FileScope, NoEndingHome};
+use crate::terminal::windows_acl as acl;
+use crate::terminal::windows_token as token;
 use acl::Lease;
 use std::{fs, io, path::Path};
 use token::Job;

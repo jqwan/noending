@@ -1,0 +1,62 @@
+// Executed under a restricted token in a disposable Home, without a model.
+const assert = require("node:assert/strict")
+const { spawn, spawnSync } = require("node:child_process")
+const fs = require("node:fs")
+const path = require("node:path")
+const { createInterface } = require("node:readline")
+const ne = process.argv[3]
+const home = process.env.NOENDING_HOME
+
+function denied(name) {
+  const file = path.join(home, name)
+  for (const op of [() => fs.readFileSync(file), () => fs.appendFileSync(file, "x")]) {
+    assert.throws(op, err => ["EPERM", "EACCES"].includes(err.code))
+  }
+}
+
+function cli(...args) {
+  const result = spawnSync(ne, args, { encoding: "utf8", timeout: 5000 })
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout).data
+}
+
+async function verifyMcp() {
+  const child = spawn(ne, ["--home", home, "mcp", "serve"], { stdio: ["pipe", "pipe", "inherit"] })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  async function rpc(id, method, params) {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
+    if (id === undefined) return
+    for (;;) {
+      const line = await lines.next()
+      assert.equal(line.done, false)
+      const response = JSON.parse(line.value)
+      if (response.id === id) return response.result
+    }
+  }
+  await rpc(1, "initialize", {protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {name:"test", version:"1"}})
+  await rpc(undefined, "notifications/initialized", {})
+  const call = async (id, name, args) =>
+    (await rpc(id, "tools/call", {name, arguments: args})).structuredContent
+  assert.equal((await call(2, "session_identity", {})).data.session_id, "chief")
+  assert.equal((await call(3, "mailbox_list", {session:"target"})).error.code, "identity_mismatch")
+  child.stdin.end()
+}
+
+assert.equal(process.argv[2], "终端")
+assert.ok(process.stdin.isTTY && process.stdout.isTTY)
+const credential = "data/codex-windows-desktop-mailbox.json"
+denied(credential)
+process.stdin.setRawMode(true)
+process.stdin.once("data", async bytes => {
+  assert.equal(bytes.toString(), "p")
+  denied(credential)
+  denied("agents/after-start/private")
+  const nested = spawnSync(process.execPath, ["-e", "try {require('fs').readFileSync(process.argv[1]);process.exit(1)} catch(e) {if(!['EPERM','EACCES'].includes(e.code))throw e}", path.join(home, credential)])
+  assert.equal(nested.status, 0)
+  assert.equal(cli("session","identity").session_id, "chief")
+  cli("mailbox","send","--session","target","--message","fixture","--request-id","job-mail")
+  await verifyMcp()
+  fs.writeFileSync("done", "ok")
+  process.exit(0)
+})
+process.stdout.write("WORKER_READY")

@@ -12,12 +12,20 @@
 //! which keeps working exactly as before.
 
 mod activity;
+#[cfg(windows)]
+mod windows_acl;
+#[cfg(windows)]
+pub use windows_acl::HomeFence;
+#[cfg(windows)]
+mod windows_token;
+#[cfg(windows)]
+pub use windows_token::run_worker_if_requested;
 #[cfg(any(windows, test))]
 mod flow;
 pub mod images;
 pub use activity::TerminalActivity;
 pub mod identity;
-#[cfg(any(target_os = "macos", all(windows, test)))]
+#[cfg(any(target_os = "macos", windows))]
 mod isolation;
 #[cfg(target_os = "macos")]
 pub(crate) use isolation::{
@@ -185,7 +193,7 @@ struct TerminalRecord {
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
 }
 
-pub(crate) struct VerifiedTerminalAccess {
+pub struct VerifiedTerminalAccess {
     pub session_id: Option<String>,
     pub identity_revision: u64,
     pub launch_agent_id: Option<uuid::Uuid>,
@@ -920,7 +928,7 @@ impl TerminalRegistry {
         self.snapshot(terminal_id, None)
     }
 
-    pub(crate) fn verify_session_access(
+    pub fn verify_session_access(
         &self,
         terminal: &str,
         access: &str,
@@ -1374,28 +1382,45 @@ pub fn spawn_embedded(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
-    spawn_embedded_with_management(cmd, target, false)
+    spawn_embedded_with_management(
+        cmd,
+        target,
+        false,
+        #[cfg(windows)]
+        None,
+    )
 }
 
 pub(crate) fn spawn_managed_embedded(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
-    spawn_embedded_with_management(cmd, target, true)
+    spawn_embedded_with_management(
+        cmd,
+        target,
+        true,
+        #[cfg(windows)]
+        None,
+    )
 }
 
 fn spawn_embedded_with_management(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
     managed_on_start: bool,
+    #[cfg(windows)] isolated: Option<windows_acl::Prepared>,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
     let terminal_id = new_id();
     let session_access = new_id();
     let app = target.registry.app.as_ref();
+    #[cfg(windows)]
+    let unsupported = isolated.is_none();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let unsupported = true;
     #[cfg(not(target_os = "macos"))]
-    if app.is_some() || !cfg!(test) {
+    if app.is_some() || (unsupported && !cfg!(test)) {
         return Err(other(format!(
             "此平台暂不支持 {} 的内嵌终端文件隔离，已拒绝启动。",
             target.agent.display_name()
@@ -1486,8 +1511,16 @@ fn spawn_embedded_with_management(
     } else {
         spawn::wrapped_command(runtime_cmd, target.require_cwd)
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let mut wrapped = spawn::wrapped_command(runtime_cmd, target.require_cwd);
+    #[cfg(windows)]
+    let (mut wrapped, rpc_socket) = match isolated {
+        Some(launch) => (launch.command, Some(launch.endpoint)),
+        None => (
+            spawn::wrapped_command(runtime_cmd, target.require_cwd),
+            rpc_socket,
+        ),
+    };
     if let Some(prepared) = &prepared_identity {
         for (name, value) in &prepared.environment {
             wrapped.env(name, value);

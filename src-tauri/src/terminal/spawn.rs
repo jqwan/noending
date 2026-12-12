@@ -212,6 +212,20 @@ pub(crate) fn wrapped_command(
     wrapped
 }
 
+/// Keep the bundled ConPTY and our exact quoting / cwd policy. The console
+/// worker creates the real shell with the token matching the host's ACL lease.
+/// This only builds the command. The caller must hold the lease until exit.
+#[cfg(windows)]
+pub(super) fn windows_worker_command(
+    cmd: &AgentToolCommand,
+    worker: &std::path::Path,
+    marker: uuid::Uuid,
+) -> Result<portable_pty::CommandBuilder> {
+    let mut wrapped = wrapped_command(cmd, true);
+    super::windows_token::wrap(&mut wrapped, worker, marker)?;
+    Ok(wrapped)
+}
+
 /// portable-pty 0.9 kills the PowerShell wrapper alone on Windows. Its agent tool
 /// and descendants must share the existing close/exit lifetime contract.
 #[cfg(windows)]

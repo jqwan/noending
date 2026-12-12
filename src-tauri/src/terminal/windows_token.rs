@@ -1,5 +1,7 @@
 //! Restricted primary token and a kill-on-close job. No impersonation or
 //! adjustment of the desktop token, and no inheritable host handles.
+use crate::platform::connector_process::ProcessIdentity;
+use base64::Engine;
 use std::{
     ffi::OsStr,
     io,
@@ -8,7 +10,7 @@ use std::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
@@ -16,6 +18,102 @@ use windows_sys::Win32::{
     Security::*,
     System::{JobObjects::*, SystemServices::SE_GROUP_ENABLED, Threading::*},
 };
+
+const WORKER: &str = "--noending-terminal-worker";
+
+/// This entry runs inside portable-pty's console. Only the trusted worker
+/// owns the job handle. The agent inherits the console, never that handle.
+pub fn run_worker_if_requested() -> Option<i32> {
+    if std::env::args_os().nth(1).as_deref() != Some(OsStr::new(WORKER)) {
+        return None;
+    }
+    Some(match worker() {
+        Ok(code) => code as i32,
+        Err(error) => {
+            eprintln!("NoEnding: 受限终端启动或运行失败 ({:?})", error.kind());
+            1
+        }
+    })
+}
+
+fn worker() -> io::Result<u32> {
+    let mut args = std::env::args_os().skip(2);
+    let mut next = || {
+        args.next()
+            .and_then(|v| v.into_string().ok())
+            .ok_or(io::ErrorKind::InvalidInput)
+    };
+    let id = uuid::Uuid::parse_str(&next()?).map_err(io::Error::other)?;
+    let parent: ProcessIdentity = serde_json::from_str(&next()?)?;
+    let script = next()?;
+    if args.next().is_some()
+        || script.is_empty()
+        || !script
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: Open only for waiting. Rechecking creation time with the handle
+    // held excludes a recycled PID, including if the desktop exited early.
+    let host = unsafe {
+        let raw = OpenProcess(PROCESS_SYNCHRONIZE, 0, parent.pid());
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(raw)
+    };
+    if !parent.is_live()
+        || crate::platform::windows_desktop::parent(std::process::id()) != Some(parent.pid())
+    {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?)
+        .join("System32");
+    let shell = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let job = Job::launch(
+        &Marker::from_id(id)?,
+        &shell,
+        &format!("-NoProfile -ExecutionPolicy Bypass -EncodedCommand {script}"),
+        &system,
+        Launch::Console,
+    )?;
+    let handles = [host.as_raw_handle(), job.process.as_raw_handle()];
+    let mut code = 1;
+    // SAFETY: Both owned handles remain live through the wait.
+    unsafe {
+        match WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) {
+            WAIT_OBJECT_0 => (),
+            n if n == WAIT_OBJECT_0 + 1 => check(GetExitCodeProcess(handles[1], &mut code))?,
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    job.stop()?;
+    Ok(code)
+}
+
+pub(super) fn wrap(
+    command: &mut portable_pty::CommandBuilder,
+    worker: &Path,
+    marker: uuid::Uuid,
+) -> io::Result<()> {
+    let host = ProcessIdentity::for_pid(std::process::id()).ok_or(io::ErrorKind::NotFound)?;
+    let argv = command.get_argv_mut();
+    if argv.len() != 6 || argv[4] != "-Command" || !worker.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let bytes: Vec<_> = argv[5].encode_wide().flat_map(u16::to_le_bytes).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    *argv = vec![
+        worker.into(),
+        WORKER.into(),
+        marker.to_string().into(),
+        serde_json::to_string(&host)?.into(),
+        encoded.into(),
+    ];
+    command.cwd(worker.parent().ok_or(io::ErrorKind::InvalidInput)?);
+    Ok(())
+}
 
 #[track_caller]
 fn check(success: i32) -> io::Result<()> {
@@ -33,8 +131,7 @@ fn check(success: i32) -> io::Result<()> {
 // Aligned storage for the variable-size SID and token records.
 pub(super) struct Marker([u32; 6]);
 impl Marker {
-    pub fn new() -> io::Result<Self> {
-        let id = uuid::Uuid::new_v4();
+    pub fn from_id(id: uuid::Uuid) -> io::Result<Self> {
         let (a, b, c, d) = id.as_fields();
         let mut sid = Self([0; 6]);
         // SAFETY: 8-byte SID header followed by four DWORD subauthorities.
@@ -167,6 +264,62 @@ fn restricted(marker: &Marker) -> io::Result<OwnedHandle> {
 pub(super) struct Job {
     job: OwnedHandle,
     process: OwnedHandle,
+    _home: Option<(std::fs::File, std::fs::File)>,
+}
+
+enum Launch {
+    Console,
+    #[cfg(test)]
+    Detached(Vec<u16>),
+}
+
+// Check actual access with the child token, before the first instruction.
+// A missing ACL or an owner able to rewrite it must fail closed. Keep the
+// directory pinned so it cannot be exchanged under the child.
+fn verify_boundary(token: &OwnedHandle) -> io::Result<(std::fs::File, std::fs::File)> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let home = PathBuf::from(std::env::var_os("NOENDING_HOME").ok_or(io::ErrorKind::NotFound)?);
+    if !home.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let open = |rights| {
+        std::fs::File::options()
+            .access_mode(rights)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&home)
+    };
+    let pin = open(FILE_READ_ATTRIBUTES)?;
+    let meta = pin.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let workers = super::windows_acl::worker_lock(&home, false)?;
+    // SAFETY: Only this single-purpose worker thread impersonates the token.
+    // No application or user callbacks are run before reverting.
+    unsafe {
+        check(ImpersonateLoggedOnUser(token.as_raw_handle()))?;
+    }
+    let denied = [
+        FILE_TRAVERSE,
+        FILE_LIST_DIRECTORY,
+        FILE_ADD_FILE,
+        FILE_DELETE_CHILD,
+        WRITE_DAC,
+        WRITE_OWNER,
+    ]
+    .into_iter()
+    .find(|rights| !matches!(open(*rights),Err(ref e) if e.raw_os_error()==Some(5)));
+    // SAFETY: Never continue the worker if the OS cannot revert the thread.
+    if unsafe { RevertToSelf() } == 0 {
+        std::process::abort();
+    }
+    if let Some(rights) = denied {
+        eprintln!("NoEnding: Home 隔离检查失败 (0x{rights:x})");
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok((pin, workers))
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -174,19 +327,35 @@ fn wide(s: &OsStr) -> Vec<u16> {
 }
 
 impl Job {
+    #[cfg(test)]
     pub fn start(marker: &Marker, exe: &Path, args: &str, cwd: &Path) -> io::Result<Self> {
-        let token = restricted(marker)?;
         let mut environment = wide(OsStr::new(&format!(
             "SystemRoot={}",
             std::env::var("SystemRoot").map_err(io::Error::other)?
         )));
         environment.push(0);
+        Self::launch(marker, exe, args, cwd, Launch::Detached(environment))
+    }
+
+    fn launch(
+        marker: &Marker,
+        exe: &Path,
+        args: &str,
+        cwd: &Path,
+        launch: Launch,
+    ) -> io::Result<Self> {
+        let token = restricted(marker)?;
+        let (home, environment, extra_flags) = match &launch {
+            Launch::Console => (Some(verify_boundary(&token)?), null(), 0),
+            #[cfg(test)]
+            Launch::Detached(env) => (None, env.as_ptr().cast(), CREATE_NO_WINDOW),
+        };
         let mut command = wide(OsStr::new(&format!("\"{}\" {args}", exe.display())));
         let exe = wide(exe.as_os_str());
         let cwd = wide(cwd.as_os_str());
         let mut desktop = wide(OsStr::new(r"winsta0\default"));
         let startup = STARTUPINFOW {
-            cb: size_of::<STARTUPINFOW>() as _,
+            cb: size_of::<STARTUPINFOEXW>() as _,
             lpDesktop: desktop.as_mut_ptr(),
             ..Default::default()
         };
@@ -207,32 +376,59 @@ impl Job {
                 (&raw const limits).cast(),
                 size_of_val(&limits) as _,
             ))?;
-            check(CreateProcessAsUserW(
-                token.as_raw_handle(),
-                exe.as_ptr(),
-                command.as_mut_ptr(),
-                null(),
-                null(),
+            // Install the job in the same kernel operation that creates
+            // the process. A worker crash cannot strand a suspended child.
+            let job_handle = job.as_raw_handle();
+            let mut bytes = 0;
+            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+            if bytes == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+            let attrs = storage.as_mut_ptr().cast();
+            check(InitializeProcThreadAttributeList(attrs, 1, 0, &mut bytes))?;
+            let startup = STARTUPINFOEXW {
+                StartupInfo: startup,
+                lpAttributeList: attrs,
+            };
+            let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | extra_flags;
+            let result = check(UpdateProcThreadAttribute(
+                attrs,
                 0,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                environment.as_ptr().cast(),
-                cwd.as_ptr(),
-                &startup,
-                &mut info,
-            ))?;
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                (&raw const job_handle).cast(),
+                size_of::<HANDLE>(),
+                null_mut(),
+                null(),
+            ))
+            .and_then(|_| {
+                check(CreateProcessAsUserW(
+                    token.as_raw_handle(),
+                    exe.as_ptr(),
+                    command.as_mut_ptr(),
+                    null(),
+                    null(),
+                    0,
+                    flags,
+                    environment,
+                    cwd.as_ptr(),
+                    &startup.StartupInfo,
+                    &mut info,
+                ))
+            });
+            DeleteProcThreadAttributeList(attrs);
+            result?;
             let process = OwnedHandle::from_raw_handle(info.hProcess);
             let _thread = OwnedHandle::from_raw_handle(info.hThread);
-            if AssignProcessToJobObject(job.as_raw_handle(), info.hProcess) == 0
-                || ResumeThread(info.hThread) == u32::MAX
-            {
-                let error = io::Error::last_os_error();
-                TerminateProcess(info.hProcess, 1);
-                return Err(error);
-            }
-            Ok(Self { job, process })
+            Ok(Self {
+                job,
+                process,
+                _home: home,
+            })
         }
     }
 
+    #[cfg(test)]
     pub fn wait(&self) -> io::Result<u32> {
         let mut code = 0;
         // SAFETY: self owns the process for the entire wait.

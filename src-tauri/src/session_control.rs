@@ -349,6 +349,11 @@ pub struct DesktopHost {
     external_sessions: Option<Arc<crate::external_session::ExternalSessions>>,
 }
 impl DesktopHost {
+    #[cfg(windows)]
+    pub(crate) fn serves_home(&self, home: &NoEndingHome) -> bool {
+        self.endpoint == endpoint(home) && !self.stopped.load(Ordering::Acquire)
+    }
+
     pub fn start(
         home: &NoEndingHome,
         dispatch: impl Fn(ControlCommand, Option<String>) -> CliResult<Value> + Send + Sync + 'static,

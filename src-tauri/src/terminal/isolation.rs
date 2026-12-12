@@ -4,8 +4,8 @@
 mod antigravity;
 #[cfg(target_os = "macos")]
 pub(super) mod macos;
-// Native enforcement remains confined to disposable Homes until host-side
-// replacement and newly created archive entries have a durable boundary.
+// The experimental mixed-grant layout is tested separately from the
+// all-denied Home boundary used by the Windows worker.
 #[cfg(all(windows, test))]
 mod windows;
 #[cfg(target_os = "macos")]
@@ -26,6 +26,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "macos", test))]
 const DATA_CONTROLS: &[&str] = &[
     crate::workspace::file_permissions::DIRECTORY,
     "desktop-connector",
@@ -233,6 +234,15 @@ impl FileScope {
                     || (self.denies(path)
                         && !self.own_archives.iter().any(|own| own.starts_with(path)))
             })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn permits_whole_home_denial(&self, home: &Path) -> bool {
+        self.agent.is_none()
+            && self.archive_root.is_some()
+            && self.own_archives.is_empty()
+            && !self.cwd.starts_with(home)
+            && self.excluded.iter().all(|path| path.starts_with(home))
     }
 }
 
