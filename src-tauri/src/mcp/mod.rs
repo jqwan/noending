@@ -218,11 +218,35 @@ impl ServerHandler for Server {
             .ok_or_else(|| {
                 ErrorData::invalid_params(format!("Unknown tool: {}", request.name), None)
             })?;
-        let (command, request_id) =
-            match spec.command(Value::Object(request.arguments.unwrap_or_default())) {
-                Ok(value) => value,
-                Err(error) => return Ok(result(Err(error), None).into()),
-            };
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        #[cfg(target_os = "macos")]
+        let turn = self.backend.connector().and_then(|c| {
+            use crate::external_session::native_desktop::external_cli::Turn;
+            let m = &context.meta;
+            if c.host() == ExternalHost::Antigravity
+                && m.get("antigravity.google/conversation_id")?
+                    == m.get("antigravity.google/root_conversation_id")?
+            {
+                return Some(Turn::Antigravity {
+                    artifacts: m.get("antigravity.google/artifacts_dir")?.as_str()?.into(),
+                });
+            }
+            if c.host() != ExternalHost::Codex {
+                return None;
+            }
+            Turn::capture(
+                m.get("threadId")?.as_str()?,
+                m.get("sessionId")?,
+                m.get("x-codex-turn-metadata")?,
+                m.get("callId")?,
+                &request.name,
+                args.clone(),
+            )
+        });
+        let (command, request_id) = match spec.command(args) {
+            Ok(value) => value,
+            Err(error) => return Ok(result(Err(error), None).into()),
+        };
         let backend = self.backend.clone();
         let external = if let Some(connector) = backend.connector() {
             match native_id(connector, &context) {
@@ -250,6 +274,8 @@ impl ServerHandler for Server {
                     Backend::Desktop { home, connector } => connector.call(
                         &home,
                         external.ok_or_else(|| connector.host().access_required())?,
+                        #[cfg(target_os = "macos")]
+                        turn,
                         command,
                         id,
                     ),

@@ -191,7 +191,7 @@ impl ExternalHost {
         if cfg!(target_os = "macos") {
             return CliError::new(
                 "session_access_required",
-                "无法核验桌面会话。请检查 NoEnding 的桌面会话授权及应用连接器是否已加载。",
+                "无法核验会话。请检查同一工作区的 NoEnding 后台和受管 MCP 连接器是否已加载。",
             );
         }
         match self {
@@ -449,6 +449,7 @@ impl Connector {
         &self,
         home: &NoEndingHome,
         native_id: String,
+        #[cfg(target_os = "macos")] turn: Option<native_desktop::external_cli::Turn>,
         command: Command,
         request_id: Option<String>,
     ) -> CliResult<Value> {
@@ -458,7 +459,7 @@ impl Connector {
         crate::platform::cancellation::check()?;
         if self.host.uses_native_launch() {
             #[cfg(target_os = "macos")]
-            return native_desktop::call(home, self.host, native_id, command, request_id);
+            return native_desktop::call(home, self.host, native_id, turn, command, request_id);
             #[cfg(not(target_os = "macos"))]
             return Err(self.host.access_required());
         }
@@ -800,11 +801,12 @@ impl ExternalSessions {
     #[cfg(target_os = "macos")]
     pub(crate) fn refresh_desktop_configs(&self) {
         for host in ExternalHost::NATIVE {
-            // Automatic migration is limited to previously configured hosts.
-            // Continuing a desktop session provisions a new profile.
-            if native_desktop::available(host)
-                && (LaunchAuthorization::path(&self.home, host).is_file()
+            // System terminals and desktop applications share the tool’s managed MCP entry.
+            let cli = native_desktop::external_cli::configured(host);
+            if (cli
+                || ((LaunchAuthorization::path(&self.home, host).is_file()
                     || native_desktop::managed_profile(&self.home, host))
+                    && native_desktop::available(host)))
                 && LaunchAuthorization::load(&self.home, host).is_ok_and(|status| status.enabled)
             {
                 if let Err(error) = self.prepare_native_desktop(host) {
@@ -840,8 +842,14 @@ impl ExternalSessions {
             self.native_desktop.serve_pending(
                 &self.home,
                 host,
-                |native_id, command, request_id| {
-                    let session = self.resolve_desktop_session(host, native_id)?;
+                |native_id, command, request_id, source| {
+                    if let Some(cli) = &source {
+                        cli.discover(&self.db, &native_id)?;
+                    }
+                    let session = self.resolve_native_session(host, native_id, source.is_some())?;
+                    if let Some(cli) = source {
+                        cli.confirm(&self.home, &self.db, &session)?;
+                    }
                     self.dispatch(
                         &self.home,
                         session.id,
@@ -856,7 +864,12 @@ impl ExternalSessions {
     }
 
     #[cfg(target_os = "macos")]
-    fn resolve_desktop_session(&self, host: ExternalHost, native_id: String) -> CliResult<Session> {
+    fn resolve_native_session(
+        &self,
+        host: ExternalHost,
+        native_id: String,
+        cli: bool,
+    ) -> CliResult<Session> {
         let saved = LaunchAuthorization::load(&self.home, host)?;
         let denied = || host.access_required();
         if !saved.enabled || native_id.is_empty() || native_id.len() > 256 {
@@ -866,10 +879,13 @@ impl ExternalSessions {
             host: host.tool(),
             native_id,
         })?;
-        if !host.owns_native_session(&session)
-            || session.is_archived()
-            || saved.excluded_sessions.contains(&session.id)
-        {
+        let owns = if cli && host == ExternalHost::Antigravity {
+            session.agent == AgentTool::Antigravity
+                && session.source_kind == "antigravity_cli_conversation"
+        } else {
+            host.owns_native_session(&session)
+        };
+        if !owns || session.is_archived() || saved.excluded_sessions.contains(&session.id) {
             return Err(denied());
         }
         Ok(session)
@@ -974,7 +990,7 @@ mod tests {
         let sessions = ExternalSessions::new(db.clone(), home.clone());
         let notifications = std::cell::Cell::new(0);
         let call = |host, id: &str, command, request| {
-            let session = sessions.resolve_desktop_session(host, id.into())?;
+            let session = sessions.resolve_native_session(host, id.into(), false)?;
             sessions.dispatch(
                 &home,
                 session.id,

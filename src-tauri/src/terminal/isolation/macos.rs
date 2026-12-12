@@ -140,9 +140,17 @@ impl NativeState {
             }
             copy_config(&original.join(file), &tool_home.join(file))?;
         }
-        workspace_trust::stage(agent, &roots, &scope.cwd, &user_home, &tool_home)?;
+        workspace_trust::stage_for_home(
+            Some(home),
+            agent,
+            &roots,
+            &scope.cwd,
+            &user_home,
+            &tool_home,
+        )?;
         link_tool_resources(agent, &roots, &user_home, &tool_home)?;
         if agent == AgentTool::Antigravity {
+            workspace_trust::agy_mcp(home, &user_home, &roots)?;
             for file in AGY_CONFIGS {
                 copy_config(
                     &roots.home.join(".gemini").join(file),
@@ -163,10 +171,16 @@ impl NativeState {
             AgentTool::ClaudeCode => {
                 transient_files.push(TemporaryConfig::open(&user_home, &[".claude.json"])?)
             }
-            AgentTool::Antigravity => transient_files.push(TemporaryConfig::open(
-                &user_home.join(".gemini"),
-                AGY_STALE_FILES,
-            )?),
+            AgentTool::Antigravity => {
+                let config = user_home.join(".gemini/config");
+                if config.is_dir() {
+                    transient_files.push(TemporaryConfig::open(&config, &["mcp_config.json"])?);
+                }
+                transient_files.push(TemporaryConfig::open(
+                    &user_home.join(".gemini"),
+                    AGY_STALE_FILES,
+                )?);
+            }
             _ => {}
         }
         let mut pi_resume = None;
@@ -414,6 +428,7 @@ pub(crate) fn clean_stale_credentials(home: &NoEndingHome) {
         clean(&user, ".claude", CLAUDE_TEMP_FILES);
         if let Ok(gemini) = open_child(&user, ".gemini", libc::O_RDONLY | libc::O_DIRECTORY) {
             clean(&gemini, "antigravity-cli", AGY_TOOL_CONFIGS);
+            clean(&gemini, "config", &["mcp_config.json"]);
             if let Ok(config) = TemporaryConfig::new(gemini, AGY_STALE_FILES) {
                 config.remove();
             }

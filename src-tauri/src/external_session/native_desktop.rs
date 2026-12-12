@@ -3,6 +3,7 @@
 mod apps;
 use super::mcp_config::{config_conflict, managed_server_matches, relocated_server_matches};
 pub(super) use apps::managed_profile;
+pub(crate) mod external_cli;
 mod installation;
 
 use super::{trusted_launch, ExternalHost};
@@ -195,6 +196,8 @@ struct Request {
     lock: Uuid,
     host: ExternalHost,
     native_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<external_cli::Turn>,
     command: Command,
     request_id: Option<String>,
 }
@@ -312,9 +315,7 @@ struct Listener {
 
 impl Listener {
     fn verify_origin(&mut self, host: ExternalHost, connector: &ProcessIdentity) -> bool {
-        if process_path(connector).as_ref() != Some(&self.connector.executable)
-            || hardened_process(connector) != Some(self.connector.hash)
-        {
+        if !self.connector.matches(connector, false) {
             return false;
         }
         let Some(gui) = gui_for_connector(host, connector) else {
@@ -361,10 +362,11 @@ impl Desktop {
 
     pub(super) fn prepare(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
         let _setup = self.setup.lock().unwrap_or_else(|e| e.into_inner());
-        if !available(host) {
+        let cli_enabled = external_cli::configured(host);
+        if !cli_enabled && !available(host) {
             return Err(host.access_required());
         }
-        let connector = installation::install(home)?;
+        let connector = installation::install(home, host, cli_enabled)?;
         // Keep existing trusted application commands stable across the vault
         // move. Verification above still compares the physical executable.
         let command =
@@ -374,7 +376,16 @@ impl Desktop {
     }
 
     pub(super) fn restore(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
-        if let Some(connector) = installation::installed(home) {
+        // One CLI can be the only managed host in this Home. Do not create
+        // discovery endpoints or probe unrelated applications merely because
+        // they share its installer. Preserve previously published live routes.
+        if !discovery(home, host).is_file()
+            && !trusted_launch::LaunchAuthorization::path(home, host).is_file()
+            && !managed_profile(home, host)
+        {
+            return Ok(());
+        }
+        if let Some(connector) = installation::installed(home, host) {
             self.publish(home, host, connector)?;
         }
         Ok(())
@@ -416,7 +427,12 @@ impl Desktop {
         &self,
         home: &NoEndingHome,
         host: ExternalHost,
-        dispatch: impl FnOnce(String, Command, Option<String>) -> CliResult<Value>,
+        dispatch: impl FnOnce(
+            String,
+            Command,
+            Option<String>,
+            Option<external_cli::Source>,
+        ) -> CliResult<Value>,
     ) {
         let Ok(mut state) = self.listeners.try_lock() else {
             return;
@@ -436,7 +452,7 @@ impl Desktop {
         let denied = || host.access_required();
         let result = (|| {
             let identity = peer(&stream).ok_or_else(denied)?;
-            let request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
+            let mut request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
             if request.host != host {
                 return Err(denied());
             }
@@ -444,15 +460,46 @@ impl Desktop {
                 for_lock(&connector_lock(home, host, request.lock), false).map_err(|_| denied())?;
             if peer(&stream).as_ref() != Some(&identity)
                 || connector_owner(&file).as_ref() != Some(&identity)
-                || !listener.verify_origin(host, &identity)
             {
                 return Err(denied());
             }
-            Ok(request)
+            // Choose the proof family from the kernel parent, never by trying
+            // a weaker verifier after the desktop proof has failed.
+            let source = if identity
+                .parent()
+                .and_then(|p| process_path(&p))
+                .is_some_and(|p| external_cli::standalone(host, &p))
+            {
+                if !listener.connector.matches(&identity, true) {
+                    return Err(denied());
+                }
+                Some(external_cli::verify(
+                    host,
+                    identity,
+                    &request.native_id,
+                    request.turn.take().ok_or_else(denied)?,
+                )?)
+            } else {
+                if !listener.verify_origin(host, &identity) {
+                    return Err(denied());
+                }
+                None
+            };
+            Ok((request, source))
         })();
         drop(state);
-        let result = result
-            .and_then(|request| dispatch(request.native_id, request.command, request.request_id));
+        if matches!(&result,Err(e) if e.code=="pending_native_record") {
+            let _ = write_frame(&mut stream, br#"{"pending_native_record":true}"#);
+            return;
+        }
+        let result = result.and_then(|(request, source)| {
+            dispatch(
+                request.native_id,
+                request.command,
+                request.request_id,
+                source,
+            )
+        });
         let _ = write_frame(&mut stream, cli::envelope(result).to_string().as_bytes());
     }
 }
@@ -461,6 +508,7 @@ pub(super) fn call(
     home: &NoEndingHome,
     host: ExternalHost,
     native_id: String,
+    turn: Option<external_cli::Turn>,
     command: Command,
     request_id: Option<String>,
 ) -> CliResult<Value> {
@@ -470,13 +518,6 @@ pub(super) fn call(
         serde_json::from_slice(&endpoint).map_err(|_| denied())?;
     let directory = &endpoint.directory;
     let owner_file = for_lock(&owner_path(home, host), false).map_err(|_| denied())?;
-    let mut stream = UnixStream::connect(directory.join(SOCKET)).map_err(|_| denied())?;
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let server = peer(&stream).ok_or_else(denied)?;
-    if connector_owner(&owner_file).as_ref() != Some(&server) || !endpoint.matches(&server) {
-        return Err(denied());
-    }
     cli::transport::private_dir(&lock_dir(home, host))?;
     let id = Uuid::new_v4();
     let path = connector_lock(home, host, id);
@@ -487,11 +528,38 @@ pub(super) fn call(
             lock: id,
             host,
             native_id,
+            turn,
             command,
             request_id,
         };
-        write_frame(&mut stream, &serde_json::to_vec(&req)?)?;
-        let value: Value = serde_json::from_slice(&read_frame(&mut stream)?)?;
+        let bytes = serde_json::to_vec(&req)?;
+        // Retry only an explicit pre-dispatch signal. Never retry lost replies,
+        // business errors or an uncertain write. Yield between probes so other
+        // sessions can use the desktop while the CLI flushes its live store.
+        let started = std::time::Instant::now();
+        let value = loop {
+            crate::platform::cancellation::check()?;
+            let mut stream = UnixStream::connect(directory.join(SOCKET)).map_err(|_| denied())?;
+            stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let server = peer(&stream).ok_or_else(denied)?;
+            if connector_owner(&owner_file).as_ref() != Some(&server) || !endpoint.matches(&server)
+            {
+                return Err(denied());
+            }
+            write_frame(&mut stream, &bytes)?;
+            let response: Value = serde_json::from_slice(&read_frame(&mut stream)?)?;
+            if response["pending_native_record"] != true {
+                break response;
+            }
+            if started.elapsed() >= Duration::from_secs(2) {
+                return Err(CliError::new(
+                    "session_access_required",
+                    "原生会话记录未就绪或本次工具调用与记录不匹配，未执行操作。",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        };
         if value["schema_version"] != 1 {
             return Err(denied());
         }

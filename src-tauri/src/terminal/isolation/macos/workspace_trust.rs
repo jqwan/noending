@@ -5,7 +5,19 @@ use serde_json::{json, Map, Value};
 use std::os::unix::fs::MetadataExt;
 use toml_edit::{value, Document, Item, Table};
 
+#[cfg(test)]
 pub(super) fn stage(
+    agent: AgentTool,
+    roots: &crate::skills::Roots,
+    cwd: &Path,
+    user_home: &Path,
+    tool_home: &Path,
+) -> Result<()> {
+    stage_for_home(None, agent, roots, cwd, user_home, tool_home)
+}
+
+pub(super) fn stage_for_home(
+    home: Option<&NoEndingHome>,
     agent: AgentTool,
     roots: &crate::skills::Roots,
     cwd: &Path,
@@ -19,7 +31,7 @@ pub(super) fn stage(
     }
     let dir = cwd.to_str().ok_or_else(|| other("工作目录编码无效。"))?;
     match agent {
-        AgentTool::Codex => codex(roots, cwd, dir, tool_home),
+        AgentTool::Codex => codex(home, roots, cwd, dir, tool_home),
         AgentTool::ClaudeCode => claude(roots, cwd, dir, user_home, tool_home),
         AgentTool::Antigravity => antigravity(roots, dir, tool_home),
         AgentTool::Pi => pi(roots, cwd, dir, tool_home),
@@ -27,7 +39,59 @@ pub(super) fn stage(
     }
 }
 
-fn codex(roots: &crate::skills::Roots, cwd: &Path, dir: &str, tool_home: &Path) -> Result<()> {
+// Never give sandboxed children access to the external connector directory.
+// Only rewrite this Home's managed entry inside the fresh private tool root.
+fn managed(home: &NoEndingHome, command: &str) -> bool {
+    let Ok(root) = home.root.canonicalize() else {
+        return false;
+    };
+    let base = root.join("data/desktop-connector");
+    ["ne", "v3/ne"]
+        .iter()
+        .any(|name| base.join(name) == Path::new(command))
+}
+
+pub(super) fn agy_mcp(
+    home: &NoEndingHome,
+    user_home: &Path,
+    roots: &crate::skills::Roots,
+) -> Result<()> {
+    let relative = ".gemini/config/mcp_config.json";
+    let source = roots.home.join(relative);
+    let dest = user_home.join(relative);
+    if dest.read_link().ok().as_ref() != Some(&source) {
+        return Ok(());
+    }
+    let Ok(mut config) = json_config(&source) else {
+        return Ok(());
+    };
+    let Some(server) = config
+        .get_mut("mcpServers")
+        .and_then(|v| v.get_mut("noending_session_mailbox"))
+    else {
+        return Ok(());
+    };
+    if server["command"]
+        .as_str()
+        .is_some_and(|cmd| managed(home, cmd))
+        && server["args"] == json!(["--home", home.root_str(), "mcp", "serve"])
+        && server["env"] == json!({"NOENDING_EXTERNAL_HOST":"antigravity"})
+    {
+        server["command"] = json!(crate::cli::executable()?);
+        server["env"] = json!({});
+        fs::remove_file(&dest)?;
+        write_private(&dest, &serde_json::to_vec(&config)?)?;
+    }
+    Ok(())
+}
+
+fn codex(
+    home: Option<&NoEndingHome>,
+    roots: &crate::skills::Roots,
+    cwd: &Path,
+    dir: &str,
+    tool_home: &Path,
+) -> Result<()> {
     let source = roots.codex.join("config.toml");
     let mut config = read_config(&source)?
         .parse::<Document>()
@@ -41,10 +105,42 @@ fn codex(roots: &crate::skills::Roots, cwd: &Path, dir: &str, tool_home: &Path) 
             .and_then(Item::as_table_like_mut),
         crate::cli::executable(),
     ) {
-        for (_, server) in servers.iter_mut() {
+        for (key, server) in servers.iter_mut() {
             let Some(server) = server.as_table_like_mut() else {
                 continue;
             };
+            if let Some(home) = home {
+                let root = home.root_str();
+                if key.get() == "noending_mailbox"
+                    && server
+                        .get("command")
+                        .and_then(Item::as_str)
+                        .is_some_and(|cmd| managed(home, cmd))
+                    && server
+                        .get("args")
+                        .and_then(Item::as_array)
+                        .is_some_and(|args| {
+                            args.iter().map(toml_edit::Value::as_str).eq([
+                                "mcp",
+                                "serve",
+                                "--home",
+                                root.as_str(),
+                            ]
+                            .map(Some))
+                        })
+                    && server
+                        .get("env")
+                        .and_then(Item::as_table_like)
+                        .is_some_and(|env| {
+                            env.len() == 1
+                                && env.get("NOENDING_EXTERNAL_HOST").and_then(Item::as_str)
+                                    == Some("codex")
+                        })
+                {
+                    server.insert("command", value(cli.to_string_lossy().as_ref()));
+                    server.remove("env");
+                }
+            }
             if !server
                 .get("command")
                 .and_then(Item::as_str)

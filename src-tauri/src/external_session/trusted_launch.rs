@@ -444,6 +444,25 @@ pub(crate) fn prepare_codex_config(
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
+pub(super) fn relocated_command(
+    origin: &crate::workspace::home::relocation::connectors::Origin,
+    command: &str,
+    next: &std::path::Path,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(base) = command
+        .strip_suffix("/desktop-connector/v3/ne")
+        .map(std::path::Path::new)
+    {
+        return base
+            .join("desktop-connector/ne")
+            .to_str()
+            .is_some_and(|old| origin.command_matches(old, next));
+    }
+    origin.command_matches(command, next)
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
 pub(crate) fn managed_connector_path(path: &str) -> bool {
     let path = std::path::Path::new(path);
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -537,7 +556,7 @@ fn configure_codex(
                     .iter()
                     .any(|origin| {
                         exact(args, &origin.root)
-                            && old_command.is_some_and(|cmd| origin.command_matches(cmd, cli))
+                            && old_command.is_some_and(|cmd| relocated_command(origin, cmd, cli))
                     })
             {
                 return Err(invalid());

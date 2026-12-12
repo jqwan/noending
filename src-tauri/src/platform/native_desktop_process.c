@@ -85,7 +85,7 @@ bool noending_native_desktop_resource_sealed(const unsigned char *bytes, size_t 
     return sealed;
 }
 
-static bool signing_hash(SecCodeRef code, unsigned char hash[20], bool require_runtime) {
+static bool signing_hash(SecCodeRef code, unsigned char hash[20], bool require_runtime, bool codex_runtime) {
     CFDictionaryRef info = NULL;
     if (SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) != errSecSuccess ||
         !info) return false;
@@ -101,6 +101,10 @@ static bool signing_hash(SecCodeRef code, unsigned char hash[20], bool require_r
     bool restricted = true;
     if (entitlements) {
         for (size_t i = 0; i < sizeof exceptions / sizeof *exceptions; ++i) {
+            // Official Codex CLI embeds a JS runtime. This exception never
+            // applies to NoEnding, its connector, or a desktop verifier.
+            if (codex_runtime && (CFEqual(exceptions[i], CFSTR("com.apple.security.cs.allow-jit")) ||
+                CFEqual(exceptions[i], CFSTR("com.apple.security.cs.allow-unsigned-executable-memory")))) continue;
             if (CFDictionaryContainsKey(entitlements, exceptions[i])) restricted = false;
         }
     }
@@ -122,7 +126,7 @@ bool noending_native_desktop_file_hash(const char *path, unsigned char hash[20])
     SecStaticCodeRef code = NULL;
     bool valid = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code) == errSecSuccess &&
         SecStaticCodeCheckValidity(code, kSecCSStrictValidate, NULL) == errSecSuccess &&
-        signing_hash((SecCodeRef)code, hash, true);
+        signing_hash((SecCodeRef)code, hash, true, false);
     if (code) CFRelease(code);
     CFRelease(url);
     return valid;
@@ -131,9 +135,17 @@ bool noending_native_desktop_file_hash(const char *path, unsigned char hash[20])
 bool noending_native_desktop_live_hash(int pid, unsigned char hash[20], bool require_runtime) {
     SecCodeRef guest = copy_guest(pid);
     bool valid = guest && SecCodeCheckValidity(guest, kSecCSDefaultFlags, NULL) == errSecSuccess &&
-        signing_hash(guest, hash, require_runtime);
+        signing_hash(guest, hash, require_runtime, false);
     if (guest) CFRelease(guest);
     return valid;
+}
+
+bool noending_codex_runtime(int pid) {
+    unsigned char hash[20];
+    SecCodeRef guest = copy_guest(pid);
+    bool ok = guest && signing_hash(guest, hash, true, true);
+    if (guest) CFRelease(guest);
+    return ok;
 }
 
 struct stdio_endpoint {
@@ -182,4 +194,46 @@ bool noending_native_desktop_match_stdio(int child, int parent, bool pipes) {
     }
     free(fds);
     return matched_input && matched_output;
+}
+
+// Identify the native record held open for writing by the signed CLI.
+// Never take a PID or file path from the MCP caller. Recheck the vnode after
+// opening it on the NoEnding side so a rename cannot substitute another file.
+bool noending_external_cli_record(int pid, uint64_t dev, uint64_t ino,
+                                  char *reported, size_t capacity) {
+    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (bytes <= 0 || bytes > 4 * 1024 * 1024) return false;
+    // The host can open additional files between sizing and copying its
+    // descriptor list. Leave room for churn without relaxing the path match.
+    bytes += 64 * (int)sizeof(struct proc_fdinfo);
+    struct proc_fdinfo *fds = malloc((size_t)bytes);
+    if (!fds) return false;
+    int n = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, bytes);
+    bool found = false;
+    for (int i = 0; i < n / (int)sizeof(*fds); i++) {
+        if (fds[i].proc_fdtype != PROX_FDTYPE_VNODE) continue;
+        struct vnode_fdinfowithpath info;
+        if (proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDVNODEPATHINFO, &info, sizeof info)
+            != sizeof info || !(info.pfi.fi_openflags & 2 /* FWRITE */)) continue;
+        if (dev != (uint32_t)info.pvip.vip_vi.vi_stat.vst_dev ||
+            ino != info.pvip.vip_vi.vi_stat.vst_ino) continue;
+        const char *p = info.pvip.vip_path;
+        size_t length = strnlen(p, sizeof info.pvip.vip_path);
+        if (!length || length >= sizeof info.pvip.vip_path || length >= capacity) continue;
+        memcpy(reported, p, length + 1);
+        found = true;
+        break;
+    }
+    free(fds);
+    return found;
+}
+
+bool noending_external_cli_cwd(int pid, char *path, size_t capacity) {
+    struct proc_vnodepathinfo info;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) != sizeof info) return false;
+    const char *cwd = info.pvi_cdir.vip_path;
+    size_t n = strnlen(cwd, sizeof info.pvi_cdir.vip_path);
+    if (!n || n >= sizeof info.pvi_cdir.vip_path || n >= capacity) return false;
+    memcpy(path, cwd, n + 1);
+    return true;
 }

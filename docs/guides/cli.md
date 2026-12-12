@@ -165,7 +165,7 @@ ne session terminals --session SESSION_ID
 
 可用 `--model`、`--provider`、`--effort` 覆盖运行参数。省略消息只打开 TUI。新建先返回终端 ID、`session_id=null` 和 `binding=pending`；原生会话被摄入后通过 terminals 查询实际绑定，不猜测 ID。一个会话最多一个有效的 NoEnding 运行终端。
 
-`ne session identity` 只查询当前命令继承的 NoEnding 终端身份，返回 `data.session_id`，不接收显式身份参数，不需要自行读取环境变量或筛选终端列表。缺少终端上下文返回 `terminal_context_missing`，外部会话通过受信桌面连接器调用 `session_identity`；尚未绑定返回 `sender_unbound`，等待摄入后重试。后台服务不可用返回 `desktop_unavailable`，终端失效返回 `sender_unavailable`，不回退到其他会话。此查询不启动、同步或修改会话，也不需要请求编号。
+`ne session identity` 只查询当前命令继承的 NoEnding 终端身份，返回 `data.session_id`，不接收显式身份参数，不需要自行读取环境变量或筛选终端列表。缺少终端上下文返回 `terminal_context_missing`，受支持的桌面应用及 [macOS 系统终端中的会话](mcp.md#macos-系统终端中的会话) 通过受管 MCP 调用 `session_identity`，外部 shell 单独执行 `ne` 不继承这份证明；尚未绑定返回 `sender_unbound`，等待摄入后重试。后台服务不可用返回 `desktop_unavailable`，终端失效返回 `sender_unavailable`，不回退到其他会话。此查询不启动、同步或修改会话，也不需要请求编号。
 
 ## 会话信箱
 

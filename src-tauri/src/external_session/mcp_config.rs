@@ -42,7 +42,7 @@ pub(super) fn relocated_server_matches(existing: &Value, expected: &Value) -> bo
             let mut prior = expected.clone();
             prior["args"][1] = json!(origin.root);
             prior["command"] = json!(cmd);
-            origin.command_matches(cmd, Path::new(next)) && prior == *existing
+            trusted_launch::relocated_command(origin, cmd, Path::new(next)) && prior == *existing
         })
 }
 

@@ -616,3 +616,73 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         );
     }
 }
+
+#[test]
+fn managed_mcp_uses_private_terminal_transport_without_changing_external_config() {
+    for variant in ["ne", "v3/ne", "unmanaged/ne"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.join("ne").to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let host = fixture_roots(&root);
+        let cli = crate::cli::executable().unwrap();
+        let cmd = home.root.join("data/desktop-connector").join(variant);
+        let original = format!("[mcp_servers.noending_mailbox]\nenabled=false\ncommand='{}'\nargs=['mcp','serve','--home','{}']\n[mcp_servers.noending_mailbox.env]\nNOENDING_EXTERNAL_HOST='codex'\n",cmd.display(),home.root_str());
+        let src = host.codex.join("config.toml");
+        fs::write(&src, &original).unwrap();
+        let state = state_under(&root, AgentTool::Codex);
+        workspace_trust::stage_for_home(
+            Some(&home),
+            AgentTool::Codex,
+            &host,
+            &root,
+            &state.user_home,
+            &state.tool_home,
+        )
+        .unwrap();
+        let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
+        let config = text.parse::<toml_edit::Document>().unwrap();
+        let entry = &config["mcp_servers"]["noending_mailbox"];
+        let managed = !variant.starts_with("unmanaged");
+        let expected = if managed { &cli } else { &cmd };
+        assert_eq!(entry["command"].as_str(), expected.to_str());
+        assert_eq!(entry["enabled"].as_bool(), Some(false));
+        assert_eq!(entry.get("env_vars").is_some(), managed);
+        assert_eq!(entry.get("env").is_none(), managed);
+        if managed {
+            assert_eq!(entry["env_vars"].as_array().unwrap().len(), 3);
+        }
+        assert_eq!(fs::read_to_string(&src).unwrap(), original);
+
+        let state = state_under(&root, AgentTool::Antigravity);
+        let rel = ".gemini/config/mcp_config.json";
+        let src = host.home.join(rel);
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let agy = json!({"mcpServers":{"keep":{"command":"unrelated"},"noending_session_mailbox":{
+            "command":cmd,"args":["--home",home.root_str(),"mcp","serve"],"env":{"NOENDING_EXTERNAL_HOST":"antigravity"}
+        }}});
+        fs::write(&src, agy.to_string()).unwrap();
+        link_tool_resources(
+            AgentTool::Antigravity,
+            &host,
+            &state.user_home,
+            &state.tool_home,
+        )
+        .unwrap();
+        workspace_trust::agy_mcp(&home, &state.user_home, &host).unwrap();
+        let private = state.user_home.join(rel);
+        assert_eq!(private.is_symlink(), !managed);
+        let staged: Value = serde_json::from_slice(&fs::read(&private).unwrap()).unwrap();
+        let servers = &staged["mcpServers"];
+        assert_eq!(
+            servers["noending_session_mailbox"]["command"],
+            json!(expected)
+        );
+        assert_eq!(
+            servers["noending_session_mailbox"]["env"] == json!({}),
+            managed
+        );
+        assert_eq!(servers["keep"], agy["mcpServers"]["keep"]);
+        assert_eq!(fs::read_to_string(&src).unwrap(), agy.to_string());
+    }
+}
