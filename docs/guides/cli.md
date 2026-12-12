@@ -47,6 +47,10 @@ Codex 和 Claude Code 续接时共享所选会话当前可写的 JSONL 文件，
 
 每个内嵌 Pi 终端绑定一条会话。请从 NoEnding 新建或切换会话；在 Pi 内换到另一条原生会话时，原终端授权会随之结束。新建会话使用独立的会话目录。续接时根据已登记的会话 ID 和工作目录核对 JSONL 文件，只共享选中的一份记录；共享要求源文件和 NoEnding 位于同一磁盘卷。终端在启动时读取 Pi 已有的模型配置和登录凭据。要让以后新开的终端也沿用账号，请在系统终端的 Pi 中登录。内嵌终端里的配置和凭据副本随终端关闭清理。
 
+[更改数据存储目录](background.md#更改数据存储目录)后，原生记录仍可保留历史工作路径。NoEnding 只在会话、项目、工作目录登记、原生 ID 和所选记录一致时识别原路径。内嵌 Pi 在新档案目录续接同一条历史，保留原始 JSONL 文件头。若外部可写历史无法在目标卷继续共享，迁移会停在切换之前。
+
+搬迁完成后，桌面端下次配置受管连接器时会依据已完成的搬迁记录更新旧路径，重新核验连接身份。自定义命令、额外参数及指向其他工作区的配置会保留并提示冲突。
+
 Antigravity CLI 续接时，临时工具目录里只载入所选会话的数据库及其索引条目。Antigravity 使用独立的临时用户目录，登录状态以工具实际提示为准。NoEnding 不再限制运行工具使用本机代理的端口。
 
 参数依据：[Codex CLI](https://developers.openai.com/codex/cli/reference)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 与[沙箱说明](https://code.claude.com/docs/en/sandboxing)、[Antigravity CLI 权限](https://www.antigravity.google/docs/permissions?tab=cli)、[Pi 安全模型](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md)。

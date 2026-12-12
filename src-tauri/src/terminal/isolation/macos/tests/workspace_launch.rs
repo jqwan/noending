@@ -23,6 +23,187 @@ pub(super) fn fixture_roots(root: &Path) -> crate::skills::Roots {
 }
 
 #[test]
+fn relocation_before_first_identity_keeps_only_verified_external_resume_sources() {
+    use crate::{
+        agent,
+        terminal::native_history::{same_transcript, seed_pi},
+        workspace::{
+            home::{migrate_data_root, BootstrapPointer, PendingMigration},
+            vault,
+            wiring::WorkspaceLayer,
+        },
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = |name| NoEndingHome::new(root.join(name).to_str().unwrap(), None).unwrap();
+    let (old, new) = (home("original"), home("moved"));
+    let roots = fixture_roots(&root);
+    old.ensure_dirs().unwrap();
+    vault::mac::migrate(&old).unwrap();
+    let db = Db::open(&old.db_path).unwrap();
+    let (owner, project) = agent::create_user_profile(
+        &db,
+        &old,
+        &WorkspaceLayer::new(&old),
+        &roots,
+        agent::AgentProfileInput {
+            name: "Resume".into(),
+            soul_md: None,
+            intro: None,
+        },
+    )
+    .unwrap();
+    let cwd = old.root.join("agents").join(owner.to_string());
+    let path = crate::workspace::path_identity(cwd.to_str().unwrap());
+    let mut sources = vec![];
+    for agent in [AgentTool::Pi, AgentTool::Codex, AgentTool::ClaudeCode] {
+        let id = crate::storage::new_id();
+        let (original, relative, header) = match agent {
+            AgentTool::Pi => (
+                &roots.pi,
+                format!("sessions/{id}.jsonl"),
+                json!({"type":"session","id":id,"cwd":cwd,"version":3}),
+            ),
+            AgentTool::Codex => (
+                &roots.codex,
+                format!("sessions/2026/01/02/rollout-2026-01-02T03-04-05-{id}.jsonl"),
+                json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+            ),
+            _ => (
+                &roots.claude,
+                format!("projects/-project/{id}.jsonl"),
+                json!({"type":"user","sessionId":id,"cwd":cwd}),
+            ),
+        };
+        let file = if agent == AgentTool::Pi {
+            root.join("custom.jsonl")
+        } else {
+            original.join(&relative)
+        };
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, header.to_string()).unwrap();
+        let sid = db
+            .upsert_logical_session(
+                agent,
+                &id,
+                None,
+                None,
+                cwd.to_str(),
+                Some(&path),
+                None,
+                None,
+                None,
+                "fixture",
+                file.to_str().unwrap(),
+                &json!({}),
+            )
+            .unwrap()
+            .0;
+        let session = db.get_session(&sid).unwrap().unwrap();
+        let mut state = stage_at(
+            old.root
+                .join("terminal-state")
+                .join(crate::storage::new_id()),
+            agent,
+        );
+        fs::File::create_new(state.base.join(ACTIVE_FILE)).unwrap();
+        if agent == AgentTool::Pi {
+            fs::create_dir(state.home().join("sessions")).unwrap();
+            seed_pi(&db, &old, &session, state.home()).unwrap();
+        } else {
+            seed_session(&session, original, &old, state.home()).unwrap();
+        }
+        state.register_source(&db).unwrap();
+        state.retain();
+        let alias = state.home().join(&relative);
+        assert!(same_transcript(&file, &alias));
+        assert!(!state.base.join(ADMISSION_FILE).exists());
+        sources.push((sid, file, alias, header, original));
+    }
+    drop(db);
+    let plan = PendingMigration {
+        pointer_path: root.join("pointer.json"),
+        from: old.root.clone(),
+        to: new.root.clone(),
+    };
+    BootstrapPointer {
+        current_home: Some(old.root_str()),
+        pending_home: Some(new.root_str()),
+    }
+    .save(&plan.pointer_path)
+    .unwrap();
+    let reject = || {
+        assert!(migrate_data_root(&plan).is_err());
+        assert_eq!(
+            BootstrapPointer::load(&plan.pointer_path).0.current_home,
+            Some(old.root_str())
+        );
+        assert!(!new.db_path.exists());
+    };
+    let (_, source, alias, _, _) = &sources[0];
+    // A byte-identical file with a different inode isn't the selected head.
+    let unknown = root.join("other.jsonl");
+    fs::copy(source, &unknown).unwrap();
+    fs::remove_file(alias).unwrap();
+    fs::hard_link(&unknown, alias).unwrap();
+    reject();
+    fs::remove_file(alias).unwrap();
+    fs::hard_link(source, alias).unwrap();
+    let extra = alias.with_file_name("unrecognized.jsonl");
+    fs::hard_link(source, &extra).unwrap();
+    reject();
+    fs::remove_file(extra).unwrap();
+    for (_, source, _, header, _) in &sources {
+        for field in ["id", "cwd"] {
+            let mut bad = header.clone();
+            let body = if bad["type"] == "session_meta" {
+                &mut bad["payload"]
+            } else {
+                &mut bad
+            };
+            if field == "cwd" {
+                body["cwd"] = json!("/unrelated");
+            } else if body.get("sessionId").is_some() {
+                body["sessionId"] = json!(crate::storage::new_id());
+            } else {
+                body["id"] = json!(crate::storage::new_id());
+            }
+            fs::write(source, bad.to_string()).unwrap();
+            reject();
+        }
+        fs::write(source, header.to_string()).unwrap();
+    }
+    migrate_data_root(&plan).unwrap();
+    let db = Db::open(&new.db_path).unwrap();
+    for (sid, source, alias, header, original) in sources {
+        let session = db.get_session(&sid).unwrap().unwrap();
+        assert_eq!(session.project_id.as_ref(), Some(&project.id));
+        assert_eq!(session.source_path, source.to_str().unwrap());
+        assert_eq!(db.sessions_for_ingestion(session.agent).unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&source).unwrap(), header.to_string());
+        assert!(same_transcript(&source, &alias));
+        assert!(!new
+            .root
+            .join(alias.strip_prefix(&old.root).unwrap())
+            .exists());
+        let fresh = stage_at(
+            new.root
+                .join("terminal-state")
+                .join(crate::storage::new_id()),
+            session.agent,
+        );
+        let head = if session.agent == AgentTool::Pi {
+            fs::create_dir(fresh.home().join("sessions")).unwrap();
+            seed_pi(&db, &new, &session, fresh.home()).unwrap()
+        } else {
+            seed_session(&session, original, &new, fresh.home()).unwrap();
+            fresh.home().join(source.strip_prefix(original).unwrap())
+        };
+        assert!(same_transcript(&head, &source));
+    }
+}
+
+#[test]
 fn existing_user_resources_and_terminal_mcp_survive_trust_projection() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

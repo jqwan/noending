@@ -223,7 +223,7 @@ function WorkspaceStorageSettings() {
             <span>存储根目录</span>
             <span className="badge" title="系统环境变量标识：NOENDING_HOME">NOENDING_HOME</span>
             <span className="badge" title="路径来源">{homeSourceLabel(settings.home_source)}</span>
-            {relocationPending && <span className="badge warn">待重启生效</span>}
+            {relocationPending && <span className="badge warn">{settings.relocation_error ? "迁移未完成" : "待重启生效"}</span>}
           </div>
           <button className="btn small primary" onClick={() => setEditing(true)}>更改位置…</button>
         </div>
@@ -253,7 +253,7 @@ function WorkspaceStorageSettings() {
             <ClickablePath path={settings.db_path} />
           </div>
           <div className="muted small" style={{ margin: 0 }}>
-            {relocationPending ? "当前仍在写入此位置；搬迁将在下次重启时执行。" : "本地数据库文件，记录任务图、会话流与配置元数据。"}
+            {relocationPending ? "当前仍在写入此位置。完全退出后重新启动时会尝试迁移。" : "本地数据库文件，记录任务图、会话流与配置元数据。"}
           </div>
         </div>
       </div>
@@ -276,25 +276,21 @@ function WorkspaceStorageSettings() {
       )}
 
       {relocationPending && (
-        <WarnCallout title="搬迁已登记，请完全退出后重新打开">
+        <WarnCallout title={settings.relocation_error ? "上次迁移未完成，仍使用原目录" : "搬迁已登记，请完全退出后重新打开"}>
+          {settings.relocation_error && <div>{settings.relocation_error}</div>}
           <div>
             {pending ? (
               <>
-                下次启动时 NoEnding 会将数据搬迁至{" "}
+                下次正常启动时 NoEnding 会尝试搬迁至{" "}
                 <ClickablePath path={pending} />
-                ，搬迁完成后才会打开数据库。
+                ，核验成功后才会切换。
               </>
             ) : (
               <>位置变更已登记，但未读到目标路径。在此之前搬迁不会执行。</>
             )}
           </div>
           <div>当前进程仍在使用并写入上方显示的数据库路径。</div>
-          <div>
-            搬迁仅移动应用专有的 <span className="mono">data/</span>、<span className="mono">runtime/</span>、<span className="mono">logs/</span>；跨磁盘时会完整复制并保留原件。
-          </div>
-          <div>
-            <strong>原目录中的 <span className="mono">workspace/</span> 文件不会被移动</strong>。
-          </div>
+          <RelocationScope />
         </WarnCallout>
       )}
 
@@ -322,10 +318,16 @@ function WarnCallout({ title, children }: {
   );
 }
 
-/**
- * 更改数据存储目录：只登记下一次启动要搬去的地方。
- * 搬迁应用专属的 data/、runtime/、logs/，原存储目录下的 workspace/ 用户文件保持原样。
- */
+function RelocationScope() {
+  return (
+    <>
+      <div>请选择空目录，并预留一份完整副本的空间。迁移包括数据库、智能体档案、团队任命、职位模板、信箱图片、内嵌终端历史、配对记录、设置与日志。</div>
+      <div>普通项目、外接目录和 <span className="mono">workspace/</span> 下的用户代码保留在原处。原存储目录也会保留迁移时的副本。</div>
+      <div>请先退出使用该目录的 CLI、MCP 和原生会话。若原生历史需要共享写入，请选择与记录相同的磁盘卷。无法安全迁移时会保留原位置和迁移计划。</div>
+    </>
+  );
+}
+
 function ChangeHomeModal({ current, onClose, onSaved }: {
   current: WorkspaceSettings;
   onClose: () => void;
@@ -405,16 +407,9 @@ function ChangeHomeModal({ current, onClose, onSaved }: {
 
       <WarnCallout title="迁移机制说明">
         <div>
-          此操作仅<strong>登记迁移计划</strong>。请在设置中选择「完全退出」，再次启动时会在打开数据库之前完成数据搬迁，
-          迁移成功后才会切换到新位置。
+          此操作仅<strong>登记迁移计划</strong>。请在设置中选择「完全退出」并重新打开 NoEnding。验证副本及会话归属后才会切换到新位置。
         </div>
-        <div>
-          搬迁的内容包含应用专属的 <span className="mono">data/</span>（数据库）、<span className="mono">runtime/</span>（运行缓存）与 <span className="mono">logs/</span>（日志）。
-        </div>
-        <div>
-          <strong>原目录下的 <span className="mono">workspace/</span> 用户代码文件不会被移动或删除</strong>：
-          文件保留在原路径。
-        </div>
+        <RelocationScope />
         {current.home_source === "explicit_env" && (
           <div>
             <strong>注意</strong>：环境变量 <span className="mono">NOENDING_HOME</span> 仍具有更高优先级。在取消该环境变量前，重启仍将优先使用其指定的目录。

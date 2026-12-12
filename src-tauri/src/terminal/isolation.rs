@@ -144,6 +144,25 @@ impl FileScope {
         read.commit()?;
         drop(connection);
         let mut excluded = BTreeSet::new();
+        // Retired Homes are recovery copies, never extra authorizations. Preserve
+        // access to ordinary projects and independently attached directories.
+        for root in crate::workspace::home::relocation::protected_homes(home)? {
+            if root != home_root {
+                for sub in [
+                    "vault",
+                    "agents",
+                    "teams",
+                    "role-templates",
+                    "data",
+                    "runtime",
+                    "terminal-state",
+                    "mailbox-images",
+                    ".access",
+                ] {
+                    excluded.insert(root.join(sub));
+                }
+            }
+        }
         if !permissions.vault {
             // During an interrupted migration both legacy and vault paths
             // may be live. Protect both until every exchange is complete.

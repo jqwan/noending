@@ -23,21 +23,36 @@ pub(crate) fn prepare_config(
     ensure_endpoint(&profile, executable, &home.root_str())
 }
 
-fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> CliResult<()> {
+pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> CliResult<()> {
     let path = profile.join("noending-connector.json");
     let expected = serde_json::json!({"home":home,"executable":executable});
     let before = read_optional(&path)?;
-    if path.is_symlink()
-        || (!before.is_empty()
-            && serde_json::from_str::<serde_json::Value>(&before).ok() != Some(expected.clone()))
-    {
+    let current = serde_json::from_str::<serde_json::Value>(&before).ok();
+    let changed = current.as_ref() != Some(&expected);
+    let managed = current.as_ref().is_some_and(|entry| {
+        crate::workspace::home::relocation::connectors::origins(home)
+            .iter()
+            .any(|origin| {
+                entry["executable"].as_str().is_some_and(|cmd| {
+                    origin.command_matches(cmd, executable)
+                        && *entry == serde_json::json!({"home":origin.root,"executable":cmd})
+                })
+            })
+    });
+    if path.is_symlink() || (!before.is_empty() && changed && !managed) {
         return Err(CliError::new(
             "dsh_bridge_conflict",
             "DeepSeek Harness 已连接其他 NoEnding 目录",
         ));
     }
     ensure_bridge(profile)?;
-    if before.is_empty() {
+    if changed {
+        if path.is_symlink() || read_optional(&path)? != before {
+            return Err(CliError::new(
+                "dsh_bridge_conflict",
+                "DeepSeek Harness 配置已变化",
+            ));
+        }
         write_private_atomic(&path, &expected.to_string())?;
     }
     Ok(())

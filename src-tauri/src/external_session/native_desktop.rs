@@ -1,7 +1,7 @@
 //! Native desktop MCP connectors use macOS process evidence at the socket boundary.
 //! No launch secret. Each application must prove its live transport and publisher.
 mod apps;
-use super::mcp_config::{config_conflict, managed_server_matches};
+use super::mcp_config::{config_conflict, managed_server_matches, relocated_server_matches};
 pub(super) use apps::managed_profile;
 mod installation;
 
@@ -505,7 +505,12 @@ pub(super) fn call(
     result
 }
 
-fn configure(path: &Path, plugin: &Path, executable: &Path, home: &str) -> CliResult<()> {
+pub(super) fn configure(
+    path: &Path,
+    plugin: &Path,
+    executable: &Path,
+    home: &str,
+) -> CliResult<()> {
     let path = if path.is_symlink() {
         fs::canonicalize(path)?
     } else {
@@ -527,10 +532,10 @@ fn configure(path: &Path, plugin: &Path, executable: &Path, home: &str) -> CliRe
         .pointer_mut("/mcp/servers")
         .and_then(Value::as_object_mut)
     {
-        if servers
-            .get(LEGACY_SERVER)
-            .is_some_and(|existing| managed_server_matches(existing, &connector))
-        {
+        if servers.get(LEGACY_SERVER).is_some_and(|existing| {
+            managed_server_matches(existing, &connector)
+                || relocated_server_matches(existing, &connector)
+        }) {
             servers.remove(LEGACY_SERVER);
         }
     }
@@ -552,6 +557,31 @@ fn configure(path: &Path, plugin: &Path, executable: &Path, home: &str) -> CliRe
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or_else(config_conflict)?;
+    for origin in crate::workspace::home::relocation::connectors::origins(home) {
+        let old = Path::new(&origin.root).join("data/zcode-mailbox-plugin");
+        if !dirs.contains(&json!(old)) {
+            continue;
+        }
+        // Only replace a complete, generated plugin. Never load two Homes.
+        let inspect = |rel: &str| -> CliResult<Value> {
+            let file = old.join(rel);
+            if old.is_symlink() || file.is_symlink() {
+                return Err(config_conflict());
+            }
+            serde_json::from_str(&read_config(&file)?.ok_or_else(config_conflict)?)
+                .map_err(|_| config_conflict())
+        };
+        let existing = inspect(".mcp.json")?;
+        let server = &existing["mcpServers"]["mailbox"];
+        if inspect(".zcode-plugin/plugin.json")? != json!({"name":PLUGIN_NAME,"version":"1.0.0"})
+            || existing != json!({"mcpServers":{"mailbox":server}})
+            || server["args"][1] != origin.root
+            || !relocated_server_matches(server, &connector)
+        {
+            return Err(config_conflict());
+        }
+        dirs.retain(|item| *item != json!(old));
+    }
     let plugin_dir = json!(plugin);
     if !dirs.contains(&plugin_dir) {
         dirs.push(plugin_dir);

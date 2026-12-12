@@ -219,6 +219,11 @@ pub(crate) fn workspace_team_path(home: &NoEndingHome) -> PathBuf {
     directory(home).join(WORKSPACE_FILE)
 }
 
+/// Snapshot validation never initializes a missing team or consumes a pending appointment.
+pub(crate) fn relocation_team_revision(home: &NoEndingHome) -> Result<Option<String>> {
+    Ok(load(&directory(home))?.map(|doc| doc.revision))
+}
+
 fn team_id(id: &str) -> Result<Uuid> {
     Uuid::parse_str(id).map_err(|_| other("团队 ID 无效。"))
 }

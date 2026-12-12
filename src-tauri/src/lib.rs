@@ -64,6 +64,7 @@ pub fn run() {
                 }
             };
             app.manage(runtime);
+            app.manage(startup.settings());
             for note in &startup.notes {
                 eprintln!("[noending] {note}");
             }

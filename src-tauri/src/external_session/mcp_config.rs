@@ -28,6 +28,24 @@ pub(super) fn managed_server_matches(existing: &Value, expected: &Value) -> bool
     candidate == *expected
 }
 
+pub(super) fn relocated_server_matches(existing: &Value, expected: &Value) -> bool {
+    let (Some(current), Some(cmd), Some(next)) = (
+        expected["args"][1].as_str(),
+        existing["command"].as_str(),
+        expected["command"].as_str(),
+    ) else {
+        return false;
+    };
+    crate::workspace::home::relocation::connectors::origins(current)
+        .iter()
+        .any(|origin| {
+            let mut prior = expected.clone();
+            prior["args"][1] = json!(origin.root);
+            prior["command"] = json!(cmd);
+            origin.command_matches(cmd, Path::new(next)) && prior == *existing
+        })
+}
+
 pub(crate) fn update_servers(
     path: &Path,
     host: ExternalHost,
@@ -66,7 +84,9 @@ pub(crate) fn update_servers(
         if *existing == expected {
             return Ok(());
         }
-        if !managed_server_matches(existing, &expected) {
+        if !managed_server_matches(existing, &expected)
+            && !relocated_server_matches(existing, &expected)
+        {
             return Err(config_conflict());
         }
     }

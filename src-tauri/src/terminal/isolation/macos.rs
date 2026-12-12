@@ -51,6 +51,8 @@ const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const PROFILE: &str = r##"
 (version 1)
 (allow default)
+; Private staging must remain inaccessible even to a process started before the move.
+(deny file-read* file-write* file-map-executable (regex #"/\.access/noending-move-[0-9a-f-]+(/|$)"))
 ; The host owns the identity broker and transcript admission records.
 (deny file-write* (regex #"^/private/tmp/ne-terminal-[0-9a-f-]+(/|$)"))
 "##;
@@ -175,7 +177,7 @@ impl NativeState {
             let bound = db.get_session(id)?.ok_or_else(|| other("会话不存在。"))?;
             if agent == AgentTool::Pi {
                 pi_resume = Some(crate::terminal::native_history::seed_pi(
-                    home, &bound, &tool_home,
+                    db, home, &bound, &tool_home,
                 )?);
             } else {
                 seed_session(&bound, &original, home, &tool_home)?;
@@ -422,14 +424,14 @@ pub(crate) fn clean_stale_credentials(home: &NoEndingHome) {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TranscriptAdmission {
-    agent: AgentTool,
-    native_id: String,
-    source: PathBuf,
-    cwd: PathBuf,
+    pub(crate) agent: AgentTool,
+    pub(crate) native_id: String,
+    pub(crate) source: PathBuf,
+    pub(crate) cwd: PathBuf,
     pub(crate) project: String,
-    resume_session: Option<String>,
+    pub(crate) resume_session: Option<String>,
 }
 
 impl TranscriptAdmission {
@@ -439,12 +441,34 @@ impl TranscriptAdmission {
     }
 
     pub(crate) fn accepts(&self, agent: AgentTool, native_id: &str, cwd: Option<&str>) -> bool {
-        agent == self.agent
-            && native_id == self.native_id
-            && cwd
-                .and_then(|cwd| Path::new(cwd).canonicalize().ok())
-                .as_ref()
-                == Some(&self.cwd)
+        if agent != self.agent || native_id != self.native_id {
+            return false;
+        }
+        let Some(actual) = cwd.and_then(|cwd| Path::new(cwd).canonicalize().ok()) else {
+            return false;
+        };
+        if actual == self.cwd {
+            return true;
+        }
+        // An admission issued before in-place vault organization is bound to
+        // this stage's Home. Only the exact application-owned alias is valid.
+        let Some(root) = self
+            .source
+            .ancestors()
+            .find(|p| p.ends_with("terminal-state"))
+            .and_then(Path::parent)
+        else {
+            return false;
+        };
+        let Ok(rel) = self.cwd.strip_prefix(root) else {
+            return false;
+        };
+        rel.starts_with("agents")
+            && root
+                .join("vault/.noending-v1")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+            && crate::workspace::vault::physical(root, rel) == actual
     }
 }
 
@@ -480,13 +504,29 @@ impl RestrictedIdentity {
         expected_native_id: Option<&str>,
         event: &crate::terminal::identity::NativeIdentityEvent,
     ) -> Result<bool> {
-        if expected_native_id.is_some_and(|id| id != event.native_id)
-            || event
-                .cwd
-                .as_ref()
-                .is_some_and(|cwd| Path::new(cwd).canonicalize().ok().as_ref() != Some(&self.cwd))
-        {
+        if expected_native_id.is_some_and(|id| id != event.native_id) {
             return Ok(false);
+        }
+        if let Some(cwd) = &event.cwd {
+            if Path::new(cwd).canonicalize().ok().as_ref() != Some(&self.cwd) {
+                let Some(session) = self
+                    .resume_session
+                    .as_deref()
+                    .map(|id| db.get_session(id))
+                    .transpose()?
+                    .flatten()
+                else {
+                    return Ok(false);
+                };
+                if session.agent != agent
+                    || session.root_native_session_id != event.native_id
+                    || session.project_id.as_deref() != Some(&self.project)
+                    || !crate::workspace::home::relocation::previous_session_cwds(db, &session)?
+                        .contains(cwd)
+                {
+                    return Ok(false);
+                }
+            }
         }
         let Some(source) = event.source_path.as_deref() else {
             return Ok(expected_native_id.is_some());
@@ -1063,8 +1103,24 @@ impl Prepared {
                 .ok_or_else(|| other("Pi 续接命令缺少会话选择参数。"))?
                 * 2
                 + 1;
-            command.args(&cmd.args[..index]);
-            command.arg(resume);
+            let sessions = resume.parent().ok_or_else(|| other("Pi 续接目录无效"))?;
+            if sessions == state.tool_home.join("sessions") {
+                command.args(&cmd.args[..index]);
+                command.arg(resume);
+            } else {
+                let entries = fs::read_dir(sessions)?.collect::<std::io::Result<Vec<_>>>()?;
+                if sessions.parent() != Some(state.tool_home.join("sessions").as_path())
+                    || entries.len() != 1
+                    || entries[0].path() != *resume
+                    || !entries[0].file_type()?.is_file()
+                {
+                    return Err(other("Pi 续接目录中出现其他会话，已停止启动。"));
+                }
+                command.args(&cmd.args[..index - 1]);
+                command.arg("--continue");
+                command.arg("--session-dir");
+                command.arg(sessions);
+            }
             command.args(&cmd.args[index + 1..]);
         } else {
             command.args(&cmd.args);

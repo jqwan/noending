@@ -108,10 +108,16 @@ fn checked_transcript(
     tool: AgentTool,
     id: &str,
     cwd: Option<&str>,
+    previous: &[String],
 ) -> Result<Option<HistoryBase>> {
     if !file.metadata()?.is_file() {
         return Err(other("会话记录必须是普通文件。"));
     }
+    let known_cwd = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .is_some_and(|raw| Some(raw) == cwd || previous.iter().any(|old| old == raw))
+    };
     let mut reader = BufReader::new(file.take(4 * 1024 * 1024));
     let mut bytes = Vec::new();
     for _ in 0..32 {
@@ -126,7 +132,7 @@ fn checked_transcript(
             if line["type"] == "session"
                 && line["id"].as_str() == Some(id)
                 && cwd.is_some()
-                && line["cwd"].as_str() == cwd
+                && known_cwd(&line["cwd"])
             {
                 return Ok(None);
             }
@@ -134,6 +140,9 @@ fn checked_transcript(
         }
         if tool == AgentTool::Codex && line["type"] == "session_meta" {
             let meta = &line["payload"];
+            if cwd.is_some() && meta.get("cwd").is_some_and(|v| !known_cwd(v)) {
+                return Err(other("Codex 记录的工作目录与原会话不一致。"));
+            }
             if meta["id"].as_str().or_else(|| meta["session_id"].as_str()) == Some(id) {
                 let base: Option<HistoryBase> =
                     serde_json::from_value(meta["history_base"].clone())?;
@@ -151,6 +160,9 @@ fn checked_transcript(
         }
         if tool == AgentTool::ClaudeCode {
             if let Some(session) = line["sessionId"].as_str() {
+                if cwd.is_some() && line.get("cwd").is_some_and(|v| !known_cwd(v)) {
+                    return Err(other("Claude Code 记录的工作目录与原会话不一致。"));
+                }
                 if session == id {
                     return Ok(None);
                 }
@@ -159,6 +171,16 @@ fn checked_transcript(
         }
     }
     Err(other("会话记录的原生 ID 与当前会话不符。"))
+}
+
+pub(crate) fn check_header(
+    file: &File,
+    tool: AgentTool,
+    id: &str,
+    cwd: Option<&str>,
+    previous: &[String],
+) -> Result<()> {
+    checked_transcript(file, tool, id, cwd, previous).map(|_| ())
 }
 
 fn is_layout(path: &Path, tool: AgentTool, id: &str) -> bool {
@@ -217,7 +239,7 @@ fn private_location<'a>(private: &Path, source: &'a Path, tool: AgentTool) -> Op
 }
 
 enum Handoff<'a> {
-    Pi(Option<&'a str>),
+    Pi(Option<&'a str>, &'a [String]),
     Resume(&'a Path),
     Publish,
 }
@@ -233,11 +255,11 @@ fn share(
 ) -> Result<()> {
     let (sdir, sname) = parent_at(from, src, false)?;
     let source = open_at(&sdir, &sname, libc::O_RDONLY)?;
-    let cwd = match handoff {
-        Handoff::Pi(cwd) => cwd,
-        _ => None,
+    let (cwd, previous) = match handoff {
+        Handoff::Pi(cwd, previous) => (cwd, previous),
+        _ => (None, &[] as &[String]),
     };
-    let base = checked_transcript(&source, tool, id, cwd)?;
+    let base = checked_transcript(&source, tool, id, cwd, previous)?;
     let (ddir, dname) = parent_at(to, dest, true)?;
     match open_at(&ddir, &dname, libc::O_RDONLY) {
         Ok(existing) => {
@@ -290,9 +312,45 @@ fn share(
     publish
 }
 
+fn pi_project_dir(cwd: &Path) -> Result<String> {
+    let encoded = cwd
+        .to_str()
+        .ok_or_else(|| other("Pi 工作目录编码无效"))?
+        .trim_start_matches('/')
+        .replace(['/', '\\', ':'], "-");
+    Ok(format!("--{encoded}--"))
+}
+
+/// Only accept names that seed() or seed_pi() would actually have installed.
+/// This checks an unreported alias for omission, never for admission.
+pub(crate) fn is_resume_seed(
+    tool: AgentTool,
+    id: &str,
+    source: &Path,
+    alias: &Path,
+    cwd: &Path,
+) -> bool {
+    let root = match tool {
+        AgentTool::Pi => {
+            let base = Path::new("home/.pi/agent/sessions");
+            let file = format!("{id}.jsonl");
+            return uuid::Uuid::parse_str(id).is_ok()
+                && (alias == base.join(&file)
+                    || pi_project_dir(cwd).is_ok_and(|dir| alias == base.join(dir).join(&file)));
+        }
+        AgentTool::Codex => "home/.codex",
+        AgentTool::ClaudeCode => "home/.claude",
+        _ => return false,
+    };
+    alias
+        .strip_prefix(root)
+        .is_ok_and(|layout| is_layout(layout, tool, id) && source.ends_with(layout))
+}
+
 /// Pi supports project-local and custom transcript locations. Pin the selected
 /// file, verify its native header, and expose only that inode in the new session store.
 pub(super) fn seed_pi(
+    db: &crate::storage::Db,
     home: &crate::workspace::home::NoEndingHome,
     session: &crate::domain::Session,
     target: &Path,
@@ -318,7 +376,23 @@ pub(super) fn seed_pi(
     if file != source {
         require_admission(&home.root.join("terminal-state"), &file, session)?;
     }
-    let dest = std::path::PathBuf::from("sessions").join(format!("{id}.jsonl"));
+    let previous = crate::workspace::home::relocation::previous_session_cwds(db, session)?;
+    let mut sessions = std::path::PathBuf::from("sessions");
+    if !previous.is_empty() {
+        // Pi --session reads cwd from the original JSONL header. Continue in
+        // the new cwd instead, using its default project store with exactly
+        // one pinned record. Never rewrite the original or fork its native ID.
+        let cwd = Path::new(
+            session
+                .cwd
+                .as_deref()
+                .ok_or_else(|| other("Pi 会话缺少工作目录"))?,
+        )
+        .canonicalize()?;
+        sessions.push(pi_project_dir(&cwd)?);
+        fs::create_dir(target.join(&sessions))?;
+    }
+    let dest = sessions.join(format!("{id}.jsonl"));
     let root = Path::new("/");
     share(
         root,
@@ -327,7 +401,7 @@ pub(super) fn seed_pi(
         &dest,
         AgentTool::Pi,
         id,
-        Handoff::Pi(session.cwd.as_deref()),
+        Handoff::Pi(session.cwd.as_deref(), &previous),
     )?;
     Ok(target.join(dest))
 }
@@ -827,7 +901,7 @@ mod tests {
                 dest,
                 AgentTool::Pi,
                 id,
-                Handoff::Pi(Some(cwd)),
+                Handoff::Pi(Some(cwd), &[]),
             )
         };
         assert!(seed("other", "/project").is_err());

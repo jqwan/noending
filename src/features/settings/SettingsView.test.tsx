@@ -66,6 +66,8 @@ it("opens modal to change data storage directory and can submit new path", async
 
   fireEvent.click(screen.getByRole("button", { name: "更改位置…" }));
   expect(screen.getByText("更改数据存储目录")).toBeTruthy();
+  expect(screen.getByText(/智能体档案、团队任命、职位模板/)).toBeTruthy();
+  expect(screen.getByText(/与记录相同的磁盘卷/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "浏览…" })).toBeTruthy();
 
   fireEvent.change(screen.getByPlaceholderText("/tmp/noending"), {
@@ -75,6 +77,20 @@ it("opens modal to change data storage directory and can submit new path", async
 
   await screen.findByText("待重启生效");
   expect(api.setNoendingHome).toHaveBeenCalledWith("/custom/storage/dir");
+});
+
+it("shows the last relocation error beside the active and pending directories", async () => {
+  vi.mocked(api.getWorkspaceSettings).mockResolvedValueOnce({
+    noending_home: "/tmp/original", db_path: "/tmp/original/data/noending.db",
+    pending_home: "/tmp/occupied", restart_required: true, home_source: "bootstrap",
+    relocation_error: "目标存储目录已有内容，请选择空目录。",
+  });
+  render(<SettingsView />);
+  await screen.findByText("上次迁移未完成，仍使用原目录");
+  expect(screen.getByText("目标存储目录已有内容，请选择空目录。")).toBeTruthy();
+  expect(screen.getByText("/tmp/original/data/noending.db")).toBeTruthy();
+  expect(screen.getByText("/tmp/occupied")).toBeTruthy();
+  expect(screen.queryByText("待重启生效")).toBeNull();
 });
 
 beforeEach(() => {

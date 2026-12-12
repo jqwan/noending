@@ -394,6 +394,38 @@ impl LaunchAuthorization {
     }
 }
 
+/// Keep user revocations without writing old launch tickets or process
+/// approvals to the target, even if staging is interrupted.
+pub(crate) fn relocated_authorization(
+    home: &NoEndingHome,
+    rel: &std::path::Path,
+    source: &fs::File,
+) -> crate::error::Result<Option<Vec<u8>>> {
+    let path = home.root.join(rel);
+    for host in [
+        ExternalHost::Codex,
+        ExternalHost::Dsh,
+        ExternalHost::ZCode,
+        ExternalHost::QoderCn,
+        #[cfg(windows)]
+        ExternalHost::QoderWindows,
+        ExternalHost::Antigravity,
+        ExternalHost::WorkBuddy,
+    ] {
+        if path != LaunchAuthorization::path(home, host) {
+            continue;
+        }
+        let previous: LaunchAuthorization = serde_json::from_reader(source)?;
+        let clean = LaunchAuthorization {
+            enabled: previous.enabled,
+            excluded_sessions: previous.excluded_sessions,
+            ..Default::default()
+        };
+        return Ok(Some(serde_json::to_vec(&clean)?));
+    }
+    Ok(None)
+}
+
 pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> CliResult<()> {
     transport::publish_private(path, content)
 }
@@ -412,7 +444,7 @@ pub(crate) fn prepare_codex_config(
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
-pub(super) fn managed_connector_path(path: &str) -> bool {
+pub(crate) fn managed_connector_path(path: &str) -> bool {
     let path = std::path::Path::new(path);
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -468,18 +500,51 @@ fn configure_codex(
         server.insert("args", value(expected_args.into_iter().collect::<Array>()));
     } else {
         let old_command = server.get("command").and_then(Item::as_str);
-        if !server
+        let args = server
             .get("args")
             .and_then(Item::as_array)
-            .is_some_and(|args| {
-                args.iter()
-                    .map(toml_edit::Value::as_str)
-                    .eq(expected_args.iter().copied().map(Some))
-            })
-        {
-            return Err(invalid());
-        }
-        if old_command != Some(cli_path.as_ref()) {
+            .ok_or_else(invalid)?;
+        let exact = |args: &Array, home: &str| {
+            args.iter()
+                .map(toml_edit::Value::as_str)
+                .eq(["mcp", "serve", "--home", home].into_iter().map(Some))
+        };
+        if !exact(args, &home_root) {
+            // Cross-Home repair is stricter than a same-Home executable upgrade:
+            // the entire old definition must be one the desktop would generate.
+            let env = server
+                .get("env")
+                .and_then(Item::as_table_like)
+                .ok_or_else(invalid)?;
+            let fields = if cfg!(target_os = "macos") {
+                server.len() == 3
+            } else {
+                server.len() == 4
+                    && server
+                        .get("env_vars")
+                        .and_then(Item::as_array)
+                        .is_some_and(|names| {
+                            names
+                                .iter()
+                                .map(toml_edit::Value::as_str)
+                                .eq([Some(LAUNCH_KEY_ENV)])
+                        })
+            };
+            if !fields
+                || env.len() != 1
+                || env.get("NOENDING_EXTERNAL_HOST").and_then(Item::as_str) != Some("codex")
+                || !crate::workspace::home::relocation::connectors::origins(&home_root)
+                    .iter()
+                    .any(|origin| {
+                        exact(args, &origin.root)
+                            && old_command.is_some_and(|cmd| origin.command_matches(cmd, cli))
+                    })
+            {
+                return Err(invalid());
+            }
+            server.insert("args", value(expected_args.into_iter().collect::<Array>()));
+            server.insert("command", value(cli_path.as_ref()));
+        } else if old_command != Some(cli_path.as_ref()) {
             // Repair only the managed entry for this Home, not an unrelated server.
             let managed = old_command.is_some_and(managed_connector_path)
                 && server
@@ -696,5 +761,113 @@ mod tests {
             "codex_config_conflict"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn completed_home_move_updates_only_exact_managed_connectors_and_retires_old_approvals() {
+        use crate::{
+            external_session::{dsh_desktop, mcp_config, native_desktop},
+            workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration},
+        };
+        use serde_json::Value;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let from = NoEndingHome::new(base.join("old").to_str().unwrap(), None).unwrap();
+        let to = NoEndingHome::new(base.join("new").to_str().unwrap(), None).unwrap();
+        from.ensure_dirs().unwrap();
+        drop(crate::storage::Db::open(&from.db_path).unwrap());
+        crate::workspace::vault::mac::migrate(&from).unwrap();
+        let old = from.root.join("vault/data/desktop-connector/ne");
+        let next = to.data_dir.join("desktop-connector/ne");
+        let mut previous = LaunchAuthorization {
+            enabled: true,
+            tickets: vec![[12; 32]],
+            ..Default::default()
+        };
+        previous.excluded_sessions.insert("revoked".into());
+        previous.save(&from).unwrap();
+        let config = base.join("config.toml");
+        fs::write(
+            &config,
+            "# preserve\n[mcp_servers.elsewhere]\ncommand = 'custom'\n",
+        )
+        .unwrap();
+        configure_codex(&config, &old, &from).unwrap();
+        let saved = fs::read_to_string(&config).unwrap();
+        let other = base.join("settings.json");
+        mcp_config::update_servers(&other, ExternalHost::WorkBuddy, &from, &old).unwrap();
+        let profile = base.join("profile");
+        dsh_desktop::ensure_endpoint(&profile, &old, &from.root_str()).unwrap();
+        let plugins = base.join("plugins.json");
+        native_desktop::configure(
+            &plugins,
+            &from.data_dir.join("zcode-mailbox-plugin"),
+            &old,
+            &from.root_str(),
+        )
+        .unwrap();
+        let pending = PendingMigration {
+            from: from.root.clone(),
+            to: to.root.clone(),
+            pointer_path: base.join("pointer.json"),
+        };
+        BootstrapPointer {
+            current_home: Some(from.root_str()),
+            pending_home: Some(to.root_str()),
+        }
+        .save(&pending.pointer_path)
+        .unwrap();
+        assert!(configure_codex(&config, &next, &to).is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+        migrate_data_root(&pending).unwrap();
+        let clean = LaunchAuthorization::load(&to, ExternalHost::Codex).unwrap();
+        assert!(clean.tickets.is_empty() && clean.excluded_sessions.contains("revoked"));
+        for bad in [
+            saved.replace(old.to_str().unwrap(), "/somewhere/else/ne"),
+            saved.replace("NOENDING_EXTERNAL_HOST", "UNRELATED"),
+            saved.replace("\"--home\"", "\"--extra\", \"--home\""),
+            saved.replace("command = \"", "extra = true\ncommand = \""),
+            saved.replace(&from.root_str(), "/other-home"),
+        ] {
+            assert_ne!(bad, saved);
+            fs::write(&config, &bad).unwrap();
+            assert_eq!(
+                configure_codex(&config, &next, &to).unwrap_err().code,
+                "codex_config_conflict"
+            );
+            assert_eq!(fs::read_to_string(&config).unwrap(), bad);
+        }
+        fs::write(&config, &saved).unwrap();
+        configure_codex(&config, &next, &to).unwrap();
+        let after = fs::read_to_string(&config).unwrap();
+        assert!(
+            after.contains("preserve")
+                && after.contains("custom")
+                && after.contains(&to.root_str())
+        );
+        assert!(!after.contains(&from.root_str()));
+        mcp_config::update_servers(&other, ExternalHost::WorkBuddy, &to, &next).unwrap();
+        dsh_desktop::ensure_endpoint(&profile, &next, &to.root_str()).unwrap();
+        native_desktop::configure(
+            &plugins,
+            &to.data_dir.join("zcode-mailbox-plugin"),
+            &next,
+            &to.root_str(),
+        )
+        .unwrap();
+        for path in [other, profile.join("noending-connector.json"), plugins] {
+            let updated: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert!(updated.to_string().contains(&to.root_str()));
+            assert!(!updated.to_string().contains(&from.root_str()));
+        }
+        // A copied target cannot authorize another Home and a rolled-back
+        // bootstrap must not keep authorizing this repair either.
+        fs::write(&config, &saved).unwrap();
+        BootstrapPointer::default()
+            .save(&pending.pointer_path)
+            .unwrap();
+        assert!(configure_codex(&config, &next, &to).is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), saved);
     }
 }

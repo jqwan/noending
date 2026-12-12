@@ -29,6 +29,11 @@ pub fn get_workspace_settings(
         .inner()
         .clone();
     let mut settings = read_settings(&home);
+    if let Some(startup) = app.try_state::<WorkspaceSettings>() {
+        if startup.pending_home == settings.pending_home {
+            settings.relocation_error = startup.relocation_error.clone();
+        }
+    }
     // a failed relocation still starts the app, on the OLD Home, so
     // "where the Home thinks the database is" can differ from "which file writes
     // are landing in". The user gets the latter.
@@ -83,6 +88,7 @@ fn read_settings(home: &NoEndingHome) -> WorkspaceSettings {
     };
     WorkspaceSettings {
         noending_home: home.root_str(),
+        relocation_error: None,
         pending_home: pointer.pending_home.clone(),
         restart_required: pointer.pending_home.is_some(),
         db_path: home.db_path_str(),

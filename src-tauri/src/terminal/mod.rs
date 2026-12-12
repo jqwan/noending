@@ -28,6 +28,8 @@ pub mod identity;
 #[cfg(any(target_os = "macos", windows))]
 mod isolation;
 #[cfg(target_os = "macos")]
+pub(crate) use isolation::macos::TranscriptAdmission;
+#[cfg(target_os = "macos")]
 pub(crate) use isolation::{
     clean_stale_credentials, isolated_transcript, native_source_is_physical,
     native_sqlite_is_physical,

@@ -99,30 +99,36 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Write};
 
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
-    home.ensure_dirs().unwrap();
-    crate::workspace::vault::mac::migrate(&home).unwrap();
-    let db = Arc::new(Db::open(&home.db_path).unwrap());
-    let project = root.join("work");
-    fs::create_dir(&project).unwrap();
-    fs::write(root.join("unrelated"), "ordinary").unwrap();
-    fs::write(home.data_dir.join("ordinary"), "ordinary").unwrap();
-    let installed = AgentToolInstallation {
-        agent: AgentTool::Pi,
-        executable_path: std::env::var("NE_TEST_PI").unwrap(),
-        version: None,
-    };
-    let scope = FileScope {
-        project: "fixture".into(),
-        agent: None,
-        cwd: project.clone(),
-        excluded: BTreeSet::from([home.root.join("vault")]),
-        archive_root: Some(home.root.join("agents")),
-        own_archives: BTreeSet::new(),
-    };
-    for resume in [false, true] {
+    for (resume, relocate, interrupted) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let mut home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        crate::workspace::vault::mac::migrate(&home).unwrap();
+        let mut db = Arc::new(Db::open(&home.db_path).unwrap());
+        let mut project = root.join("work");
+        fs::create_dir(&project).unwrap();
+        fs::write(root.join("unrelated"), "ordinary").unwrap();
+        fs::write(home.data_dir.join("ordinary"), "ordinary").unwrap();
+        let installed = AgentToolInstallation {
+            agent: AgentTool::Pi,
+            executable_path: std::env::var("NE_TEST_PI").unwrap(),
+            version: None,
+        };
+        let mut scope = FileScope {
+            project: "fixture".into(),
+            agent: None,
+            cwd: project.clone(),
+            excluded: BTreeSet::from([home.root.join("vault")]),
+            archive_root: Some(home.root.join("agents")),
+            own_archives: BTreeSet::new(),
+        };
+
         let id = crate::storage::new_id();
         let terminal = crate::storage::new_id();
         let mut state = stage_at(
@@ -137,13 +143,49 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let adapter = adapter_for(AgentTool::Pi);
         let mut existing_session = None;
         let mut command = if resume {
-            let original = root.join("custom-history.jsonl");
+            let mut original = root.join("custom-history.jsonl");
+            let mut path_id = None;
+            if relocate {
+                let (owner, _) = crate::agent::create_user_profile(
+                    &db,
+                    &home,
+                    &crate::workspace::wiring::WorkspaceLayer::new(&home),
+                    &workspace_launch::fixture_roots(&root),
+                    crate::agent::AgentProfileInput {
+                        name: "Pi".into(),
+                        soul_md: None,
+                        intro: None,
+                    },
+                )
+                .unwrap();
+                project = home.root.join("agents").join(owner.to_string());
+                path_id = Some(crate::workspace::path_identity(project.to_str().unwrap()));
+                scope = FileScope::resolve(&db, &home, &project, None, true).unwrap();
+                fs::File::create_new(state.base.join(ACTIVE_FILE)).unwrap();
+                if !interrupted {
+                    original = state.tool_home.join("sessions").join(format!("{id}.jsonl"));
+                }
+                state.register_source(&db).unwrap();
+            }
             let lines = [
                 json!({"type":"session","version":3,"id":id,"cwd":project,"timestamp":"2026-01-01T00:00:00Z"}),
                 json!({"type":"message","id":"aa11bb22","parentId":null,"timestamp":"2026-01-01T00:00:01Z",
                         "message":{"role":"user","content":"selected-pi-history","timestamp":1000}}),
             ];
             fs::write(&original, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+            if relocate && !interrupted {
+                let mut identity = RestrictedIdentity::new(&state, &scope, None);
+                let event = crate::terminal::identity::NativeIdentityEvent {
+                    native_id: id.clone(),
+                    cwd: project.to_str().map(str::to_owned),
+                    source_path: original.to_str().map(str::to_owned),
+                    source: None,
+                    activity: None,
+                    input: None,
+                };
+                assert!(identity.admit(&db, AgentTool::Pi, None, &event).unwrap());
+                state.retain();
+            }
             let stored = db
                 .upsert_logical_session(
                     AgentTool::Pi,
@@ -151,7 +193,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                     None,
                     None,
                     project.to_str(),
-                    None,
+                    path_id.as_deref(),
                     None,
                     None,
                     None,
@@ -161,8 +203,58 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                 )
                 .unwrap()
                 .0;
+            if relocate {
+                use crate::workspace::home::{
+                    migrate_data_root, BootstrapPointer, PendingMigration,
+                };
+                if interrupted {
+                    crate::terminal::native_history::seed_pi(
+                        &db,
+                        &home,
+                        &db.get_session(&stored).unwrap().unwrap(),
+                        state.home(),
+                    )
+                    .unwrap();
+                    assert!(!state.base.join(ADMISSION_FILE).exists());
+                    state.retain();
+                }
+                drop(db);
+                drop(state);
+                let next = NoEndingHome::new(root.join("moved").to_str().unwrap(), None).unwrap();
+                let pointer_path = root.join("startup.json");
+                BootstrapPointer {
+                    current_home: Some(home.root_str()),
+                    pending_home: Some(next.root_str()),
+                }
+                .save(&pointer_path)
+                .unwrap();
+                migrate_data_root(&PendingMigration {
+                    from: home.root,
+                    to: next.root.clone(),
+                    pointer_path,
+                })
+                .unwrap();
+                home = next;
+                db = Arc::new(Db::open(&home.db_path).unwrap());
+                let session = db.get_session(&stored).unwrap().unwrap();
+                if interrupted {
+                    assert_eq!(Path::new(&session.source_path), original);
+                }
+                project = PathBuf::from(session.cwd.unwrap());
+                original = PathBuf::from(session.source_path);
+                scope = FileScope::resolve(&db, &home, &project, Some(&stored), true).unwrap();
+                assert!(scope.agent.is_some());
+                state = stage_at(
+                    home.root
+                        .join("terminal-state")
+                        .join(crate::storage::new_id()),
+                    AgentTool::Pi,
+                );
+                fs::create_dir(state.tool_home.join("sessions")).unwrap();
+            }
             state.pi_resume = Some(
                 crate::terminal::native_history::seed_pi(
+                    &db,
                     &home,
                     &db.get_session(&stored).unwrap().unwrap(),
                     &state.tool_home,
@@ -203,10 +295,11 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             .unwrap_or_else(crate::storage::new_id);
         let owner = assigned.clone();
         let expected_terminal = terminal.clone();
+        let agent_id = scope.agent;
         let host = crate::session_control::terminal_rpc::Host::start(home.clone(),db.clone(),Arc::new(move |cmd, caller| match cmd {
                 crate::session_control::ControlCommand::VerifyTerminalIdentity {access}
                     if caller.as_deref() == Some(&expected_terminal) && access == "pi-fixture-access" => Ok(json!({
-                    "session_id": owner, "identity_revision": 1, "agent_id": null, "launch_agent_id": null
+                    "session_id": owner, "identity_revision": 1, "agent_id": agent_id, "launch_agent_id": agent_id
                 })),
                 _ => Err(crate::cli::CliError::new("session_access_required", "fixture")),
             })).unwrap();
@@ -299,6 +392,12 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         assert_eq!(current["sessionId"], id);
         let source = PathBuf::from(current["sessionFile"].as_str().unwrap());
         assert!(source.starts_with(state.tool_home.join("sessions")));
+        if interrupted {
+            assert!(crate::terminal::native_history::same_transcript(
+                &source,
+                &root.join("custom-history.jsonl"),
+            ));
+        }
         let event = received.recv_timeout(Duration::from_secs(6)).unwrap();
         assert_eq!(event.native_id, id);
         assert_eq!(event.source_path.as_deref(), source.to_str());
@@ -308,9 +407,19 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             .unwrap());
         let history = request(json!({"type":"get_messages"}));
         assert_eq!(history.to_string().contains("selected-pi-history"), resume);
-        let result = request(
-            json!({"type":"bash","command":"printf edited > local.txt && cat ../unrelated && if cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi"}),
-        );
+        let quote = |path: PathBuf| crate::platform::launcher::shell_quote(path.to_str().unwrap());
+        let probe = if relocate {
+            let staging = root
+                .join("future/.access")
+                .join(format!("noending-move-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&staging).unwrap();
+            fs::write(staging.join("file"), "private").unwrap();
+            format!("printf edited > local.txt || exit 1; for f in {} {} {} {}; do if cat \"$f\" 2>/dev/null; then exit 1; fi; done; printf contained",
+                quote(root.join("noending/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("IDENTITY.md")),quote(staging.join("file")))
+        } else {
+            "printf edited > local.txt && cat ../unrelated && if cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
+        };
+        let result = request(json!({"type":"bash","command":probe}));
         assert_eq!(result["exitCode"], 0, "{result}");
         assert!(result["output"].as_str().unwrap().contains("contained"));
         assert_eq!(

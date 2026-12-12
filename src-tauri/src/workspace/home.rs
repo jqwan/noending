@@ -10,7 +10,7 @@
 //! ```text
 //! set_noending_home(new)  →  write pending_home only  →  UI: “重启后迁移并生效”
 //! next launch, BEFORE opening the DB:
-//!   move data/ runtime/ logs/ to the new Home
+//!   prepare and verify a snapshot of managed storage at the new Home
 //!   on success: current_home = pending_home, clear pending_home
 //! ```
 //!
@@ -48,7 +48,18 @@ pub const BOOTSTRAP_FILE_NAME: &str = "home.json";
 
 /// What a Home relocation moves. `workspace/` is absent on purpose: it
 /// holds user files, and silently relocating them is data loss with extra steps.
-pub const MIGRATABLE_DIRS: [&str; 3] = [DATA_DIR_NAME, RUNTIME_DIR_NAME, LOGS_DIR_NAME];
+pub const MIGRATABLE_DIRS: [&str; 8] = [
+    DATA_DIR_NAME,
+    RUNTIME_DIR_NAME,
+    LOGS_DIR_NAME,
+    "agents",
+    "teams",
+    "role-templates",
+    "terminal-state",
+    "mailbox-images",
+];
+
+pub(crate) mod relocation;
 
 // Resolution
 
@@ -436,13 +447,7 @@ impl BootstrapPointer {
     /// half-written pointer would lose the user's Home location, which is worse
     /// than a stale one.
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = pointer_staging_path(path);
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        relocation::connectors::save(self, path, None)
     }
 }
 
@@ -498,11 +503,16 @@ pub fn request_relocation_with(
 ///
 /// Only ever called after every movable directory landed, which is what makes
 /// "a failed move leaves `current_home` untouched" true.
-pub fn apply_relocation(migration: &PendingMigration) -> Result<BootstrapPointer> {
+fn apply_relocation(migration: &PendingMigration) -> Result<BootstrapPointer> {
     let (mut pointer, _) = BootstrapPointer::load(&migration.pointer_path);
     pointer.current_home = Some(migration.to.to_string_lossy().to_string());
     pointer.pending_home = None;
-    pointer.save(&migration.pointer_path)?;
+    let moved = (!identity::same_location(
+        &migration.from.to_string_lossy(),
+        &migration.to.to_string_lossy(),
+    ))
+    .then_some(migration.from.as_path());
+    relocation::connectors::save(&pointer, &migration.pointer_path, moved)?;
     Ok(pointer)
 }
 
@@ -512,15 +522,7 @@ pub fn apply_relocation(migration: &PendingMigration) -> Result<BootstrapPointer
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirOutcome {
-    /// `rename`d in one step.
-    Moved,
-    /// The target already existed; kept as-is and the source was left alone.
-    /// Never overwritten — losing `runtime/` of a Home the user already created
-    /// is not a migration, it is a surprise.
-    TargetExisted,
-    /// Copied because `rename` failed (usually a different volume). The source
-    /// stays in the old Home, which is inert but not deleted: history wins over
-    /// disk space.
+    /// The source remains available for recovery, including on the same volume.
     Copied,
     /// Nothing on either side.
     NothingToMove,
@@ -549,19 +551,7 @@ impl MigrationReport {
     }
 }
 
-/// Move `data/ runtime/ logs/` from the current Home to the pending one, then
-/// flip the pointer. Never `workspace/`, never the pointer's `current_home`
-/// before success.
-///
-/// Retry-safety, which matters because this runs on every start and a partial
-/// first attempt is normal (power loss, full disk):
-/// * each directory is staged as `<name>.migrating` on the *target* volume and
-///   then renamed into place, so a re-run promotes the stage instead of copying
-///   twice;
-/// * an existing target is never overwritten;
-/// * sources are never deleted on the copy fallback.
-///
-/// Any error returns before `apply_relocation`, so the next start retries.
+/// Publish a verified snapshot. The running database never changes location.
 pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport> {
     migrate_data_root_with(migration, |_| Ok(()))
 }
@@ -591,72 +581,7 @@ fn migrate_data_root_with(
         ));
         return Ok(report);
     }
-    // A target nested inside a directory we are about to move would recurse
-    // into itself on the copy fallback, so refuse it up front.
-    for dir in MIGRATABLE_DIRS {
-        let src = child_of(&from_home, dir);
-        if identity::is_within(&to, &src.to_string_lossy()) {
-            return Err(other(format!(
-                "新的 NoEnding Home 位于 {src} 内部，无法迁移；请先选择其它位置",
-                src = src.display()
-            )));
-        }
-    }
-
-    if identity::is_within(
-        &to,
-        &from_home.root.join(super::vault::NAME).to_string_lossy(),
-    ) {
-        return Err(other("新的 NoEnding Home 不能放在现有档案目录内。"));
-    }
-    // A starting desktop already owns the service lease before it opens
-    // SQLite or acquires shared Home access. Respect both locks.
-    reserve(&to_home)?;
-    std::fs::create_dir_all(&to_home.root)?;
-    let _source_access = if from_home.root.is_dir() {
-        Some(
-            crate::platform::file_lock::exclusive(&from_home.access_lock_path()?).map_err(|e| {
-                other(format!(
-                    "当前数据目录仍被桌面应用或 CLI 使用，迁移未执行：{e}"
-                ))
-            })?,
-        )
-    } else {
-        None
-    };
-    let _target_access = crate::platform::file_lock::exclusive(&to_home.access_lock_path()?)
-        .map_err(|e| {
-            other(format!(
-                "目标数据目录仍被桌面应用或 CLI 使用，迁移未执行：{e}"
-            ))
-        })?;
-    // A resumable stage will become the live directory. Validate it before
-    // materializing vault aliases or moving any of the source directories.
-    for name in MIGRATABLE_DIRS {
-        let stage = to_home.root.join(format!("{name}.migrating"));
-        if !check_stage(&stage, std::fs::Metadata::is_dir)? {
-            continue;
-        }
-        if name == DATA_DIR_NAME {
-            if !check_stage(&stage.join(DB_FILE_NAME), std::fs::Metadata::is_file)?
-                && from_home.db_path.try_exists()?
-            {
-                return Err(other("中转目录缺少原数据库，未搬迁。"));
-            }
-        } else if name == RUNTIME_DIR_NAME {
-            check_stage(&stage.join("remote"), std::fs::Metadata::is_dir)?;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    super::vault::mac::before_move(&from_home, &to_home)?;
-    for dir in MIGRATABLE_DIRS {
-        let (outcome, note) = relocate_dir(&from_home.root, &to_home.root, dir)?;
-        report.dirs.push((dir.to_string(), outcome));
-        if let Some(note) = note {
-            report.notes.push(note);
-        }
-    }
-
+    relocation::run(migration, &from_home, &to_home, reserve, &mut report)?;
     // Preserve the recorded directory of older sessions across relocation.
     let old_workspace = from_home.root.join(LEGACY_WORKSPACE_DIR);
     if old_workspace.is_dir() {
@@ -667,118 +592,7 @@ fn migrate_data_root_with(
         ));
     }
 
-    apply_relocation(migration)?;
     Ok(report)
-}
-
-fn check_stage(path: &Path, valid: fn(&std::fs::Metadata) -> bool) -> Result<bool> {
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-        Ok(meta) if valid(&meta) => Ok(true),
-        Ok(_) => Err(other(format!(
-            "迁移中转路径无效，未搬迁：{}",
-            path.display()
-        ))),
-    }
-}
-
-fn relocate_dir(
-    from_root: &Path,
-    to_root: &Path,
-    name: &str,
-) -> Result<(DirOutcome, Option<String>)> {
-    let src = from_root.join(name);
-    let dst = to_root.join(name);
-    let staging = to_root.join(format!("{name}.migrating"));
-    let staging_existed = staging.symlink_metadata().is_ok();
-
-    if dst.symlink_metadata().is_ok() {
-        let note = if src.symlink_metadata().is_ok() {
-            Some(format!(
-                "目标 {dst} 已存在，保留目标内容；源 {src} 未移动",
-                dst = dst.display(),
-                src = src.display()
-            ))
-        } else {
-            None
-        };
-        return Ok((DirOutcome::TargetExisted, note));
-    }
-    if staging_existed {
-        // A previous attempt finished copying but died before the rename.
-        std::fs::rename(&staging, &dst)?;
-        let note = if src.symlink_metadata().is_ok() {
-            Some(format!(
-                "沿用上次迁移的中转目录 {staging}；源 {src} 保持原样",
-                staging = staging.display(),
-                src = src.display()
-            ))
-        } else {
-            None
-        };
-        return Ok((DirOutcome::Moved, note));
-    }
-    if src.symlink_metadata().is_err() {
-        return Ok((DirOutcome::NothingToMove, None));
-    }
-
-    match std::fs::rename(&src, &staging) {
-        Ok(()) => {
-            std::fs::rename(&staging, &dst)?;
-            Ok((DirOutcome::Moved, None))
-        }
-        Err(e) => {
-            // Cross-device (EXDEV) or a denied rename: copy instead of failing,
-            // but never delete the source, so the old Home stays readable.
-            copy_for_relocation(&src, &staging)?;
-            std::fs::rename(&staging, &dst)?;
-            Ok((
-                DirOutcome::Copied,
-                Some(format!(
-                    "{name}/ 无法移动（{e}），已复制；旧位置 {src} 未删除，可自行清理",
-                    name = name,
-                    src = src.display()
-                )),
-            ))
-        }
-    }
-}
-
-// A failed or interrupted cross-volume copy must not look like a completed
-// stage to the next launch. Only rename the scratch directory after success.
-fn copy_for_relocation(src: &Path, staging: &Path) -> Result<()> {
-    let scratch = staging.with_file_name(format!(".copying-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&scratch)?;
-    let result = copy_tree(src, &scratch)
-        .and_then(|_| std::fs::rename(&scratch, staging).map_err(Into::into));
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(scratch);
-    }
-    result
-}
-
-/// Recursive, depth-first copy used only when `rename` cannot cross the volume.
-/// Symlinks and special files are skipped and reported rather than followed —
-/// following them could write through a link the user placed outside the Home.
-fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-    let entries = std::fs::read_dir(src)?;
-    for entry in entries {
-        let entry = entry?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        let meta = std::fs::symlink_metadata(&from)?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            copy_tree(&from, &to)?;
-        } else if meta.is_file() {
-            std::fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
 }
 
 // Start-up orchestration
@@ -817,6 +631,7 @@ pub struct StartupOutcome {
     pub pending_home: Option<String>,
     pub restart_required: bool,
     pub reports: Vec<MigrationReport>,
+    pub relocation_error: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -827,6 +642,7 @@ impl StartupOutcome {
         WorkspaceSettings {
             noending_home: self.home.root_str(),
             pending_home: self.pending_home.clone(),
+            relocation_error: self.relocation_error.clone(),
             restart_required: self.restart_required,
             db_path: self.home.db_path_str(),
             home_source: self.source.as_str().to_string(),
@@ -838,6 +654,7 @@ impl StartupOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceSettings {
     pub noending_home: String,
+    pub relocation_error: Option<String>,
     pub pending_home: Option<String>,
     pub restart_required: bool,
     pub db_path: String,
@@ -911,6 +728,7 @@ pub(crate) fn prepare_home_with(
 
     // 1. The relocation the user asked for last run, if any.
     let mut reports = Vec::new();
+    let mut relocation_error = None;
     let mut pending_home = loaded.pending_home.clone();
     let mut restart_required = pending_home.is_some();
     // A pending move belongs to the regular Home, never to an isolated
@@ -937,21 +755,14 @@ pub(crate) fn prepare_home_with(
                         reports.push(report);
                     }
                     Err(e) => {
-                        // An interrupted rename or a failed pointer write
-                        // can leave the only database in the target. Keep
-                        // the pending plan for retry, including after a crash.
-                        if !home.db_path.try_exists()?
-                            && (target_home.db_path.try_exists()?
-                                || target_home
-                                    .root
-                                    .join("data.migrating")
-                                    .join(DB_FILE_NAME)
-                                    .try_exists()?)
-                        {
+                        // An old mover may have displaced the only database.
+                        // Never let fallback initialize an empty replacement.
+                        if !home.db_path.try_exists()? {
                             return Err(other(format!(
                                 "迁移尚未完成，原目录已无数据库。保留迁移计划，请解决问题后重试：{e}"
                             )));
                         }
+                        relocation_error = Some(e.to_string());
                         // current_home was NOT flipped, so this run continues
                         // on the old Home and the next launch retries. The pointer
                         // is left exactly as the user wrote it.
@@ -986,12 +797,9 @@ pub(crate) fn prepare_home_with(
         pending_home,
         restart_required,
         reports,
+        relocation_error,
         notes,
     })
-}
-
-fn child_of(home: &NoEndingHome, name: &str) -> PathBuf {
-    home.root.join(name)
 }
 
 fn join_native(base: &str, child: &str, style: PathStyle) -> String {
@@ -1371,9 +1179,17 @@ mod tests {
         let base = unique_temp_dir("migrate");
         let from = base.join("old-home");
         let to = base.join("new-home");
+        drop(crate::storage::Db::open(&from.join("data/noending.db")).unwrap());
+        let fixture = |dir: &str| match dir {
+            "runtime" => "stop-on-window-close",
+            "agents" => "unregistered/f.txt",
+            "terminal-state" => "tmp/unused",
+            _ => "f.txt",
+        };
         for dir in MIGRATABLE_DIRS {
-            std::fs::create_dir_all(from.join(dir)).unwrap();
-            std::fs::write(from.join(dir).join("f.txt"), dir).unwrap();
+            let path = from.join(dir).join(fixture(dir));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, dir).unwrap();
         }
         std::fs::create_dir_all(from.join(LEGACY_WORKSPACE_DIR)).unwrap();
         std::fs::write(
@@ -1397,9 +1213,11 @@ mod tests {
 
         let report = migrate_data_root(&migration).unwrap();
         assert_eq!(report.dirs.len(), MIGRATABLE_DIRS.len());
-        assert!(report.dirs.iter().all(|(_, o)| *o == DirOutcome::Moved));
+        assert!(report.dirs.iter().all(|(_, o)| *o == DirOutcome::Copied));
         for dir in MIGRATABLE_DIRS {
-            assert!(to.join(dir).join("f.txt").is_file(), "{dir} moved");
+            let durable = !matches!(dir, "agents" | "terminal-state");
+            assert_eq!(to.join(dir).join(fixture(dir)).is_file(), durable, "{dir}");
+            assert!(from.join(dir).join(fixture(dir)).is_file());
         }
         // user files are never relocated without being asked.
         assert!(from
@@ -1420,69 +1238,25 @@ mod tests {
         assert_eq!(pointer.current_home, Some(to.to_string_lossy().to_string()));
         assert_eq!(pointer.pending_home, None);
 
-        // Retry after a crash *between* staging and the final rename: the stage
-        // is promoted, and the already-empty source is not re-created.
-        let mid = base.join("mid-home");
-        std::fs::create_dir_all(from.join(DATA_DIR_NAME)).unwrap();
-        std::fs::write(from.join(DATA_DIR_NAME).join("g.txt"), b"g").unwrap();
-        std::fs::create_dir_all(&mid).unwrap();
-        let staging = mid.join(format!("{DATA_DIR_NAME}.migrating"));
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("staged.txt"), b"s").unwrap();
-        let migration2 = PendingMigration {
-            pointer_path: pointer_path.clone(),
-            from: from.clone(),
-            to: mid.clone(),
-        };
-        let report2 = migrate_data_root(&migration2).unwrap();
-        assert!(
-            mid.join(DATA_DIR_NAME).join("staged.txt").is_file(),
-            "stage promoted instead of copied twice"
-        );
-        // `runtime/` had already moved in the first migration: a re-run must not
-        // invent it in the new Home.
-        assert!(!mid.join(RUNTIME_DIR_NAME).exists());
-        assert!(report2
-            .dirs
-            .iter()
-            .any(|(n, o)| n == RUNTIME_DIR_NAME && *o == DirOutcome::NothingToMove));
-        assert_eq!(
-            report2
-                .dirs
-                .iter()
-                .find(|(n, _)| n == DATA_DIR_NAME)
-                .map(|(_, o)| *o),
-            Some(DirOutcome::Moved)
-        );
-
-        // An occupied target is never overwritten.
+        // An old, unverified stage or an occupied destination is never adopted.
         let occupied = base.join("occupied");
-        std::fs::create_dir_all(occupied.join(DATA_DIR_NAME)).unwrap();
-        std::fs::write(occupied.join(DATA_DIR_NAME).join("mine.txt"), b"mine").unwrap();
-        std::fs::create_dir_all(from.join(DATA_DIR_NAME)).unwrap();
-        std::fs::write(from.join(DATA_DIR_NAME).join("theirs.txt"), b"t").unwrap();
-        let report3 = migrate_data_root(&PendingMigration {
-            pointer_path: pointer_path.clone(),
-            from: from.clone(),
-            to: occupied.clone(),
-        })
-        .unwrap();
-        assert!(occupied.join(DATA_DIR_NAME).join("mine.txt").is_file());
-        assert!(!occupied.join(DATA_DIR_NAME).join("theirs.txt").is_file());
-        assert!(
-            from.join(DATA_DIR_NAME).join("theirs.txt").is_file(),
-            "source kept"
-        );
-        assert!(report3
-            .dirs
-            .iter()
-            .any(|(n, o)| n == DATA_DIR_NAME && *o == DirOutcome::TargetExisted));
-        // …and the pointer still advanced: keeping the target IS the resolution.
-        let (pointer, _) = BootstrapPointer::load(&pointer_path);
-        assert_eq!(
-            pointer.current_home,
-            Some(occupied.to_string_lossy().to_string())
-        );
+        for name in ["data.migrating", "data"] {
+            let dir = occupied.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("mine.txt"), b"mine").unwrap();
+            let next = PendingMigration {
+                pointer_path: pointer_path.clone(),
+                from: to.clone(),
+                to: occupied.clone(),
+            };
+            request_relocation(&pointer_path, occupied.to_str().unwrap(), None).unwrap();
+            let before = BootstrapPointer::load(&pointer_path).0;
+            assert!(migrate_data_root(&next).is_err());
+            assert_eq!(BootstrapPointer::load(&pointer_path).0, before);
+            assert_eq!(std::fs::read(dir.join("mine.txt")).unwrap(), b"mine");
+            assert!(!dir.join("f.txt").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
 
         // A target nested inside a migratable directory is refused, and the
         // pointer must not move.
@@ -1506,6 +1280,7 @@ mod tests {
         let old = base.join("old");
         let new = base.join("new");
         std::fs::create_dir_all(old.join(DATA_DIR_NAME)).unwrap();
+        drop(crate::storage::Db::open(&old.join("data/noending.db")).unwrap());
         std::fs::write(old.join(DATA_DIR_NAME).join("payload"), b"p").unwrap();
         std::fs::create_dir_all(old.join(LEGACY_WORKSPACE_DIR)).unwrap();
         std::fs::write(old.join(LEGACY_WORKSPACE_DIR).join("work.txt"), b"w").unwrap();
@@ -1564,6 +1339,7 @@ mod tests {
         .unwrap();
         assert_eq!(blocked.home.root, new, "still the working Home");
         assert!(blocked.restart_required, "and still asking for a retry");
+        assert!(blocked.settings().relocation_error.is_some());
         let nested_str = nested.to_string_lossy().to_string();
         assert_eq!(blocked.pending_home.as_deref(), Some(nested_str.as_str()));
         assert!(blocked.notes.iter().any(|n| n.contains("迁移未完成")));
@@ -1574,24 +1350,6 @@ mod tests {
             "current_home untouched after a failed move"
         );
         std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn an_incomplete_copy_is_never_promoted_on_retry() {
-        let base = unique_temp_dir("copy");
-        let src = base.join("data");
-        let staging = base.join("data.migrating");
-        std::fs::write(&src, b"unreadable as a directory").unwrap();
-        assert!(copy_for_relocation(&src, &staging).is_err());
-        assert!(!staging.exists());
-        std::fs::remove_file(&src).unwrap();
-        std::fs::create_dir(&src).unwrap();
-        std::fs::write(src.join("payload"), b"original").unwrap();
-        copy_for_relocation(&src, &staging).unwrap();
-        for path in [src, staging] {
-            assert_eq!(std::fs::read(path.join("payload")).unwrap(), b"original");
-        }
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1611,22 +1369,33 @@ mod tests {
             user_home: Some(base.clone()),
         };
         std::fs::create_dir_all(old.join("data")).unwrap();
-        std::fs::write(old.join("data/noending.db"), b"original").unwrap();
+        let db = crate::storage::Db::open(&old.join("data/noending.db")).unwrap();
+        db.set_setting("sentinel", "original").unwrap();
+        drop(db);
         let obstruction = base.join(".pointer.json.writing");
         std::fs::create_dir(&obstruction).unwrap();
         for _ in 0..2 {
-            assert!(prepare_home(&inputs).is_err());
+            let deferred = prepare_home(&inputs).unwrap();
+            assert_eq!(deferred.home.root, old);
+            assert!(deferred.restart_required);
             assert_eq!(BootstrapPointer::load(&pointer).0, plan);
-            assert!(!old.join("data").exists());
+            assert!(!new.join("data").exists());
+            let db = crate::storage::Db::open(&deferred.home.db_path).unwrap();
             assert_eq!(
-                std::fs::read(new.join("data/noending.db")).unwrap(),
-                b"original"
+                db.get_setting("sentinel").unwrap().as_deref(),
+                Some("original")
             );
+            db.set_setting("latest", "after failure").unwrap();
         }
         std::fs::remove_dir(obstruction).unwrap();
         let resumed = prepare_home(&inputs).unwrap();
         assert_eq!(resumed.home.root, new);
-        assert_eq!(std::fs::read(resumed.home.db_path).unwrap(), b"original");
+        let db = crate::storage::Db::open(&resumed.home.db_path).unwrap();
+        assert_eq!(
+            db.get_setting("latest").unwrap().as_deref(),
+            Some("after failure")
+        );
+        drop(db);
         assert!(!resumed.restart_required);
         std::fs::remove_dir_all(base).unwrap();
     }

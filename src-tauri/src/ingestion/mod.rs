@@ -62,14 +62,22 @@ pub fn session_title_sources(d: &DiscoveredMember) -> (Option<String>, Option<St
 /// `Ok(None)`：这是一条还不该入库的新会话——源文件里没有任何消息。
 /// TUI 启动即落盘的空源文件（codex 的 rollout 在首条消息前只有 meta 行）
 /// 不建行，等下一轮消息出现后再进库；已存在的会话永远照常走更新路径。
-fn ensure_logical_session(
+pub(crate) fn ensure_logical_session(
     db: &Db,
     d: &DiscoveredMember,
     attacher: &dyn crate::workspace::WorkspaceAttaching,
 ) -> Result<Option<(Session, bool)>> {
     let (native_title, fallback_title) = session_title_sources(d);
     let raw_path = d.source_path.to_string_lossy().to_string();
-    let observed_cwd = d.cwd.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let mapped = crate::workspace::home::relocation::historical_cwd(
+        db,
+        d.agent,
+        &d.source_member_id,
+        &d.source_path,
+        d.cwd.as_deref(),
+    )?;
+    let cwd = mapped.as_deref().or(d.cwd.as_deref());
+    let observed_cwd = cwd.map(str::trim).filter(|p| !p.is_empty());
 
     #[cfg(target_os = "macos")]
     let isolated = match crate::storage::isolated_ingest_root(&db.read())
@@ -132,7 +140,7 @@ fn ensure_logical_session(
         &d.source_member_id,
         native_title.as_deref(),
         fallback_title.as_deref(),
-        d.cwd.as_deref(),
+        cwd,
         path_id.as_deref(),
         None, // fork provenance is resolved separately, below
         d.started_at.as_deref(),

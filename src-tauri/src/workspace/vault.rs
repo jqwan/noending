@@ -116,43 +116,10 @@ pub(crate) mod mac {
         migrate(home)
     }
 
-    // The existing Home mover transfers data/runtime/logs, leaving registered
-    // working directories where they were. Materialize only the two managed
-    // aliases in that set while the mover holds both exclusive Home locks.
-    pub(crate) fn before_move(from: &NoEndingHome, to: &NoEndingHome) -> Result<()> {
-        // Reject a conflicting destination before dismantling any source
-        // alias. Otherwise the pointer can commit to a Home we cannot open.
-        inspect(to)?;
-        if !inspect(from)?.managed {
-            return Ok(());
-        }
-        let vault = from.root.join(NAME);
-        if cfg!(all(debug_assertions, not(test))) {
-            return Err(other("开发模式不自动搬迁已整理的档案目录。"));
-        }
-        if to.root.join(NAME).symlink_metadata().is_ok()
-            || to.root.canonicalize()?.starts_with(vault.canonicalize()?)
-        {
-            return Err(other("目标包含档案或位于档案内部，未搬迁。"));
-        }
-        for (old, name) in [("runtime/remote", "remote"), ("data", "data")] {
-            let source = from.root.join(old);
-            let physical_path = vault.join(name);
-            if !source.is_symlink() {
-                continue;
-            }
-            if physical(&from.root, Path::new(old)) != physical_path
-                || source.canonicalize()? != physical_path.canonicalize()?
-            {
-                return Err(other("档案路径已变化，未搬迁。"));
-            }
-            swap(&source, &physical_path)?;
-            // This is the generated compatibility link, now on the vault side.
-            if physical_path.read_link()? == target(old, name) {
-                fs::remove_file(physical_path)?;
-            }
-        }
-        Ok(())
+    /// A cross-Home snapshot reads the physical directories in place, including
+    /// when an interrupted in-place exchange has left both layouts in use.
+    pub(crate) fn managed_layout(home: &NoEndingHome) -> Result<bool> {
+        Ok(inspect(home)?.managed)
     }
 
     struct Plan {
@@ -356,6 +323,7 @@ mod tests {
         let home = NoEndingHome::new(from.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         mac::migrate(&home).unwrap();
+        drop(crate::storage::Db::open(&home.db_path).unwrap());
         fs::write(home.data_dir.join("payload"), b"original").unwrap();
         let pointer_path = base.join("pointer.json");
         let plan = BootstrapPointer {
@@ -393,6 +361,7 @@ mod tests {
         let home = NoEndingHome::new(from.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         mac::migrate(&home).unwrap();
+        drop(crate::storage::Db::open(&home.db_path).unwrap());
         fs::write(home.data_dir.join("sentinel"), "db").unwrap();
         fs::write(home.runtime_dir.join("remote/devices.json"), "device").unwrap();
         let pointer_path = base.join("pointer.json");
