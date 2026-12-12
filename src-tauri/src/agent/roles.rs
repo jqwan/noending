@@ -118,14 +118,6 @@ impl StoredRole {
         }
     }
 
-    pub(super) fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub(super) fn has_template_source(&self) -> bool {
-        self.template_id.is_some() || self.template_baseline.is_some()
-    }
-
     pub(super) fn content(&self) -> RoleContent {
         RoleContent {
             name: self.name.clone(),

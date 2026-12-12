@@ -14,7 +14,7 @@ import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { rememberTeam, teamAgentsResource, teamResource } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { usePositionDialog } from "./PositionDialogs";
-import TeamPositionRow from "./TeamPositionRow";
+import TeamPositionItem from "./TeamPositionItem";
 import { positionPermissions } from "./positionRules";
 
 export default function TeamDetailView({ teamId, initialTitle, navigate }: {
@@ -59,8 +59,8 @@ export function TeamOverview({ team, navigate }: { team: Team; navigate: (route:
       memberRoles.set(id, roles);
     }
   }
+  const chief = team.positions.find(position => position.kind === "chief");
   const sections: { kind: TeamPositionKind; title: string; empty: string; custom?: CustomTeamPositionKind }[] = [
-    { kind: "chief", title: "总负责人", empty: "总负责人席位不可用。" },
     { kind: "office", title: "总务处", empty: "暂无总务处职位。", custom: "office" },
     { kind: "specialist", title: "专项组", empty: "暂无专项组职位。", custom: "specialist" },
     { kind: "project_lead", title: "项目负责人", empty: "暂无项目负责人席位。" },
@@ -77,8 +77,8 @@ export function TeamOverview({ team, navigate }: { team: Team; navigate: (route:
     }
   }
   return <DetailLayout panel={<>
-    <DetailSection sectionId="overview" label="团队概况" title={<><Icon name="info" />团队概况</>}>
-      {team.description ? <DetailContent label="团队目标"><p className="detail-description">{team.description}</p></DetailContent>
+    <DetailSection sectionId="overview" label="团队目标" title={<><Icon name="info" />团队目标</>}>
+      {team.description ? <DetailContent label="团队目标内容"><p className="detail-description">{team.description}</p></DetailContent>
         : <p className="detail-empty">尚未填写团队目标。</p>}
     </DetailSection>
     <DetailSection sectionId="guidelines" label="协作约定" title={<><Icon name="chatLines" />协作约定</>}>
@@ -108,6 +108,8 @@ export function TeamOverview({ team, navigate }: { team: Team; navigate: (route:
       <p className="small muted">智能体按当前职位获得权限。调度会话与向运行中的终端发送输入分别校验。</p>
     </DetailSection>
   </>}>
+    {chief && <TeamPositionItem team={team} position={chief} agents={agents.value}
+      navigate={navigate} open={action => editor.open(team, action)} />}
     {sections.map(({ kind, title, empty, custom }) => {
       const positions = team.positions.filter(position => position.kind === kind);
       const positionLabel = `${title}职位`;
@@ -118,9 +120,8 @@ export function TeamOverview({ team, navigate }: { team: Team; navigate: (route:
           <button type="button" className="btn ghost icon-button small" aria-label={`新建${positionLabel}`}
             title={`新建${positionLabel}`} onClick={() => editor.open(team, { mode: "create", kind: custom })}><Icon name="plus" /></button>
         </>}>
-        {kind === "chief" && <p className="small muted">兼任总务处负责人</p>}
         {positions.length ? <DetailList label={`${title}列表`} compact>
-          {positions.map(position => <TeamPositionRow key={position.id} team={team} position={position} agents={agents.value} target={targetFor(position)}
+          {positions.map(position => <TeamPositionItem key={position.id} team={team} position={position} agents={agents.value} target={targetFor(position)}
             navigate={navigate} open={action => editor.open(team, action)} />)}
         </DetailList> : <p className="detail-empty">{empty}</p>}
       </DetailSection>;

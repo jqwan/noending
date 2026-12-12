@@ -4,7 +4,6 @@ import { ActionDialog, ReadFailure } from "../../components/ActionDialog";
 import { SearchField } from "../../components/BoardToolbar";
 import { DetailList, DetailLoading } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
-import Notice from "../../components/Notice";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { Team, TeamAgent, TeamEdit, TeamPosition } from "../../types";
 import { incompatiblePositions, positionLabel, positionPermissions } from "./positionRules";
@@ -14,7 +13,6 @@ import { rememberTeam, teamAgentsResource } from "./teamResources";
 export type AppointmentAction =
   | { mode: "appoint"; position: TeamPosition }
   | { mode: "dismiss"; position: TeamPosition }
-  | { mode: "pending"; position: TeamPosition }
   | { mode: "transfer"; agent: TeamAgent };
 
 type FormProps = { busy: boolean; onCancel: () => void; onSave: (edit: TeamEdit) => void };
@@ -22,7 +20,7 @@ type FormProps = { busy: boolean; onCancel: () => void; onSave: (edit: TeamEdit)
 export function AppointmentDialog({ team, action, onClose }: {
   team: Team; action: AppointmentAction; onClose: () => void;
 }) {
-  const titles = { appoint: "任命智能体", dismiss: "罢免智能体", pending: "处理历史任命", transfer: "调任智能体" };
+  const titles = { appoint: "任命智能体", dismiss: "罢免智能体", transfer: "调任智能体" };
   return <ActionDialog wide={action.mode === "transfer"} title={titles[action.mode]} onClose={onClose}>
     {({ busy, onCancel, run }) => {
       const props: FormProps = { busy, onCancel, onSave: edit => run(async () => {
@@ -31,8 +29,7 @@ export function AppointmentDialog({ team, action, onClose }: {
       switch (action.mode) {
         case "appoint": return <AppointForm team={team} position={action.position} {...props} />;
         case "transfer": return <TransferForm team={team} agent={action.agent} {...props} />;
-        case "dismiss":
-        case "pending": return <DismissForm position={action.position} pending={action.mode === "pending"} {...props} />;
+        case "dismiss": return <DismissForm position={action.position} {...props} />;
       }
     }}
   </ActionDialog>;
@@ -49,7 +46,6 @@ function PermissionPreview({ position }: { position: TeamPosition }) {
     <strong>就任后的职位权限</strong>
     <p className="small">{positionLabel(position)}</p>
     <p className="small muted">{positionPermissions[position.kind].description}</p>
-    {position.pending_members.length > 0 && <Notice tone="warning">确认就任后，本席位的历史待处理名单将清除。</Notice>}
   </div>;
 }
 
@@ -85,7 +81,7 @@ function AppointForm({ team, position, busy, onCancel, onSave }: FormProps & { t
               <label className="team-role-option member-selection-option">
                 <input type="radio" name={group} checked={selected === agent.id} disabled={busy || Boolean(current)}
                   onChange={() => setSelected(agent.id)} />
-                {name}{position.pending_members.includes(agent.id) && <span className="badge warn">历史名单</span>}
+                {name}
               </label>
               {current && <p className="small muted">互斥职位 · {current.join("、")}。可从团队成员发起调任。</p>}
             </div>;
@@ -104,28 +100,19 @@ function AppointForm({ team, position, busy, onCancel, onSave }: FormProps & { t
   </>;
 }
 
-function DismissForm({ position, pending, busy, onCancel, onSave }: FormProps & { position: TeamPosition; pending: boolean }) {
+function DismissForm({ position, busy, onCancel, onSave }: FormProps & { position: TeamPosition }) {
   const { value: agents } = useResourceRead(teamAgentsResource, "agents");
-  const [selected, setSelected] = useState<string | null>(pending ? null : position.members[0] ?? null);
-  const group = useId();
+  const selected = position.members[0];
   return <>
     <div className="ui-form">
       <strong>{positionLabel(position)}</strong>
-      {pending ? <>
-        <p className="small">选择一位智能体，从本席位的历史待处理名单移除。</p>
-        <DetailList label="历史待处理名单">
-          {position.pending_members.map(id => <label key={id} className="team-role-option member-selection-option" title={id}>
-            <input type="radio" name={group} checked={selected === id} disabled={busy} onChange={() => setSelected(id)} />
-            {appointmentName(id, agents)}
-          </label>)}
-        </DetailList>
-      </> : selected && <p>解除 {appointmentName(selected, agents)} 的这项任命。此席位将空缺。</p>}
+      {selected && <p>解除 {appointmentName(selected, agents)} 的这项任命。此席位将空缺。</p>}
     </div>
     <DialogActions>
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
       <button type="button" className="btn danger" disabled={busy || !selected} onClick={() => {
         if (selected) onSave({ action: "dismiss", agent_id: selected, position_id: position.id });
-      }}>{pending ? "从历史名单移除" : "确认罢免"}</button>
+      }}>确认罢免</button>
     </DialogActions>
   </>;
 }

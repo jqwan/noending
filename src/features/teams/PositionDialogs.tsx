@@ -26,7 +26,7 @@ export function usePositionDialog() {
   const action = draft?.action;
   let dialog = null;
   if (draft && action) {
-    if (action.mode === "appoint" || action.mode === "dismiss" || action.mode === "pending" || action.mode === "transfer") {
+    if (action.mode === "appoint" || action.mode === "dismiss" || action.mode === "transfer") {
       dialog = <AppointmentDialog team={draft.team} action={action} onClose={close} />;
     } else {
       dialog = <PositionDialogs action={action} version={versionOf(draft.team)}
@@ -105,7 +105,7 @@ function PositionForm({ position, template, busy, onCancel, onSave, onAddTemplat
 }) {
   const source = position ?? template;
   const [input, setInput] = useState(source ? inputOf(source) : emptyRole);
-  const canDelete = position && !position.members.length && !position.pending_members.length;
+  const canDelete = position && !position.members.length;
   return <form className="team-role-form" onSubmit={event => {
     event.preventDefault();
     if (input.name.trim()) onSave(input);
@@ -116,7 +116,7 @@ function PositionForm({ position, template, busy, onCancel, onSave, onAddTemplat
       {position.template && <button type="button" className="btn ghost icon-button small" disabled={busy}
         aria-label="从模板恢复" title="从模板恢复" onClick={onRestore}><Icon name="undo" /></button>}
       <button type="button" className="btn ghost icon-button small danger" disabled={busy || !canDelete}
-        aria-label="删除职位" title={canDelete ? "删除职位" : "先罢免现任并清理历史名单"} onClick={onDelete}><Icon name="trash" /></button>
+        aria-label="删除职位" title={canDelete ? "删除职位" : "先罢免现任"} onClick={onDelete}><Icon name="trash" /></button>
     </div>}
     <DialogActions>
       {onAddTemplate && <button type="button" className="btn" disabled={busy || !input.name.trim()}

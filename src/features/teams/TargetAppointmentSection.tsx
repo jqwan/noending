@@ -5,7 +5,7 @@ import Icon from "../../components/Icon";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { TargetTeamPositionKind } from "../../types";
 import { usePositionDialog } from "./PositionDialogs";
-import TeamPositionRow from "./TeamPositionRow";
+import TeamPositionItem from "./TeamPositionItem";
 import { teamAgentsResource, useWorkspaceTeam } from "./teamResources";
 
 export default function TargetAppointmentSection({ kind, targetId, navigate }: {
@@ -16,7 +16,7 @@ export default function TargetAppointmentSection({ kind, targetId, navigate }: {
   const { team, value, error, retry } = useWorkspaceTeam();
   const editor = usePositionDialog();
   const position = team?.positions.find(candidate => candidate.kind === kind && candidate.target_id === targetId);
-  const agents = useResourceRead(teamAgentsResource, "agents", Boolean(position?.members.length || position?.pending_members.length));
+  const agents = useResourceRead(teamAgentsResource, "agents", Boolean(position?.members.length));
   const title = kind === "project_lead" ? "项目负责人" : "任务负责人";
   return <>
     <DetailSection sectionId={kind} label={title} title={<><Icon name="team" />{title}</>}>
@@ -24,7 +24,7 @@ export default function TargetAppointmentSection({ kind, targetId, navigate }: {
       {!value && !error && <DetailLoading>正在读取负责人…</DetailLoading>}
       {agents.error && <ReadFailure message={`读取智能体失败。${agents.error}`} retry={agents.retry} />}
       {team && position && <DetailList label={`${title}席位`} compact>
-        <TeamPositionRow team={team} position={position} agents={agents.value} navigate={navigate}
+        <TeamPositionItem team={team} position={position} agents={agents.value} navigate={navigate}
           open={action => editor.open(team, action)} />
       </DetailList>}
       {value && !position && <p className="detail-empty">负责人席位不可用。</p>}

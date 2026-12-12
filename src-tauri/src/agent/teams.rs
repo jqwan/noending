@@ -9,17 +9,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
 const SCHEMA_VERSION: u32 = 3;
-const PREVIOUS_SCHEMA_VERSION: u32 = 2;
-const V2_DEFAULT_GUIDELINES: &str =
-    "ef8e3556a18a153a3de97bca1eb5a10da2057f46b226f1024617cd29ad9edfa9";
-const V2_DEFAULT_STEWARD_PROMPT: &str =
-    "1936fc30c2a0826f16ed98a5a53c73cad4dc3b61fb9201fe9ffa9a8f32d2a455";
 const WORKSPACE_FILE: &str = "workspace.toml";
 const WORKSPACE_TEAM: Uuid = uuid::uuid!("bd83ff7c-43f1-4da7-bb26-788e47d9229d");
 const WORKSPACE_STEWARD: Uuid = uuid::uuid!("8a3dba7a-32d5-4687-ad23-987c5cac81e3");
@@ -75,7 +69,6 @@ pub(crate) struct TeamPosition {
     pub(crate) kind: TeamPositionKind,
     pub(crate) target_id: Option<String>,
     pub(crate) members: Vec<Uuid>,
-    pub(crate) pending_members: Vec<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -151,17 +144,12 @@ struct StoredTeam {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StoredPosition {
     kind: TeamPositionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_id: Option<String>,
     #[serde(default)]
     members: Vec<Uuid>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pending_members: Vec<Uuid>,
-    #[serde(default, rename = "delegated_session_id", skip_serializing)]
-    previous_delegation: Option<String>,
     role: StoredRole,
 }
 
@@ -176,13 +164,11 @@ impl StoredPosition {
             kind,
             target_id,
             members: Vec::new(),
-            pending_members: Vec::new(),
-            previous_delegation: None,
             role: StoredRole::new(id, content, None),
         }
     }
 
-    fn valid(&self, schema_version: u32) -> bool {
+    fn valid(&self) -> bool {
         let target = self.target_id.as_deref();
         let correct_kind = match self.kind {
             TeamPositionKind::Chief => target.is_none() && self.role.id == CHIEF,
@@ -193,23 +179,7 @@ impl StoredPosition {
                 .filter(|id| !id.trim().is_empty())
                 .is_some_and(|id| self.role.id == target_position_id(self.kind, id)),
         };
-        correct_kind
-            && self.role.has_valid_name()
-            && (schema_version == PREVIOUS_SCHEMA_VERSION
-                || (self.previous_delegation.is_none() && self.members.len() <= 1))
-            && self.members.iter().collect::<HashSet<_>>().len() == self.members.len()
-            && self.pending_members.iter().collect::<HashSet<_>>().len()
-                == self.pending_members.len()
-            && self
-                .pending_members
-                .iter()
-                .all(|member| !self.members.contains(member))
-    }
-
-    fn deduplicate_pending(&mut self) {
-        self.pending_members.sort_unstable();
-        self.pending_members.dedup();
-        self.pending_members.retain(|id| !self.members.contains(id));
+        correct_kind && self.role.has_valid_name() && self.members.len() <= 1
     }
 
     fn project(self, home: &NoEndingHome) -> TeamPosition {
@@ -222,29 +192,8 @@ impl StoredPosition {
             kind: self.kind,
             target_id: self.target_id,
             members: self.members,
-            pending_members: self.pending_members,
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyTeam {
-    schema_version: u32,
-    id: Uuid,
-    team: TeamInput,
-    #[serde(default)]
-    positions: Vec<LegacyPosition>,
-    #[serde(default)]
-    project_ids: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyPosition {
-    #[serde(default)]
-    members: Vec<Uuid>,
-    role: StoredRole,
 }
 
 #[derive(Deserialize)]
@@ -280,10 +229,8 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
     };
     let stored: StoredTeam = parse(WORKSPACE_FILE, &text)?;
     let mut ids = HashSet::new();
-    if !matches!(
-        stored.schema_version,
-        SCHEMA_VERSION | PREVIOUS_SCHEMA_VERSION
-    ) || stored.id != WORKSPACE_TEAM
+    if stored.schema_version != SCHEMA_VERSION
+        || stored.id != WORKSPACE_TEAM
         || stored.team.name.trim().is_empty()
         || stored.team.name.contains(['\r', '\n'])
         || !stored
@@ -293,10 +240,11 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
         || stored
             .positions
             .iter()
-            .any(|position| !position.valid(stored.schema_version) || !ids.insert(position.role.id))
-        || stored.previous_project_positions.iter().any(|position| {
-            position.kind != TeamPositionKind::ProjectLead || !position.valid(stored.schema_version)
-        })
+            .any(|position| !position.valid() || !ids.insert(position.role.id))
+        || stored
+            .previous_project_positions
+            .iter()
+            .any(|position| position.kind != TeamPositionKind::ProjectLead || !position.valid())
     {
         return Err(other("工作区团队的版本、名称、职位或成员无效。"));
     }
@@ -324,59 +272,6 @@ fn target_position_id(kind: TeamPositionKind, target: &str) -> Uuid {
     stable_position_id(scope, target.as_bytes())
 }
 
-fn legacy_teams(root: &Path) -> Result<Vec<LegacyTeam>> {
-    let mut teams = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let file = entry?.file_name();
-        let Some(filename) = file.to_str() else {
-            continue;
-        };
-        let Some(id) = filename
-            .strip_suffix(".toml")
-            .and_then(|stem| Uuid::parse_str(stem).ok())
-        else {
-            continue;
-        };
-        if filename != format!("{id}.toml") {
-            continue;
-        }
-        let Some((text, _)) = files::read_document(root, filename)? else {
-            continue;
-        };
-        let team: LegacyTeam = parse(filename, &text)?;
-        let mut ids = HashSet::new();
-        if team.schema_version != 1
-            || team.id != id
-            || name(&team.team.name, "团队名称").is_err()
-            || team.team.name.contains(['\r', '\n'])
-            || team.positions.iter().any(|position| {
-                !position.role.has_valid_name()
-                    || !ids.insert(position.role.id)
-                    || position.members.iter().collect::<HashSet<_>>().len()
-                        != position.members.len()
-            })
-        {
-            return Err(other(format!("{filename} 的旧版团队数据无效。")));
-        }
-        teams.push(team);
-    }
-    teams.sort_by_key(|team| (team.id != WORKSPACE_TEAM, team.id));
-    Ok(teams)
-}
-
-fn append_section(output: &mut String, heading: &str, body: &str) {
-    if body.is_empty() {
-        return;
-    }
-    if !output.is_empty() {
-        output.push_str("\n\n");
-    }
-    output.push_str("## ");
-    output.push_str(heading);
-    output.push_str("\n\n");
-    output.push_str(body);
-}
-
 fn workspace_preset() -> Result<WorkspaceStewardPreset> {
     parse(
         "预置工作区管家团队",
@@ -392,157 +287,54 @@ fn initialize_locked(
 ) -> Result<TeamDocument> {
     let root = directory(home);
     if let Some(mut document) = load(&root)? {
-        let migrate = document.stored.schema_version == PREVIOUS_SCHEMA_VERSION;
-        let seed = !document.stored.pending_mora.is_empty() && (mora.is_some() || finish_preset);
-        if !migrate && !seed {
+        if document.stored.pending_mora.is_empty() || (mora.is_none() && !finish_preset) {
             return Ok(document);
         }
-        if migrate {
-            document.back_up_previous_format(&root)?;
-            document.refresh_migrated_defaults(workspace_preset()?);
-        }
-        if seed {
-            for id in std::mem::take(&mut document.stored.pending_mora) {
-                seed_mora(&mut document.stored, id, mora, true);
+        let chief_available = match mora {
+            Some(id) => !document
+                .effective_positions(&TeamTargets::load(db)?)
+                .iter()
+                .any(|p| {
+                    !matches!(
+                        p.kind,
+                        TeamPositionKind::Chief | TeamPositionKind::Specialist
+                    ) && p.members.contains(&id)
+                }),
+            None => false,
+        };
+        for seat in std::mem::take(&mut document.stored.pending_mora) {
+            if seat != CHIEF || chief_available {
+                seed_mora(&mut document.stored, seat, mora, true);
             }
         }
-        document.normalize_migration(&TeamTargets::load(db)?, mora)?;
         document.revision = document.save(&root)?;
         return Ok(document);
     }
     create_role_directory(&root)?;
-    let legacy = legacy_teams(&root)?;
     let preset = workspace_preset()?;
-    let primary = legacy
-        .first()
-        .filter(|team| team.id == WORKSPACE_TEAM || legacy.len() == 1);
-    let mut settings = preset.team;
-    if let Some(primary) = primary {
-        if primary.id != WORKSPACE_TEAM || primary.team.name != "NoEnding 工作区管家" {
-            settings.name.clone_from(&primary.team.name);
-        }
-        if !primary.team.description.is_empty() {
-            settings.description.clone_from(&primary.team.description);
-        }
-    }
     let mut stored = StoredTeam {
         schema_version: SCHEMA_VERSION,
         id: WORKSPACE_TEAM,
-        team: settings,
-        positions: vec![StoredPosition::fixed(
-            TeamPositionKind::Chief,
-            CHIEF,
-            None,
-            preset.chief,
-        )],
+        team: preset.team,
+        positions: vec![
+            StoredPosition::fixed(TeamPositionKind::Chief, CHIEF, None, preset.chief),
+            StoredPosition::fixed(
+                TeamPositionKind::Specialist,
+                WORKSPACE_STEWARD,
+                None,
+                preset.position,
+            ),
+        ],
         previous_project_positions: Vec::new(),
         pending_mora: Vec::new(),
     };
-    let primary = primary.map(|team| team.id);
-    let mut used = HashSet::from([CHIEF, WORKSPACE_STEWARD]);
-    let mut has_steward = false;
-    let mut has_legacy_chief = false;
-    if !legacy.is_empty() {
-        let targets = TeamTargets::load(db)?;
-        let mut available = targets
-            .positions
-            .iter()
-            .filter(|p| p.kind == TeamPositionKind::ProjectLead)
-            .map(|p| (p.role.id, p.clone()))
-            .collect::<HashMap<_, _>>();
-        let scoped: Vec<_> = legacy
-            .into_iter()
-            .map(|team| {
-                let project = legacy_project_target(&team.project_ids, &targets, &available);
-                (team, project)
-            })
-            .collect();
-        let mut candidates = HashMap::new();
-        for (team, project) in &scoped {
-            for position in &team.positions {
-                if let Some(seat) = legacy_fixed_seat(position, &team.project_ids, *project) {
-                    *candidates.entry(seat).or_insert(0usize) += 1;
-                }
-            }
-        }
-        has_legacy_chief = candidates.contains_key(&CHIEF);
-        for (team, project) in scoped {
-            if Some(team.id) != primary {
-                append_section(
-                    &mut stored.team.description,
-                    &team.team.name,
-                    &team.team.description,
-                );
-            }
-            append_section(
-                &mut stored.team.guidelines,
-                &format!("历史约定 · {}", team.team.name),
-                &team.team.guidelines,
-            );
-            for mut position in team.positions {
-                let original = position.role.id;
-                let is_steward = team.id == WORKSPACE_TEAM && original == WORKSPACE_STEWARD;
-                has_steward |= is_steward;
-                let fixed_seat =
-                    legacy_fixed_seat(&position, &team.project_ids, project).filter(|seat| {
-                        !is_steward
-                            && candidates.get(seat) == Some(&1)
-                            && position.members.len() <= 1
-                            && position
-                                .members
-                                .iter()
-                                .all(|id| targets.agents.contains(id))
-                            && !position.role.has_template_source()
-                    });
-                match fixed_seat {
-                    Some(CHIEF) => migrate_fixed_position(&mut stored.positions[0], position)?,
-                    Some(seat) => {
-                        let mut target = available
-                            .remove(&seat)
-                            .ok_or_else(|| other("旧职位对应的项目已失效。"))?;
-                        migrate_fixed_position(&mut target, position)?;
-                        stored.positions.push(target);
-                    }
-                    None => {
-                        if !is_steward && !used.insert(original) {
-                            position.role.id =
-                                stable_position_id(team.id.as_bytes(), original.as_bytes());
-                            used.insert(position.role.id);
-                        }
-                        stored.positions.push(StoredPosition {
-                            kind: TeamPositionKind::Specialist,
-                            target_id: None,
-                            members: position.members,
-                            pending_members: Vec::new(),
-                            previous_delegation: None,
-                            role: position.role,
-                        });
-                    }
-                }
-            }
-        }
+    for seat in [CHIEF, WORKSPACE_STEWARD] {
+        seed_mora(&mut stored, seat, mora, finish_preset);
     }
-    if !has_steward {
-        stored.positions.push(StoredPosition {
-            kind: TeamPositionKind::Specialist,
-            target_id: None,
-            members: Vec::new(),
-            pending_members: Vec::new(),
-            previous_delegation: None,
-            role: StoredRole::new(WORKSPACE_STEWARD, preset.position.normalize()?, None),
-        });
-        seed_mora(&mut stored, WORKSPACE_STEWARD, mora, finish_preset);
-    }
-    if !has_legacy_chief {
-        seed_mora(&mut stored, CHIEF, mora, finish_preset);
-    }
-    // Publish only after all input files are read successfully. The old TOMLs
-    // stay byte-for-byte intact and are never consulted after the atomic publish.
     let mut document = TeamDocument {
         stored,
         revision: String::new(),
     };
-    document.normalize_migration(&TeamTargets::load(db)?, mora)?;
     document.revision = write_toml(&root, WORKSPACE_FILE, None, &document.stored)?;
     Ok(document)
 }
@@ -550,49 +342,13 @@ fn initialize_locked(
 fn seed_mora(stored: &mut StoredTeam, role_id: Uuid, mora: Option<Uuid>, finish_preset: bool) {
     if let Some(mora) = mora {
         if let Some(position) = stored.positions.iter_mut().find(|p| p.role.id == role_id) {
-            if position.members.is_empty() && position.pending_members.is_empty() {
+            if position.members.is_empty() {
                 position.members.push(mora);
             }
         }
     } else if !finish_preset {
         stored.pending_mora.push(role_id);
     }
-}
-
-fn legacy_project_target(
-    project_ids: &[String],
-    targets: &TeamTargets,
-    available: &HashMap<Uuid, StoredPosition>,
-) -> Option<Uuid> {
-    let mut current_ids = project_ids
-        .iter()
-        .map(|id| targets.merged_projects.get(id).unwrap_or(id));
-    let first = current_ids.next()?;
-    if current_ids.any(|id| id != first) {
-        return None;
-    }
-    let seat = target_position_id(TeamPositionKind::ProjectLead, first);
-    available.contains_key(&seat).then_some(seat)
-}
-
-fn legacy_fixed_seat(
-    position: &LegacyPosition,
-    project_ids: &[String],
-    project_seat: Option<Uuid>,
-) -> Option<Uuid> {
-    match position.role.name() {
-        "总负责人" if project_ids.is_empty() => Some(CHIEF),
-        "项目负责人" => project_seat,
-        _ => None,
-    }
-}
-
-fn migrate_fixed_position(position: &mut StoredPosition, source: LegacyPosition) -> Result<()> {
-    let mut content = source.role.content();
-    content.name = name(position.role.name(), "职位名称")?;
-    position.role.update(content);
-    position.members = source.members;
-    Ok(())
 }
 
 pub(super) fn prepare_workspace_team_locked(
@@ -607,13 +363,11 @@ pub(super) fn prepare_workspace_team_locked(
 fn workspace_document(db: &Db, home: &NoEndingHome) -> Result<TeamDocument> {
     let document = load(&directory(home))?;
     if let Some(document) = document {
-        if document.stored.schema_version == SCHEMA_VERSION
-            && document.stored.pending_mora.is_empty()
-        {
+        if document.stored.pending_mora.is_empty() {
             return Ok(document);
         }
         let mora = resolve_mora(db, home)?;
-        return if document.stored.schema_version == PREVIOUS_SCHEMA_VERSION || mora.is_some() {
+        return if mora.is_some() {
             initialize_locked(db, home, mora, false)
         } else {
             Ok(document)
@@ -736,9 +490,6 @@ impl TeamTargets {
         let mut descriptions = Vec::new();
         let mut prompts = Vec::new();
         for source in sources {
-            position
-                .pending_members
-                .extend(source.pending_members.iter().copied());
             let previous = source.role.content();
             keep_distinct_text(&mut descriptions, previous.description);
             keep_distinct_text(&mut prompts, previous.prompt);
@@ -763,10 +514,7 @@ impl TeamTargets {
         position.role.update(content);
         if members.len() == 1 {
             position.members.extend(members);
-        } else {
-            position.pending_members.extend(members);
         }
-        position.deduplicate_pending();
         position
     }
 }
@@ -874,84 +622,6 @@ impl TeamDocument {
                     && (position.kind.is_custom() || position.kind == TeamPositionKind::Chief)
             })
             .ok_or_else(|| other("团队职位已移除，请重新读取。"))
-    }
-
-    fn back_up_previous_format(&self, root: &Path) -> Result<()> {
-        let (text, revision) = files::read_document(root, WORKSPACE_FILE)?
-            .filter(|(_, revision)| revision == &self.revision)
-            .ok_or_else(|| other("工作区团队在迁移期间已变化，请重新读取。"))?;
-        let backup = format!("workspace.v2.{revision}.toml");
-        match files::read_document(root, &backup)? {
-            Some((existing, _)) if existing == text => Ok(()),
-            Some(_) => Err(other("旧版团队备份与原文件不一致。")),
-            None => files::write_document(root, &backup, None, &text),
-        }
-    }
-
-    fn refresh_migrated_defaults(&mut self, preset: WorkspaceStewardPreset) {
-        if files::document_hash(&self.stored.team.guidelines) == V2_DEFAULT_GUIDELINES {
-            self.stored.team.guidelines = preset.team.guidelines;
-        }
-        if let Some(steward) = self
-            .stored
-            .positions
-            .iter_mut()
-            .find(|p| p.role.id == WORKSPACE_STEWARD)
-        {
-            let mut content = steward.role.content();
-            if files::document_hash(&content.prompt) == V2_DEFAULT_STEWARD_PROMPT {
-                content.prompt = preset.position.prompt;
-                steward.role.update(content);
-            }
-        }
-    }
-
-    fn normalize_migration(&mut self, targets: &TeamTargets, mora: Option<Uuid>) -> Result<()> {
-        for position in self
-            .stored
-            .positions
-            .iter_mut()
-            .chain(&mut self.stored.previous_project_positions)
-        {
-            position.previous_delegation = None;
-            if position.members.len() > 1
-                || position
-                    .members
-                    .iter()
-                    .any(|id| !targets.agents.contains(id))
-            {
-                position.pending_members.append(&mut position.members);
-            }
-            position.deduplicate_pending();
-        }
-
-        let effective = self.effective_positions(targets);
-        let mut levels = HashMap::<Uuid, HashSet<TeamPositionKind>>::new();
-        for position in effective
-            .iter()
-            .filter(|p| p.kind != TeamPositionKind::Specialist)
-        {
-            if let Some(agent) = position.members.first() {
-                levels.entry(*agent).or_default().insert(position.kind);
-            }
-        }
-        for position in effective
-            .into_iter()
-            .filter(|p| p.kind != TeamPositionKind::Specialist)
-        {
-            let Some(&agent) = position.members.first() else {
-                continue;
-            };
-            if levels[&agent].len() > 1
-                && !(position.kind == TeamPositionKind::Chief && Some(agent) == mora)
-            {
-                let current = self.edit_position(position.role.id, targets)?;
-                current.pending_members.append(&mut current.members);
-                current.deduplicate_pending();
-            }
-        }
-        self.stored.schema_version = SCHEMA_VERSION;
-        Ok(())
     }
 
     fn cancel_pending_mora(&mut self, id: Uuid) {
@@ -1154,8 +824,6 @@ pub fn change_team(
                 kind,
                 target_id: None,
                 members: Vec::new(),
-                pending_members: Vec::new(),
-                previous_delegation: None,
                 role: StoredRole::new(
                     Uuid::new_v4(),
                     input.normalize()?,
@@ -1196,9 +864,8 @@ pub fn change_team(
                 .members
                 .iter()
                 .any(|id| targets.agents.contains(id))
-                || !position.pending_members.is_empty()
             {
-                return Err(other("请先免去职位成员及待处理人选。"));
+                return Err(other("请先免去该职位的现任成员。"));
             }
             document.stored.positions.remove(index);
             document.cancel_pending_mora(position_id);
@@ -1313,14 +980,11 @@ fn apply_appointment(
             position_id,
         } => {
             let position = get(position_id)?;
-            if !position.members.contains(&agent_id)
-                && !position.pending_members.contains(&agent_id)
-            {
-                return Err(other("所选智能体不是该职位的现任成员或待处理人选。"));
+            if !position.members.contains(&agent_id) {
+                return Err(other("所选智能体不是该职位的现任成员。"));
             }
             let current = document.edit_position(position_id, targets)?;
             current.members.retain(|id| *id != agent_id);
-            current.pending_members.retain(|id| *id != agent_id);
             document.cancel_pending_mora(position_id);
             return Ok(());
         }
@@ -1373,7 +1037,6 @@ fn apply_appointment(
     }
     let target = document.edit_position(to, targets)?;
     target.members = vec![agent];
-    target.pending_members.clear();
     document.cancel_pending_mora(to);
     Ok(())
 }

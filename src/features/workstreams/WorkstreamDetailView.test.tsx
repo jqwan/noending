@@ -150,7 +150,7 @@ it("appoints the task lead from task detail and updates the team view", async ()
   const { default: TeamsRolesView } = await import("../teams/TeamsRolesView");
   const seat: TeamPosition = {
     id: "lead", kind: "task_lead", target_id: "w1", name: "接口设计", revision: "1",
-    description: "", prompt: "", template: null, customized: false, members: [], pending_members: [],
+    description: "", prompt: "", template: null, customized: false, members: [],
   };
   const lead = { id: "lead-agent", name: "负责人小安", project_id: "a2", archived: false };
   const team: Team = { id: "team", revision: "1", name: "团队", description: "", guidelines: "", positions: [seat] };
@@ -191,7 +191,7 @@ it("allows choosing two sessions of the task lead even with no linked projects",
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
     id: "team", revision: "1", name: "团队", description: "", guidelines: "", positions: [{
       id: "lead", kind: "task_lead", target_id: "w1", name: "接口设计", revision: "1",
-      description: "", prompt: "", template: null, customized: false, members: ["mom"], pending_members: [],
+      description: "", prompt: "", template: null, customized: false, members: ["mom"],
     }],
   }], unreadable_teams: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "mom", project_id: "mom-project", name: "Mom", archived: false }]);

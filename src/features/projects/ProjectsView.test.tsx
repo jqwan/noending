@@ -112,7 +112,7 @@ describe("Projects Board", () => {
     vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
       id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
       positions: [{ id: "p", name: "验收", revision: "1", description: "", prompt: "", template: null,
-        customized: false, kind: "specialist", target_id: null, members: ["archive-a"], pending_members: [] }],
+        customized: false, kind: "specialist", target_id: null, members: ["archive-a"] }],
     }], unreadable_teams: [] });
     render(<ProjectsView navigate={navigate} agentOnly />);
     await screen.findByText("验收员");

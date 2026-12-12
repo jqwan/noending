@@ -569,8 +569,7 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     assert_eq!(teams["teams"][0]["id"], team_id);
     assert_eq!(teams["teams"][0]["name"], "工作区团队");
     let rules = teams["teams"][0]["guidelines"].as_str().unwrap();
-    assert!(rules.starts_with(workspace_preset_rules().trim_end()));
-    assert!(rules.contains("## 历史约定 · NoEnding 工作区管家\n\n保留本地约定"));
+    assert_eq!(rules, workspace_preset_rules());
     assert_eq!(
         teams["teams"][0]["positions"][1]["template"],
         serde_json::Value::Null
@@ -1426,8 +1425,25 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
             .unwrap()
             .clone()
     };
+    // Obsolete seat metadata in a current workspace must not grant an appointment
+    // or prevent the rest of the team from loading.
+    let file = f.home.root.join("teams/workspace.toml");
+    let mut saved = std::fs::read_to_string(&file)
+        .unwrap()
+        .parse::<toml_edit::Document>()
+        .unwrap();
+    let seats = saved["positions"].as_array_of_tables_mut().unwrap();
+    let saved_office = seats
+        .iter_mut()
+        .find(|p| p["kind"].as_str() == Some("office"))
+        .unwrap();
+    let mut old_candidates = toml_edit::Array::new();
+    old_candidates.push(member.to_string());
+    saved_office["pending_members"] = toml_edit::value(old_candidates);
+    std::fs::write(file, saved.to_string()).unwrap();
     let first = read();
     let role = office(&first);
+    assert!(role.get("pending_members").is_none());
     let position_id = serde_json::from_value(role["id"].clone()).unwrap();
     assert_eq!(first["name"], "发布组");
     assert_eq!(role["members"], json!([]));
@@ -1655,16 +1671,12 @@ fn assignments_drive_agent_tasks_through_project_merge_and_dismissal() {
         .as_str()
         .unwrap()
         .contains("保留旧项目职责"));
-    let mut pending = vec![project_member, other_lead];
-    pending.sort_unstable();
-    assert_eq!(merged["pending_members"], json!(pending));
     change(Appoint {
         position_id: id(&winner),
         agent_id: project_member,
     })
     .unwrap();
     assert_eq!(slot("winner").unwrap()["members"], json!([project_member]));
-    assert_eq!(slot("winner").unwrap()["pending_members"], json!([]));
     change(Dismiss {
         position_id: id(&winner),
         agent_id: project_member,
@@ -1709,355 +1721,4 @@ fn assignments_drive_agent_tasks_through_project_merge_and_dismissal() {
         agent_id: member,
     })
     .is_err());
-}
-
-#[test]
-fn workspace_team_migration_recovers_after_invalid_legacy_data_and_keeps_ambiguous_appointments() {
-    use serde_json::json;
-
-    let f = Fixture::new();
-    let member = create_profile(&f, "候选甲").id;
-    let second = create_profile(&f, "候选乙").id;
-    for (id, timestamp) in [
-        ("current", "2025-01-01"),
-        ("previous", "2025-02-01"),
-        ("templated", "2025-03-01"),
-    ] {
-        f.db()
-            .upsert_project(&Project {
-                id: id.into(),
-                name: id.into(),
-                git_id: None,
-                name_customized: true,
-                visibility: "normal".into(),
-                created_at: timestamp.into(),
-                updated_at: timestamp.into(),
-            })
-            .unwrap();
-    }
-    assert_eq!(
-        project::merge_projects(f.db(), "current", "previous")
-            .unwrap()
-            .survivor,
-        "current"
-    );
-    let legacy = f.home.root.join("teams");
-    std::fs::create_dir(&legacy).unwrap();
-    let steward = legacy.join("bd83ff7c-43f1-4da7-bb26-788e47d9229d.toml");
-    let other = legacy.join("fe75d89a-932b-4ddb-ab11-2fb928cd4dbf.toml");
-    let first = format!(
-        r#"
-schema_version = 1
-id = "bd83ff7c-43f1-4da7-bb26-788e47d9229d"
-[team]
-name = "我的工作区"
-description = "第一份分工"
-guidelines = "第一份规则"
-[[positions]]
-members = ["{member}", "{second}"]
-[positions.role]
-id = "4c262fd4-9d0b-49b3-8ce7-657dc76db740"
-name = "总负责人"
-prompt = "旧版共同负责"
-"#
-    );
-    let recovered = format!(
-        r#"
-schema_version = 1
-id = "fe75d89a-932b-4ddb-ab11-2fb928cd4dbf"
-[team]
-name = "旧交付组"
-description = "第二份分工"
-guidelines = "第二份规则"
-[[positions]]
-members = ["{member}"]
-[positions.role]
-id = "b50198c1-7cc3-4cb9-bc5d-1e2ec40001f1"
-name = "交付核对"
-prompt = "验证证据"
-"#
-    );
-    let project_legacy =
-        |id: &str, name: &str, projects: &str, role_id: &str, prompt: &str, template: &str| {
-            let path = legacy.join(format!("{id}.toml"));
-            let text = format!(
-                r#"
-schema_version = 1
-id = "{id}"
-project_ids = [{projects}]
-[team]
-name = "{name}"
-[[positions]]
-members = ["{member}"]
-[positions.role]
-id = "{role_id}"
-name = "项目负责人"
-prompt = "{prompt}"
-{template}
-"#
-            );
-            std::fs::write(&path, &text).unwrap();
-            (path, text)
-        };
-    let exact = project_legacy(
-        "7cb4e305-f491-49c7-bda9-84b1e5e024ff",
-        "明确项目",
-        r#""previous", "current""#,
-        "921a0170-7ec3-4242-8a9a-6f1cc34ba988",
-        "保存明确职责",
-        "",
-    );
-    let template_role = project_legacy(
-        "1ec1b29e-9fb7-4c6e-a23a-929734d9fb62",
-        "模板项目",
-        r#""templated""#,
-        "1f397751-cd54-4e80-8c39-2525b81eda47",
-        "保留模板职责",
-        "template_id = \"75ac610f-e5e7-4e82-9868-757f79108989\"",
-    );
-    let deleted = project_legacy(
-        "81ba5a65-8f2d-4138-b80e-16d46aaea657",
-        "已删除项目",
-        r#""deleted""#,
-        "6f3c4636-7c66-4e98-8e7b-4fc5cf8239e4",
-        "保存旧目标职责",
-        "",
-    );
-    std::fs::write(&steward, &first).unwrap();
-    std::fs::write(&other, "schema_version =").unwrap();
-    assert!(agent::list_teams(f.db(), &f.home).is_err());
-    assert!(!legacy.join("workspace.toml").exists());
-    std::fs::write(&other, &recovered).unwrap();
-    let team = workspace_team(&f);
-    assert_eq!(team["name"], "我的工作区");
-    assert_eq!(
-        team["description"],
-        "第一份分工\n\n## 旧交付组\n\n第二份分工"
-    );
-    let rules = team["guidelines"].as_str().unwrap();
-    assert!(rules.starts_with(workspace_preset_rules().trim_end()));
-    assert!(rules.contains("## 历史约定 · 我的工作区\n\n第一份规则"));
-    assert!(rules.contains("## 历史约定 · 旧交付组\n\n第二份规则"));
-    let roles = team["positions"].as_array().unwrap();
-    let chief = roles.iter().find(|role| role["kind"] == "chief").unwrap();
-    assert_eq!(chief["members"], json!([]));
-    assert_ne!(chief["prompt"], "旧版共同负责");
-    let legacy_chief = roles
-        .iter()
-        .find(|role| role["id"] == "4c262fd4-9d0b-49b3-8ce7-657dc76db740")
-        .unwrap();
-    assert_eq!(legacy_chief["kind"], "specialist");
-    assert_eq!(legacy_chief["members"], json!([]));
-    let mut pending = vec![member, second];
-    pending.sort_unstable();
-    assert_eq!(legacy_chief["pending_members"], json!(pending));
-    let delivery = roles
-        .iter()
-        .find(|role| role["name"] == "交付核对")
-        .unwrap();
-    assert_eq!(delivery["members"], json!([member]));
-    assert_eq!(delivery["prompt"], "验证证据");
-    let assigned = roles
-        .iter()
-        .filter(|role| role["prompt"] == "保存明确职责")
-        .collect::<Vec<_>>();
-    assert_eq!(assigned.len(), 1);
-    assert_eq!(assigned[0]["kind"], "project_lead");
-    assert_eq!(assigned[0]["target_id"], "current");
-    assert_eq!(assigned[0]["members"], json!([member]));
-    let with_template = roles
-        .iter()
-        .find(|role| role["prompt"] == "保留模板职责")
-        .unwrap();
-    assert_eq!(with_template["kind"], "specialist");
-    assert_eq!(with_template["members"], json!([member]));
-    let undeclared = roles
-        .iter()
-        .find(|role| role["prompt"] == "保存旧目标职责")
-        .unwrap();
-    assert_eq!(undeclared["kind"], "specialist");
-    assert_eq!(undeclared["members"], json!([member]));
-    let v2_saved = std::fs::read_to_string(legacy.join("workspace.toml")).unwrap();
-    assert!(v2_saved.contains("75ac610f-e5e7-4e82-9868-757f79108989"));
-    for (path, bytes) in [exact, template_role, deleted] {
-        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
-    }
-
-    assert_eq!(std::fs::read_to_string(&steward).unwrap(), first);
-    assert_eq!(std::fs::read_to_string(&other).unwrap(), recovered);
-    assert_eq!(workspace_team(&f), team);
-    let reopened = Db::open(&f.home.db_path).unwrap();
-    assert_eq!(
-        serde_json::to_value(agent::list_teams(&reopened, &f.home).unwrap()).unwrap()["teams"],
-        json!([team])
-    );
-}
-
-#[test]
-fn workspace_v2_migration_preserves_mora_and_keeps_conflicts_vacant_with_candidates() {
-    use serde_json::{json, Value};
-    let f = Fixture::new();
-    let mora = create_profile(&f, "Mora").id;
-    let member = create_profile(&f, "项目同事").id;
-    f.db()
-        .set_setting("agent.preset.mora.id", &mora.to_string())
-        .unwrap();
-    f.db()
-        .upsert_project(&Project {
-            id: "project".into(),
-            name: "旧项目".into(),
-            git_id: None,
-            name_customized: true,
-            visibility: "normal".into(),
-            created_at: "2025-01-01".into(),
-            updated_at: "2025-01-01".into(),
-        })
-        .unwrap();
-    let task = noending::workspace::workstream::create_workstream(
-        f.db(),
-        "旧任务",
-        "",
-        &["project".into()],
-    )
-    .unwrap();
-    let initial = workspace_team(&f);
-    let raws = initial["positions"].as_array().unwrap();
-    let id_for = |kind| {
-        raws.iter().find(|p| p["kind"] == kind).unwrap()["id"]
-            .as_str()
-            .unwrap()
-    };
-    let chief = id_for("chief");
-    let steward = id_for("specialist");
-    let project = id_for("project_lead");
-    let task_position = id_for("task_lead");
-    let office = uuid::Uuid::new_v4();
-    let roster = uuid::Uuid::new_v4();
-    let previous = format!(
-        r#"
-schema_version = 2
-id = "{team}"
-[team]
-name = "保留名称"
-guidelines = "保留规则"
-
-[[positions]]
-kind = "chief"
-members = ["{mora}"]
-delegated_session_id = "obsolete"
-[positions.role]
-id = "{chief}"
-name = "总负责人"
-
-[[positions]]
-kind = "specialist"
-members = ["{mora}"]
-[positions.role]
-id = "{steward}"
-name = "工作区管家"
-
-[[positions]]
-kind = "project_lead"
-target_id = "project"
-members = ["{mora}"]
-[positions.role]
-id = "{project}"
-name = "旧项目"
-prompt = "保留职责"
-
-[[positions]]
-kind = "office"
-members = ["{member}"]
-[positions.role]
-id = "{office}"
-name = "总务"
-
-[[positions]]
-kind = "task_lead"
-target_id = "{task}"
-members = ["{member}"]
-[positions.role]
-id = "{task_position}"
-name = "旧任务"
-
-[[positions]]
-kind = "specialist"
-members = ["{mora}", "{member}"]
-[positions.role]
-id = "{roster}"
-name = "旧多人专项组"
-"#,
-        team = initial["id"].as_str().unwrap(),
-        task = task.id
-    );
-    let root = f.home.root.join("teams");
-    let workspace = root.join("workspace.toml");
-    std::fs::write(&workspace, &previous).unwrap();
-
-    let migrated = workspace_team(&f);
-    let position = |id: &str| -> &Value {
-        migrated["positions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == id)
-            .unwrap()
-    };
-    assert_eq!(migrated["name"], "保留名称");
-    assert_eq!(migrated["guidelines"], "保留规则");
-    assert_eq!(position(chief)["members"], json!([mora]));
-    assert_eq!(position(steward)["members"], json!([mora]));
-    for (id, candidate) in [
-        (project, mora),
-        (&office.to_string(), member),
-        (task_position, member),
-    ] {
-        assert_eq!(position(id)["members"], json!([]));
-        assert_eq!(position(id)["pending_members"], json!([candidate]));
-    }
-    assert_eq!(position(project)["prompt"], "保留职责");
-    let mut candidates = vec![mora, member];
-    candidates.sort_unstable();
-    assert_eq!(position(&roster.to_string())["members"], json!([]));
-    assert_eq!(
-        position(&roster.to_string())["pending_members"],
-        json!(candidates)
-    );
-    let saved = std::fs::read_to_string(&workspace).unwrap();
-    assert!(saved.contains("schema_version = 3"));
-    assert!(!saved.contains("delegated_session_id"));
-    let backups: Vec<_> = std::fs::read_dir(&root)
-        .unwrap()
-        .filter_map(|entry| {
-            let entry = entry.unwrap();
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("workspace.v2.")
-                .then_some(entry.path())
-        })
-        .collect();
-    assert_eq!(backups.len(), 1);
-    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), previous);
-    assert_eq!(workspace_team(&f), migrated);
-
-    agent::change_team(
-        f.db(),
-        &f.home,
-        team_version(&migrated),
-        agent::TeamEdit::Dismiss {
-            agent_id: mora,
-            position_id: project.parse().unwrap(),
-        },
-    )
-    .unwrap();
-    let after = workspace_team(&f);
-    let project_after = after["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == project)
-        .unwrap();
-    assert_eq!(project_after["members"], json!([]));
-    assert_eq!(project_after["pending_members"], json!([]));
 }

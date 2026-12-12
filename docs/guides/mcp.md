@@ -178,7 +178,7 @@ NoEnding 为 ZCode、Qoder CN、Antigravity 和 WorkBuddy 创建独立的 macOS 
 
 | 工具 | 用法 |
 | --- | --- |
-| `team_show` | 查询工作区团队、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者，`pending_members` 为待确认人选。 |
+| `team_show` | 查询工作区团队、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者。 |
 | `team_appoint` | `{position_id,agent_id,revision,request_id?}`，经用户授权给空缺职位任命一人。 |
 | `team_dismiss` | `{position_id,agent_id,revision,request_id?}`，解除指定人在此席位上的任命。 |
 | `team_transfer` | `{to_position_id,from_position_ids,agent_id,revision,request_id?}`，将该人从列出的全部原席位调入一个空缺席位。 |

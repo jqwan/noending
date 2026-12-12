@@ -124,7 +124,7 @@ afterEach(cleanup);
 it("edits project lead duties, assigns one agent and clears the same seat", async () => {
   const seat: TeamPosition = {
     id: "project-lead", kind: "project_lead", target_id: "p1", name: "Test Project", revision: "1",
-    description: "", prompt: "", template: null, customized: false, members: [], pending_members: [],
+    description: "", prompt: "", template: null, customized: false, members: [],
   };
   let team: Team = {
     id: "release", name: "发布组", revision: "1", description: "", guidelines: "",

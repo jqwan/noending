@@ -24,7 +24,7 @@ const template: RoleTemplate = {
 };
 
 function position(id: string, kind: TeamPosition["kind"], name: string, fields: Partial<TeamPosition> = {}): TeamPosition {
-  return { id, kind, name, target_id: null, members: [], pending_members: [], revision: "v1",
+  return { id, kind, name, target_id: null, members: [], revision: "v1",
     template: null, customized: false, description: "", prompt: "", ...fields };
 }
 
@@ -194,7 +194,7 @@ it("previews a team position separately from editing and assignment, and opens i
     if (team.revision !== version.revision) throw new Error("团队已变化");
     const positions = [...team.positions];
     if (edit.action === "create_position") positions.push({
-      ...edit.input, id: `position-${revision}`, kind: edit.kind, target_id: null, members: [], pending_members: [],
+      ...edit.input, id: `position-${revision}`, kind: edit.kind, target_id: null, members: [],
       revision: "p0", template: edit.template ? template : null, customized: false,
     });
     if (edit.action === "appoint" || edit.action === "dismiss") {
@@ -207,11 +207,15 @@ it("previews a team position separately from editing and assignment, and opens i
 
   render(<Workspace initialRoute={{ view: "team-roles" }} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑团队" }));
+  expect(screen.getByRole("button", { name: "保存团队" })).toHaveProperty("disabled", true);
   fireEvent.change(screen.getByRole("textbox", { name: "团队名称" }), { target: { value: "发布与验收" } });
-  fireEvent.change(screen.getByRole("textbox", { name: "团队目标（可选）" }), { target: { value: "交付前核对变更" } });
-  fireEvent.change(screen.getByRole("textbox", { name: "协作约定（可选）" }), { target: { value: "登记交付记录" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "团队目标" }), { target: { value: "交付前核对变更" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "协作约定" }), { target: { value: "登记交付记录" } });
   fireEvent.click(screen.getByRole("button", { name: "保存团队" }));
   await screen.findByRole("heading", { name: "发布与验收" });
+  const goal = within(screen.getByRole("region", { name: "团队目标" }));
+  expect(goal.getByRole("heading", { name: "团队目标" })).toBeTruthy();
+  expect(goal.getByText("交付前核对变更")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "协作约定内容" })).getByText("登记交付记录")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "成员（0）" })).toBeTruthy();
 
@@ -266,7 +270,7 @@ it("previews a team position separately from editing and assignment, and opens i
 it("creates a reusable template from the current position draft without saving the position", async () => {
   const team: Team = {
     id: "team", revision: "r1", name: "发布组", description: "", guidelines: "",
-    positions: [{ ...template, id: "review", template, customized: true, kind: "specialist", target_id: null, members: ["agent"], pending_members: [] }],
+    positions: [{ ...template, id: "review", template, customized: true, kind: "specialist", target_id: null, members: ["agent"] }],
   };
   let templates = [template];
   vi.mocked(api.getTeam).mockResolvedValue(team);
@@ -333,7 +337,7 @@ it("opens the singleton team with every type of position and links each lead to 
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
     id: "team", revision: "r1", name: "发布组", description: "", guidelines: "交付前核对",
     positions: [
-      position("chief", "chief", "总负责人"),
+      position("chief", "chief", "总负责人", { prompt: "协调跨项目工作" }),
       position("office", "office", "项目登记"),
       position("specialist", "specialist", "评审"),
       position("project", "project_lead", "NoEnding", { target_id: "p1" }),
@@ -346,7 +350,13 @@ it("opens the singleton team with every type of position and links each lead to 
   for (const title of ["总负责人", "总务处", "专项组", "项目负责人", "任务负责人"]) {
     expect(screen.getByRole("heading", { name: title })).toBeTruthy();
   }
-  expect(screen.getByText("兼任总务处负责人")).toBeTruthy();
+  const chief = within(screen.getByRole("region", { name: "总负责人" }));
+  expect(chief.getAllByText("总负责人")).toHaveLength(1);
+  expect(chief.getByText("空缺")).toBeTruthy();
+  expect(chief.getByRole("button", { name: "任命智能体到 总负责人" })).toBeTruthy();
+  expect(chief.getByRole("button", { name: "编辑职位 总负责人" })).toBeTruthy();
+  fireEvent.click(chief.getByRole("button", { name: "总负责人" }));
+  expect(chief.getByRole("region", { name: "总负责人提示词" }).textContent).toContain("协调跨项目工作");
   expect(screen.getByText("交付前核对")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "职位权限" }));
   const permissions = within(screen.getByRole("region", { name: "固定职位权限" }));
@@ -418,48 +428,6 @@ it("requires explicit release of every conflicting seat when transferring a memb
   expect(within(screen.getByRole("region", { name: "专项组列表" })).getByText(lead.name)).toBeTruthy();
 });
 
-it("shows the unresolved legacy roster and changes it only through explicit dismissal or appointment", async () => {
-  const legacySeat = position("legacy", "specialist", "历史审查", { pending_members: ["one", "two"] });
-  let team: Team = { id: "team", revision: "r1", name: "发布组", description: "", guidelines: "", positions: [legacySeat] };
-  vi.mocked(api.listTeams).mockImplementation(async () => ({ teams: [team], unreadable_teams: [] }));
-  vi.mocked(api.listTeamAgents).mockResolvedValue([
-    { id: "one", name: "旧成员", project_id: "a1", archived: true },
-    { id: "two", name: "审阅员", project_id: "a2", archived: false },
-  ]);
-  vi.mocked(api.changeTeam).mockImplementation(async (_version, edit) => {
-    if (edit.action !== "dismiss" && edit.action !== "appoint") throw new Error("预期处理原名单");
-    team = { ...team, revision: edit.action === "dismiss" ? "r2" : "r3", positions: [{ ...legacySeat,
-      members: edit.action === "appoint" ? [edit.agent_id] : [], pending_members: edit.action === "dismiss" ? ["two"] : [],
-    }] };
-    return team;
-  });
-  render(<Workspace initialRoute={{ view: "team-roles" }} />);
-  const seats = within(await screen.findByRole("region", { name: "专项组列表" }));
-  expect(seats.getByText("空缺")).toBeTruthy();
-  expect(seats.getByText("历史名单（2）")).toBeTruthy();
-  fireEvent.click(seats.getByRole("button", { name: "处理 历史审查 的历史名单" }));
-  const roster = within(screen.getByRole("dialog", { name: "处理历史任命" }));
-  const remove = roster.getByRole("button", { name: "从历史名单移除" });
-  expect(remove).toHaveProperty("disabled", true);
-  fireEvent.click(await roster.findByRole("radio", { name: "旧成员（已归档）" }));
-  fireEvent.click(remove);
-  await seats.findByText("历史名单（1）");
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "r1" }, {
-    action: "dismiss", agent_id: "one", position_id: legacySeat.id,
-  });
-  expect(seats.getByText("空缺")).toBeTruthy();
-  fireEvent.click(seats.getByRole("button", { name: "任命智能体到 历史审查" }));
-  const appoint = within(screen.getByRole("dialog", { name: "任命智能体" }));
-  expect(appoint.getByText(/确认就任后.*历史待处理名单将清除/)).toBeTruthy();
-  fireEvent.click(await appoint.findByRole("radio", { name: /审阅员/ }));
-  fireEvent.click(appoint.getByRole("button", { name: "确认任命" }));
-  await seats.findByText("审阅员");
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "r2" }, {
-    action: "appoint", agent_id: "two", position_id: legacySeat.id,
-  });
-  expect(seats.queryByRole("button", { name: "处理 历史审查 的历史名单" })).toBeNull();
-});
-
 it("shows the removed-team feedback for a legacy team route", async () => {
   const teamId = "d87e5635-f56c-437d-b1aa-b6a67db96be1";
   vi.mocked(api.getTeam).mockResolvedValue(null);
@@ -472,7 +440,7 @@ it("shows the removed-team feedback for a legacy team route", async () => {
 
 it("counts distinct members in the card title and opens their agent project", async () => {
   const navigate = vi.fn();
-  const position = { ...template, template: null, customized: false, kind: "office" as const, target_id: null, pending_members: [] };
+  const position = { ...template, template: null, customized: false, kind: "office" as const, target_id: null };
   vi.mocked(api.getTeam).mockResolvedValue({
     id: "team", revision: "r1", name: "发布组", description: "", guidelines: "",
     positions: [

@@ -1169,7 +1169,7 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|seat| seat["pending_members"].is_array()));
+        .all(|seat| seat["members"].as_array().is_some_and(|ids| ids.len() <= 1)));
     let revision = team["revision"].as_str().unwrap();
     let args = json!({"position_id":from,"agent_id":mora,"revision":revision,"request_id":"seat"});
     assert!(other

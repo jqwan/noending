@@ -914,7 +914,6 @@ export interface TeamPosition extends TeamRole {
   kind: TeamPositionKind;
   target_id: string | null;
   members: string[];
-  pending_members: string[];
 }
 export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
