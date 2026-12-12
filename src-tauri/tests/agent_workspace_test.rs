@@ -1257,6 +1257,8 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
     .unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&ordinary_dir, directory.join("linked-project")).unwrap();
+    #[cfg(windows)]
+    junction::create(&ordinary_dir, directory.join("linked-project")).unwrap();
 
     let cards = noending::commands::project::project_cards(f.db(), policy, &f.home).unwrap();
     assert!(cards
@@ -1318,7 +1320,6 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_target() {
     let f = Fixture::new();
@@ -1326,7 +1327,10 @@ fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_targ
     let directory = PathBuf::from(&profile.workspace_path.canonical_path);
     let moved = directory.with_extension("moved");
     std::fs::rename(&directory, &moved).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&moved, &directory).unwrap();
+    #[cfg(windows)]
+    junction::create(&moved, &directory).unwrap();
     project::set_project_archived(f.db(), &profile.project.id, true).unwrap();
     let error = project::delete_project_permanently(
         f.db(),

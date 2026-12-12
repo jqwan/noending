@@ -15,10 +15,6 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{self, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -28,6 +24,18 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
+
+#[cfg(unix)]
+use std::os::unix::{
+    fs::{DirBuilderExt, PermissionsExt},
+    net::{UnixListener, UnixStream as ClientStream},
+};
+#[cfg(unix)]
+use tokio::net::{UnixListener as Listener, UnixStream as ServerStream};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{ClientStream, Listener, ServerStream};
 
 const MAX_REQUEST: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE: usize = 64 * 1024 * 1024;
@@ -58,7 +66,7 @@ pub(crate) struct Client {
     socket: PathBuf,
     credentials: Credentials,
     identity: Mutex<Option<TerminalIdentity>>,
-    hold: Mutex<Option<UnixStream>>,
+    hold: Mutex<Option<ClientStream>>,
 }
 
 impl Client {
@@ -92,10 +100,13 @@ impl Client {
         })))
     }
 
-    fn connect(&self) -> CliResult<UnixStream> {
-        let mut stream = UnixStream::connect(&self.socket).map_err(|_| unavailable())?;
-        stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    fn connect(&self) -> CliResult<ClientStream> {
+        let mut stream = ClientStream::connect(&self.socket).map_err(|_| unavailable())?;
+        #[cfg(unix)]
+        {
+            stream.set_read_timeout(Some(Duration::from_millis(100)))?;
+            stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        }
         write_sync(&mut stream, &self.credentials)?;
         let id: TerminalIdentity = read_sync(&mut stream, Some(HANDSHAKE_TIMEOUT))?;
         let mut identity = self
@@ -151,27 +162,37 @@ impl Host {
         dispatch: Arc<Dispatch>,
     ) -> CliResult<Self> {
         // A short path is required by sockaddr_un, even when Home has a long path.
-        let directory = Path::new("/tmp")
-            .canonicalize()?
-            .join(format!("ne-terminal-{}", Uuid::new_v4()));
-        std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        let socket = directory.join("rpc.sock");
+        #[cfg(unix)]
+        let socket = {
+            let directory = Path::new("/tmp")
+                .canonicalize()?
+                .join(format!("ne-terminal-{}", Uuid::new_v4()));
+            std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+            directory.join("rpc.sock")
+        };
+        #[cfg(windows)]
+        let socket = windows::endpoint();
         let stopped = Arc::new(AtomicBool::new(false));
         let mut host = Self {
             socket,
             stopped,
             thread: Mutex::default(),
         };
-        let listener = UnixListener::bind(&host.socket)?;
-        std::fs::set_permissions(&host.socket, std::fs::Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
         let worker = {
             let _enter = runtime.enter();
-            tokio::net::UnixListener::from_std(listener)?
+            #[cfg(unix)]
+            {
+                let listener = UnixListener::bind(&host.socket)?;
+                std::fs::set_permissions(&host.socket, std::fs::Permissions::from_mode(0o600))?;
+                listener.set_nonblocking(true)?;
+                Listener::from_std(listener)?
+            }
+            #[cfg(windows)]
+            Listener::bind(&host.socket)?
         };
         let stop = host.stopped.clone();
         *host.thread.get_mut().unwrap() = Some(
@@ -205,9 +226,12 @@ impl Host {
         if let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = thread.join();
         }
-        let _ = std::fs::remove_file(&self.socket);
-        if let Some(directory) = self.socket.parent() {
-            let _ = std::fs::remove_dir(directory);
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&self.socket);
+            if let Some(directory) = self.socket.parent() {
+                let _ = std::fs::remove_dir(directory);
+            }
         }
     }
 }
@@ -334,7 +358,9 @@ impl Backend {
     }
 }
 
-async fn serve(listener: tokio::net::UnixListener, backend: Arc<Backend>) {
+async fn serve(listener: Listener, backend: Arc<Backend>) {
+    #[cfg(windows)]
+    let mut listener = listener;
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = tokio::task::JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -359,7 +385,7 @@ async fn serve(listener: tokio::net::UnixListener, backend: Arc<Backend>) {
     tasks.shutdown().await;
 }
 
-async fn handle(mut stream: tokio::net::UnixStream, backend: Arc<Backend>) -> CliResult<()> {
+async fn handle(mut stream: ServerStream, backend: Arc<Backend>) -> CliResult<()> {
     let credentials: Credentials = read_async(&mut stream).await?;
     let worker = backend.clone();
     let (credentials, verified) = tokio::task::spawn_blocking(move || {
@@ -474,7 +500,7 @@ fn identity_changed() -> CliError {
     CliError::new("sender_identity_changed", "终端已切换身份，请重连 NoEnding")
 }
 
-async fn read_async<T: DeserializeOwned>(stream: &mut tokio::net::UnixStream) -> CliResult<T> {
+async fn read_async<T: DeserializeOwned>(stream: &mut ServerStream) -> CliResult<T> {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         let length = stream.read_u32().await? as usize;
         let mut bytes = buffer(length, MAX_REQUEST)?;
@@ -485,10 +511,7 @@ async fn read_async<T: DeserializeOwned>(stream: &mut tokio::net::UnixStream) ->
     .map_err(|_| unavailable())?
 }
 
-async fn write_async(
-    stream: &mut tokio::net::UnixStream,
-    result: CliResult<Value>,
-) -> CliResult<()> {
+async fn write_async(stream: &mut ServerStream, result: CliResult<Value>) -> CliResult<()> {
     let bytes = encode(&crate::cli::envelope(result), MAX_RESPONSE)?;
     tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.write_all(&bytes))
         .await
@@ -496,13 +519,13 @@ async fn write_async(
     Ok(())
 }
 
-fn write_sync(stream: &mut UnixStream, value: &impl Serialize) -> CliResult<()> {
+fn write_sync(stream: &mut ClientStream, value: &impl Serialize) -> CliResult<()> {
     stream.write_all(&encode(value, MAX_REQUEST)?)?;
     Ok(())
 }
 
 fn read_sync<T: DeserializeOwned>(
-    stream: &mut UnixStream,
+    stream: &mut ClientStream,
     timeout: Option<Duration>,
 ) -> CliResult<T> {
     let start = Instant::now();

@@ -54,9 +54,8 @@ impl Drop for Fixture {
     }
 }
 
-#[cfg(unix)]
 #[test]
-fn restricted_terminal_mcp_keeps_tools_and_wait_usable_with_home_files_denied() {
+fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     let fixture = Fixture::new();
     let db = Db::open(&fixture.home.db_path).unwrap();
     support::workspace_manager(&db, &fixture.home, "chief");

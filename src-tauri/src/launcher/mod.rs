@@ -14,7 +14,7 @@
 //! runtime intent.
 
 pub mod availability;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod reconnect_tests;
 
 use std::path::PathBuf;

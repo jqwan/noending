@@ -44,6 +44,19 @@ fn fixture_session() -> (tempfile::TempDir, Db, String) {
     (temp, db, id)
 }
 
+fn idle_terminal_command() -> AgentToolCommand {
+    let (program, args) = if cfg!(windows) {
+        ("Start-Sleep", vec!["30".into()])
+    } else {
+        ("/bin/sh", vec!["-c".into(), "exec sleep 30".into()])
+    };
+    AgentToolCommand {
+        program: program.into(),
+        args,
+        cwd: None,
+    }
+}
+
 fn reconnect_fixture(
     registry: &crate::terminal::TerminalRegistry,
     db: &Db,
@@ -51,11 +64,7 @@ fn reconnect_fixture(
 ) -> crate::terminal::TerminalSummary {
     let session = db.get_session(sid).unwrap().unwrap();
     let result = crate::terminal::spawn_embedded(
-        &AgentToolCommand {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "exec sleep 30".into()],
-            cwd: None,
-        },
+        &idle_terminal_command(),
         &crate::terminal::EmbeddedTarget {
             user_initiated: false,
             require_cwd: false,
@@ -81,14 +90,7 @@ fn controlled_reconnect_spawn(
         .registry
         .reserve_resume(target.session_id.unwrap())
         .is_err());
-    crate::terminal::spawn_embedded(
-        &AgentToolCommand {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "exec sleep 30".into()],
-            cwd: None,
-        },
-        target,
-    )
+    crate::terminal::spawn_embedded(&idle_terminal_command(), target)
 }
 
 #[test]

@@ -37,7 +37,6 @@ enum Backend {
         home: Arc<crate::workspace::home::NoEndingHome>,
         connector: Arc<Connector>,
     },
-    #[cfg(unix)]
     Terminal(Arc<crate::session_control::terminal_rpc::Client>),
 }
 
@@ -46,7 +45,6 @@ impl Backend {
         match self {
             Self::Local(_) => false,
             Self::Desktop { .. } => true,
-            #[cfg(unix)]
             Self::Terminal(_) => true,
         }
     }
@@ -55,24 +53,15 @@ impl Backend {
         match self {
             Self::Local(_) => None,
             Self::Desktop { connector, .. } => Some(connector),
-            #[cfg(unix)]
             Self::Terminal(_) => None,
         }
     }
 
     fn open(home: Option<&Path>) -> CliResult<Self> {
-        #[cfg(unix)]
         if let Some(client) =
             crate::session_control::terminal_rpc::Client::from_environment(home, true)?
         {
             return Ok(Self::Terminal(client));
-        }
-        #[cfg(not(unix))]
-        if std::env::var_os(crate::session_control::TERMINAL_RPC_SOCKET_ENV).is_some() {
-            return Err(CliError::new(
-                "desktop_unavailable",
-                "此平台不支持受限终端会话工具",
-            ));
         }
         let connector = external_connector()?;
         let home = crate::cli::resolve_home(home)?;
@@ -265,7 +254,6 @@ impl ServerHandler for Server {
                         id,
                     ),
                     Backend::Local(service) => service.dispatch(local_command(command)),
-                    #[cfg(unix)]
                     Backend::Terminal(client) => client.call(local_command(command)),
                 }
             })
@@ -373,7 +361,6 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
         // shutdown below then only waits for the drain, not for a poller that
         // would otherwise run forever.
         crate::platform::cancellation::cancel_all_requests();
-        #[cfg(unix)]
         if let Backend::Terminal(client) = &backend {
             client.close();
         }

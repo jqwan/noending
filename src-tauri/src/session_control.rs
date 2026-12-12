@@ -1,5 +1,4 @@
 //! Home-scoped desktop control. Data-only CLI/MCP commands remain standalone.
-#[cfg(unix)]
 pub(crate) mod terminal_rpc;
 use crate::{
     agent_runtime::AgentRuntimeOverrides,
@@ -340,7 +339,6 @@ pub(crate) fn resolve_profile_access(
 }
 
 pub struct DesktopHost {
-    #[cfg(unix)]
     terminal_rpc: Option<terminal_rpc::Host>,
     connection: transport::Connection,
     endpoint: PathBuf,
@@ -386,7 +384,6 @@ impl DesktopHost {
             CliError::new("desktop_already_running", "此数据目录已有桌面会话控制服务")
         })?;
         let dispatch = Arc::new(dispatch);
-        #[cfg(unix)]
         let terminal_rpc = (|| -> CliResult<_> {
             // Use a separate writer so the desktop change watcher still observes
             // proxied CLI writes (including mail delivery) as external commits.
@@ -411,7 +408,6 @@ impl DesktopHost {
         let worker_home = home.clone();
         let worker_external = external_sessions.clone();
         let mut host = Self {
-            #[cfg(unix)]
             terminal_rpc,
             connection,
             endpoint,
@@ -500,14 +496,7 @@ impl DesktopHost {
     }
 
     pub fn terminal_rpc_socket(&self) -> Option<&std::path::Path> {
-        #[cfg(unix)]
-        {
-            self.terminal_rpc.as_ref().map(terminal_rpc::Host::socket)
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
+        self.terminal_rpc.as_ref().map(terminal_rpc::Host::socket)
     }
 
     pub fn codex_launch_status(
@@ -592,7 +581,6 @@ impl DesktopHost {
             return;
         }
         self.connection.deactivate();
-        #[cfg(unix)]
         if let Some(rpc) = &self.terminal_rpc {
             rpc.shutdown();
         }

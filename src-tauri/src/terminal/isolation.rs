@@ -4,13 +4,15 @@
 mod antigravity;
 #[cfg(target_os = "macos")]
 pub(super) mod macos;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::{
     clean_stale_credentials, isolated_transcript, native_source_is_physical,
     native_sqlite_is_physical,
 };
 
+#[cfg(any(target_os = "macos", test))]
+use crate::domain::AgentTool;
 use crate::{
-    domain::AgentTool,
     error::{other, Result},
     storage::Db,
     workspace::home::NoEndingHome,
@@ -180,16 +182,25 @@ impl FileScope {
     }
 
     fn denies(&self, path: &Path) -> bool {
-        if self.archive_root.as_deref() == Some(path)
+        #[cfg(windows)]
+        let within = |path: &Path, root: &Path| {
+            crate::workspace::is_within(&path.to_string_lossy(), &root.to_string_lossy())
+        };
+        #[cfg(not(windows))]
+        let within = |path: &Path, root: &Path| path.starts_with(root);
+        if self
+            .archive_root
+            .as_deref()
+            .is_some_and(|root| within(path, root) && within(root, path))
             || self.own_archives.iter().any(|own| path.starts_with(own))
         {
             return false;
         }
-        self.excluded.iter().any(|root| path.starts_with(root))
+        self.excluded.iter().any(|root| within(path, root))
             || self
                 .archive_root
                 .as_ref()
-                .is_some_and(|root| path.starts_with(root))
+                .is_some_and(|root| within(path, root))
     }
 
     pub(super) fn retains(&self, current: &Self) -> bool {
@@ -241,6 +252,7 @@ pub(super) fn stamp(
     Ok((version, permissions))
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn unavailable(tool: AgentTool) -> crate::error::AppError {
     other(format!(
         "此平台暂不支持 {} 的内嵌终端文件隔离，已拒绝启动。",
@@ -278,7 +290,10 @@ mod tests {
         ] {
             std::fs::create_dir_all(path).unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, home.root.join("redirect")).unwrap();
+        #[cfg(windows)]
+        junction::create(&outside, home.root.join("redirect")).unwrap();
         for (id, visibility) in [
             ("member", "normal"),
             ("stranger", "normal"),
@@ -323,6 +338,7 @@ mod tests {
         drop(conn);
         // A long-running stdio MCP keeps the old layout in use. Exercise
         // the exact same sandbox and grant checks before the next cold start.
+        #[cfg(target_os = "macos")]
         {
             let _mcp = home.acquire_access().unwrap();
             assert!(crate::workspace::vault::mac::migrate(&home)
@@ -341,6 +357,7 @@ mod tests {
             save(&db, &home, "linked", grant, Grants::default()).unwrap();
         }
         drop(db);
+        #[cfg(target_os = "macos")]
         assert!(crate::workspace::vault::mac::migrate(&home)
             .unwrap()
             .is_none());
@@ -349,7 +366,18 @@ mod tests {
         // Never write test bytes to a live SQLite file: an O_RDWR open
         // without truncation suffices to verify the file permission.
         let check = |scope: &FileScope, db_access: bool, peer_access: bool| {
+            #[cfg(target_os = "macos")]
             macos::tests::check_project_files(scope, &home, &other_archive, db_access, peer_access);
+            // Policy decisions only. OS enforcement is a separate test.
+            #[cfg(windows)]
+            {
+                assert_eq!(!scope.denies(&home.db_path), db_access);
+                assert_eq!(!scope.denies(&other_archive), peer_access);
+                assert_eq!(
+                    !scope.denies(&home.root.join("VAULT/data/backup")),
+                    db_access
+                );
+            }
         };
         let member_scope = resolve(&archive);
         assert_eq!(member_scope.agent, Some(member));

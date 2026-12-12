@@ -382,7 +382,6 @@ impl Service {
         }))
     }
 
-    #[cfg(unix)]
     pub(crate) fn from_terminal_rpc(
         home: &NoEndingHome,
         db: Arc<Db>,

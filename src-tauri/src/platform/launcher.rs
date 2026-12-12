@@ -34,11 +34,19 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// PowerShell single-quoted string literal: embedded quotes become `''`;
-/// every other character (`$`, backtick, `&`, `;`, newline, unicode) is
-/// literal inside single quotes.
+/// PowerShell treats U+2018 through U+201B as single quotes too. Double
+/// each delimiter in place so the original path or argument survives.
 pub fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut quoted = String::with_capacity(s.len() + 2);
+    quoted.push('\'');
+    for ch in s.chars() {
+        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(ch);
+        }
+        quoted.push(ch);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// Set this inside the script, after any login-shell startup files ran.

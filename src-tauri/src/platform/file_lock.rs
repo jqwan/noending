@@ -54,3 +54,65 @@ pub fn exclusive_wait(path: &Path, timeout: std::time::Duration) -> io::Result<F
         }
     }
 }
+
+/// Windows can transiently deny a rename while a newly written file or a
+/// directory entry is open. Retry only the rename, checking the destination
+/// again before every attempt. Never fall back to copying or deleting it.
+pub(crate) fn publish(
+    staged: &Path,
+    destination: &Path,
+    validate: impl Fn() -> crate::error::Result<()>,
+) -> crate::error::Result<()> {
+    #[cfg(windows)]
+    let mut delays = [10, 25, 50, 100, 200, 400, 500].into_iter();
+    loop {
+        validate()?;
+        match std::fs::rename(staged, destination) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                #[cfg(windows)]
+                if matches!(error.raw_os_error(), Some(5 | 32)) {
+                    if let Some(ms) = delays.next() {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        continue;
+                    }
+                }
+                return Err(error.into());
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn sharing_conflict_rechecks_destination_before_publication() {
+    use std::{cell::Cell, fs, os::windows::fs::OpenOptionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("staged");
+    let target = dir.path().join("target");
+    fs::write(&staged, "new").unwrap();
+    fs::write(&target, "old").unwrap();
+    let lock = Cell::new(Some(
+        OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&target)
+            .unwrap(),
+    ));
+    let checks = Cell::new(0);
+    let error = publish(&staged, &target, || {
+        checks.set(checks.get() + 1);
+        if checks.get() == 2 {
+            drop(lock.take());
+            fs::write(&target, "changed")?;
+        }
+        if fs::read(&target)? != b"old" {
+            return Err(crate::error::other("revision changed"));
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("revision changed"));
+    assert_eq!(fs::read(&target).unwrap(), b"changed");
+    assert_eq!(fs::read(&staged).unwrap(), b"new");
+}

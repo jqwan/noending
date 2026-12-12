@@ -17,7 +17,7 @@ mod flow;
 pub mod images;
 pub use activity::TerminalActivity;
 pub mod identity;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 mod isolation;
 #[cfg(target_os = "macos")]
 pub(crate) use isolation::{
@@ -3374,6 +3374,72 @@ mod tests {
     }
 
     const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
+
+    /// Observe the input at the child end of ConPTY, including control keys
+    /// which a successful write to the master alone cannot verify.
+    #[cfg(windows)]
+    #[test]
+    fn managed_conpty_delivers_mail_and_schedules_without_a_viewer() {
+        for (agent, submit) in [
+            (AgentTool::Codex, "\t"),
+            (AgentTool::ClaudeCode, "\x18\r"),
+            (AgentTool::Pi, "\x11"),
+        ] {
+            let db = binding_db();
+            let session = ingested_native(&db, agent, "managed");
+            let registry = registry();
+            registry.initialize_mailboxes(&db).unwrap();
+            let mut target = target(&registry, &session.id);
+            target.agent = agent;
+            target.root_native_session_id = Some("managed");
+            let scheduled = "核对任务";
+            let expected = format!(
+                "\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{submit}\x1b[200~{scheduled}\x1b[201~{submit}"
+            );
+            let cmd = AgentToolCommand {
+                program: "node".into(),
+                args: vec![
+                    "-e".into(),
+                    r#"const expected = Buffer.from(process.argv[1], 'base64');
+                       let input = Buffer.alloc(0);
+                       process.stdin.setRawMode(true);
+                       process.stdin.on('data', chunk => {
+                         input = Buffer.concat([input, chunk]);
+                         if (!input.equals(expected.subarray(0, input.length))) process.exit(2);
+                         if (input.equals(expected)) process.exit(0);
+                       });
+                       process.stdout.write('\x1b[?2004hREADY-' + process.env.NOENDING_TERMINAL_ID);"#.into(),
+                    base64::engine::general_purpose::STANDARD.encode(expected),
+                ],
+                cwd: None,
+            };
+            let id = spawn_managed_embedded(&cmd, &target)
+                .unwrap()
+                .terminal_id
+                .unwrap();
+            until("managed child ready", || {
+                let snapshot = registry.attach(&id).unwrap();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(snapshot.scrollback)
+                    .unwrap();
+                String::from_utf8_lossy(&bytes)
+                    .contains(&format!("READY-{id}"))
+                    .then_some(())
+            });
+            assert!(registry.write(&id, "人工输入").is_err());
+            db.mailbox_send(&session.id, None, "来信").unwrap();
+            registry.check_mailboxes(&db).unwrap();
+            let terminal = registry.for_session(&session.id).unwrap();
+            assert!(registry
+                .submit_scheduled_prompt(&db, &terminal, scheduled)
+                .unwrap());
+            let exit = until("managed child exit", || {
+                registry.attach(&id).ok()?.summary.exit_code
+            });
+            assert_eq!(exit, 0, "{agent:?}");
+        }
+    }
+
     const EXPECTED_MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
     #[test]

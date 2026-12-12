@@ -164,7 +164,12 @@ impl FileScope {
             })
             .and_then(|r| Path::new(&r.canonical_path).canonicalize().ok())
             .is_some_and(|path| {
-                path.parent() == Some(archives.as_path()) && root_path.starts_with(path)
+                let key = |p: &Path| {
+                    super::identity::observed_key(&p.to_string_lossy(), super::PathStyle::current())
+                };
+                path.parent()
+                    .is_some_and(|parent| key(parent) == key(&archives))
+                    && within(&root_path, &path.to_string_lossy())
             });
         // Desktop file browsing never inherits a terminal grant. An agent's
         // own registered archive is the sole exception inside the vault.

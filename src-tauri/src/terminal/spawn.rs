@@ -353,12 +353,11 @@ mod tests {
     #[cfg(windows)]
     fn windows_wrapper_preserves_unicode_arguments_cwd_and_utf8_output() {
         use std::os::windows::process::CommandExt;
-        let cwd =
-            std::env::temp_dir().join(format!("noending quote's {}", crate::storage::new_id()));
+        let cwd = std::env::temp_dir().join(format!("用户’s quote's {}", crate::storage::new_id()));
         std::fs::create_dir_all(&cwd).unwrap();
         let cmd = AgentToolCommand {
             program: "Write-Output".into(),
-            args: vec!["中文，你好 😀 '$literal'".into()],
+            args: vec!["中文，你好 😀 ‘$literal’ ‚测试‛ '$literal'".into()],
             cwd: Some(cwd.clone()),
         };
         let wrapped = wrapped_command(&cmd, false);
@@ -393,7 +392,7 @@ mod tests {
         assert!(output.status.success(), "{:?}", output.stderr);
         assert_eq!(
             String::from_utf8(output.stdout).unwrap().trim(),
-            "中文，你好 😀 '$literal'"
+            "中文，你好 😀 ‘$literal’ ‚测试‛ '$literal'"
         );
         assert!(cwd_output.status.success(), "{:?}", cwd_output.stderr);
         assert_eq!(actual_cwd.unwrap(), expected_cwd);

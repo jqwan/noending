@@ -249,13 +249,22 @@ pub fn is_within(child: &str, ancestor: &str) -> bool {
     is_within_with(child, ancestor, PathStyle::current())
 }
 
+/// Filesystem observations can be verbatim paths while registered roots
+/// are ordinary drive/UNC paths. Compare them without changing stored IDs.
+pub(crate) fn observed_key(path: &str, style: PathStyle) -> String {
+    if style.is_windows() && (path.starts_with(r"\\?\") || path.starts_with("//?/")) {
+        return identity_key(&strip_verbatim_prefix(path, style), style);
+    }
+    identity_key(path, style)
+}
+
 /// Fully injected form of [`is_within`], so Windows containment can be proven
 /// from a macOS test.
 pub fn is_within_with(child: &str, ancestor: &str, style: PathStyle) -> bool {
-    let child = identity_key(child, style);
-    let child = child.trim_end_matches('/').to_string();
-    let ancestor = identity_key(ancestor, style);
-    let ancestor = ancestor.trim_end_matches('/').to_string();
+    let child = observed_key(child, style);
+    let child = child.trim_end_matches('/');
+    let ancestor = observed_key(ancestor, style);
+    let ancestor = ancestor.trim_end_matches('/');
     if child == ancestor {
         return true;
     }
@@ -409,8 +418,11 @@ fn strip_verbatim_prefix(input: &str, style: PathStyle) -> String {
         return input.to_string();
     }
     let slashes = input.replace('\\', "/");
-    if let Some(rest) = slashes.strip_prefix("//?/UNC/") {
-        return format!("//{rest}");
+    if slashes
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("//?/UNC/"))
+    {
+        return format!("//{}", &slashes[8..]);
     }
     if let Some(rest) = slashes.strip_prefix("//?/") {
         return rest.to_string();
@@ -652,6 +664,13 @@ mod tests {
     #[test]
     fn windows_containment_folds_case_and_separators() {
         let w = PathStyle::Windows;
+        assert!(is_within_with(r"\\?\C:\Home\Data", r"c:\home", w));
+        assert!(is_within_with(
+            r"\\server\share\Home",
+            r"\\?\UNC\server\share",
+            w
+        ));
+        assert!(!is_within_with(r"\\?\C:\Home2", r"C:\Home", w));
         assert!(is_within_with(
             "C:\\Users\\me\\.noending\\data",
             "C:\\Users\\me\\.noending",

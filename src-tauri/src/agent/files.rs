@@ -380,12 +380,13 @@ fn save_document(root: &Path, name: &str, revision: &str, content: &str) -> Resu
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        if !read_document_bytes(root, name)?.is_some_and(|(_, current)| current == revision) {
-            return Err(other(format!("{name} 已变化，请重新读取")));
-        }
         fs::set_permissions(&temporary, fs::symlink_metadata(&path)?.permissions())?;
-        fs::rename(&temporary, &path)?;
-        Ok(())
+        crate::platform::file_lock::publish(&temporary, &path, || {
+            if !read_document_bytes(root, name)?.is_some_and(|(_, current)| current == revision) {
+                return Err(other(format!("{name} 已变化，请重新读取")));
+            }
+            Ok(())
+        })
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);

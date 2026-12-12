@@ -1405,7 +1405,6 @@ fn child_stdout(child: &mut std::process::Child) -> String {
     text
 }
 
-#[cfg(unix)]
 #[test]
 fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     let f = Fixture::new();
@@ -1513,6 +1512,14 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     assert_eq!(
         serde_json::from_slice::<Value>(&denied.stdout).unwrap()["error"]["code"],
         "session_access_denied"
+    );
+    let mut stale = support::restricted_session_command(&f.home, &host, exe, "chief");
+    drop(host);
+    let stopped = stale.arg("status").output().unwrap();
+    assert!(!stopped.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stdout).unwrap()["error"]["code"],
+        "desktop_unavailable"
     );
     assert!(!f.home.root.join("wrong-home").exists());
 }

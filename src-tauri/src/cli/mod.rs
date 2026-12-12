@@ -157,7 +157,6 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
                 if let Some(connection) = connection {
                     return transport::request(&connection, command);
                 }
-                #[cfg(unix)]
                 if let Some(client) =
                     crate::session_control::terminal_rpc::Client::from_environment(
                         home.as_deref(),
@@ -165,13 +164,6 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
                     )?
                 {
                     return client.call(serde_json::from_value(command)?);
-                }
-                #[cfg(not(unix))]
-                if std::env::var_os(crate::session_control::TERMINAL_RPC_SOCKET_ENV).is_some() {
-                    return Err(CliError::new(
-                        "desktop_unavailable",
-                        "此平台不支持受限终端会话工具",
-                    ));
                 }
                 let home = resolve_home(home.as_deref())?;
                 let service = service::Service::open(home)?;
@@ -239,7 +231,7 @@ pub(crate) fn shell_quote(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
-        format!("'{}'", text.replace('\'', "''"))
+        crate::platform::launcher::ps_quote(&text)
     }
     #[cfg(not(windows))]
     {

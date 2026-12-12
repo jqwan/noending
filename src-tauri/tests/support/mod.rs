@@ -89,7 +89,6 @@ fn sandboxed_command(
     command
 }
 
-#[cfg(unix)]
 pub fn restricted_session_command(
     home: &noending::workspace::home::NoEndingHome,
     host: &noending::session_control::DesktopHost,

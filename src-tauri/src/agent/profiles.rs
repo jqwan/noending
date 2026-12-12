@@ -437,13 +437,15 @@ fn create_profile_locked(
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
-    if root.exists() {
+    if let Err(error) =
+        crate::platform::file_lock::publish(&staging, &root, || match root.symlink_metadata() {
+            Ok(_) => Err(other("智能体档案目录已存在，未覆盖原内容")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        })
+    {
         let _ = fs::remove_dir_all(&staging);
-        return Err(other("智能体档案目录已存在，未覆盖原内容"));
-    }
-    if let Err(error) = fs::rename(&staging, &root) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error.into());
+        return Err(error);
     }
     let projection = layer.projection();
     let observation = projection.observer().observe(&root.to_string_lossy());
