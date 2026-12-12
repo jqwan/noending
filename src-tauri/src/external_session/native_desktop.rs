@@ -514,9 +514,32 @@ pub(super) fn call(
     request_id: Option<String>,
 ) -> CliResult<Value> {
     let denied = || host.access_required();
-    let endpoint = fs::read(discovery(home, host)).map_err(|_| denied())?;
+    crate::background::service::ensure_for_connector(home, &command)?;
+    let unavailable = || {
+        if matches!(crate::background::service::probe(home), Ok(info) if info["state"] == "stopped")
+        {
+            return crate::background::service::not_running();
+        }
+        CliError::new(
+            "desktop_unavailable",
+            "当前工作区的会话连接器暂时不可用。请用 ne service status 检查后台，待连接恢复后重试。",
+        )
+    };
+    let route = discovery(home, host);
+    if !route.is_file()
+        && !matches!(command, Command::Status | Command::RuntimeList)
+        && matches!(crate::background::service::probe(home), Ok(info) if info["state"]=="starting")
+    {
+        // Only wait for a concurrent launch before sending any data.
+        crate::background::service::execute(
+            home,
+            true,
+            crate::session_control::ServiceOperation::Start,
+        )?;
+    }
+    let endpoint = fs::read(route).map_err(|_| unavailable())?;
     let endpoint: installation::Endpoint =
-        serde_json::from_slice(&endpoint).map_err(|_| denied())?;
+        serde_json::from_slice(&endpoint).map_err(|_| unavailable())?;
     let directory = &endpoint.directory;
     let owner_file = for_lock(&owner_path(home, host), false).map_err(|_| denied())?;
     cli::transport::private_dir(&lock_dir(home, host))?;
@@ -540,7 +563,8 @@ pub(super) fn call(
         let started = std::time::Instant::now();
         let value = loop {
             crate::platform::cancellation::check()?;
-            let mut stream = UnixStream::connect(directory.join(SOCKET)).map_err(|_| denied())?;
+            let mut stream =
+                UnixStream::connect(directory.join(SOCKET)).map_err(|_| unavailable())?;
             stream.set_read_timeout(Some(Duration::from_secs(15)))?;
             stream.set_write_timeout(Some(Duration::from_secs(2)))?;
             let server = peer(&stream).ok_or_else(denied)?;
@@ -548,8 +572,22 @@ pub(super) fn call(
             {
                 return Err(denied());
             }
-            write_frame(&mut stream, &bytes)?;
-            let response: Value = serde_json::from_slice(&read_frame(&mut stream)?)?;
+            let interrupted = |err: CliError| {
+                if err.code != "io_error" {
+                    return err;
+                }
+                CliError::new(
+                    "connection_interrupted",
+                    if req.request_id.is_some() {
+                        "与 NoEnding 后台的连接已中断，写入结果未确认。请先按原请求编号查询回执。"
+                    } else {
+                        "与 NoEnding 后台的连接已中断。请检查后台状态后重试。"
+                    },
+                )
+            };
+            write_frame(&mut stream, &bytes).map_err(interrupted)?;
+            let response: Value =
+                serde_json::from_slice(&read_frame(&mut stream).map_err(interrupted)?)?;
             if response["pending_native_record"] != true {
                 break response;
             }

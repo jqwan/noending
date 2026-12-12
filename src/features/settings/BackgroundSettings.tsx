@@ -116,7 +116,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
     {confirming && <Modal title={restarting ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
       {restarting
         ? <p>{status?.busy_reason || "重启期间，来信唤醒、定时指令、心跳和远程联机会暂停。后台就绪后将重新打开主窗口。"}</p>
-        : <p>正在运行的内嵌终端将结束。会话授权、来信唤醒、定时指令、心跳和远程联机会暂停，直到下次启动后台。</p>}
+        : <p>正在运行的内嵌终端将结束，定时指令、心跳和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
       <DialogActions>
         <button className="btn" disabled={busy} onClick={() => setConfirming(null)}>取消</button>
         <button className={restarting ? "btn primary" : "btn danger"}

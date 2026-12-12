@@ -133,7 +133,8 @@ impl Service {
             } => return Ok(()),
             ExecuteOnce { .. } => return Err(CliError::new("invalid_arguments", "不能嵌套写请求")),
             // These operations already bind their own session (including wakes and waits).
-            MailboxList(_)
+            MailboxPeers
+            | MailboxList(_)
             | MailboxRead(_)
             | MailboxMark(_)
             | MailboxSend(_)

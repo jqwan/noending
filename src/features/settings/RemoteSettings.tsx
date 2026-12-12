@@ -7,6 +7,7 @@ import Icon, { type IconName } from "../../components/Icon";
 import Notice from "../../components/Notice";
 import { showToast } from "../../components/Toast";
 import type { PairTicket, RemoteSettingsApi, RemoteSettingsState } from "./remoteSettingsTypes";
+import WorkspaceLinksSettings from "./WorkspaceLinksSettings";
 
 const statusLabels = {
   not_installed: "未检测到 Tailscale",
@@ -36,7 +37,8 @@ function ConnectionGuide({ state, onClose }: { state: RemoteSettingsState; onClo
     ? `tailscale serve --bg http://127.0.0.1:${state.local_port}` : null;
   return <Modal title="联机配置指南" onClose={onClose}>
     <ol className="remote-settings-guide">
-      <li><strong>接入同一私网</strong><p>在电脑和手机上安装 Tailscale，登录有访问权限的账户，并打开手机 VPN。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/download")}>下载安装</button></p></li>
+      <li><strong>接入同一私网</strong><p>在两台设备上安装 Tailscale，登录有访问权限的账户。手机需打开 VPN。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/download")}>下载安装</button></p>
+        <p>两台电脑互通信箱时，双方都需启用联机。仅邀请方需要完成下面的 HTTPS 和 Serve 配置。另一端在「工作区互联」选择「加入工作区」即可。</p></li>
       <li><strong>开启私有 HTTPS</strong><p>在 Tailscale 管理控制台启用 MagicDNS 和 HTTPS 证书。机器域名会出现在公开证书日志中。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/how-to/set-up-https-certificates")}>证书设置</button></p></li>
       <li><strong>配置 Tailscale Serve</strong><p>启用本地服务后，将私有 HTTPS 映射到本机端口{state.local_port ? ` ${state.local_port}` : ""}。保留已有规则，避免使用 Funnel。关闭联机后可按需手动移除映射。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/features/tailscale-serve")}>Serve 文档</button></p>
         {command && <div className="settings-storage-path-box"><code className="settings-storage-path-text">{command}</code><Copy value={command} label="复制命令" /></div>}
@@ -151,7 +153,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
       return;
     }
     setConfirm({ title: "关闭远程联机？", button: "关闭联机",
-      text: "手机连接将断开，已授权设备和电脑上运行的会话会保留。" +
+      text: "手机连接将断开，工作区信件暂停投递。已授权设备、工作区配对和电脑上运行的会话会保留。" +
         (state.start_on_launch ? "下次启动 NoEnding 会重新尝试联机。" : ""),
       run: async () => setState(await client.stop()),
     });
@@ -174,7 +176,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
       <div><h3 id="remote-settings-title"><button type="button" className="detail-section-toggle" aria-expanded={expanded}
         aria-controls="remote-settings-body" onClick={() => setExpanded(value => !value)}>
         <Icon name="lock" />远程联机<Icon name={expanded ? "chevronDown" : "chevronRight"} />
-      </button></h3><p className="muted small">通过 Tailscale 私网，在手机上使用 NoEnding。</p></div>
+      </button></h3><p className="muted small">通过 Tailscale 私网连接手机，或与另一台 NoEnding 互通信箱。</p></div>
       {expanded && state && <IconAction icon="info" label="联机配置指南" onClick={() => setPanel("guide")} />}
     </header>
     <div id="remote-settings-body" hidden={!expanded}>
@@ -209,6 +211,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
               onClick={() => setConfirm({ title: "撤销设备授权？", text: `${device.name} 将无法继续访问 NoEnding，需重新配对。`,
                 button: "撤销授权", run: async () => setState(await client.revoke(device.id)),
               })} />} />)}</DetailList> : <p className="muted small">暂无已授权设备。</p>}
+        {expanded && <WorkspaceLinksSettings enabled={state.enabled} canInvite={!!state.access_url} />}
       </>}
     </div>
     {state && panel === "guide" && <ConnectionGuide state={state} onClose={() => setPanel(null)} />}

@@ -32,6 +32,7 @@ pub struct Read {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
+    /// A local NoEnding session ID, or an exact address from mailbox_peers.
     pub session: String,
     pub message: String,
 }
@@ -77,6 +78,32 @@ pub(crate) fn read_with_context(
     use serde_json::json;
     let mut message = db.mailbox_read_with_sender(session, message_id)?;
     let authority = match message.sender_session_id.as_deref() {
+        // Keep the link-scoped return address intact. Neither a sender's role
+        // nor a user signing a letter in another Home has local authority.
+        address
+            if message.id.starts_with("peer:")
+                || address.is_some_and(|s| s.starts_with("peer:")) =>
+        {
+            message.sender = None;
+            match address
+                .and_then(|s| s.strip_prefix("peer:"))
+                .and_then(|s| s.split_once(':'))
+            {
+                Some((link, remote))
+                    if [link, remote].iter().all(|s| {
+                        uuid::Uuid::parse_str(s)
+                            .is_ok_and(|id| !id.is_nil() && id.to_string() == *s)
+                    }) =>
+                {
+                    json!({
+                        "kind": if message.id.starts_with("peer:user:") {"remote_user"} else {"remote_session"},
+                        "link_id":link, "remote_session_id":remote, "address":address,
+                        "current_positions":[]
+                    })
+                }
+                _ => json!({"kind":"unavailable"}),
+            }
+        }
         None => json!({"kind":"workspace"}),
         Some(id) => {
             let access = crate::cli::access::Access::load(db, home, session);
@@ -144,6 +171,11 @@ pub(crate) fn send_as(
     on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
     let send = || {
+        if p.session.starts_with("peer:") {
+            // Keep the same request receipt as local mail. No local wake or
+            // local-ID fallback, even when the link is offline or revoked.
+            return crate::remote::peers::enqueue(db, home, sender, &p.session, &p.message, false);
+        }
         let m = db.mailbox_send(&p.session, Some(sender), &p.message)?;
         on_sent();
         Ok(

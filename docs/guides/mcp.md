@@ -39,7 +39,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 工具可用性 | `runtime_list` |
 | 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self` |
 | 工作区团队与任免 | `team_show`、`team_appoint`、`team_dismiss`、`team_transfer` |
-| 会话信箱 | `mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
+| 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
 | 历史与证据 | `session_search`、`session_messages` |
 | 事项摘要 | `summary_search`、`summary_get`、`summary_context`、`summary_input`、`summary_submit` |
@@ -47,7 +47,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 项目 | `project_rename` |
 | 写请求状态 | `request_get` |
 
-四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。仅在用户要求时执行启动、停止或重启。正在运行或启动内嵌终端时，停止和重启会返回 `service_busy`。停止后需要明确调用 `service_start`，也可打开应用或使用 CLI。详见[后台运行](background.md)。
+四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。仅在用户要求时执行启动、停止或重启。正在运行或启动内嵌终端时，停止和重启会返回 `service_busy`。受管外部会话发起需要身份的请求时可立即唤醒后台。列工具和查状态不会唤醒。详见[后台运行](background.md)。
 
 不提供任意原始终端按键、页面跳转、技能管理、永久删除或直接执行 SQL 的工具。内部摘要提取使用的 `extraction inputs/read/search/submit` 仍是受限的 CLI 通道，不通过这个通用 MCP 暴露。
 
@@ -119,7 +119,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | --- | --- |
 | `mailbox_list` | `{session,state?:"unread"|"read"|"all",cursor?,limit?}`，分页读取，不自动标记 |
 | `mailbox_read` | `{session,message_id}`，返回正文、发件会话、sender_authority、服务端时间、read_at 和 revision |
-| `mailbox_send` | `{session,message}`，NoEnding 按验证结果填写发件人。成功表示持久化 |
+| `mailbox_peers` | `{}`，查询当前会话的[工作区互联](workspace-links.md)地址和投递记录 |
+| `mailbox_send` | `{session,message}`，收件人可用本地会话 ID 或 `mailbox_peers` 返回的完整地址。NoEnding 按验证结果填写发件人。远程发送成功时先进入本地队列 |
 | `mailbox_mark` | `{session,message_id,revision,state:"read"|"unread"}`，只能标记自己的信箱 |
 | `mailbox_wait` | `{session,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。返回时重新验证身份，已读状态由显式标记操作修改。宿主工具有超时时可用 `timeout_seconds` 对齐 |
 
@@ -148,10 +149,10 @@ macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。N
 
 Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版。从 NoEnding 会话选择「在桌面应用中继续」，再在应用中选定目标会话。如果确认当前只有一个未授权的应用实例，可以选择「直接打开」「重启并授权」或「取消」。ChatGPT 通过已注册的应用入口启动并沿用当前用户的登录配置。Store 更新后，NoEnding 按应用包族识别实际启动的版本，并使用该版本随附的后端核验连接。Qoder 每次冷启动会校验发布者签名的更新清单和运行文件，调用时核对应用实例及两个宿主会话标识。
 
-macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接看不到新增的后台工具，请重新加载 MCP。后台停止期间，需要身份核验的请求会失败。重新启动后再次调用即可。写入结果不确定时先查回执，重试时复用原请求编号。
+macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接看不到新增的后台工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
-- `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的 NoEnding 会话 ID，发件人由 NoEnding 根据已核验会话填写。
+- `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
 - `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
 
 | 应用 | 宿主提供的会话标识 | 打开后 |

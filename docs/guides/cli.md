@@ -6,7 +6,7 @@ CLI 通过同一 Home 的[后台服务](background.md)核验当前会话，按�
 
 ## 后台命令
 
-执行 `ne service status` 查看进程和内嵌终端数量，使用 `ne service start` 静默启动，使用 `ne service stop` 或 `ne service restart` 停止或重启。普通命令不会自动启动后台。`ne status` 检查工作区接入，不能用它判断后台是否运行。
+执行 `ne service status` 查看进程和内嵌终端数量，使用 `ne service start` 静默启动，使用 `ne service stop` 或 `ne service restart` 停止或重启。独立 shell 不会自动启动后台。已接入的外部会话通过受管 MCP 调用业务接口时可按需唤醒。`ne status` 检查工作区接入，不能用它判断后台是否运行。
 
 外部会话可使用全部四个命令。内嵌终端只能查询后台状态。存在运行中的内嵌终端时，停止和重启会返回 `service_busy`。详见[后台运行](background.md#从终端管理)。
 
@@ -179,12 +179,15 @@ ne session terminals --session SESSION_ID
 
 ```sh
 ne session resolve --tool codex --native-id NATIVE_ID
+ne mailbox peers
 ne mailbox send --session RECIPIENT --file message.txt --request-id unique-id
 ne mailbox list --session SELF --state unread --limit 50
 ne mailbox read --session SELF --message-id MESSAGE_ID
 ne mailbox mark --session SELF --message-id MESSAGE_ID --revision N --state read
 ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 ```
+
+在[工作区互联](workspace-links.md)中共享本会话后，`ne mailbox peers` 返回可用地址 `contacts` 和投递记录 `sent`。将 `contacts[].address` 原样传给 `--session`。跨工作区发信返回 `queued`，可凭消息 ID 在 `sent` 中查看投递状态。对方职位不在本地生效。
 
 `list` 可用 `unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 

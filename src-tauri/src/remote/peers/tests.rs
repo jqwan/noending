@@ -1,0 +1,565 @@
+mod live;
+use super::*;
+use protocol::{finish, incoming, prepare};
+
+const HOST: &str = "laptop.example.ts.net";
+struct Site {
+    db: Db,
+    home: NoEndingHome,
+    id: String,
+    _tmp: tempfile::TempDir,
+}
+impl Site {
+    fn new(title: &str) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(
+            tmp.path()
+                .canonicalize()
+                .unwrap()
+                .join("space")
+                .to_str()
+                .unwrap(),
+            None,
+        )
+        .unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let id = new_id();
+        db.write().execute("INSERT INTO sessions(id,title,agent_tool,root_native_session_id,source_kind,source_path) VALUES(?,?,'codex',?,'test','/must/not/leak')", [&id,title,&id]).unwrap();
+        Self {
+            db,
+            home,
+            id,
+            _tmp: tmp,
+        }
+    }
+    fn edit(&self, body: Value) -> Value {
+        edit(
+            &self.db,
+            &self.home,
+            true,
+            Some(&format!("https://{HOST}")),
+            serde_json::from_value(body).unwrap(),
+        )
+        .unwrap()
+    }
+    fn state(&self) -> Value {
+        store(&self.home, false, |s| s.view(&self.db, true)).unwrap()
+    }
+    fn routes(&self) -> Value {
+        routes(&self.db, &self.home, &self.id).unwrap()
+    }
+    fn status(&self) -> Value {
+        self.routes()["sent"][0]["status"].clone()
+    }
+    fn issue(&self) -> String {
+        self.edit(json!({"type":"invite","name":"A"}))["invitation"]["code"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    fn join(&self, code: &str) -> Value {
+        edit(
+            &self.db,
+            &self.home,
+            true,
+            None,
+            Edit::Join {
+                name: "B".into(),
+                code: code.into(),
+            },
+        )
+        .unwrap()
+    }
+    fn allow(&self, id: &str, wake: bool) {
+        self.edit(json!({"type":"share","id":id,"session":self.id,"wake":wake}));
+    }
+    fn outbound(&self) -> protocol::Outbound {
+        prepare(&self.db, &self.home, |_| true).unwrap().remove(0)
+    }
+    fn exchange(&self, a: &Site) {
+        let job = self.outbound();
+        let (response, _) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+        finish(&self.db, &self.home, &job, response.as_bytes()).unwrap();
+    }
+    fn send(&self, text: &str, user: bool) -> Value {
+        let routes = self.routes();
+        let to = routes["contacts"][0]["address"].as_str().unwrap();
+        enqueue(&self.db, &self.home, &self.id, to, text, user).unwrap()
+    }
+    fn inbox(&self) -> Vec<crate::storage::mailbox::MailboxMessage> {
+        self.db
+            .mailbox_list(&self.id, "all", None, 50)
+            .unwrap()
+            .items
+    }
+}
+fn paired() -> (Site, Site, String) {
+    let a = Site::new("alpha");
+    let b = Site::new("beta");
+    let pending = b.join(&a.issue());
+    let id = pending["pending"]["id"].as_str().unwrap().to_string();
+    b.exchange(&a);
+    assert_eq!(
+        a.state()["pending"]["verification"],
+        pending["pending"]["verification"]
+    );
+    a.edit(json!({"type":"decide","id":id,"accept":true}));
+    b.exchange(&a);
+    assert_eq!(a.state()["links"], json!([]));
+    assert_eq!(b.state()["links"], json!([]));
+    b.edit(json!({"type":"decide","id":id,"accept":true}));
+    // Lose the last approval response; the pending client retries its proof.
+    let job = b.outbound();
+    incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+    b.exchange(&a);
+    assert_eq!(a.state()["links"][0]["name"], "B");
+    assert_eq!(b.state()["links"][0]["name"], "A");
+    a.allow(&id, false);
+    b.exchange(&a);
+    assert_eq!(b.routes()["contacts"], json!([]));
+    b.allow(&id, false);
+    b.exchange(&a);
+    (a, b, id)
+}
+
+#[test]
+fn pair_only_once_and_never_accept_another_origin_or_modified_request() {
+    let a = Site::new("alpha");
+    let b = Site::new("beta");
+    let other = Site::new("C");
+    let code = a.issue();
+    let pending = b.join(&code);
+    let job = b.outbound();
+    assert!(incoming(&a.db, &a.home, "other.example.ts.net", &job.body).is_err());
+    let mut altered: Value = serde_json::from_slice(&job.body).unwrap();
+    altered["round"] = json!(2);
+    assert!(incoming(&a.db, &a.home, HOST, &serde_json::to_vec(&altered).unwrap()).is_err());
+    let (response, _) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+    assert!(a.state()["invitation"].is_null());
+    assert!(incoming(&a.db, &a.home, HOST, &job.body).is_err());
+    other.join(&code);
+    assert!(incoming(&a.db, &a.home, HOST, &other.outbound().body).is_err());
+    assert!(finish(&b.db, &b.home, &job, b"bad tag").is_err());
+    finish(&b.db, &b.home, &job, response.as_bytes()).unwrap();
+    a.edit(json!({"type":"decide","id":pending["pending"]["id"],"accept":false}));
+    b.exchange(&a);
+    assert!(b.state()["pending"].is_null());
+    assert!(a.state()["pending"].is_null());
+    assert!(protocol::join(&code.replace("NE1.", "bad."), "B".into()).is_err());
+}
+
+#[test]
+fn queued_bidirectional_delivery_read_and_no_local_authority() {
+    let (a, b, id) = paired();
+    assert_eq!(a.routes()["contacts"][0]["title"], "beta");
+    assert!(!a.state().to_string().contains("must/not/leak"));
+    let queued = b.send("hello 世界", false);
+    assert_eq!(b.status(), "queued");
+    assert!(a.inbox().is_empty());
+    let job = b.outbound();
+    assert!(!String::from_utf8_lossy(&job.body).contains("hello"));
+    let prior = std::fs::read(a.home.runtime_dir.join("remote/peers.json")).unwrap();
+    let (_, fresh) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+    assert!(fresh);
+    // Simulate a crash after the SQLite commit, before queue publication.
+    std::fs::write(a.home.runtime_dir.join("remote/peers.json"), prior).unwrap();
+    let (_, fresh) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+    assert!(!fresh);
+    b.exchange(&a);
+    assert_eq!(b.status(), "delivered");
+    assert_eq!(b.routes()["sent"][0]["message_id"], queued["message_id"]);
+    assert_eq!(a.inbox().len(), 1);
+    let msg = &a.inbox()[0];
+    assert_eq!(msg.body, "hello 世界");
+    assert_eq!(msg.sender_session_id, Some(format!("peer:{}:{}", id, b.id)));
+    assert!(!can_wake(&a.home, &a.id, &msg.id));
+    assert!(!a.db.has_unread_user_mail(&a.id).unwrap());
+    assert_eq!(
+        crate::mailbox::read_with_context(&a.db, &a.home, &a.id, &msg.id).unwrap()
+            ["sender_authority"]["kind"],
+        "remote_session"
+    );
+    a.db.mailbox_mark(&a.id, &msg.id, 1, true).unwrap();
+    b.allow(&id, true);
+    a.send("reply", true);
+    b.exchange(&a);
+    assert_eq!(b.status(), "read");
+    let reply = &b.inbox()[0];
+    assert!(reply.id.starts_with("peer:user:"));
+    assert_eq!(reply.body, "reply");
+    assert!(!b.db.has_unread_user_mail(&b.id).unwrap());
+    assert_eq!(
+        crate::mailbox::read_with_context(&b.db, &b.home, &b.id, &reply.id).unwrap()
+            ["sender_authority"]["kind"],
+        "remote_user"
+    );
+    use crate::terminal::notifications::allows_cold_wake;
+    let cold =
+        |msg: &String| allows_cold_wake(&b.db, Some(&b.home), &b.id, std::slice::from_ref(msg));
+    assert!(cold(&reply.id));
+    assert!(!allows_cold_wake(
+        &b.db,
+        None,
+        &b.id,
+        std::slice::from_ref(&reply.id)
+    ));
+    b.allow(&id, false);
+    assert!(!cold(&reply.id));
+    b.allow(&id, true);
+    assert!(!cold(&reply.id));
+    let local = b.db.mailbox_send(&b.id, None, "local").unwrap();
+    assert!(cold(&local.id));
+    b.db.mailbox_mark(&b.id, &local.id, 1, true).unwrap();
+    assert!(!allows_cold_wake(
+        &b.db,
+        Some(&b.home),
+        &b.id,
+        &[local.id, reply.id.clone()]
+    ));
+    b.exchange(&a);
+    assert_eq!(a.status(), "delivered");
+}
+
+#[test]
+fn withdrawal_rotation_revoke_and_late_response() {
+    let (a, b, id) = paired();
+    let address = format!("peer:{id}:{}", a.id);
+    assert!(enqueue(&b.db, &b.home, &new_id(), &address, "not shared", false).is_err());
+    assert!(enqueue(&b.db, &b.home, &b.id, &address, &"x".repeat(16385), false).is_err());
+    b.send("stale", false);
+    a.edit(json!({"type":"unshare","id":id,"session":a.id}));
+    a.allow(&id, true);
+    b.exchange(&a);
+    assert!(a.inbox().is_empty());
+    assert_eq!(b.status(), "rejected");
+    b.send("after revoke", false);
+    let job = b.outbound();
+    a.edit(json!({"type":"revoke","id":id}));
+    let (response, arrived) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+    assert!(!arrived);
+    finish(&b.db, &b.home, &job, response.as_bytes()).unwrap();
+    assert_eq!(b.state()["links"], json!([]));
+    assert!(enqueue(&b.db, &b.home, &b.id, &address, "replay", false).is_err());
+    let (a, b, id) = paired();
+    a.send("delayed", false);
+    let poll = b.outbound();
+    let (late, _) = incoming(&a.db, &a.home, HOST, &poll.body).unwrap();
+    b.edit(json!({"type":"revoke","id":id}));
+    finish(&b.db, &b.home, &poll, late.as_bytes()).unwrap();
+    assert!(b.inbox().is_empty());
+    b.exchange(&a);
+    assert_eq!(a.state()["links"], json!([]));
+}
+
+#[test]
+fn candidates_archive_and_read_receipts_recheck_current_grant() {
+    let (a, b, id) = paired();
+    assert_eq!(candidates(&a.db, "ALph").unwrap()[0].id, a.id);
+    assert_eq!(candidates(&a.db, &a.id).unwrap().len(), 1);
+    assert!(candidates(&a.db, "must/not/leak").unwrap().is_empty());
+    b.send("delivered", false);
+    b.exchange(&a);
+    let msg = &a.inbox()[0];
+    a.edit(json!({"type":"unshare","id":id,"session":a.id}));
+    a.allow(&id, true);
+    a.db.mailbox_mark(&a.id, &msg.id, 1, true).unwrap();
+    b.exchange(&a);
+    assert_eq!(b.status(), "delivered");
+    b.send("archive now", false);
+    a.db.write()
+        .execute(
+            "UPDATE sessions SET archived_at=? WHERE id=?",
+            [&now(), &a.id],
+        )
+        .unwrap();
+    assert!(candidates(&a.db, "").unwrap().is_empty());
+    assert!(routes(&a.db, &a.home, &a.id).is_err());
+    b.exchange(&a);
+    assert_eq!(b.status(), "rejected");
+    assert_eq!(b.routes()["contacts"], json!([]));
+    assert_eq!(a.inbox().len(), 1);
+}
+
+#[test]
+fn concurrent_writers_queue_limits_and_local_withdrawal() {
+    let (a, b, id) = paired();
+    let address = format!("peer:{id}:{}", a.id);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..QUEUE / 4 {
+                    enqueue(&b.db, &b.home, &b.id, &address, "concurrent", false).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(b.state()["links"][0]["queued"], QUEUE);
+    assert!(enqueue(&b.db, &b.home, &b.id, &address, "overflow", false).is_err());
+    b.edit(json!({"type":"unshare","id":id,"session":b.id}));
+    b.exchange(&a);
+    assert!(a.inbox().is_empty());
+    assert_eq!(b.state()["links"][0]["queued"], 0);
+    assert_eq!(a.routes()["contacts"], json!([]));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn queued_mail_survives_vault_move_and_reopening() {
+    use crate::workspace::{
+        home::{migrate_data_root, BootstrapPointer, PendingMigration},
+        vault::mac,
+    };
+    let (a, mut b, _) = paired();
+    b.send("迁移", false);
+    drop(b.db);
+    mac::migrate(&b.home).unwrap();
+    let base = b._tmp.path().canonicalize().unwrap();
+    let pointer_path = base.join("pointer.json");
+    let to = base.join("new");
+    BootstrapPointer {
+        current_home: Some(b.home.root_str()),
+        pending_home: Some(to.to_string_lossy().into_owned()),
+    }
+    .save(&pointer_path)
+    .unwrap();
+    migrate_data_root(&PendingMigration {
+        from: b.home.root.clone(),
+        to: to.clone(),
+        pointer_path,
+    })
+    .unwrap();
+    b.home = NoEndingHome::new(to.to_str().unwrap(), None).unwrap();
+    mac::migrate(&b.home).unwrap();
+    b.db = Db::open(&b.home.db_path).unwrap();
+    assert!(to.join("vault/remote/peers.json").is_file());
+    assert_eq!(b.status(), "queued");
+    b.exchange(&a);
+    assert_eq!(b.status(), "delivered");
+    assert_eq!(a.inbox()[0].body, "迁移");
+}
+
+#[test]
+fn private_address_ranges_and_expired_invitations() {
+    for ip in ["100.64.0.0", "100.127.255.255", "fd7a:115c:a1e0::1"] {
+        assert!(transport::private(ip.parse().unwrap()));
+    }
+    for ip in [
+        "100.63.255.255",
+        "100.128.0.0",
+        "127.0.0.1",
+        "::1",
+        "fd7a:115c:a1e1::1",
+    ] {
+        assert!(!transport::private(ip.parse().unwrap()));
+    }
+    let a = Site::new("A");
+    let b = Site::new("B");
+    b.join(&a.issue());
+    let expired = store(&a.home, true, |s| {
+        let invite = s.invitation.as_mut().unwrap();
+        invite.until = stamp() - 1;
+        Ok(protocol::code(invite))
+    })
+    .unwrap();
+    assert!(protocol::join(&expired, "C".into()).is_err());
+    assert!(incoming(&a.db, &a.home, HOST, &b.outbound().body).is_err());
+}
+
+#[tokio::test]
+async fn http_loopback_rejects_mobile_credentials_and_pauses_with_listener() {
+    use crate::remote::{accept_loop, Running};
+    use hyper::{header, StatusCode};
+    use std::{net::TcpListener, sync::Arc};
+    let (a, b, _) = paired();
+    b.send("from B", false);
+    a.send("from A", false);
+    let remote = RemoteState::new(&a.home, &a.db);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let (done, stopped) = std::sync::mpsc::channel();
+    {
+        let mut inner = remote.lock().unwrap();
+        inner.origin = Some(format!("https://{HOST}"));
+        inner.running = Some(Running {
+            port: addr.port(),
+            stop,
+            stopped,
+        });
+    }
+    let state = remote.clone();
+    let db = Arc::new(a.db);
+    let local = db.clone();
+    let worker = tokio::spawn(async move {
+        accept_loop(listener, rx, move |req| {
+            let state = state.clone();
+            let db = local.clone();
+            async move { Ok(transport::handle(req, state, db, 0).await.0) }
+        })
+        .await;
+        let _ = done.send(());
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let job = b.outbound();
+    let url = format!("http://{addr}{}", transport::PATH);
+    let post = |host: &str| {
+        client
+            .post(&url)
+            .header(header::HOST, host)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(job.body.clone())
+    };
+    let login = "tailscale-user-login";
+    for bad in [
+        post(HOST),
+        post("other.example.ts.net").header(login, "local"),
+        post(HOST)
+            .header(login, "local")
+            .header(header::COOKIE, "__Host-noending_remote=mobile"),
+        post(HOST)
+            .header(login, "local")
+            .header(header::ORIGIN, format!("https://{HOST}")),
+        client
+            .post(format!("{url}?session={}", a.id))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(login, "local")
+            .body(job.body.clone()),
+        post(HOST).header(login, "local").body("bad envelope"),
+    ] {
+        assert_eq!(bad.send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(db.mailbox_unread(&a.id).unwrap(), 0);
+    let res = post(HOST).header(login, "local").send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(finish(&b.db, &b.home, &job, &res.bytes().await.unwrap()).unwrap());
+    assert_eq!(db.mailbox_unread(&a.id).unwrap(), 1);
+    assert_eq!(b.inbox()[0].body, "from A");
+    assert_eq!(b.status(), "delivered");
+    tokio::task::spawn_blocking(move || remote.stop().unwrap())
+        .await
+        .unwrap();
+    worker.await.unwrap();
+    assert!(post(HOST).header(login, "local").send().await.is_err());
+    let state = routes(&db, &a.home, &a.id).unwrap();
+    assert_eq!(state["contacts"][0]["online"], false);
+    assert_eq!(state["sent"][0]["status"], "queued");
+}
+
+#[test]
+fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session() {
+    let (a, b, id) = paired();
+    // A local namesake must still be unreachable by the peer address.
+    b.db.write().execute("INSERT INTO sessions(id,title,agent_tool,root_native_session_id,source_kind,source_path) VALUES(?,'namesake','codex',?,'test','/local')",[&a.id,&a.id]).unwrap();
+    let address = format!("peer:{id}:{}", a.id);
+    let send = |request: &str| {
+        crate::mailbox::send_as(
+            &b.db,
+            &b.home,
+            &b.id,
+            crate::mailbox::Send {
+                session: address.clone(),
+                message: "request receipt".into(),
+            },
+            Some(request),
+            || panic!("remote mail must not wake a local recipient"),
+        )
+    };
+    let request = new_id();
+    let receipt = send(&request).unwrap();
+    assert_eq!(receipt, send(&request).unwrap());
+    assert_eq!(receipt["session"], address);
+    assert_eq!(b.state()["links"][0]["queued"], 1);
+    b.exchange(&a);
+    b.exchange(&a);
+    assert_eq!(a.inbox().len(), 1);
+    assert_eq!(a.inbox()[0].body, "request receipt");
+    assert_eq!(b.status(), "delivered");
+    b.edit(json!({"type":"unshare","id":id,"session":b.id}));
+    assert!(send(&new_id()).is_err());
+    assert_eq!(b.db.mailbox_unread(&a.id).unwrap(), 0);
+    assert_eq!(b.state()["links"][0]["queued"], 0);
+}
+
+#[test]
+fn blocked_link_does_not_consume_another_links_round_or_address() {
+    let (a, b, first) = paired();
+    let c = Site::new("gamma");
+    let second = b.join(&c.issue())["pending"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let poll_c = || {
+        let mut jobs = prepare(&b.db, &b.home, |id| id != first).unwrap();
+        assert_eq!(jobs.len(), 1);
+        let job = jobs.remove(0);
+        assert_eq!(job.id, second);
+        let (reply, _) = incoming(&c.db, &c.home, HOST, &job.body).unwrap();
+        finish(&b.db, &b.home, &job, reply.as_bytes()).unwrap();
+    };
+    poll_c();
+    for site in [&b, &c] {
+        site.edit(json!({"type":"decide","id":second,"accept":true}));
+    }
+    poll_c();
+    c.allow(&second, false);
+    b.allow(&second, false);
+    poll_c();
+    let address = format!("peer:{first}:{}", c.id);
+    assert!(enqueue(&b.db, &b.home, &b.id, &address, "wrong link", false).is_err());
+    let delayed = prepare(&b.db, &b.home, |id| id == first).unwrap().remove(0);
+    let (reply, _) = incoming(&a.db, &a.home, HOST, &delayed.body).unwrap();
+    enqueue(
+        &b.db,
+        &b.home,
+        &b.id,
+        &format!("peer:{second}:{}", c.id),
+        "ready",
+        false,
+    )
+    .unwrap();
+    poll_c();
+    assert_eq!(c.inbox()[0].body, "ready");
+    finish(&b.db, &b.home, &delayed, reply.as_bytes()).unwrap();
+    assert!(a.inbox().is_empty());
+    assert_eq!(b.routes()["contacts"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn unreadable_store_cannot_be_silently_replaced_by_an_invite() {
+    let a = Site::new("alpha");
+    a.issue();
+    let path = a.home.runtime_dir.join("remote/peers.json");
+    let invite = || {
+        edit(
+            &a.db,
+            &a.home,
+            true,
+            Some(&format!("https://{HOST}")),
+            Edit::Invite {
+                name: "replacement".into(),
+            },
+        )
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        let other = a._tmp.path().join("unrelated");
+        std::fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(routes(&a.db, &a.home, &a.id).is_err());
+        assert!(invite().is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+    }
+    std::fs::write(&path, b"{").unwrap();
+    assert!(invite().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"{");
+}

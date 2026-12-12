@@ -5,6 +5,7 @@ import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
 import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
+import { remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status } from "./contracts";
 import History, { dateLabel } from "./History";
@@ -109,7 +110,7 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     <Loading loaded={!!data} error={error} empty={!letters.length} />
     {data && <p className="muted small">{data.unread} 封未查阅</p>}
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
-      <div className="mobile-message-meta"><strong>{letter.sender_session_id ? "会话来信" : "用户来信"}</strong>
+      <div className="mobile-message-meta"><strong>{remoteOrigin(letter) ?? (letter.sender_session_id ? "会话" : "用户")}来信</strong>
         <span>{letter.read_at ? "已查阅" : "未查阅"}</span></div>
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}

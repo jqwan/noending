@@ -50,6 +50,7 @@ pub(crate) enum Command {
     Receipt {
         id: String,
     },
+    MailboxPeers,
     MailboxList(crate::mailbox::List),
     MailboxRead(crate::mailbox::Read),
     MailboxSend(crate::mailbox::Send),
@@ -508,6 +509,10 @@ impl Service {
                     ));
                 }
                 crate::session_control::request(&self.home, command, None)
+            }
+            Command::MailboxPeers => {
+                let session = self.verified_session(None)?;
+                crate::remote::peers::routes(&self.db, &self.home, &session)
             }
             Command::MailboxList(p) => {
                 let session = self.verified_session(Some(&p.session))?;

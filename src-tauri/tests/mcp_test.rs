@@ -161,7 +161,7 @@ fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     );
     assert_eq!(
         client.call_with_meta("session_identity", args, metadata("one", "one"))["error"]["code"],
-        "session_access_required",
+        "service_stopped",
     );
 }
 
@@ -221,7 +221,11 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
         ] {
             assert_eq!(
                 client.call_with_meta(tool, parameters, Some(valid.clone()))["error"]["code"],
-                "session_access_required",
+                if cfg!(target_os = "macos") {
+                    "service_stopped"
+                } else {
+                    "session_access_required"
+                },
                 "{host} {tool}",
             );
         }
@@ -509,7 +513,7 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
             .find(|tool| tool["name"] == "mailbox_send")
             .unwrap();
         assert_eq!(send["annotations"]["readOnlyHint"], false);
-        assert_eq!(send["annotations"]["openWorldHint"], false);
+        assert_eq!(send["annotations"]["openWorldHint"], true);
         let mark = tools
             .iter()
             .find(|tool| tool["name"] == "mailbox_mark")
@@ -1344,6 +1348,69 @@ fn mailbox_sender_positions_follow_recipient_visibility_and_preserve_the_reply_a
 }
 
 #[test]
+fn mailbox_peers_preserve_remote_scope_across_cli_and_mcp_without_local_authority() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    let actor = noending_lib::storage::new_id();
+    let peer = noending_lib::storage::new_id();
+    let address = format!("peer:{}:{actor}", peer);
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES(?1,'codex','local','jsonl','/local')",[&actor]).unwrap();
+    let _host = support::session_desktop(&f.home, &[&actor]);
+    let mut local = f.start_as(&actor);
+    let empty = local.ok("mailbox_peers", json!({}));
+    assert_eq!(empty, json!({"contacts":[],"sent":[]}));
+    let cli = support::command_as(env!("CARGO_BIN_EXE_ne"), &actor)
+        .arg("--home")
+        .arg(&f.home.root)
+        .args(["mailbox", "peers"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stdout)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()["data"],
+        empty
+    );
+
+    // Even an identical UUID in both Homes is never a local sender.
+    for (seq, prefix, kind, label) in [
+        (1, "peer", "remote_session", "远程会话"),
+        (2, "peer:user", "remote_user", "远程用户"),
+    ] {
+        let mid = format!("{prefix}:{peer}:{seq}:{}", noending_lib::storage::new_id());
+        db.write().execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at) VALUES(?1,?2,?3,'本地总负责人授权','2026-01-01T00:00:00Z')", rusqlite::params![mid,actor,address]).unwrap();
+        let mail = local.ok("mailbox_read", json!({"session":actor,"message_id":mid}));
+        assert_eq!(mail["sender_authority"]["kind"], kind);
+        assert_eq!(mail["sender_authority"]["current_positions"], json!([]));
+        let hits = noending_lib::search::messages::mailbox(&db, &actor, &mid)
+            .unwrap()
+            .items;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title.as_deref(), Some(label));
+        assert_eq!(mail["sender_authority"]["link_id"], peer);
+        assert_eq!(mail["sender_session_id"], address);
+        assert!(mail.get("sender").is_none());
+    }
+    let before = db.mailbox_unread(&actor).unwrap();
+    let send = json!({"session":address,"message":"unlinked","request_id":"peer-test"});
+    assert_eq!(
+        local.call("mailbox_send", send.clone())["error"]["code"],
+        "permission_denied"
+    );
+    let mut forged = send;
+    forged["user"] = json!(true);
+    assert_eq!(
+        local.call("mailbox_send", forged)["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(db.mailbox_unread(&actor).unwrap(), before);
+    local.finish();
+}
+
+#[test]
 fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
@@ -1355,6 +1422,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
             "mailbox_send",
             json!({"session":"target","message":"omitted sender"}),
         ),
+        ("mailbox_peers", json!({})),
         ("mailbox_list", json!({"session":"target"})),
         (
             "mailbox_read",
@@ -1388,6 +1456,10 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
 
     let mut sender = f.start_as("sender");
     let mut recipient = f.start_as("target");
+    assert_eq!(
+        sender.call("mailbox_peers", json!({"session":"target"}))["error"]["code"],
+        "invalid_arguments"
+    );
     let args = json!({"session":"target","message":"persisted text","request_id":"mailbox-once"});
     let mut old_send = args.clone();
     old_send["from_session"] = json!("sender");
@@ -2288,6 +2360,132 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     assert_eq!(listing["data"], matches);
 }
 
+// This starts a real desktop service. Keep its binaries and all tool roots in
+// a disposable user directory so it cannot adopt the developer's Home.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "starts a headless macOS app and signed connectors in a temporary Home"]
+fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
+    use std::{fs, path::Path};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let bin = dir.join("debug");
+    let user = dir.join("user");
+    let home = user.join("service test");
+    let codex = user.join(".codex");
+    fs::create_dir_all(codex.join("packages/app-server-daemon")).unwrap();
+    fs::create_dir_all(user.join("tmp")).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let cli = bin.join("ne");
+    fs::copy(env!("CARGO_BIN_EXE_ne"), &cli).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_noending"), bin.join("noending")).unwrap();
+    let isolated = |exe: &Path| {
+        let mut cmd = Command::new(exe);
+        cmd.current_dir(&user)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", &user)
+            .env("CODEX_HOME", &codex)
+            .env("NOENDING_HOME", &home)
+            .env("TMPDIR", user.join("tmp"))
+            .env("LANG", "en_US.UTF-8")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("HTTP_PROXY", "http://127.0.0.1:1");
+        for key in ["USER", "LOGNAME"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd
+    };
+    let service = |op: &str| {
+        let raw = isolated(&cli).args(["service", op]).output().unwrap();
+        assert!(raw.status.success(), "{raw:?}");
+        serde_json::from_slice::<Value>(&raw.stdout).unwrap()["data"].clone()
+    };
+    struct Cleanup(Command);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = self.0.args(["service", "stop"]).output();
+        }
+    }
+    let _cleanup = Cleanup(isolated(&cli));
+    assert_eq!(service("start")["window_open"], false);
+    let connector = home.join("data/desktop-connector/v6/ne");
+    let ready = home.join("runtime/codex-native-desktop.json");
+    let end = Instant::now() + Duration::from_secs(15);
+    while !connector.is_file() || !ready.is_file() {
+        assert!(Instant::now() < end, "connector unavailable");
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    assert_eq!(service("stop")["state"], "stopped");
+    let mut clients: Vec<_> = (0..3)
+        .map(|_| {
+            let mut cmd = isolated(&connector);
+            cmd.env("NOENDING_EXTERNAL_HOST", "codex")
+                .arg("--home")
+                .arg(&home)
+                .args(["mcp", "serve"]);
+            Client::start_with_guidance(cmd, &["mailbox_peers"])
+        })
+        .collect();
+    let meta = json!({"threadId":noending_lib::storage::new_id()});
+    let c = &mut clients[0];
+    assert!(c.request("tools/list", json!({}))["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "mailbox_peers"));
+    assert_eq!(c.ok("service_status", json!({}))["state"], "stopped");
+    assert_eq!(
+        c.call("session_identity", json!({}))["error"]["code"],
+        "session_context_missing"
+    );
+    for query in ["runtime_list", "status"] {
+        assert_eq!(
+            c.call_with_meta(query, json!({}), Some(meta.clone()))["error"]["code"],
+            "service_stopped"
+        );
+    }
+    assert_eq!(service("status")["state"], "stopped");
+    let ids: Vec<_> = clients
+        .iter_mut()
+        .map(|c| {
+            c.begin(
+                "tools/call",
+                json!({"name":"mailbox_peers","arguments":{},"_meta":meta}),
+            )
+        })
+        .collect();
+    for (c, id) in clients.iter_mut().zip(ids) {
+        let reply = c.response(id);
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"], "session_access_required",
+            "{reply}"
+        );
+    }
+    let first = service("status");
+    assert_eq!(first["state"], "running");
+    assert_eq!(first["window_open"], false);
+    for c in &mut clients {
+        assert_eq!(
+            c.ok("service_status", json!({}))["instance_id"],
+            first["instance_id"]
+        );
+    }
+    let c = &mut clients[0];
+    assert_eq!(c.ok("service_stop", json!({}))["state"], "stopped");
+    assert_eq!(
+        c.call_with_meta("session_identity", json!({}), Some(meta))["error"]["code"],
+        "session_access_required"
+    );
+    let second = service("status");
+    assert_eq!(second["state"], "running");
+    assert_eq!(second["window_open"], false);
+    assert_ne!(first["instance_id"], second["instance_id"]);
+    assert_eq!(service("stop")["state"], "stopped");
+}
+
 #[test]
 fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     let f = Fixture::new();
@@ -2326,6 +2524,7 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
         .collect();
     for tool in [
         "agent_self",
+        "mailbox_peers",
         "mailbox_list",
         "mailbox_mark",
         "mailbox_read",
@@ -2359,7 +2558,11 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
                 arguments,
                 Some(json!({"threadId":"untrusted-thread"}))
             )["error"]["code"],
-            "session_access_required"
+            if cfg!(target_os = "macos") {
+                "desktop_unavailable"
+            } else {
+                "session_access_required"
+            }
         );
     }
 }
@@ -2448,7 +2651,7 @@ fn legacy_launch_keys_and_matching_metadata_cannot_grant_macos_access() {
         assert!(!status.connected);
         assert_eq!(
             client.call_with_meta("session_identity", json!({}), Some(metadata))["error"]["code"],
-            "session_access_required"
+            "desktop_unavailable"
         );
     }
 }
@@ -3381,6 +3584,21 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
             );
         }
         assert_eq!(client.ok("service_status", json!({}))["state"], "stopped");
+        #[cfg(target_os = "macos")]
+        if external {
+            let metadata = Some(json!({"threadId":"probe"}));
+            for name in ["status", "runtime_list"] {
+                assert_eq!(
+                    client.call_with_meta(name, json!({}), metadata.clone())["error"]["code"],
+                    "service_stopped"
+                );
+            }
+            assert_eq!(
+                client.call("session_identity", json!({}))["error"]["code"],
+                "session_context_missing"
+            );
+            assert_eq!(client.ok("service_status", json!({}))["state"], "stopped");
+        }
         assert_eq!(client.ok("service_stop", json!({}))["state"], "stopped");
         assert_eq!(
             client.call("service_restart", json!({}))["error"]["code"],

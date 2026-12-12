@@ -1,5 +1,6 @@
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import Notice from "../../components/Notice";
+import CustomSelect from "../../components/CustomSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
@@ -12,6 +13,8 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
+import { remoteOrigin } from "./mailboxOrigin";
+import { contactLabel, recipientOptions, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
 export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
   const resource = mailboxes[filter];
@@ -45,6 +48,9 @@ export function useMailboxMessages(session: string | null, filter: "all" | "unre
 }
 function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
   const senderId = message.sender_session_id;
+  const origin = remoteOrigin(message);
+  const mail = useWorkspaceMail();
+  const contact = mail?.data?.contacts.find(item => item.address === senderId);
   const sender = message.sender;
   const title = sender ? sessionDisplayTitle(sender.title) : `已删除会话 ${senderId?.slice(0, 8)}`;
   const copySender = async () => {
@@ -52,7 +58,10 @@ function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navig
   };
   return <span className="mailbox-history-meta">
     <span className="mailbox-history-sender">
-      {!senderId ? <span>用户</span> : <>
+      {origin ? <>
+        <span className="badge">{origin}</span>
+        {contact && <bdi className="mailbox-sender-name" title={`${contactLabel(contact)}\n${contact.address}`}>{contact.workspace} · {sessionDisplayTitle(contact.title)}</bdi>}
+      </> : !senderId ? <span>用户</span> : <>
         {sender ? <button type="button" className="link mailbox-sender-name" title={`${title}\nNoEnding ID：${senderId}`}
           aria-label={`打开发件会话：${title}`} onClick={() => navigate({ view: "session", sessionId: senderId, initialTitle: title, initialTool: sender.agent })}>{title}</button>
           : <span className="mailbox-sender-name" title={`NoEnding ID：${senderId}`}>{title}</span>}
@@ -83,13 +92,26 @@ export function MailboxMessagePreview({ message, navigate }: { message: MailboxM
 }
 
 export function MailboxMessageDetail({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
+  const remote = remoteOrigin(message);
+  const [replying, setReplying] = useState(false);
+  const mail = useWorkspaceMail(!!remote && !replying);
+  const address = message.sender_session_id;
+  const contact = mail?.data?.contacts.find(item => item.address === address);
   return <div className="mailbox-message-detail">
     <MailboxMetadata message={message} navigate={navigate} />
     <div className="mailbox-body">{message.body}</div>
     <div className="mailbox-message-ids small muted">
-      {message.sender_session_id && <div>发件会话 ID：<span className="mono">{message.sender_session_id}</span></div>}
+      {address && <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>}
       <div>来信 ID：<span className="mono">{message.id}</span></div>
     </div>
+    {remote && <div className="mailbox-reply">
+      {mail?.session !== message.recipient_session_id ? <span className="small muted">收件会话尚未确认，暂时无法回信。</span>
+        : mail.error ? <Notice>{mail.error}</Notice> : !mail.data ? <span className="small muted">正在核对回信地址…</span>
+        : !contact ? <span className="small muted">回信地址已不可用，请检查工作区配对和双方的共享会话。</span>
+          : <button className="btn small" onClick={() => setReplying(true)}>回复远程来信</button>}
+      {replying && address && <MailboxComposer sessionId={message.recipient_session_id} replyTo={address}
+        onClose={() => setReplying(false)} onSent={() => setReplying(false)} />}
+    </div>}
   </div>;
 }
 
@@ -99,18 +121,36 @@ export function MailboxHistory(props: MailboxHistoryProps) {
   return <MailboxHistoryContent key={props.sessionId} {...props} />;
 }
 
-function MailboxComposer({ sessionId, onClose, onSent }: { sessionId: string; onClose: () => void; onSent: () => void }) {
+function MailboxComposer({ sessionId, replyTo, onClose, onSent }: {
+  sessionId: string; replyTo?: string; onClose: () => void; onSent: () => void;
+}) {
+  const mail = useWorkspaceMail(true);
+  const [address, setAddress] = useState(replyTo ?? "");
+  const contacts = mail?.session === sessionId ? mail.data?.contacts ?? [] : [];
+  const contact = contacts.find(item => item.address === address);
+  const recipient = contact ? `${contactLabel(contact)}\n${contact.address}` : undefined;
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const sending = useRef(false);
   const active = useRef(true);
+  const oversize = !!address && new TextEncoder().encode(body).length > 16384;
+  const unavailable = !!address && (!contact || !!mail?.error);
+  const canSend = !!body.trim() && !oversize && !unavailable;
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const send = async () => {
-    if (sending.current || !body.trim()) return;
+    if (sending.current || !canSend) return;
     sending.current = true; setBusy(true); setError("");
     try {
-      await api.mailboxSend(sessionId, body);
+      if (address) {
+        if (!contact || !mail) return;
+        const queued = await api.workspaceSend(sessionId, address, body);
+        if (!active.current) return;
+        mail.queued(queued, contact);
+        showToast("已加入待投递队列，可在投递记录中查看回执。");
+      } else {
+        await api.mailboxSend(sessionId, body);
+      }
       if (active.current) onSent();
     } catch (e) {
       if (active.current) setError(String(e));
@@ -119,11 +159,26 @@ function MailboxComposer({ sessionId, onClose, onSent }: { sessionId: string; on
       if (active.current) setBusy(false);
     }
   };
-  return <Modal title="写信" onClose={() => { if (!sending.current) onClose(); }}>
+  return <Modal title={replyTo ? "回复远程来信" : "写信"} closeDisabled={busy} onClose={() => { if (!sending.current) onClose(); }}>
     <form className="mailbox-compose mailbox-history-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
-      <textarea aria-label="信件正文" placeholder="写给本次对话" value={body} disabled={busy} onChange={e => setBody(e.target.value)} />
+      {!replyTo && (!!contacts.length || !!address) && <div className="dialog-field">
+        <span className="small muted">收件人</span>
+        <CustomSelect ariaLabel="收件人" value={address} disabled={busy} title={recipient}
+          placeholder="原收件人已不可用" onChange={value => { setAddress(value); setError(""); }}
+          options={recipientOptions(contacts)} />
+      </div>}
+      {contact && <div className="mailbox-return-route">
+        {replyTo && <strong title={recipient}>收件人 · <bdi>{contactLabel(contact)}</bdi></strong>}
+        <p className="small muted">以本机用户身份发信，回信寄到<span title={sessionId}>本次会话（{sessionId.slice(0, 8)}）</span>。</p>
+        {!contact.online && <p className="small muted">对方离线，联机后投递。</p>}
+      </div>}
+      {mail?.error ? <Notice tone="warning">无法更新远程收件人。{mail.error} <button type="button" className="btn small" onClick={() => void mail.refresh()}>重试</button></Notice>
+        : unavailable ? <Notice>原收件人已不可用，信件未发送。</Notice>
+        : !contacts.length && mail?.data && <p className="muted small">要向其他工作区写信，请先在「设置 → 远程联机 → 工作区互联」共享双方的会话。</p>}
+      <textarea aria-label="信件正文" placeholder={address ? "写给对方信箱，正文不会直接输入终端" : "写给本次对话"} value={body} disabled={busy} onChange={e => setBody(e.target.value)} />
+      {oversize && <Notice>远程信件正文不得超过 16 KiB。</Notice>}
       {error && <Notice role="alert" >{error}</Notice>}
-      <div className="mailbox-compose-actions"><button type="submit" className="btn primary" disabled={busy || !body.trim()}>{busy ? "发送中…" : "发信"}</button></div>
+      <div className="mailbox-compose-actions"><button type="submit" className="btn primary" disabled={busy || !canSend}>{busy ? "发送中…" : address ? "发送到远程信箱" : "发信"}</button></div>
     </form>
   </Modal>;
 }
@@ -134,6 +189,7 @@ export function MailboxWriteButton({ sessionId, disabled, onSent }: { sessionId:
 function MailboxWriteAction({ sessionId, disabled, onSent }: { sessionId: string | null; disabled?: boolean; onSent: () => void }) {
   const [composing, setComposing] = useState(false);
   return <>
+    {sessionId && <WorkspaceReceipts />}
     <button type="button" className="btn small ghost icon-button" title="写信" aria-label="写信" disabled={!sessionId || disabled} onClick={() => setComposing(true)}><Icon name="chatPlus" /></button>
     {composing && sessionId && <MailboxComposer sessionId={sessionId} onClose={() => setComposing(false)} onSent={() => { setComposing(false); onSent(); }} />}
   </>;
@@ -141,7 +197,8 @@ function MailboxWriteAction({ sessionId, disabled, onSent }: { sessionId: string
 
 function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
   const { page, error, more, refresh } = useMailboxMessages(sessionId, "all");
-  return <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={<>
+  return <WorkspaceMailProvider session={sessionId} latest={page?.items[0]?.id}>
+    <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={<>
     <MailboxWriteButton sessionId={sessionId} onSent={() => void refresh()} />
   </>} status={<>
       {error && <div role="alert" className="badge warn mailbox-history-error">{error}</div>}
@@ -156,5 +213,6 @@ function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
       {page?.items.length === 0 && <div className="l1-none">暂无来信</div>}
       {page?.next_cursor != null && <div className="mailbox-history-footer"><button className="btn small ghost" onClick={() => void more()}>加载更多</button></div>}
     </div>
-  </DetailSection>;
+    </DetailSection>
+  </WorkspaceMailProvider>;
 }

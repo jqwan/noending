@@ -7,19 +7,25 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
 import { viewState } from "../../hooks/useViewState";
 import { copyToClipboard } from "../../components/common";
-import type { MailboxMessage, TerminalNotifications } from "../../types";
+import type { MailboxMessage, TerminalNotifications, WorkspaceMailbox } from "../../types";
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, Set<() => void>>() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, callback: () => void) => {
   const set = handlers.get(name) ?? new Set(); set.add(callback); handlers.set(name, set); return () => set.delete(callback);
 }) }));
 vi.mock("../../api", () => ({ api: {
   mailboxList: vi.fn(), mailboxSend: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
-  terminalCacheImage: vi.fn(),
+  terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(), workspaceSend: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
 const message: MailboxMessage = { id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
 const notification: TerminalNotifications = { terminal_id: "t", session_id: "self", managed: false, writing: false, input_revision: 1, identity_revision: 2, revision: 1, error: null };
 const navigate = vi.fn();
+const contact = {
+  id: "remote-session", workspace: "工作站", address: "peer:pair:remote-session",
+  title: "远程评审", project: "文档", online: false,
+};
+const queued = { message_id: "sent-id", session: contact.address, status: "queued" as const, created_at: message.created_at };
+const remote = { ...message, id: "peer:user:pair:1:from-user", sender_session_id: contact.address, body: "远程来信正文" };
 function mount(n = notification) { return render(<TerminalMailbox navigate={navigate} terminalId="t" sessionId={n.session_id} notification={n} error="" refresh={vi.fn().mockResolvedValue(undefined)} />); }
 beforeEach(() => {
   clearReadResources();
@@ -32,8 +38,112 @@ beforeEach(() => {
   vi.mocked(api.mailboxEdit).mockResolvedValue({ ...message, body: "edited", revision: 2 });
   vi.mocked(api.mailboxRemind).mockResolvedValue(undefined);
   vi.mocked(api.terminalSendMessage).mockResolvedValue(undefined);
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [], sent: [] });
 });
 afterEach(cleanup);
+
+it("keeps local delivery as the default, queues offline workspace mail once and displays actual delivery receipts", async () => {
+  const routes: WorkspaceMailbox = { contacts: [contact], sent: [] };
+  vi.mocked(api.workspaceMailbox).mockImplementation(async () => ({ ...routes }));
+  let resolve!: (value: typeof queued) => void;
+  vi.mocked(api.workspaceSend).mockImplementation(() => new Promise(done => { resolve = done; }));
+  render(<MailboxHistory navigate={navigate} sessionId="self" />);
+  await screen.findByRole("button", { name: /^查看来信/ });
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.click(await screen.findByRole("button", { name: "收件人：本机 · 本次对话" }));
+  fireEvent.click(screen.getByRole("option", { name: /远程 · 工作站 · 远程评审/ }));
+  expect(screen.getByText(/对方离线/)).toBeTruthy();
+  expect(screen.getByText(/以本机用户身份发信/)).toBeTruthy();
+  expect(screen.getByText("本次会话（self）")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^收件人/ }).title).toContain(contact.address);
+  const input = screen.getByLabelText("信件正文");
+  const send = screen.getByRole("button", { name: "发送到远程信箱" });
+  fireEvent.change(input, { target: { value: "信".repeat(5500) } });
+  expect(send).toHaveProperty("disabled", true);
+  fireEvent.change(input, { target: { value: "核对\n附件说明" } });
+  fireEvent.click(send); fireEvent.click(send);
+  expect(api.workspaceSend).toHaveBeenCalledTimes(1);
+  expect(api.workspaceSend).toHaveBeenCalledWith("self", contact.address, "核对\n附件说明");
+  expect(api.mailboxSend).not.toHaveBeenCalled();
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+  const sent = { ...queued, address: contact.address, title: contact.title, workspace: contact.workspace };
+  routes.sent = [sent];
+  await act(async () => resolve(queued));
+  fireEvent.click(screen.getByRole("button", { name: "投递记录" }));
+  const records = await screen.findByRole("region", { name: "远程发信记录" });
+  expect(within(records).getByText("待投递")).toBeTruthy();
+  for (const [status, label] of [["delivered", "已送达"], ["read", "已读"], ["rejected", "已拒收"]] as const) {
+    routes.sent = [{ ...sent, status }];
+    fireEvent.click(screen.getByRole("button", { name: "刷新投递记录" }));
+    await within(records).findByText(label);
+  }
+  expect(api.workspaceSend).toHaveBeenCalledTimes(1);
+});
+
+it("distinguishes identical names on different pairings and keeps the selected route and draft on failure", async () => {
+  const second = { ...contact, address: "peer:other:remote-session" };
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [contact, second], sent: [] });
+  vi.mocked(api.workspaceSend).mockRejectedValueOnce("待投递队列已满");
+  mount();
+  await screen.findByRole("button", { name: /^查看来信/ });
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^收件人/ }));
+  expect(screen.getByRole("option", { name: /远程 pair\// })).toBeTruthy();
+  fireEvent.click(screen.getByRole("option", { name: /远程 other\// }));
+  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "保留原稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送到远程信箱" }));
+  await screen.findByText("待投递队列已满");
+  expect(api.workspaceSend).toHaveBeenCalledWith("self", second.address, "保留原稿");
+  expect(screen.getByRole("button", { name: /^收件人/ }).title).toContain(second.address);
+  expect(screen.getByLabelText("信件正文")).toHaveProperty("value", "保留原稿");
+  expect(api.mailboxSend).not.toHaveBeenCalled();
+});
+
+it("identifies remote users even with a local-looking sender and locks a reply to the scoped return address", async () => {
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [remote], total: 1, unread: 1, next_cursor: null });
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [contact], sent: [] });
+  vi.mocked(api.workspaceSend).mockResolvedValue(queued);
+  mount();
+  await screen.findByText("远程用户");
+  await screen.findByText("工作站 · 远程评审");
+  expect(screen.queryByRole("button", { name: /打开发件会话|复制发件会话|编辑消息/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看来信：远程来信正文" }));
+  fireEvent.click(await screen.findByRole("button", { name: "回复远程来信" }));
+  const form = within(screen.getByRole("dialog", { name: "回复远程来信" }));
+  expect(form.queryByRole("button", { name: /^收件人/ })).toBeNull();
+  fireEvent.change(form.getByLabelText("信件正文"), { target: { value: "已收到" } });
+  fireEvent.click(form.getByRole("button", { name: "发送到远程信箱" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "回复远程来信" })).toBeNull());
+  expect(api.workspaceSend).toHaveBeenCalledWith("self", contact.address, "已收到");
+  expect(api.mailboxSend).not.toHaveBeenCalled();
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("keeps a revoked peer distinct from deleted local sessions and never reroutes a pending draft", async () => {
+  const letter = { ...remote, id: "peer:pair:2:from-session", sender: undefined };
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [letter], total: 1, unread: 1, next_cursor: null });
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [contact], sent: [] });
+  render(<MailboxHistory navigate={navigate} sessionId="self" />);
+  await screen.findByText("远程会话");
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^收件人/ }));
+  fireEvent.click(screen.getByRole("option", { name: /远程评审/ }));
+  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "不要改寄" } });
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [], sent: [] });
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(screen.getByText(/原收件人已不可用，信件未发送/)).toBeTruthy();
+  expect(screen.getByLabelText("信件正文")).toHaveProperty("value", "不要改寄");
+  expect(screen.getByRole("button", { name: "发送到远程信箱" })).toHaveProperty("disabled", true);
+  fireEvent.submit(screen.getByLabelText("信件正文").closest("form")!);
+  expect(api.workspaceSend).not.toHaveBeenCalled();
+  expect(api.mailboxSend).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+  fireEvent.click(screen.getByRole("button", { name: "查看来信：远程来信正文" }));
+  await screen.findByText(/回信地址已不可用/);
+  expect(screen.queryByText(/已删除会话/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "回复远程来信" })).toBeNull();
+});
 it.each(["history", "terminal"])("opens and copies a sender independently from previewing mail in the %s", async kind => {
   if (kind === "history") render(<MailboxHistory sessionId="self" navigate={navigate} />);
   else mount();
@@ -81,6 +191,7 @@ it("restores mailbox history on return while a fresh read is pending", async () 
   await screen.findByRole("button", { name: `查看来信：${message.body}` });
   first.unmount();
   vi.mocked(api.mailboxList).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(api.workspaceMailbox).mockImplementation(() => new Promise(() => {}));
   render(<MailboxHistory navigate={navigate} sessionId="self" />);
   expect(screen.getByRole("button", { name: `查看来信：${message.body}` })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "信箱（1）" })).toBeTruthy();

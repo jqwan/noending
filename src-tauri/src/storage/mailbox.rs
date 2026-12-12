@@ -75,6 +75,7 @@ fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()>
     let ids: BTreeSet<_> = items
         .iter()
         .filter_map(|m| m.sender_session_id.as_deref())
+        .filter(|id| !id.starts_with("peer:"))
         .collect();
     if !ids.is_empty() {
         let placeholders = vec!["?"; ids.len()].join(",");
@@ -118,6 +119,48 @@ pub(crate) fn insert_message(
 }
 
 impl Db {
+    // Commit the deterministic inbox row before acknowledging the file-backed
+    // queue. A crash between commits replays the same row without notifying twice.
+    pub(crate) fn accept_peer_mail(
+        &self,
+        id: &str,
+        session: &str,
+        sender: &str,
+        body: &str,
+    ) -> Result<Option<bool>> {
+        let mut writer = self.write();
+        let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions s
+             LEFT JOIN project_session_membership m ON s.id=m.session_id
+             LEFT JOIN projects p ON p.id=m.project_id
+             WHERE s.id=? AND s.archived_at IS NULL AND (p.id IS NULL OR p.visibility='normal'))",
+            [session],
+            |r| r.get(0),
+        )?;
+        if !active {
+            return Ok(None);
+        }
+        let inserted=tx.execute(
+            "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at)
+             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO NOTHING",
+            params![id,session,sender,body,now()]
+        )?>0;
+        if !inserted {
+            let identical: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE id=?
+                 AND recipient_session_id=? AND sender_session_id=? AND body=?)",
+                params![id, session, sender, body],
+                |r| r.get(0),
+            )?;
+            if !identical {
+                return Err(other("互联来信标识与已保存内容冲突"));
+            }
+        }
+        tx.commit()?;
+        Ok(Some(inserted))
+    }
+
     pub fn mailbox_send(
         &self,
         session: &str,

@@ -485,6 +485,12 @@ button.btn.ghost.terminal-exited,
 .mailbox-history { display: flex; flex-direction: column; }
 .mailbox-history-compose textarea { width: 100%; box-sizing: border-box; min-height: 160px; resize: vertical; }
 .mailbox-compose-actions { display: flex; justify-content: flex-end; }
+.mailbox-compose p { margin: 0; }
+.mailbox-return-route {
+  display: grid; gap: var(--space-xs); padding: var(--space-md); overflow-wrap: anywhere;
+  background: var(--bg-panel); border-radius: var(--radius-md);
+}
+.mailbox-reply { margin-top: var(--space-md); }
 .mailbox-history-list, .mailbox-unread-list { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .mailbox-history-list { display: flex; flex-direction: column; max-height: var(--detail-list-max-height); }
 .mailbox-unread-list { max-height: min(300px, 40vh); }

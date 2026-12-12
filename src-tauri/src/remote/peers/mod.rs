@@ -1,0 +1,682 @@
+//! Paired workspaces exchange only shared mailbox cards, letters and receipts.
+//! All writers (including a short-lived ne) take the same Home/file leases.
+//! HTTP is never performed while holding either a file lease or the DB writer.
+mod protocol;
+#[cfg(test)]
+mod tests;
+pub(super) mod transport;
+
+use super::{desktop_work, fail, unavailable, RemoteState};
+use crate::{
+    cli::{CliError, CliResult},
+    commands::AppState,
+    platform::file_lock,
+    storage::{new_id, now, Db},
+    workspace::home::NoEndingHome,
+};
+use chrono::{DateTime, Utc};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::Path, time::Duration};
+use tauri::State;
+
+const MAX_LINKS: usize = 8;
+const MAX_CARDS: usize = 32;
+const QUEUE: usize = 64;
+const HISTORY: usize = 128;
+const TTL: i64 = 300;
+type Key = [u8; 32];
+
+fn invalid() -> CliError {
+    fail(
+        "invalid_arguments",
+        "工作区互联参数无效，请检查会话、地址或邀请码。",
+    )
+}
+fn denied() -> CliError {
+    fail(
+        "permission_denied",
+        "工作区未配对，或双方尚未共享对应的会话。",
+    )
+}
+fn full() -> CliError {
+    fail(
+        "operation_rejected",
+        "工作区连接、共享会话或待投递信件已达上限。",
+    )
+}
+fn stamp() -> i64 {
+    Utc::now().timestamp()
+}
+fn expires(at: i64) -> String {
+    DateTime::from_timestamp(at, 0)
+        .unwrap_or_default()
+        .to_rfc3339()
+}
+fn uuid(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
+}
+fn name_ok(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.trim() == s
+        && s.chars().count() <= 48
+        && !s.chars().any(char::is_control)
+}
+fn body_ok(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 16 * 1024 && !s.contains('\0')
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Card {
+    id: String,
+    title: String,
+    project: Option<String>,
+}
+
+const CARDS: &str =
+    "SELECT s.id,substr(coalesce(nullif(trim(s.title),''),'未命名会话'),1,160),substr(p.name,1,100)
+ FROM sessions s LEFT JOIN project_session_membership m ON m.session_id=s.id
+ LEFT JOIN projects p ON m.project_id=p.id
+ WHERE s.archived_at IS NULL AND (p.id IS NULL OR p.visibility='normal')";
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {
+    Ok(Card {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        project: r.get(2)?,
+    })
+}
+fn card(db: &Db, id: &str) -> CliResult<Option<Card>> {
+    if !uuid(id) {
+        return Ok(None);
+    }
+    Ok(db
+        .read()
+        .query_row(&format!("{CARDS} AND s.id=?1"), [id], row)
+        .optional()?)
+}
+fn candidates(db: &Db, query: &str) -> CliResult<Vec<Card>> {
+    let conn = db.read();
+    let mut stmt = conn.prepare(&format!(
+        "{CARDS} AND (instr(lower(s.id),lower(?1)) OR instr(lower(s.title),lower(?1))
+                       OR instr(lower(p.name),lower(?1)))
+         ORDER BY coalesce(s.last_activity_at,s.started_at) DESC,s.id LIMIT 50"
+    ))?;
+    let cards = stmt
+        .query_map([query.trim()], row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(cards.into_iter().filter(|c| uuid(&c.id)).collect())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Share {
+    generation: String,
+    wake: bool,
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Contact {
+    card: Card,
+    generation: String,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Queued,
+    Delivered,
+    Read,
+    Rejected,
+}
+#[derive(Serialize, Deserialize)]
+struct Sent {
+    id: String,
+    seq: u64,
+    from: String,
+    to: String,
+    generation: String,
+    title: String,
+    created_at: String,
+    user: bool,
+    status: Status,
+    body: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+struct Received {
+    id: String,
+    seq: u64,
+    to: String,
+    status: Status,
+    generation: String,
+    wake: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Invitation {
+    host: String,
+    name: String,
+    secret: Key,
+    until: i64,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Link {
+    id: String,
+    key: Key,
+    // Only the joining workspace initiates requests.
+    host: Option<String>,
+    bootstrap: Option<String>,
+    local: String,
+    name: String,
+    until: i64,
+    approved: bool,
+    linked: bool,
+    last_seen: i64,
+    round: u64,
+    shared: BTreeMap<String, Share>,
+    contacts: BTreeMap<String, Contact>,
+    next: u64,
+    through: u64,
+    sent: Vec<Sent>,
+    received: Vec<Received>,
+}
+#[derive(Serialize, Deserialize)]
+struct Revoked {
+    id: String,
+    key: Key,
+    host: Option<String>,
+    round: u64,
+    until: i64,
+}
+#[derive(Serialize, Deserialize, Default)]
+struct Store {
+    invitation: Option<Invitation>,
+    links: Vec<Link>,
+    revoked: Vec<Revoked>,
+}
+
+impl Store {
+    fn cleanup(&mut self) {
+        let t = stamp();
+        if self.invitation.as_ref().is_some_and(|v| v.until <= t) {
+            self.invitation = None;
+        }
+        self.links.retain(|l| l.linked || l.until > t);
+        self.revoked.retain(|r| r.until > t);
+    }
+    fn retire(&mut self, index: usize) {
+        let l = self.links.remove(index);
+        // Keep only what is needed to authenticate a final disconnect. Once
+        // discarded, an unknown key can never re-create the pairing.
+        self.revoked.push(Revoked {
+            id: l.id,
+            key: l.key,
+            host: l.host,
+            round: l.round,
+            until: if l.linked {
+                stamp() + 7 * 86400
+            } else {
+                l.until
+            },
+        });
+        if self.revoked.len() > 32 {
+            self.revoked.remove(0);
+        }
+    }
+    fn view(&self, db: &Db, enabled: bool) -> CliResult<Value> {
+        let mut links = vec![];
+        let mut pending = None;
+        for l in &self.links {
+            if !l.linked {
+                pending = Some(
+                    json!({"id":l.id,"name":l.name,"expires_at":expires(l.until),"approved":l.approved,"incoming":l.host.is_none(),"verification":protocol::verification(l)}),
+                );
+                continue;
+            }
+            let mut shared = vec![];
+            for (id, share) in &l.shared {
+                if let Some(c) = card(db, id)? {
+                    let mut item = json!(c);
+                    item["wake"] = json!(share.wake);
+                    shared.push(item);
+                }
+            }
+            let contacts = l.contacts.values().map(|c| &c.card).collect::<Vec<_>>();
+            links.push(json!({"id":l.id,"name":l.name,"online":enabled && l.online(),"shared":shared,"contacts":contacts,"queued":l.queued()}));
+        }
+        let invitation = self
+            .invitation
+            .as_ref()
+            .map(|v| json!({"code":protocol::code(v),"expires_at":expires(v.until)}));
+        Ok(json!({"links":links,"pending":pending,"invitation":invitation}))
+    }
+}
+impl Link {
+    fn online(&self) -> bool {
+        (0..16).contains(&(stamp() - self.last_seen))
+    }
+    fn queued(&self) -> usize {
+        self.sent
+            .iter()
+            .filter(|s| s.status == Status::Queued)
+            .count()
+    }
+    fn address(&self, id: &str) -> String {
+        format!("peer:{}:{id}", self.id)
+    }
+    fn unshare(&mut self, id: &str) {
+        self.shared.remove(id);
+        for msg in &mut self.sent {
+            if msg.from == id && msg.status == Status::Queued {
+                msg.status = Status::Rejected;
+                msg.body = None;
+            }
+        }
+    }
+}
+
+// Resolve only the platform's known vault alias, not arbitrary redirects.
+fn store<T>(
+    home: &NoEndingHome,
+    write: bool,
+    f: impl FnOnce(&mut Store) -> CliResult<T>,
+) -> CliResult<T> {
+    let _access = home.acquire_access()?;
+    let root = home.root.canonicalize()?;
+    let dir = crate::workspace::vault::physical(&root, Path::new("runtime/remote"));
+    if !dir.try_exists()? && !write {
+        return f(&mut Store::default());
+    }
+    if !dir.try_exists()? {
+        let parent = dir.parent().ok_or_else(denied)?;
+        if parent.canonicalize()? != parent {
+            return Err(denied());
+        }
+        std::fs::create_dir(&dir).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })?;
+    }
+    if dir.canonicalize()? != dir || !dir.is_dir() {
+        return Err(denied());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if dir.metadata()?.permissions().mode() & 0o077 != 0 {
+            crate::cli::transport::private_dir(&dir)?;
+        }
+    }
+    let path = dir.join("peers.json");
+    let lock = dir.join("peers.lock");
+    #[cfg(windows)]
+    let _pin = file_lock::pin_store(&path)?;
+    fn check(path: &Path) -> CliResult<()> {
+        let meta = match path.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if !meta.is_file() {
+            return Err(denied());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
+    check(&lock)?;
+    let _lock = file_lock::exclusive_wait(&lock, Duration::from_secs(2))?;
+    check(&path)?;
+    let prior = match file_lock::read_control(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut data: Store = match &prior {
+        Some(bytes) => serde_json::from_slice(bytes)
+            .map_err(|_| fail("invalid_peer_store", "工作区互联记录不可读，已保留原文件。"))?,
+        None => Store::default(),
+    };
+    data.cleanup();
+    let result = f(&mut data)?;
+    if write {
+        let text = serde_json::to_string(&data)?;
+        if prior.as_deref() != Some(text.as_bytes()) {
+            crate::cli::transport::publish_private(&path, &text)?;
+        }
+    }
+    Ok(result)
+}
+
+// A pause preserves established links and their queues. A short-lived
+// pairing cannot be completed after the user has stopped the listener.
+pub(super) fn pause(home: &NoEndingHome) {
+    if !home.runtime_dir.join("remote/peers.json").is_file() {
+        return;
+    }
+    let _ = store(home, true, |s| {
+        s.invitation = None;
+        if let Some(i) = s.links.iter().position(|l| !l.linked) {
+            s.retire(i);
+        }
+        for l in &mut s.links {
+            l.last_seen = 0
+        }
+        Ok(())
+    });
+}
+
+pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
+    store(home, false, |s| {
+        let mut contacts = vec![];
+        let mut sent = vec![];
+        if card(db, session)?.is_none() {
+            return Err(denied());
+        }
+        for l in s
+            .links
+            .iter()
+            .filter(|l| l.linked && l.shared.contains_key(session))
+        {
+            for c in l.contacts.values() {
+                let mut item = json!(c.card);
+                item["address"] = json!(l.address(&c.card.id));
+                item["workspace"] = json!(l.name);
+                item["online"] = json!(l.online());
+                contacts.push(item);
+            }
+            for msg in l.sent.iter().filter(|m| m.from == session) {
+                sent.push(json!({"message_id":msg.id,"address":l.address(&msg.to),"workspace":l.name,"title":msg.title,"created_at":msg.created_at,"status":msg.status}));
+            }
+        }
+        sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+        Ok(json!({"contacts":contacts,"sent":sent}))
+    })
+}
+
+pub(crate) fn enqueue(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    address: &str,
+    message: &str,
+    user: bool,
+) -> CliResult<Value> {
+    let (pair, to) = address
+        .strip_prefix("peer:")
+        .and_then(|s| s.split_once(':'))
+        .filter(|(p, t)| uuid(p) && uuid(t))
+        .ok_or_else(invalid)?;
+    if !body_ok(message) {
+        return Err(invalid());
+    }
+    store(home, true, |s| {
+        let link = s
+            .links
+            .iter_mut()
+            .find(|l| l.id == pair && l.linked && l.shared.contains_key(session))
+            .ok_or_else(denied)?;
+        let contact = link.contacts.get(to).ok_or_else(denied)?;
+        if card(db, session)?.is_none() {
+            return Err(denied());
+        }
+        if link.queued() >= QUEUE {
+            return Err(full());
+        }
+        let created_at = now();
+        let id = new_id();
+        link.next = link.next.checked_add(1).ok_or_else(full)?;
+        if link.sent.len() >= HISTORY {
+            let idx = link
+                .sent
+                .iter()
+                .position(|s| s.status != Status::Queued)
+                .ok_or_else(full)?;
+            link.sent.remove(idx);
+        }
+        link.sent.push(Sent {
+            id: id.clone(),
+            seq: link.next,
+            from: session.into(),
+            to: to.into(),
+            generation: contact.generation.clone(),
+            title: contact.card.title.clone(),
+            created_at: created_at.clone(),
+            user,
+            status: Status::Queued,
+            body: Some(message.into()),
+        });
+        Ok(json!({"message_id":id,"session":address,"created_at":created_at,"status":"queued"}))
+    })
+}
+
+pub(crate) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
+    store(home, false, |s| {
+        Ok(s.links.iter().any(|l| {
+            l.linked
+                && l.shared.get(session).is_some_and(|share| {
+                    share.wake
+                        && l.received.iter().any(|r| {
+                            r.to == session
+                                && r.id == id
+                                && r.wake
+                                && r.generation == share.generation
+                        })
+                })
+        }))
+    })
+    .unwrap_or(false)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Edit {
+    Invite {
+        name: String,
+    },
+    Join {
+        name: String,
+        code: String,
+    },
+    Decide {
+        id: String,
+        accept: bool,
+    },
+    Cancel,
+    Revoke {
+        id: String,
+    },
+    Share {
+        id: String,
+        session: String,
+        wake: bool,
+    },
+    Unshare {
+        id: String,
+        session: String,
+    },
+}
+
+fn edit(
+    db: &Db,
+    home: &NoEndingHome,
+    enabled: bool,
+    origin: Option<&str>,
+    edit: Edit,
+) -> CliResult<Value> {
+    store(home, true, |s| {
+        if matches!(edit, Edit::Invite { .. } | Edit::Join { .. }) {
+            if !enabled {
+                return Err(unavailable());
+            }
+            if s.links.len() >= MAX_LINKS {
+                return Err(full());
+            }
+            if s.invitation.is_some() || s.links.iter().any(|l| !l.linked) {
+                return Err(fail("request_conflict", "请先完成或取消当前配对。"));
+            }
+        }
+        match edit {
+            Edit::Invite { name } => {
+                let host = origin
+                    .and_then(|o| o.strip_prefix("https://"))
+                    .filter(|s| super::tailscale::valid_dns(s))
+                    .ok_or_else(unavailable)?;
+                if !name_ok(&name) {
+                    return Err(invalid());
+                }
+                s.invitation = Some(Invitation {
+                    host: host.to_owned(),
+                    name,
+                    secret: protocol::secret(),
+                    until: stamp() + TTL,
+                });
+            }
+            Edit::Join { name, code } => {
+                let link = protocol::join(&code, name)?;
+                if origin.is_some_and(|v| v.strip_prefix("https://") == link.host.as_deref()) {
+                    return Err(invalid());
+                }
+                s.links.push(link);
+            }
+            Edit::Decide { id, accept } => {
+                let i = s
+                    .links
+                    .iter()
+                    .position(|l| l.id == id && !l.linked)
+                    .ok_or_else(invalid)?;
+                if accept {
+                    if !enabled {
+                        return Err(unavailable());
+                    }
+                    s.links[i].approved = true;
+                } else {
+                    s.retire(i);
+                }
+            }
+            Edit::Cancel => {
+                s.invitation = None;
+                if let Some(i) = s.links.iter().position(|l| !l.linked) {
+                    s.retire(i);
+                }
+            }
+            Edit::Revoke { id } => {
+                let i = s
+                    .links
+                    .iter()
+                    .position(|l| l.id == id && l.linked)
+                    .ok_or_else(invalid)?;
+                s.retire(i);
+            }
+            Edit::Share { id, session, wake } => {
+                let l = s
+                    .links
+                    .iter_mut()
+                    .find(|l| l.id == id && l.linked)
+                    .ok_or_else(invalid)?;
+                if card(db, &session)?.is_none() {
+                    return Err(invalid());
+                }
+                if l.shared.len() >= MAX_CARDS && !l.shared.contains_key(&session) {
+                    return Err(full());
+                }
+                if !wake {
+                    for receipt in l.received.iter_mut().filter(|r| r.to == session) {
+                        receipt.wake = false;
+                    }
+                }
+                l.shared
+                    .entry(session)
+                    .or_insert_with(|| Share {
+                        generation: new_id(),
+                        wake,
+                    })
+                    .wake = wake;
+            }
+            Edit::Unshare { id, session } => {
+                let l = s
+                    .links
+                    .iter_mut()
+                    .find(|l| l.id == id && l.linked)
+                    .ok_or_else(invalid)?;
+                l.unshare(&session);
+            }
+        }
+        s.view(db, enabled)
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_links(
+    state: State<'_, AppState>,
+    remote: State<'_, RemoteState>,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    desktop_work(remote, move |r| {
+        let enabled = r.lock()?.running.is_some();
+        store(&r.home, false, |s| s.view(&db, enabled))
+    })
+    .await
+}
+#[tauri::command]
+pub(crate) async fn workspace_link_edit(
+    state: State<'_, AppState>,
+    remote: State<'_, RemoteState>,
+    edit: Edit,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    desktop_work(remote, move |r| {
+        let inner = r.lock()?;
+        self::edit(
+            &db,
+            &r.home,
+            inner.running.is_some(),
+            inner.origin.as_deref(),
+            edit,
+        )
+    })
+    .await
+}
+#[tauri::command]
+pub(crate) async fn workspace_link_candidates(
+    state: State<'_, AppState>,
+    remote: State<'_, RemoteState>,
+    query: String,
+) -> Result<Vec<Card>, String> {
+    let db = state.db.clone();
+    desktop_work(remote, move |_| candidates(&db, &query)).await
+}
+#[tauri::command]
+pub(crate) async fn workspace_mailbox(
+    state: State<'_, AppState>,
+    remote: State<'_, RemoteState>,
+    session: String,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    desktop_work(remote, move |r| routes(&db, &r.home, &session)).await
+}
+#[tauri::command]
+pub(crate) async fn workspace_send(
+    state: State<'_, AppState>,
+    remote: State<'_, RemoteState>,
+    session: String,
+    address: String,
+    message: String,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    desktop_work(remote, move |r| {
+        enqueue(&db, &r.home, &session, &address, &message, true)
+    })
+    .await
+}

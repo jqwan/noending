@@ -153,6 +153,23 @@ it("queries pending metadata on reload without persisting or reconstructing a pr
   expect(screen.getByRole("button", { name: "结束待确认" })).toBeTruthy();
 });
 
+it("labels remote workspace users and sessions separately from local senders without issuing a command", async () => {
+  const { api } = mock();
+  const base = { body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
+  vi.mocked(api.mailbox).mockResolvedValue({ unread: 4, next_cursor: null, items: [
+    { ...base, id: "peer:user:pair:1:mail" }, { ...base, id: "peer:pair:2:mail" },
+    { ...base, id: "local", sender_session_id: "local-session" }, { ...base, id: "user", sender_session_id: null },
+  ] });
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  await screen.findByText("远程用户来信");
+  for (const label of ["远程会话来信", "会话来信", "用户来信"]) expect(screen.getByText(label)).toBeTruthy();
+  expect(api.send).not.toHaveBeenCalled();
+  expect(api.sendMessage).not.toHaveBeenCalled();
+  expect(api.resume).not.toHaveBeenCalled();
+});
+
 it("only resumes on explicit tap and routes contact from an agent profile to its session", async () => {
   const { api } = mock();
   vi.mocked(api.agents).mockResolvedValue([{ id: "agent", name: "测试智能体", intro: "", project_id: "agent-project" }]);

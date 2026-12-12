@@ -285,6 +285,15 @@ export const api = {
     invoke<void>("terminal_input", { terminalId, data, binary, inputRevision }),
   terminalNotifications: (terminalId: string) => invoke<import("./types").TerminalNotifications>("terminal_notifications", { terminalId }),
   terminalSetManaged: (terminalId: string, identityRevision: number, managed: boolean) => invoke<import("./types").TerminalNotifications>("terminal_set_managed", { terminalId, identityRevision, managed }),
+  workspaceLinks: () => invoke<import("./types").WorkspaceLinks>("workspace_links", {}),
+  workspaceLinkEdit: (edit: import("./types").WorkspaceLinkEdit) =>
+    invoke<import("./types").WorkspaceLinks>("workspace_link_edit", { edit }),
+  workspaceLinkCandidates: (query: string) =>
+    invoke<import("./types").WorkspaceCard[]>("workspace_link_candidates", { query }),
+  workspaceMailbox: (session: string) =>
+    invoke<import("./types").WorkspaceMailbox>("workspace_mailbox", { session }),
+  workspaceSend: (session: string, address: string, message: string) =>
+    invoke<import("./types").WorkspaceQueued>("workspace_send", { session, address, message }),
   /** 界面按最新消息优先分页；CLI/MCP 的查收顺序独立保留。 */
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>

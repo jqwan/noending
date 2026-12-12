@@ -8,6 +8,8 @@ import Notice from "../../components/Notice";
 import { Modal } from "../../components/common";
 import type { MailboxMessage } from "../../types";
 import { MailboxMessageDetail } from "./MailboxMessages";
+import { WorkspaceMailProvider } from "./WorkspaceMail";
+import { remoteOrigin } from "./mailboxOrigin";
 
 type Props = { sessionId: string; navigate: (route: Route) => void };
 
@@ -44,7 +46,9 @@ function MailboxSearchResult({ sessionId, messageId, onClose, navigate }: Props 
     return () => { active = false; };
   }, [sessionId, messageId, attempt]);
   return <Modal title="来信" onClose={onClose}>
-    {message ? <MailboxMessageDetail message={message} navigate={route => { onClose(); navigate(route); }} />
+    {message ? <WorkspaceMailProvider session={remoteOrigin(message) ? sessionId : null}>
+      <MailboxMessageDetail message={message} navigate={route => { onClose(); navigate(route); }} />
+    </WorkspaceMailProvider>
       : error ? <Notice role="alert">{error} <button type="button" className="btn small ghost" onClick={() => { setError(""); setAttempt(n => n + 1); }}>重试</button></Notice>
       : <p className="small muted" role="status">正在读取来信…</p>}
   </Modal>;

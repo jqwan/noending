@@ -146,12 +146,7 @@ fn desktop_program(_home: &NoEndingHome) -> CliResult<PathBuf> {
     // A managed macOS connector is a separately signed copy of ne, with
     // no desktop next to it. Use only the desktop registered by this Home.
     #[cfg(target_os = "macos")]
-    if current
-        .ancestors()
-        .skip(1)
-        .take(2)
-        .any(|dir| dir.ends_with("desktop-connector"))
-    {
+    if is_managed_connector(&current) {
         return crate::external_session::native_desktop::service_desktop(_home);
     }
     let exe = if current
@@ -210,10 +205,54 @@ fn spawn(home: &NoEndingHome, pinned: bool) -> CliResult<mpsc::Receiver<io::Resu
     Ok(rx)
 }
 
-fn not_running() -> CliError {
+/// A request with host metadata can need the identity verifier even immediately
+/// after Quit. Only an explicit business call reaches this path. Never replay
+/// the command itself, especially after losing a write response.
+pub(crate) fn ensure_for_connector(
+    home: &NoEndingHome,
+    command: &cli::service::Command,
+) -> CliResult<()> {
+    use cli::service::Command as Request;
+    if matches!(
+        command,
+        Request::Status
+            | Request::RuntimeList
+            | Request::SessionControl {
+                command: ControlCommand::Service { .. },
+            }
+    ) || in_terminal()
+    {
+        return Ok(());
+    }
+    // An existing native endpoint still has to pass the full socket and
+    // publisher checks. Avoid an extra round trip on every business command.
+    if held(&home.runtime_dir.join("desktop-control.lock"))? {
+        // The control lease precedes the native listeners during startup.
+        if !owner(home)? || home.runtime_dir.join("desktop-control.json").is_file() {
+            return Ok(());
+        }
+    }
+    // A copied or manually launched ne must never choose a sibling program
+    // from an unverified directory for an implicit macOS desktop launch.
+    #[cfg(target_os = "macos")]
+    if !is_managed_connector(&std::env::current_exe()?) {
+        return Err(not_running());
+    }
+    execute(home, true, Op::Start).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn is_managed_connector(path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .take(2)
+        .any(|dir| dir.ends_with("desktop-connector"))
+}
+
+pub(crate) fn not_running() -> CliError {
     CliError::new(
         "service_stopped",
-        "后台未运行。请执行 ne service start 启动。",
+        "当前工作区的 NoEnding 后台未运行。请打开 NoEnding 或执行 ne service start。",
     )
 }
 

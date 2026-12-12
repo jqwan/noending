@@ -1268,6 +1268,14 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
 fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
     let (f, exe, _host) = mailbox_wait_fixture();
     let db = f.db.as_ref().unwrap();
+    let (_, denied) = f.run(&exe, &["mailbox", "peers"]);
+    assert_eq!(denied["error"]["code"], "session_access_required");
+    let (_, invalid) = f.run_as(
+        &exe,
+        &["mailbox", "peers", "--session", "target"],
+        Some("sender"),
+    );
+    assert_eq!(invalid["error"]["code"], "invalid_arguments");
     let send = [
         "mailbox",
         "send",

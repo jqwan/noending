@@ -1,12 +1,16 @@
 //! Read-only detection; configuring Serve is a separate, explicit user action.
 use serde::Serialize;
 use serde_json::Value;
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
 #[derive(Clone, Serialize)]
 pub(super) struct Status {
     pub state: &'static str,
     pub message: &'static str,
     pub dns_name: Option<String>,
+    // Internal routing only. Never expose other machines through remote_status.
+    #[serde(skip)]
+    routes: Arc<BTreeMap<String, Vec<IpAddr>>>,
 }
 impl Status {
     pub fn new(state: &'static str, message: &'static str) -> Self {
@@ -14,14 +18,92 @@ impl Status {
             state,
             message,
             dns_name: None,
+            routes: Arc::default(),
         }
     }
+
+    // None means no address table was supplied (legacy DNS resolution).
+    // Empty means a missing, invalid or ambiguous entry in an authoritative
+    // table. Never fall back to DNS for that host.
+    pub(super) fn addresses(&self, host: &str) -> Option<&[IpAddr]> {
+        if self.state == "not_logged_in" || !valid_dns(host) {
+            return Some(&[]);
+        }
+        if self.routes.is_empty() {
+            return None;
+        }
+        Some(self.routes.get(host).map(Vec::as_slice).unwrap_or_default())
+    }
 }
+
+pub(super) fn private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            u32::from(a) >> 22 == u32::from(std::net::Ipv4Addr::new(100, 64, 0, 0)) >> 22
+        }
+        IpAddr::V6(a) => a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+fn snapshot(status: &Value) -> BTreeMap<String, Vec<IpAddr>> {
+    use std::collections::btree_map::Entry;
+    let mut routes = BTreeMap::<String, Vec<IpAddr>>::new();
+    let mut has_table = false;
+    let peers = status["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|v| v.values());
+    for node in std::iter::once(&status["Self"]).chain(peers) {
+        let Some(name) = node["DNSName"].as_str() else {
+            continue;
+        };
+        let host = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+        if !valid_dns(&host) {
+            continue;
+        }
+        let ips = &node["TailscaleIPs"];
+        has_table |= !ips.is_null() && !ips.as_array().is_some_and(Vec::is_empty);
+        match routes.entry(host) {
+            // A node name must identify exactly one device, including Self.
+            Entry::Occupied(mut entry) => entry.get_mut().clear(),
+            Entry::Vacant(entry) => {
+                let mut addresses = Vec::new();
+                for value in ips.as_array().into_iter().flatten() {
+                    if let Some(ip) = value
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|ip| private(*ip))
+                    {
+                        if !addresses.contains(&ip) {
+                            addresses.push(ip);
+                        }
+                    }
+                }
+                entry.insert(addresses);
+            }
+        }
+    }
+    if !has_table {
+        routes.clear();
+    }
+    routes
+}
+
 pub(super) fn probe(port: Option<u16>) -> (Status, Option<String>) {
     let status = match run(&["status", "--json"]) {
         Ok(v) => v,
         Err(state) => return (state, None),
     };
+    detect(&status, port, || run(&["serve", "status", "--json"]).ok())
+}
+
+// A joining workspace only needs outbound access. Keep its current network
+// map even if this machine has no Serve rule or the Serve query failed.
+pub(super) fn detect(
+    status: &Value,
+    port: Option<u16>,
+    serve: impl FnOnce() -> Option<Value>,
+) -> (Status, Option<String>) {
     if status["BackendState"] != "Running" {
         return (
             Status::new(
@@ -31,16 +113,15 @@ pub(super) fn probe(port: Option<u16>) -> (Status, Option<String>) {
             None,
         );
     }
-    let serve = match run(&["serve", "status", "--json"]) {
-        Ok(v) => v,
-        Err(_) => {
-            return (
-                Status::new("unavailable", "无法确认 Tailscale Serve 状态。"),
-                None,
-            )
-        }
+    let (mut verdict, origin) = match serve() {
+        Some(serve) => inspect(status, &serve, port),
+        None => (
+            Status::new("unavailable", "无法确认 Tailscale Serve 状态。"),
+            None,
+        ),
     };
-    inspect(&status, &serve, port)
+    verdict.routes = Arc::new(snapshot(status));
+    (verdict, origin)
 }
 
 fn run(args: &[&str]) -> Result<Value, Status> {
@@ -140,11 +221,11 @@ fn inspect(status: &Value, serve: &Value, port: Option<u16>) -> (Status, Option<
     else {
         return (Status::new("unavailable", "无法确认私网 DNS 名称。"), None);
     };
-    let mut verdict = Status {
-        state: "serve_needed",
-        message: "请在 Tailscale 中配置此回环端口的私有 HTTPS Serve。",
-        dns_name: Some(dns.into()),
-    };
+    let mut verdict = Status::new(
+        "serve_needed",
+        "请在 Tailscale 中配置此回环端口的私有 HTTPS Serve。",
+    );
+    verdict.dns_name = Some(dns.into());
     let Some(port) = port else {
         return (verdict, None);
     };
@@ -207,7 +288,7 @@ fn inspect(status: &Value, serve: &Value, port: Option<u16>) -> (Status, Option<
     (verdict, None)
 }
 
-fn valid_dns(s: &str) -> bool {
+pub(super) fn valid_dns(s: &str) -> bool {
     s.ends_with(".ts.net")
         && s.len() <= 253
         && s.split('.').all(|label| {
@@ -260,5 +341,45 @@ mod tests {
         serve["AllowFunnel"] = json!({(format!("{name}:443")):true});
         assert_eq!(inspect(&state, &serve, Some(17863)).0.state, "conflict");
         assert!(inspect(&state, &serve, Some(17863)).1.is_none());
+    }
+
+    #[test]
+    fn network_map_survives_missing_serve_but_never_crosses_the_ui_or_logout() {
+        let mut raw = json!({
+            "BackendState":"Running",
+            "Self":{"DNSName":"home.tail.ts.net.","TailscaleIPs":["100.70.1.1"]},
+            "Peer":{"peer-id":{
+                "DNSName":"friend.tail.ts.net.",
+                "TailscaleIPs":["100.70.1.2","fd7a:115c:a1e0::2","100.70.1.2","127.0.0.1","not an IP"]
+            }}
+        });
+        for serve in [Some(json!({})), None] {
+            let (status, origin) = detect(&raw, Some(17863), || serve);
+            assert!(origin.is_none());
+            assert_eq!(
+                status.addresses("home.tail.ts.net").unwrap(),
+                ["100.70.1.1".parse::<IpAddr>().unwrap()]
+            );
+            assert_eq!(
+                status.addresses("friend.tail.ts.net").unwrap(),
+                [
+                    "100.70.1.2".parse::<IpAddr>().unwrap(),
+                    "fd7a:115c:a1e0::2".parse().unwrap()
+                ]
+            );
+            assert_eq!(
+                serde_json::to_value(&status).unwrap(),
+                json!({
+                    "state":status.state,"message":status.message,"dns_name":status.dns_name
+                })
+            );
+        }
+        raw["BackendState"] = json!("Stopped");
+        let (stopped, origin) = detect(&raw, Some(17863), || {
+            panic!("no Serve probe when disconnected")
+        });
+        assert!(origin.is_none());
+        assert!(stopped.routes.is_empty());
+        assert_eq!(stopped.addresses("friend.tail.ts.net"), Some([].as_slice()));
     }
 }

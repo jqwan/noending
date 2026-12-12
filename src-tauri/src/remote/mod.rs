@@ -2,6 +2,7 @@
 //! Tailscale Serve terminates HTTPS; the HTTP boundary stays separate from IPC.
 mod api;
 mod auth;
+pub(crate) mod peers;
 mod tailscale;
 
 use crate::{
@@ -29,7 +30,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 const PORT: u16 = 17863;
 const MAX_BODY: usize = 32 * 1024;
@@ -165,6 +166,7 @@ impl RemoteState {
                 if inner.epoch == epoch && inner.running.is_some() {
                     inner.running = None;
                     inner.origin = None;
+                    inner.tailscale = tailscale::Status::new("unknown", "远程服务意外停止。");
                     if let Some(auth) = inner.auth.as_mut() {
                         auth.clear_pairing();
                     }
@@ -180,6 +182,7 @@ impl RemoteState {
             let running = inner.running.take();
             if let Some(running) = &running {
                 let _ = running.stop.send(true);
+                peers::pause(&self.home);
             }
             inner.epoch = inner.epoch.wrapping_add(1);
             inner.origin = None;
@@ -364,11 +367,13 @@ async fn serve(
             let _ = tokio::task::spawn_blocking(move || remote.probe(Some(epoch))).await;
         }
     });
+    let exchange = tokio::spawn(peers::transport::poll(remote.clone(), app.clone(), epoch));
     accept_loop(listener, stop, move |req| {
         handle(req, remote.clone(), app.clone(), epoch)
     })
     .await;
     monitor.abort();
+    exchange.abort();
 }
 
 async fn accept_loop<F, Fut>(
@@ -484,7 +489,7 @@ fn cookie(headers: &header::HeaderMap) -> Option<String> {
     }
     result
 }
-fn allowed_origin(headers: &header::HeaderMap, expected: &str, method: &Method) -> bool {
+fn private_host(headers: &header::HeaderMap, expected: &str) -> bool {
     let Some(host) = expected.strip_prefix("https://") else {
         return false;
     };
@@ -496,11 +501,14 @@ fn allowed_origin(headers: &header::HeaderMap, expected: &str, method: &Method) 
     }
     // Serve includes tailnet-user identity metadata on private requests.
     // It is an additional transport gate, never the application credential.
-    if !headers
+    headers
         .get("tailscale-user-login")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| !v.is_empty())
-    {
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn allowed_origin(headers: &header::HeaderMap, expected: &str, method: &Method) -> bool {
+    if !private_host(headers, expected) {
         return false;
     }
     if headers
@@ -529,6 +537,14 @@ async fn handle(
     app: AppHandle,
     epoch: u64,
 ) -> Result<HttpResponse, Infallible> {
+    if req.uri().path() == peers::transport::PATH {
+        let db = app.state::<AppState>().db.clone();
+        let (reply, arrived) = peers::transport::handle(req, remote, db, epoch).await;
+        if arrived {
+            crate::commands::notify_mailbox_changed(&app);
+        }
+        return Ok(reply);
+    }
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let path = parts.uri.path().to_owned();
@@ -868,6 +884,17 @@ mod tests {
             });
             state.epoch = 1;
             state.origin = Some("https://demo.tail.ts.net".into());
+            state.tailscale = tailscale::detect(
+                &json!({"BackendState":"Running",
+                "Self":{"DNSName":"demo.tail.ts.net.","TailscaleIPs":["100.65.0.1"]}}),
+                Some(17863),
+                || Some(json!({})),
+            )
+            .0;
+            assert_eq!(
+                state.tailscale.addresses("demo.tail.ts.net").unwrap().len(),
+                1
+            );
             state.auth.as_mut().unwrap().create().code
         };
         let mut headers = header::HeaderMap::new();
@@ -944,7 +971,8 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(called.get(), 1);
-        remote.stop().unwrap();
+        let stopped = remote.stop().unwrap();
+        assert!(stopped.tailscale.addresses("demo.tail.ts.net").is_none());
         assert_eq!(
             call(&headers, &Method::GET, "/api/v1/sessions", b"", 1).status(),
             StatusCode::FORBIDDEN

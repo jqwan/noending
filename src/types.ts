@@ -756,11 +756,61 @@ export interface AgentToolStatusEntry {
   desktop_app_present: boolean;
 }
 
+export interface WorkspaceCard {
+  id: string;
+  title: string;
+  project: string | null;
+}
+export interface WorkspaceLink {
+  id: string;
+  name: string;
+  online: boolean;
+  shared: (WorkspaceCard & { wake: boolean })[];
+  contacts: WorkspaceCard[];
+  queued: number;
+}
+export interface WorkspaceLinks {
+  links: WorkspaceLink[];
+  invitation: { code: string; expires_at: string } | null;
+  pending: { id: string; name: string; expires_at: string; incoming: boolean; verification: string; approved: boolean } | null;
+}
+export type WorkspaceLinkEdit =
+  | { type: "invite"; name: string }
+  | { type: "join"; name: string; code: string }
+  | { type: "decide"; id: string; accept: boolean }
+  | { type: "cancel" }
+  | { type: "revoke"; id: string }
+  | { type: "share"; id: string; session: string; wake: boolean }
+  | { type: "unshare"; id: string; session: string };
+export interface WorkspaceContact extends WorkspaceCard {
+  address: string;
+  workspace: string;
+  online: boolean;
+}
+export interface WorkspaceReceipt {
+  message_id: string;
+  address: string;
+  title: string;
+  workspace: string;
+  status: "queued" | "delivered" | "read" | "rejected";
+  created_at: string;
+}
+export interface WorkspaceMailbox {
+  contacts: WorkspaceContact[];
+  sent: WorkspaceReceipt[];
+}
+export interface WorkspaceQueued {
+  message_id: string;
+  session: string;
+  created_at: string;
+  status: "queued";
+}
+
 export interface MailboxMessage {
   id: string;
   recipient_session_id: string;
   sender_session_id: string | null;
-  /** 界面读取时附带当前发件会话信息；缺失且有发件 ID 表示会话已删除。 */
+  /** 本机发件会话的当前信息。peer: 地址只能在该收件会话的工作区联系人中解析。 */
   sender?: { title: string | null; agent: AgentTool };
   body: string;
   created_at: string;

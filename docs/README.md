@@ -10,6 +10,7 @@
 ## 使用与维护
 
 - [后台运行](guides/background.md)介绍关窗、登录启动、完全退出以及正式版和开发版之间的复用。
+- [工作区互联](guides/workspace-links.md)介绍通过 Tailscale 在两台电脑上的共享会话之间收发信。
 - [CLI 使用说明](guides/cli.md)：独立命令的安装、查询、编辑、同步及提取。
 - [MCP 使用说明](guides/mcp.md)：stdio 服务接入、工具与请求语义。
 - [会话指令](guides/session-schedules.md)：设置单次或周期提示，管理模板并查看投递结果。

@@ -4,6 +4,7 @@ import RemoteSettings from "./RemoteSettings";
 import type { RemoteSettingsApi, RemoteSettingsState } from "./remoteSettingsTypes";
 
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn().mockResolvedValue("data:image/png;base64,QR") } }));
+vi.mock("../../api", () => ({ api: { workspaceLinks: vi.fn(async () => ({ links: [], invitation: null, pending: null })) } }));
 const off: RemoteSettingsState = {
   enabled: false, start_on_launch: false, access_url: null, local_port: null, devices: [], pairing: null, error: null,
   tailscale: { state: "not_logged_in", message: "需要登录", dns_name: null },

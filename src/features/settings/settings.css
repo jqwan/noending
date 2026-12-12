@@ -234,3 +234,23 @@
 .remote-address-link code { overflow-wrap: anywhere; font-size: var(--font-size-sm); }
 .remote-ticket { flex-wrap: wrap; }
 .remote-code-actions code { font-size: var(--font-size-title); letter-spacing: .1em; }
+.workspace-links .remote-devices-heading, .workspace-link-toolbar {
+  display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap;
+}
+.workspace-link-toolbar > :first-child:not(button) { margin-inline-end: auto; }
+.workspace-links > p { margin-block: var(--space-xs); }
+.workspace-pair-form, .workspace-pair-form label, .workspace-sharing, .workspace-pair-progress, .workspace-card-preview {
+  display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; overflow-wrap: anywhere;
+}
+.workspace-pair-form label, .workspace-card-preview { gap: var(--space-xs); }
+.workspace-pair-form p, .workspace-sharing p, .workspace-pair-progress p { margin: 0; }
+.workspace-pair-form textarea { resize: vertical; }
+.workspace-pair-progress, .workspace-card-preview {
+  padding: var(--space-md); background: var(--bg-panel); border-radius: var(--radius-md);
+}
+.workspace-pair-progress { margin-block-start: var(--space-md); }
+.workspace-pair-progress .settings-storage-path-box { flex-wrap: wrap; }
+.workspace-pair-progress code, .workspace-card-preview code { user-select: text; overflow-wrap: anywhere; }
+.workspace-wake { display: inline-flex; align-items: center; gap: var(--space-xs); cursor: pointer; }
+.workspace-wake input { accent-color: var(--accent); margin: 0; }
+.workspace-sharing .detail-list-actions { flex-wrap: wrap; justify-content: flex-end; }

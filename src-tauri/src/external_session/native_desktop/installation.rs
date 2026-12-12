@@ -5,8 +5,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 // Bump when the MCP catalog, wire format, or connector security policy changes.
 // Never use a build timestamp here: compatible builds share the same signed file.
-const REVISION: u32 = 4; // Add service controls without retiring existing connections.
-const CURRENT: &str = "v4";
+const REVISION: u32 = 6; // Expose peer mail routes in the MCP catalog.
+const CURRENT: &str = "v6";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +117,12 @@ pub(super) fn installed(home: &NoEndingHome, host: ExternalHost) -> Option<Conne
         if let Some(old) = read(&base.join("v3"), &[3]) {
             images.push(old);
         }
+    }
+    if let Some(old) = read(&base.join("v4"), &[4]) {
+        images.push(old);
+    }
+    if let Some(old) = read(&base.join("v5"), &[5]) {
+        images.push(old);
     }
     if let Some(current) = read(&base.join(CURRENT), &[REVISION]) {
         images.push(current);
@@ -359,8 +365,13 @@ mod tests {
             revision,
         };
         let connector = Connector {
-            active: image("v4/ne", 4),
-            previous: vec![image("ne", 2), image("v3/ne", 3)],
+            active: image("v6/ne", 6),
+            previous: vec![
+                image("ne", 2),
+                image("v3/ne", 3),
+                image("v4/ne", 4),
+                image("v5/ne", 5),
+            ],
         };
         for candidate in std::iter::once(&connector.active).chain(&connector.previous) {
             for cli in [false, true] {
@@ -368,7 +379,7 @@ mod tests {
                     connector.accepts(&candidate.executable, candidate.hash, cli),
                     !cli || candidate.revision >= 3
                 );
-                for hash in [[2; 20], [3; 20], [4; 20]] {
+                for hash in [[2; 20], [3; 20], [4; 20], [5; 20]] {
                     if hash != candidate.hash {
                         assert!(!connector.accepts(&candidate.executable, hash, cli));
                     }
@@ -379,13 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn v4_install_is_shared_by_all_hosts_and_preserves_live_legacy_files() {
+    fn current_install_is_shared_by_all_hosts_and_preserves_live_legacy_files() {
         let tmp = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let base = store(&home, true).unwrap();
         let current = install(&home, ExternalHost::Codex).unwrap();
-        let executable = base.join("v4/ne");
+        let executable = base.join(CURRENT).join("ne");
         assert_eq!(current.executable(), executable);
         let inode = executable.metadata().unwrap().ino();
         let hash = current.active.hash;
@@ -402,16 +413,20 @@ mod tests {
         };
         let old = seed(&base, 2);
         let newer = seed(&base.join("v3"), 3);
+        let v4 = seed(&base.join("v4"), 4);
+        let v5 = seed(&base.join("v5"), 5);
         for host in ExternalHost::NATIVE {
             let upgraded = install(&home, host).unwrap();
             assert_eq!(upgraded.executable().metadata().unwrap().ino(), inode);
             assert!(upgraded.accepts(&base.join("ne"), hash, false));
+            assert!(upgraded.accepts(&base.join("v4/ne"), hash, true));
+            assert!(upgraded.accepts(&base.join("v5/ne"), hash, true));
             assert!(!upgraded.accepts(&base.join("ne"), hash, true));
             if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
                 assert!(upgraded.accepts(&base.join("v3/ne"), hash, true));
             }
         }
-        for (file, name) in [(old, "ne"), (newer, "v3/ne")] {
+        for (file, name) in [(old, "ne"), (newer, "v3/ne"), (v4, "v4/ne"), (v5, "v5/ne")] {
             assert_eq!(
                 file.metadata().unwrap().ino(),
                 base.join(name).metadata().unwrap().ino()
@@ -428,7 +443,7 @@ mod tests {
             hash,
             true
         ));
-        fs::write(base.join("v4/manifest.json"), "{}").unwrap();
+        fs::write(base.join(CURRENT).join("manifest.json"), "{}").unwrap();
         assert!(install(&home, ExternalHost::WorkBuddy).is_err());
         assert_eq!(executable.metadata().unwrap().ino(), inode);
         assert!(installed(&home, ExternalHost::Codex).unwrap().accepts(

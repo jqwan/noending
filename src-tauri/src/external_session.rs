@@ -191,7 +191,7 @@ impl ExternalHost {
         if cfg!(target_os = "macos") {
             return CliError::new(
                 "session_access_required",
-                "无法核验会话。请检查同一工作区的 NoEnding 后台和受管 MCP 连接器是否已加载。",
+                "未能核验当前会话的宿主或连接器身份。请从原会话重试。",
             );
         }
         match self {
@@ -466,6 +466,7 @@ impl Connector {
         if state.trusted_presence.is_none() && state.launch_key.is_none() {
             return Err(self.host.access_required());
         }
+        crate::background::service::ensure_for_connector(home, &command)?;
         let desktop_epoch = crate::session_control::external_connector_connection(home)?.token;
         // Catalog discovery never reaches this path or consumes the launch key.
         self.register_launch(home, &desktop_epoch, &mut state)?;
@@ -921,6 +922,7 @@ impl ExternalSessions {
             Command::MailboxMark(input) => {
                 mailbox::mark_as(db, home, &session, input, Some(request_id()?))
             }
+            Command::MailboxPeers => crate::remote::peers::routes(db, home, &session),
             Command::MailboxList(input) => {
                 mailbox::require_session(&session, &input.session)?;
                 Ok(serde_json::to_value(db.mailbox_list(

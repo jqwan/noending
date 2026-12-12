@@ -129,7 +129,9 @@ pub fn mailbox(db: &Db, session_id: &str, query: &str) -> Result<MessageSearchRe
     let conn = db.read();
     let mut statement = conn.prepare(
         "SELECT m.id,m.recipient_session_id,
-                CASE WHEN m.sender_session_id IS NULL THEN '用户'
+                CASE WHEN m.id GLOB 'peer:user:*' THEN '远程用户'
+                     WHEN m.id GLOB 'peer:*' OR m.sender_session_id GLOB 'peer:*' THEN '远程会话'
+                     WHEN m.sender_session_id IS NULL THEN '用户'
                      WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END,
                 m.created_at,m.body
          FROM mailbox_messages m LEFT JOIN sessions s ON s.id=m.sender_session_id

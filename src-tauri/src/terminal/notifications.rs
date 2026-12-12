@@ -5,7 +5,7 @@ use crate::{
     storage::{mailbox::DESKTOP_COLLABORATION_INVITE_PREFIX, Db},
 };
 use serde::Serialize;
-use std::{collections::HashSet, io::Write, sync::atomic::Ordering};
+use std::{io::Write, sync::atomic::Ordering};
 use tauri::{Emitter, Manager};
 
 #[derive(Default)]
@@ -81,6 +81,22 @@ impl ReminderKind<'_> {
 }
 pub(crate) const INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
 const MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
+
+// A managed terminal can receive reminders as before. Starting a new process
+// requires a specific unread arrival, not an unrelated unread count.
+pub(crate) fn allows_cold_wake(
+    db: &Db,
+    home: Option<&crate::workspace::home::NoEndingHome>,
+    session: &str,
+    ids: &[String],
+) -> bool {
+    ids.iter().any(|id| {
+        db.mailbox_read(session, id)
+            .is_ok_and(|m| m.read_at.is_none())
+            && (!id.starts_with("peer:")
+                || home.is_some_and(|h| crate::remote::peers::can_wake(h, session, id)))
+    })
+}
 
 impl TerminalRegistry {
     pub fn notification_state(&self, id: &str) -> Result<NotificationSnapshot> {
@@ -193,7 +209,7 @@ impl TerminalRegistry {
         }
     }
     pub fn check_mailboxes(&self, db: &Db) -> Result<()> {
-        let mut arrivals = HashSet::new();
+        let mut arrivals = std::collections::HashMap::<String, Vec<String>>::new();
         loop {
             let mut frontier = self.mailbox_frontier.lock().unwrap();
             let rows = db.mailbox_arrivals(*frontier)?;
@@ -205,10 +221,10 @@ impl TerminalRegistry {
                 if id.starts_with(DESKTOP_COLLABORATION_INVITE_PREFIX) {
                     continue;
                 }
-                arrivals.insert(session);
+                arrivals.entry(session).or_default().push(id);
             }
         }
-        for session in arrivals {
+        for (session, ids) in arrivals {
             if let Some(t) = self.for_session(&session) {
                 let records = self.records.lock().unwrap();
                 if let Some(r) = records.get(&t.terminal_id) {
@@ -223,17 +239,21 @@ impl TerminalRegistry {
                     && adapter.has_terminal_cli()
                     && adapter.continue_route(&s) == crate::adapters::ResumeRoute::Terminal
                 {
-                    let count = db.mailbox_unread(&session)?;
-                    if count > 0 {
-                        if let Some(app) = &self.app {
+                    if let Some(app) = &self.app {
+                        let home = crate::commands::noending_home(app);
+                        if allows_cold_wake(db, home.as_ref(), &session, &ids) {
                             let mut waking = self.waking_sessions.lock().unwrap();
                             if waking.insert(session.clone()) {
                                 let app = app.clone();
-                                let session = session.clone();
                                 std::thread::spawn(move || {
-                                    let result = crate::commands::wake_mailbox_terminal(
-                                        &app, &session, true,
-                                    );
+                                    let local = app.state::<crate::commands::AppState>();
+                                    let allowed =
+                                        allows_cold_wake(&local.db, home.as_ref(), &session, &ids);
+                                    let result = if allowed {
+                                        crate::commands::wake_mailbox_terminal(&app, &session, true)
+                                    } else {
+                                        Ok(())
+                                    };
                                     app.state::<TerminalRegistry>()
                                         .waking_sessions
                                         .lock()

@@ -98,7 +98,8 @@ fn persistent(rel: &Path) -> bool {
             || tail.starts_with("cli-requests")
             || tail.starts_with("remote/requests")
             || tail == Path::new("remote")
-            || tail == Path::new("remote/devices.json");
+            || tail == Path::new("remote/devices.json")
+            || tail == Path::new("remote/peers.json");
     }
     if let Ok(tail) = rel.strip_prefix("data") {
         if tail.extension().is_some_and(|s| s == "tmp") && tail.parent() == Some(Path::new("")) {

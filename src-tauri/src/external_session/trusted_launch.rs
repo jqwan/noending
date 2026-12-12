@@ -453,6 +453,8 @@ pub(super) fn relocated_command(
     if let Some(base) = command
         .strip_suffix("/desktop-connector/v3/ne")
         .or_else(|| command.strip_suffix("/desktop-connector/v4/ne"))
+        .or_else(|| command.strip_suffix("/desktop-connector/v5/ne"))
+        .or_else(|| command.strip_suffix("/desktop-connector/v6/ne"))
         .map(std::path::Path::new)
     {
         return base
@@ -842,7 +844,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&config).unwrap(), saved);
         migrate_data_root(&pending).unwrap();
         let origins = crate::workspace::home::relocation::connectors::origins(&to.root_str());
-        for version in ["ne", "v3/ne", "v4/ne"] {
+        for version in ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne"] {
             let path = from.data_dir.join("desktop-connector").join(version);
             assert!(origins.iter().any(|origin| relocated_command(
                 origin,
