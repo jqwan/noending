@@ -72,6 +72,14 @@ impl Program {
         if quiet {
             command.arg(login::ARG);
         }
+        #[cfg(windows)]
+        {
+            // The detached dev desktop has no console to inherit. Otherwise
+            // Windows creates a visible console for its debug successor.
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         // Inherit the desktop's own startup environment, including whether the
         // Home is temporary. No path or argument is supplied by a caller.
         let mut child = command

@@ -8,8 +8,9 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      // Rust sources and build outputs are watched by Tauri, not Vite.
-      ignored: ["**/src-tauri/**"],
+      // Isolated Homes and Windows linker scratch files can be locked.
+      // Neither they nor Rust build outputs are frontend sources.
+      ignored: ["**/src-tauri/**", "**/.tmp/**"],
     },
   },
   envPrefix: ["VITE_", "TAURI_"],
