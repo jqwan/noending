@@ -47,12 +47,18 @@ pub(super) fn prepare(
         }
     };
     crate::session_control::DesktopHost::check_legacy_owner(&original)?;
-    let startup = crate::workspace::home::prepare_home(inputs)?;
-    if startup.home.root != original.root {
-        let Some(next) = Instance::claim(&startup.home, quiet, Duration::from_secs(30))? else {
-            return Ok(None);
-        };
-        instance = next;
+    let mut target = None;
+    let startup = crate::workspace::home::prepare_home_with(inputs, |home| {
+        // Do not signal an unrelated running Home or wait while holding
+        // the source lease. A busy target defers the move to a later launch.
+        let lease = Instance::claim(home, true, Duration::ZERO)?
+            .ok_or_else(|| other("目标数据目录已有后台正在启动或运行，迁移未执行。"))?;
+        crate::session_control::DesktopHost::check_legacy_owner(home)?;
+        target = Some(lease);
+        Ok(())
+    })?;
+    if !crate::workspace::identity::same_location(&startup.home.root_str(), &original.root_str()) {
+        instance = target.ok_or_else(|| other("启动期间数据目录已变化，请重新启动。"))?;
     }
     Ok(Some((startup, instance)))
 }
@@ -225,5 +231,43 @@ mod tests {
         assert!(prepare(&inputs, true).unwrap().is_none());
         assert!(!target.exists());
         assert!(!root.join("runtime").exists());
+    }
+
+    #[test]
+    fn relocation_waits_for_a_starting_target_and_holds_its_lease_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("original");
+        let target = NoEndingHome::new(dir.path().join("next").to_str().unwrap(), None).unwrap();
+        let pointer = dir.path().join("pointer.json");
+        let plan = BootstrapPointer {
+            current_home: Some(root.to_str().unwrap().into()),
+            pending_home: Some(target.root_str()),
+        };
+        plan.save(&pointer).unwrap();
+        let inputs = StartupInputs {
+            explicit: None,
+            pointer_path: Some(pointer.clone()),
+            user_home: None,
+        };
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::write(root.join("data/payload"), b"original").unwrap();
+        // A just-started process has its service lease but hasn't opened SQLite yet.
+        let starting = claim(&target, true).unwrap();
+        let (deferred, original) = prepare(&inputs, true).unwrap().unwrap();
+        assert_eq!(deferred.home.root, root);
+        assert!(deferred.restart_required);
+        assert_eq!(BootstrapPointer::load(&pointer).0, plan);
+        assert!(!target.data_dir.exists());
+        assert!(claim(&deferred.home, true).is_none());
+        drop((starting, original));
+        let (moved, _owner) = prepare(&inputs, true).unwrap().unwrap();
+        assert_eq!(moved.home, target);
+        assert!(!moved.restart_required);
+        assert_eq!(
+            fs::read(target.data_dir.join("payload")).unwrap(),
+            b"original"
+        );
+        assert!(claim(&target, true).is_none());
+        assert!(claim(&deferred.home, true).is_some());
     }
 }

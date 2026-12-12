@@ -3,6 +3,8 @@
 use crate::error::{other, Result};
 
 pub(crate) const ARG: &str = "--background";
+#[cfg(target_os = "macos")]
+pub(crate) use platform::item_path;
 
 pub(crate) fn available() -> bool {
     cfg!(any(target_os = "macos", windows))
@@ -30,11 +32,15 @@ mod platform {
     };
     const LABEL: &str = "app.noending.desktop.background";
 
+    pub(crate) fn item_path(home: &Path) -> PathBuf {
+        home.join("Library/LaunchAgents")
+            .join(format!("{LABEL}.plist"))
+    }
+
     fn path() -> Result<PathBuf> {
-        Ok(super::super::paths::resolve_home()
-            .ok_or_else(|| other("找不到用户目录"))?
-            .join("Library/LaunchAgents")
-            .join(format!("{LABEL}.plist")))
+        super::super::paths::resolve_home()
+            .map(|home| item_path(&home))
+            .ok_or_else(|| other("找不到用户目录"))
     }
 
     pub(super) fn enabled() -> Result<bool> {

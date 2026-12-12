@@ -865,11 +865,41 @@ impl Prepared {
         // A directory rename must not move protected descendants out of
         // their path-based rules. Avoid repeating common ancestors.
         let mut parents = BTreeSet::new();
+        // Login and the next launch's Home are desktop settings outside
+        // the current vault. Protect their names even before first creation.
+        let pointer = state
+            .host_home
+            .join("Library/Application Support")
+            .join(crate::platform::paths::APP_IDENTIFIER)
+            .join(crate::workspace::home::BOOTSTRAP_FILE_NAME);
+        for path in [
+            crate::platform::login::item_path(&state.host_home),
+            crate::workspace::home::pointer_staging_path(&pointer),
+            pointer,
+        ] {
+            let dir = super::protected_path(path.parent().unwrap())?;
+            rule(
+                &mut profile,
+                "deny file-write*",
+                "literal",
+                &dir.join(path.file_name().unwrap()),
+            )?;
+            parents.extend(
+                dir.ancestors()
+                    .filter(|p| p.parent().is_some())
+                    .map(Path::to_owned),
+            );
+        }
         for root in scope.excluded.iter().chain(scope.archive_root.iter()) {
-            parents.extend(root.ancestors().skip(1).filter(|p| p.parent().is_some()));
+            parents.extend(
+                root.ancestors()
+                    .skip(1)
+                    .filter(|p| p.parent().is_some())
+                    .map(Path::to_owned),
+            );
         }
         for parent in parents {
-            rule(&mut profile, "deny file-write-unlink", "literal", parent)?;
+            rule(&mut profile, "deny file-write-unlink", "literal", &parent)?;
         }
         // Keep grant records and team membership under desktop control,
         // including during atomic replacement of a grant.
@@ -1280,6 +1310,16 @@ pub(super) mod tests {
                 .join(crate::storage::new_id()),
             AgentTool::Codex,
         );
+        let login = state
+            .host_home
+            .join("Library/LaunchAgents/app.noending.desktop.background.plist");
+        let pointer = state
+            .host_home
+            .join("Library/Application Support/app.noending.desktop/home.json");
+        for path in [&login, &pointer] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
         fs::write(peer.join("probe"), "example").unwrap();
         for path in [
             "data/desktop-connector/ne",
@@ -1331,9 +1371,15 @@ pub(super) mod tests {
                 done
                 if ( : 3<>"$1/teams/workspace.toml" ) 2>/dev/null; then exit 19; fi
                 if ( : 3<>"$1/data/project-permissions/test.json" ) 2>/dev/null; then exit 20; fi
+                for path in "$6" "$7" "${7%/*}/.home.json.writing" "$1/runtime/stop-on-window-close" "$1/.access/background.lock"; do
+                    if ( : 3<>"$path" ) 2>/dev/null; then exit 27; fi
+                done
+                printf ok > "${6%/*}/other.plist" || exit 28
+                printf ok > "${7%/*}/other.json" || exit 29
                 exit 0
             "#.into(), "fixture".into(),home.root_str(),peer.to_string_lossy().into_owned(),
-            (if database {"yes"} else {"no"}).into(), (if archives {"yes"} else {"no"}).into(), (if scope.agent.is_some() {"yes"} else {"no"}).into()],
+            (if database {"yes"} else {"no"}).into(), (if archives {"yes"} else {"no"}).into(), (if scope.agent.is_some() {"yes"} else {"no"}).into(),
+            login.into_os_string().into_string().unwrap(), pointer.into_os_string().into_string().unwrap()],
             cwd: Some(scope.cwd.clone()),
         };
         let output = execute(

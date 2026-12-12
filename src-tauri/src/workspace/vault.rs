@@ -120,13 +120,13 @@ pub(crate) mod mac {
     // working directories where they were. Materialize only the two managed
     // aliases in that set while the mover holds both exclusive Home locks.
     pub(crate) fn before_move(from: &NoEndingHome, to: &NoEndingHome) -> Result<()> {
-        let vault = from.root.join(NAME);
-        if !vault.join(".noending-v1").is_file() {
-            if from.data_dir.is_symlink() {
-                return Err(other("不能搬迁重定向的数据库目录。"));
-            }
+        // Reject a conflicting destination before dismantling any source
+        // alias. Otherwise the pointer can commit to a Home we cannot open.
+        inspect(to)?;
+        if !inspect(from)?.managed {
             return Ok(());
         }
+        let vault = from.root.join(NAME);
         if cfg!(all(debug_assertions, not(test))) {
             return Err(other("开发模式不自动搬迁已整理的档案目录。"));
         }
@@ -204,6 +204,11 @@ pub(crate) mod mac {
                 }
             }
             work.push((src, dest, alias));
+        }
+        // Relocating a data directory would change the meaning of a
+        // relative database link, potentially opening an empty database.
+        if kind(&home.db_path)?.is_some_and(|t| !t.is_file()) {
+            return Err(other("数据库路径不是普通文件，未执行迁移。"));
         }
         Ok(Plan { managed, work })
     }
@@ -292,6 +297,10 @@ mod tests {
         assert!(mac::migrate(&home).is_err()); // Missing database.
         std::os::unix::fs::symlink("sample", &home.db_path).unwrap();
         assert!(mac::migrate(&home).is_err()); // Redirected database.
+        drop(access);
+        assert!(mac::migrate(&home).is_err()); // Also refuse an exclusive move.
+        assert!(!root.join(NAME).exists());
+        let access = home.acquire_access().unwrap();
         fs::remove_file(&home.db_path).unwrap();
         drop(crate::storage::Db::open(&home.db_path).unwrap());
         assert!(mac::migrate(&home).unwrap().is_some());
@@ -336,6 +345,43 @@ mod tests {
             fs::read_to_string(root.join("vault/agents/sample")).unwrap(),
             "agents"
         );
+    }
+    #[test]
+    fn vault_home_move_checks_the_destination_before_materializing_links() {
+        use crate::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let from = base.join("old");
+        let to = base.join("new");
+        let home = NoEndingHome::new(from.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        mac::migrate(&home).unwrap();
+        fs::write(home.data_dir.join("payload"), b"original").unwrap();
+        let pointer_path = base.join("pointer.json");
+        let plan = BootstrapPointer {
+            current_home: Some(home.root_str()),
+            pending_home: Some(to.to_string_lossy().into_owned()),
+        };
+        plan.save(&pointer_path).unwrap();
+        let migration = PendingMigration {
+            from,
+            to: to.clone(),
+            pointer_path: pointer_path.clone(),
+        };
+        fs::create_dir_all(to.join("runtime")).unwrap();
+        for conflict in ["runtime/remote", "data.migrating"] {
+            let path = to.join(conflict);
+            std::os::unix::fs::symlink("unknown", &path).unwrap();
+            assert!(migrate_data_root(&migration).is_err(), "{conflict}");
+            assert_eq!(BootstrapPointer::load(&pointer_path).0, plan);
+            assert!(home.data_dir.is_symlink());
+            assert!(home.runtime_dir.join("remote").is_symlink());
+            assert_eq!(
+                fs::read(home.data_dir.join("payload")).unwrap(),
+                b"original"
+            );
+            fs::remove_file(path).unwrap();
+        }
     }
     #[test]
     fn vault_home_move_transfers_the_contents_not_a_relative_link() {
