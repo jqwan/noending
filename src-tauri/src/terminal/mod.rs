@@ -183,6 +183,8 @@ struct TerminalRecord {
     identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
     #[cfg(target_os = "macos")]
     restricted_identity: Option<isolation::macos::RestrictedIdentity>,
+    #[cfg(windows)]
+    windows_binding: Option<std::sync::Weak<windows_acl::Binding>>,
     scrollback: Scrollback,
     cols: u16,
     rows: u16,
@@ -777,6 +779,20 @@ impl TerminalRegistry {
         if current.agent != session.agent || current.root_native_session_id != native_id {
             return;
         }
+        #[cfg(windows)]
+        {
+            // Serialize admission with close and identity changes, but never
+            // hold a PTY or records lock across file and database checks.
+            let binding = self.records.lock().ok().and_then(|records| {
+                let record = records.get(&expected.terminal_id)?.lock().ok()?;
+                Some(record.windows_binding.clone())
+            });
+            match binding {
+                Some(Some(weak)) if weak.upgrade().is_none_or(|b| !b.admit(&current)) => return,
+                None => return,
+                _ => {}
+            }
+        }
         let bound = {
             let Ok(records) = self.records.lock() else {
                 return;
@@ -930,7 +946,7 @@ impl TerminalRegistry {
         self.snapshot(terminal_id, None)
     }
 
-    pub fn verify_session_access(
+    pub(crate) fn verify_session_access(
         &self,
         terminal: &str,
         access: &str,
@@ -946,11 +962,24 @@ impl TerminalRegistry {
         if !record.summary.live || record.session_access != access {
             return Err(denied());
         }
-        Ok(VerifiedTerminalAccess {
+        let verified = VerifiedTerminalAccess {
             session_id: record.summary.session_id.clone(),
             identity_revision: record.summary.identity_revision,
             launch_agent_id: record.launch_agent_id,
-        })
+        };
+        #[cfg(windows)]
+        if let Some(binding) = &record.windows_binding {
+            let binding = binding
+                .upgrade()
+                .filter(|b| b.matches(&record))
+                .ok_or_else(denied)?;
+            drop(record);
+            drop(records);
+            if !binding.authorized() {
+                return Err(denied());
+            }
+        }
+        Ok(verified)
     }
 
     fn snapshot(&self, terminal_id: &str, consumer: Option<&str>) -> Result<TerminalSnapshot> {
@@ -1174,6 +1203,7 @@ impl TerminalRegistry {
         killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
         reader: Box<dyn Read + Send>,
         child: Box<dyn portable_pty::Child + Send + Sync>,
+        #[cfg(windows)] binding: Option<windows_acl::Binding>,
         #[cfg(target_os = "macos")] group: Option<isolation::macos::ProcessGroup>,
         #[cfg(target_os = "macos")] native_state: Option<isolation::macos::NativeState>,
         #[cfg(target_os = "macos")] restricted_identity: Option<
@@ -1194,6 +1224,8 @@ impl TerminalRegistry {
         // startup prompt. Wait for the next arrival before queuing another.
         let mut notification = notifications::NotificationState::default();
         notification.managed = managed_on_start;
+        #[cfg(windows)]
+        let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
             summary: summary.clone(),
             session_access,
@@ -1202,6 +1234,8 @@ impl TerminalRegistry {
             identity_bridge,
             #[cfg(target_os = "macos")]
             restricted_identity,
+            #[cfg(windows)]
+            windows_binding: binding.as_ref().map(std::sync::Arc::downgrade),
             scrollback,
             cols: INITIAL_COLS,
             rows: INITIAL_ROWS,
@@ -1321,6 +1355,23 @@ impl TerminalRegistry {
         let wait_record = record;
         let wait_app = self.app.clone();
         let wait_id = terminal_id;
+        #[cfg(windows)]
+        let watch = binding.map(|binding| {
+            // Kill only the original worker via its process handle. Closing its
+            // job terminates descendants even when no RPC is in flight.
+            let mut killer = child.clone_killer();
+            let (done, stopped) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(std::time::Duration::from_millis(500))
+                {
+                    if !binding.valid() && killer.kill().is_ok() {
+                        break;
+                    }
+                }
+            });
+            (done, thread)
+        });
         std::thread::spawn(move || {
             let mut child = child;
             #[cfg(target_os = "macos")]
@@ -1328,6 +1379,11 @@ impl TerminalRegistry {
                 group.wait_before_reap();
             }
             let exit_code = child.wait().ok().map(|status| status.exit_code() as i32);
+            #[cfg(windows)]
+            if let Some((done, thread)) = watch {
+                drop(done);
+                let _ = thread.join();
+            }
             #[cfg(target_os = "macos")]
             drop(native_state);
             let bridge = if let Ok(mut record) = wait_record.lock() {
@@ -1414,6 +1470,12 @@ fn spawn_embedded_with_management(
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
+    #[cfg(windows)]
+    let terminal_id = isolated
+        .as_ref()
+        .map(|launch| launch.terminal_id.clone())
+        .unwrap_or_else(new_id);
+    #[cfg(not(windows))]
     let terminal_id = new_id();
     let session_access = new_id();
     let app = target.registry.app.as_ref();
@@ -1516,11 +1578,12 @@ fn spawn_embedded_with_management(
     #[cfg(not(any(windows, target_os = "macos")))]
     let mut wrapped = spawn::wrapped_command(runtime_cmd, target.require_cwd);
     #[cfg(windows)]
-    let (mut wrapped, rpc_socket) = match isolated {
-        Some(launch) => (launch.command, Some(launch.endpoint)),
+    let (mut wrapped, rpc_socket, binding) = match isolated {
+        Some(launch) => (launch.command, Some(launch.endpoint), Some(launch.binding)),
         None => (
             spawn::wrapped_command(runtime_cmd, target.require_cwd),
             rpc_socket,
+            None,
         ),
     };
     if let Some(prepared) = &prepared_identity {
@@ -1629,6 +1692,8 @@ fn spawn_embedded_with_management(
             killer,
             reader,
             child,
+            #[cfg(windows)]
+            binding,
             #[cfg(target_os = "macos")]
             group,
             #[cfg(target_os = "macos")]
@@ -2107,6 +2172,8 @@ mod tests {
             identity_bridge: None,
             #[cfg(target_os = "macos")]
             restricted_identity: None,
+            #[cfg(windows)]
+            windows_binding: None,
             scrollback: Scrollback::default(),
             cols: INITIAL_COLS,
             rows: INITIAL_ROWS,

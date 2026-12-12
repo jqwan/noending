@@ -108,6 +108,18 @@ impl TerminalRegistry {
         identity: u64,
         managed: bool,
     ) -> Result<NotificationSnapshot> {
+        #[cfg(windows)]
+        if managed {
+            let binding = self
+                .records
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|record| record.lock().unwrap().windows_binding.clone());
+            if binding.is_some_and(|weak| weak.upgrade().is_none_or(|b| !b.authorized())) {
+                return Err(other("当前终端尚未确认会话授权"));
+            }
+        }
         {
             let records = self.records.lock().map_err(|_| other("终端不可用"))?;
             let mut r = records
@@ -180,7 +192,7 @@ impl TerminalRegistry {
             let _ = app.emit("terminal-notifications-changed", ());
         }
     }
-    pub(crate) fn check_mailboxes(&self, db: &Db) -> Result<()> {
+    pub fn check_mailboxes(&self, db: &Db) -> Result<()> {
         let mut arrivals = HashSet::new();
         loop {
             let mut frontier = self.mailbox_frontier.lock().unwrap();
@@ -356,6 +368,13 @@ impl TerminalRegistry {
             .cloned()
             .ok_or_else(|| other("终端不存在"))?;
         let mailbox = kind.mailbox();
+        #[cfg(windows)]
+        {
+            let binding = record.lock().unwrap().windows_binding.clone();
+            if binding.is_some_and(|weak| weak.upgrade().is_none_or(|b| !b.authorized())) {
+                return Err(other("当前终端的会话授权已失效"));
+            }
+        }
         let (summary, writer, input_revision) = {
             let r = record.lock().unwrap();
             if !r.summary.live

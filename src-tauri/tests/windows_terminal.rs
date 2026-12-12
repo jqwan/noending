@@ -1,8 +1,11 @@
 #![cfg(windows)]
 mod support;
 
+use base64::Engine;
 use noending_lib::{
     adapters::AgentToolCommand,
+    domain::AgentTool,
+    session_control::{ControlCommand, DesktopHost},
     storage::Db,
     terminal::{EmbeddedTarget, HomeFence, TerminalRegistry},
     workspace::home::NoEndingHome,
@@ -10,8 +13,93 @@ use noending_lib::{
 use std::{
     fs,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
+
+struct Cleanup(Arc<TerminalRegistry>);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        self.0.kill_all();
+    }
+}
+
+fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup, DesktopHost) {
+    let registry = Arc::new(TerminalRegistry::new(None));
+    let _cleanup = Cleanup(registry.clone());
+    let verifier = registry.clone();
+    let backend = db.clone();
+    let host = DesktopHost::start(home, move |request, terminal| {
+        if let ControlCommand::VerifyTerminalIdentity { access } = request {
+            return noending_lib::session_control::verify_terminal_identity(
+                &verifier,
+                &backend,
+                terminal.as_deref(),
+                &access,
+            );
+        }
+        Err(noending_lib::cli::CliError {
+            code: "session_access_denied".into(),
+            message: "invalid terminal".into(),
+            details: None,
+        })
+    })
+    .unwrap();
+
+    (registry, _cleanup, host)
+}
+
+#[test]
+fn a_single_home_fence_cannot_leave_a_relocated_copy_unprotected() {
+    use noending_lib::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
+    let temp = tempfile::tempdir().unwrap();
+    let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();
+    let old = create("原 Home");
+    let new = create("home");
+    old.ensure_dirs().unwrap();
+    let cwd = temp.path().join("普通项目");
+    fs::create_dir(&cwd).unwrap();
+    let db = Db::open(&old.db_path).unwrap();
+    let workspace = support::register_directory(&db, &old, &cwd);
+    db.write().execute(
+        "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+         VALUES('chief','codex','chief','jsonl','chief',?1)", [workspace.id]
+    ).unwrap();
+    drop(db);
+    let plan = PendingMigration {
+        pointer_path: temp.path().join("bootstrap.json"),
+        from: old.root.clone(),
+        to: new.root.clone(),
+    };
+    BootstrapPointer {
+        current_home: Some(old.root_str()),
+        pending_home: Some(new.root_str()),
+    }
+    .save(&plan.pointer_path)
+    .unwrap();
+    migrate_data_root(&plan).unwrap();
+    assert!(old.db_path.is_file() && new.db_path.is_file());
+    let db = Arc::new(Db::open(&new.db_path).unwrap());
+    let (registry, _cleanup, host) = desktop(&new, &db);
+    let fence = HomeFence::new(&temp).unwrap();
+    let target = EmbeddedTarget {
+        registry: &registry,
+        agent: AgentTool::Codex,
+        session_id: Some("chief"),
+        root_native_session_id: Some("chief"),
+        require_cwd: true,
+        launch_agent_id: None,
+        user_initiated: true,
+    };
+    let cmd = AgentToolCommand {
+        program: "cmd.exe".into(),
+        args: vec!["/c".into(), "exit".into()],
+        cwd: Some(cwd),
+    };
+    let result = fence.launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target);
+    assert!(result.err().unwrap().to_string().contains("整目录隔离"));
+    assert!(registry.list().is_empty());
+}
 
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
@@ -19,34 +107,13 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     let temp = tempfile::tempdir().unwrap();
     let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
-    let db = Db::open(&home.db_path).unwrap();
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
     let cwd = temp.path().join("test project");
     fs::create_dir(&cwd).unwrap();
     let workspace = support::register_directory(&db, &home, &cwd);
     db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id) VALUES('chief','codex','chief','jsonl','chief',?1)",[workspace.id]).unwrap();
     db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('target','codex','target-native','jsonl','/target')").unwrap();
-    use base64::Engine;
-    use noending_lib::{
-        domain::AgentTool,
-        session_control::{ControlCommand, DesktopHost},
-    };
-    use std::sync::Arc;
-    let registry = Arc::new(TerminalRegistry::new(None));
-    struct Cleanup(Arc<TerminalRegistry>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            self.0.kill_all();
-        }
-    }
-    let _cleanup = Cleanup(registry.clone());
-    let verifier = registry.clone();
-    let host=DesktopHost::start(&home,move |request,terminal|{
-        if let (ControlCommand::VerifyAgentSession{access}|ControlCommand::VerifyTerminalIdentity{access},Some(id))=(request,terminal){
-            let verified=verifier.verify_session_access(&id,&access)?;
-            return Ok(serde_json::json!({"session_id":verified.session_id,"identity_revision":verified.identity_revision,"agent_id":null}));
-        }
-        Err(noending_lib::cli::CliError{code:"session_access_denied".into(),message:"invalid terminal".into(),details:None})
-    }).unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
     fs::write(
         cwd.join("check.cjs"),
         include_str!("support/terminal_worker.cjs"),
@@ -133,5 +200,238 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     assert!(!registry.has_live("chief"));
     assert!(owner.is_none());
     let recovered = HomeFence::new(&temp).unwrap();
+
+    // Reconnect to the same session with a fresh worker. Verify the actual
+    // ConPTY bytes of a managed reminder and revoke while the child is idle.
+    registry.close(&id);
+    registry.initialize_mailboxes(&db).unwrap();
+    let mut listening = cmd.clone();
+    listening.args.push("listen".into());
+    let id = recovered
+        .launch(&listening, worker, &host, &target)
+        .unwrap()
+        .terminal_id
+        .unwrap();
+    let start = Instant::now();
+    let mut sent = false;
+    let mut child = None;
+    loop {
+        let snapshot = registry.attach(&id).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(snapshot.scrollback)
+            .unwrap();
+        let log = String::from_utf8_lossy(&bytes);
+        if !snapshot.summary.live {
+            assert!(child.is_some(), "unexpected exit: {log}");
+            break;
+        }
+        if !sent && log.contains("MAIL_READY") {
+            registry
+                .set_managed(&db, &id, snapshot.summary.identity_revision, true)
+                .unwrap();
+            db.mailbox_send("chief", Some("target"), "reply").unwrap();
+            registry.check_mailboxes(&db).unwrap();
+            registry.check_mailboxes(&db).unwrap();
+            sent = true;
+        }
+        if child.is_none() && log.contains("MAIL_RECEIVED") {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+            let pid = fs::read_to_string(cwd.join("listener"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            // SAFETY: only wait access to the fixture's child, adopted once.
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            assert!(!handle.is_null());
+            child = Some(unsafe { OwnedHandle::from_raw_handle(handle) });
+            db.write()
+                .execute(
+                    "UPDATE sessions SET archived_at=?1 WHERE id='chief'",
+                    [noending_lib::storage::now()],
+                )
+                .unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out: {log}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+    let child = child.unwrap();
+    // SAFETY: handle remains live across the bounded wait.
+    assert_eq!(
+        unsafe { WaitForSingleObject(child.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0
+    );
+    assert!(!registry.notification_state(&id).unwrap().managed);
+    assert!(recovered.launch(&cmd, worker, &host, &target).is_err());
     drop(recovered);
+}
+
+#[test]
+#[ignore = "requires Git Bash and NOENDING_TEST_PI pointing to a Pi CLI with offline RPC"]
+fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
+    use noending_lib::{
+        adapters::{adapter_for, ExecOptions},
+        platform::exec_resolver::AgentToolInstallation,
+    };
+    let installed = AgentToolInstallation {
+        agent: AgentTool::Pi,
+        executable_path: std::env::var("NOENDING_TEST_PI").unwrap(),
+        version: None,
+    };
+    let adapter = adapter_for(AgentTool::Pi);
+    let worker = Path::new(env!("CARGO_BIN_EXE_ne"));
+    for resume in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Arc::new(Db::open(&home.db_path).unwrap());
+        let cwd = temp.path().join("pi project");
+        fs::create_dir(&cwd).unwrap();
+        let workspace = support::register_directory(&db, &home, &cwd);
+        let (registry, _cleanup, host) = desktop(&home, &db);
+        let native = uuid::Uuid::new_v4().to_string();
+        let opts = ExecOptions {
+            root_session_id: Some(native.clone()),
+            ..Default::default()
+        };
+        let directory = temp.path().join("pi-sessions");
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join(format!("history_{native}.jsonl"));
+        let insert = |source: &str| {
+            db.write().execute(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+                 VALUES('chief','pi',?1,'jsonl',?2,?3)",
+                rusqlite::params![native, source, workspace.id],
+            ).unwrap();
+        };
+        let header = |id: &str| serde_json::json!({"type":"session","version":3,"id":id,"cwd":cwd,"timestamp":"2026-01-01T00:00:00Z"});
+        let mut tool = if resume {
+            let source = path.to_str().unwrap();
+            insert(source);
+            adapter
+                .build_resume_command(&installed, &opts, &native, Some(&cwd), Some(source))
+                .unwrap()
+        } else {
+            adapter
+                .build_new_command(&installed, &opts, Some(&cwd))
+                .unwrap()
+        };
+        tool.args.extend(
+            [
+                "--offline",
+                "--mode",
+                "rpc",
+                "--no-tools",
+                "--no-extensions",
+                "--no-skills",
+                "--no-context-files",
+                "--no-themes",
+                "--no-prompt-templates",
+            ]
+            .map(String::from),
+        );
+        let fence = HomeFence::new(&temp).unwrap();
+        let target = EmbeddedTarget {
+            registry: &registry,
+            agent: AgentTool::Pi,
+            session_id: resume.then_some("chief"),
+            root_native_session_id: Some(&native),
+            require_cwd: true,
+            launch_agent_id: None,
+            user_initiated: true,
+        };
+        if resume {
+            fs::write(&path, format!("{}\n", header("unrelated"))).unwrap();
+            assert!(fence.launch(&tool, worker, &host, &target).is_err());
+            fs::write(&path, format!("{}\n", header(&native))).unwrap();
+        }
+        let id = fence
+            .launch(&tool, worker, &host, &target)
+            .unwrap()
+            .terminal_id
+            .unwrap();
+        let start = Instant::now();
+        let mut switched = false;
+        let mut requested = false;
+        let mut discovered = resume;
+        if !resume {
+            registry.resize(&id, 2048, 32).unwrap();
+            registry.write(&id, "{\"type\":\"get_state\"}\r").unwrap();
+        }
+        loop {
+            let snapshot = registry.attach(&id).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(snapshot.scrollback)
+                .unwrap();
+            let log = String::from_utf8_lossy(&bytes);
+            if !snapshot.summary.live {
+                assert!(switched, "resume={resume} exited before confirmation {log}");
+                break;
+            }
+            if !discovered {
+                if let Some((_, value)) = log.split_once("\"sessionFile\":") {
+                    if let Some(Ok(source)) = serde_json::Deserializer::from_str(value)
+                        .into_iter::<String>()
+                        .next()
+                    {
+                        // Simulate the first persisted header and discovery without
+                        // sending a prompt. The path is Pi's offline RPC response.
+                        let file = Path::new(&source);
+                        assert_eq!(file.parent(), Some(directory.as_path()));
+                        assert!(file
+                            .file_name()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .ends_with(&format!("{native}.jsonl")));
+                        use std::io::Write;
+                        let mut output = fs::File::create_new(file).unwrap();
+                        writeln!(output, "{}", header("another-id")).unwrap();
+                        drop(output);
+                        insert(&source);
+                        registry.bind_discovered(&db);
+                        assert!(!registry.has_live("chief"));
+                        fs::write(file, format!("{}\n", header(&native))).unwrap();
+                        registry.bind_discovered(&db);
+                        assert!(registry.has_live("chief"));
+                        discovered = true;
+                    }
+                }
+            }
+            let revision = snapshot.summary.identity_revision;
+            if discovered && !requested && registry.set_managed(&db, &id, revision, true).is_ok() {
+                registry.set_managed(&db, &id, revision, false).unwrap();
+                let ne = worker
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/")
+                    .replace('\'', "'\\''");
+                let command = format!("'{ne}' session identity > identity.json");
+                let request = serde_json::json!({"type":"bash","command":command});
+                registry.write(&id, &format!("{request}\r")).unwrap();
+                requested = true;
+            }
+            if let Some(response) = fs::read(cwd.join("identity.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .filter(|_| !switched)
+            {
+                assert_eq!(response["data"]["session_id"], "chief");
+                registry.write(&id, "{\"type\":\"new_session\"}\r").unwrap();
+                switched = true;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(18),
+                "resume={resume} switched={switched} {log}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!registry.has_live("chief"));
+        assert!(!registry.notification_state(&id).unwrap().managed);
+    }
 }

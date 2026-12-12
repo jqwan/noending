@@ -256,6 +256,11 @@ impl FileScope {
     }
 
     #[cfg(windows)]
+    pub(super) fn owns_project(&self, project: Option<&str>) -> bool {
+        project == Some(self.project.as_str())
+    }
+
+    #[cfg(windows)]
     pub(super) fn permits_whole_home_denial(&self, home: &Path) -> bool {
         self.agent.is_none()
             && self.archive_root.is_some()

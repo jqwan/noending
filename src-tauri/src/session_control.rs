@@ -712,6 +712,31 @@ pub(crate) fn dispatch_verified(
     receipts::execute_for(home, id, Some(session), &payload, || run(command))
 }
 
+/// The RPC host and the desktop use the same terminal credential and profile
+/// checks. Discovery may change the binding, so verify again afterwards.
+pub fn verify_terminal_identity(
+    registry: &crate::terminal::TerminalRegistry,
+    db: &crate::storage::Db,
+    sender_terminal: Option<&str>,
+    access: &str,
+) -> CliResult<Value> {
+    let terminal = sender_terminal
+        .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
+    registry.verify_session_access(terminal, access)?;
+    registry.bind_discovered(db);
+    let current = registry.verify_session_access(terminal, access)?;
+    let agent_id = match current.session_id.as_deref() {
+        Some(session) => crate::agent::session_agent_id(db, session)?,
+        None => current.launch_agent_id,
+    };
+    Ok(serde_json::to_value(TerminalIdentity {
+        session_id: current.session_id,
+        identity_revision: current.identity_revision,
+        agent_id,
+        launch_agent_id: current.launch_agent_id,
+    })?)
+}
+
 pub(crate) fn dispatch(
     app: &tauri::AppHandle,
     command: ControlCommand,
@@ -752,21 +777,7 @@ pub(crate) fn dispatch(
             )?)?)
         }
         ControlCommand::VerifyTerminalIdentity { access } => {
-            let terminal = sender_terminal
-                .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
-            registry.verify_session_access(terminal, &access)?;
-            registry.bind_discovered(&state.db);
-            let current = registry.verify_session_access(terminal, &access)?;
-            let agent_id = match current.session_id.as_deref() {
-                Some(session) => crate::agent::session_agent_id(&state.db, session)?,
-                None => current.launch_agent_id,
-            };
-            Ok(serde_json::to_value(TerminalIdentity {
-                session_id: current.session_id,
-                identity_revision: current.identity_revision,
-                agent_id,
-                launch_agent_id: current.launch_agent_id,
-            })?)
+            verify_terminal_identity(&registry, &state.db, sender_terminal, &access)
         }
         ControlCommand::RegisterCodexLaunch { .. } | ControlCommand::CallExternalSession { .. } => {
             Err(CliError::new(

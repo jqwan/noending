@@ -47,6 +47,22 @@ assert.ok(process.stdin.isTTY && process.stdout.isTTY)
 const credential = "data/codex-windows-desktop-mailbox.json"
 denied(credential)
 process.stdin.setRawMode(true)
+if (process.argv[4] === "listen") {
+  let received = ""
+  const expected = "\x1b[200~【来信提醒】\x1b[201~\t"
+  process.stdin.setEncoding("utf8")
+  process.stdin.on("data", bytes => {
+    received += bytes
+    assert.ok(expected.startsWith(received), JSON.stringify(received))
+    if (received !== expected) return
+    assert.equal(cli("session", "identity").session_id, "chief")
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"])
+    fs.writeFileSync("listener", String(child.pid))
+    process.stdout.write("MAIL_RECEIVED")
+  })
+  process.stdout.write("MAIL_READY")
+  return
+}
 process.stdin.once("data", async bytes => {
   assert.equal(bytes.toString(), "p")
   denied(credential)

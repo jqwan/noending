@@ -56,12 +56,14 @@ fn real(path: &Path, directory: bool) -> Result<()> {
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
-    let mut options = fs::DirBuilder::new();
+    let options = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let options = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut options = options;
         options.mode(0o700);
-    }
+        options
+    };
     options.create(path)
 }
 

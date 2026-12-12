@@ -1,6 +1,7 @@
 //! Non-inheriting deny entries on pinned NTFS objects. An entire Home
 //! boundary covers future children and replacement files without a watcher.
 use super::windows_token::Marker;
+mod pi;
 use std::{
     fs::File,
     io,
@@ -10,6 +11,7 @@ use std::{
     },
     path::Path,
     ptr::null_mut,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use windows_sys::Win32::{
     Foundation::LocalFree,
@@ -28,6 +30,111 @@ pub struct HomeFence<'a> {
 pub(super) struct Prepared {
     pub command: portable_pty::CommandBuilder,
     pub endpoint: std::path::PathBuf,
+    pub binding: Binding,
+    pub terminal_id: String,
+}
+
+/// A fixed session cannot inherit an agent's identity through a workspace
+/// reassignment. Recheck on every RPC and independently while the PTY is idle.
+pub(super) struct Binding {
+    db: crate::storage::Db,
+    home: crate::workspace::home::NoEndingHome,
+    scope: super::isolation::FileScope,
+    session: std::sync::OnceLock<BoundSession>,
+    native_id: String,
+    agent: crate::domain::AgentTool,
+    cwd: std::path::PathBuf,
+    user_initiated: bool,
+    revoked: AtomicBool,
+    pi: Option<pi::Admission>,
+}
+
+struct BoundSession {
+    id: String,
+    workspace: Option<String>,
+    source: String,
+}
+
+impl From<&crate::domain::Session> for BoundSession {
+    fn from(s: &crate::domain::Session) -> Self {
+        Self {
+            id: s.id.clone(),
+            workspace: s.workspace_path_id.clone(),
+            source: s.source_path.clone(),
+        }
+    }
+}
+
+impl Binding {
+    pub fn admit(&self, session: &crate::domain::Session) -> bool {
+        if self.session.get().is_some()
+            || session.is_archived()
+            || session.agent != self.agent
+            || session.root_native_session_id != self.native_id
+            || !self.scope.owns_project(session.project_id.as_deref())
+            || !self
+                .pi
+                .as_ref()
+                .is_some_and(|pi| pi.admit_source(&session.source_path, self))
+        {
+            return false;
+        }
+        self.session.set(session.into()).is_ok() && self.authorized()
+    }
+
+    fn current(&self) -> crate::error::Result<bool> {
+        use super::isolation::{stamp, FileScope};
+        // Mail delivery and ingestion also advance SQLite's data_version.
+        // Retry overlapping commits, never accept a torn snapshot.
+        for _ in 0..3 {
+            let bound = self.session.get();
+            let before = stamp(&self.scope, &self.db, &self.home)?;
+            let current = FileScope::resolve(
+                &self.db,
+                &self.home,
+                &self.cwd,
+                bound.map(|s| s.id.as_str()),
+                self.user_initiated,
+            )?;
+            let matches = self.scope.retains(&current)
+                && match bound {
+                    None => true,
+                    Some(bound) => self.db.get_session(&bound.id)?.is_some_and(|s| {
+                        !s.is_archived()
+                            && s.agent == self.agent
+                            && s.root_native_session_id == self.native_id
+                            && s.workspace_path_id == bound.workspace
+                            && s.source_path == bound.source
+                    }),
+                };
+            if before == stamp(&self.scope, &self.db, &self.home)? {
+                return Ok(matches);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn valid(&self) -> bool {
+        if self.revoked.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.pi.as_ref().is_some_and(|pi| !pi.live()) || !self.current().unwrap_or(false) {
+            self.revoked.store(true, Ordering::Release);
+            return false;
+        }
+        !self.revoked.load(Ordering::Acquire)
+    }
+
+    pub fn authorized(&self) -> bool {
+        self.valid() && self.pi.as_ref().is_none_or(pi::Admission::confirmed)
+    }
+
+    pub fn matches(&self, record: &super::TerminalRecord) -> bool {
+        record.summary.session_id.as_ref() == self.session.get().map(|s| &s.id)
+            && record.root_native_session_id.as_ref() == Some(&self.native_id)
+            && record.summary.agent == self.agent
+            && record.launch_agent_id == self.scope.agent
+    }
 }
 
 impl<'a> HomeFence<'a> {
@@ -73,7 +180,7 @@ impl<'a> HomeFence<'a> {
     }
 
     /// Run the normal PTY and terminal registry path with a disposable Home
-    /// and a pre-bound session. Desktop/native identity is a separate gate.
+    /// and a fixed native ID. Desktop/native identity is a separate gate.
     pub fn launch(
         &self,
         tool: &crate::adapters::AgentToolCommand,
@@ -82,7 +189,7 @@ impl<'a> HomeFence<'a> {
         target: &super::EmbeddedTarget,
     ) -> crate::error::Result<crate::platform::launcher::LaunchOutcome> {
         if target.registry.app.is_some()
-            || target.session_id.is_none()
+            || (target.session_id.is_none() && target.agent != crate::domain::AgentTool::Pi)
             || target.launch_agent_id.is_some()
         {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
@@ -100,7 +207,7 @@ impl<'a> HomeFence<'a> {
         if !cwd.starts_with(&root) || cwd.starts_with(root.join("home")) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
-        use super::isolation::{stamp, FileScope};
+        use super::isolation::FileScope;
         use crate::{storage::Db, workspace::home::NoEndingHome};
         let home = self
             .root
@@ -113,32 +220,82 @@ impl<'a> HomeFence<'a> {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
         let db = Db::open(&home.db_path)?;
-        let resolve =
-            || FileScope::resolve(&db, &home, &cwd, target.session_id, target.user_initiated);
-        let scope = resolve()?;
+        let scope = FileScope::resolve(&db, &home, &cwd, target.session_id, target.user_initiated)?;
         if !scope.permits_whole_home_denial(&root.join("home")) {
             return Err(crate::error::other(
                 "此终端需要单独的档案访问授权，无法按整目录隔离启动。",
             ));
         }
-        let before = stamp(&scope, &db, &home)?;
-        let session = db
-            .get_session(target.session_id.unwrap())?
-            .ok_or_else(|| crate::error::other("会话已失效"))?;
-        if session.agent != target.agent
-            || target.root_native_session_id != Some(&session.root_native_session_id)
-            || before != stamp(&scope, &db, &home)?
-            || !scope.retains(&resolve()?)
+        let native_id = target
+            .root_native_session_id
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| crate::error::other("缺少原生会话编号。"))?;
+        let session = std::sync::OnceLock::new();
+        if let Some(id) = target.session_id {
+            let row = db
+                .get_session(id)?
+                .ok_or_else(|| crate::error::other("会话已失效"))?;
+            session.get_or_init(|| BoundSession::from(&row));
+        } else if db
+            .find_session_by_root_native_id(target.agent, native_id)?
+            .is_some()
         {
+            return Err(crate::error::other("原生会话编号已绑定，无法用于新会话。"));
+        }
+        let terminal_id = crate::storage::new_id();
+        let mut binding = Binding {
+            home,
+            db,
+            scope,
+            session,
+            native_id: native_id.into(),
+            agent: target.agent,
+            cwd,
+            user_initiated: target.user_initiated,
+            revoked: AtomicBool::new(false),
+            pi: None,
+        };
+        if !binding.valid() {
             return Err(crate::error::other("终端身份或档案权限已变更，无法启动。"));
         }
-        let mut cmd = super::spawn::windows_worker_command(tool, worker, self.lease.id)?;
+        let observed;
+        let runtime = if target.agent == crate::domain::AgentTool::Pi {
+            let (admission, command) =
+                pi::Admission::prepare(tool, &terminal_id, &binding, self.root.path())?;
+            observed = command;
+            binding.pi = Some(admission);
+            &observed
+        } else {
+            tool
+        };
+        let mut cmd = super::spawn::windows_worker_command(runtime, worker, self.lease.id)?;
         cmd.env_clear();
-        for key in ["SystemRoot", "windir", "ComSpec", "PATH", "PATHEXT"] {
+        // Pi resolves Git Bash from ProgramFiles before searching PATH,
+        // which may otherwise select the WindowsApps WSL alias.
+        for key in [
+            "SystemRoot",
+            "windir",
+            "ComSpec",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "PATHEXT",
+        ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
         }
+        let worker_dir = worker
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        cmd.env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(worker_dir.to_path_buf())
+                    .chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute())),
+            )
+            .map_err(crate::error::other)?,
+        );
         for key in [
             "USERPROFILE",
             "HOME",
@@ -157,6 +314,8 @@ impl<'a> HomeFence<'a> {
             Some(Prepared {
                 command: cmd,
                 endpoint,
+                binding,
+                terminal_id,
             }),
         )
     }
