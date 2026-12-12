@@ -1,26 +1,63 @@
-//! Exercise the NTFS boundary with actual child processes. No path supplied
-//! by an application or the environment can opt a Home into this experiment.
-use super::{FileScope, NoEndingHome};
-use crate::terminal::windows_acl as acl;
-use crate::terminal::windows_token as token;
-use acl::Lease;
-use std::{fs, io, path::Path};
-use token::Job;
+//! Win32 file policy for a physical, pinned Home. Inheritance covers newly
+//! staged archives and controls created by the host during a running session.
+use crate::terminal::windows_acl::Lease;
+use std::{io, path::Path};
 use windows_sys::Win32::Storage::FileSystem::*;
+#[cfg(test)]
+use {
+    super::{FileScope, NoEndingHome},
+    crate::terminal::windows_token::Job,
+    std::fs,
+};
 
-const PROTECT_NAMES: u32 =
-    FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER;
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
+pub(in crate::terminal) enum Layout {
+    Private,
+    Owner(uuid::Uuid),
+    Granted,
+}
 
-fn prepare(temp: &tempfile::TempDir, home: &NoEndingHome, scope: &FileScope) -> io::Result<Lease> {
-    let mut lease = Lease::new()?;
-    let root = &home.root.canonicalize()?;
-    lease.protect(temp, root, PROTECT_NAMES)?;
-    for name in ["runtime", ".access", "terminal-state"] {
-        lease.protect(temp, &root.join(name), FILE_ALL_ACCESS)?;
+const PROTECT_NAMES: u32 = FILE_ADD_FILE
+    | FILE_ADD_SUBDIRECTORY
+    | FILE_DELETE_CHILD
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_WRITE_EA;
+
+pub(in crate::terminal) fn apply(
+    lease: &mut Lease,
+    root: &Path,
+    granted: bool,
+    own: Option<&Path>,
+) -> io::Result<()> {
+    lease.protect_object(root, PROTECT_NAMES)?;
+    lease.protect_new_children(root, true)?;
+    for name in [
+        "runtime",
+        ".access",
+        "terminal-state",
+        "mailbox-images",
+        "logs",
+    ] {
+        if !root.join(name).try_exists()? {
+            continue;
+        }
+        lease.protect_object(&root.join(name), FILE_ALL_ACCESS)?;
     }
-    for base in [root.clone(), root.join("vault")] {
+    if own.is_some() {
+        lease.protect_new_children(&root.join("runtime"), false)?;
+    }
+    for base in [root.to_owned(), root.join("vault")] {
+        if !base.try_exists()? {
+            continue;
+        }
         if base != *root {
-            lease.protect(temp, &base, PROTECT_NAMES)?;
+            lease.protect_object(&base, PROTECT_NAMES)?;
+            lease.protect_new_children(&base, true)?;
         }
         for name in [
             "remote",
@@ -34,34 +71,58 @@ fn prepare(temp: &tempfile::TempDir, home: &NoEndingHome, scope: &FileScope) -> 
             if !path.try_exists()? {
                 continue;
             }
-            if name == "agents" && !scope.own_archives.is_empty() {
-                lease.protect(temp, &path, PROTECT_NAMES)?;
+            if name == "agents" && own.is_some() {
+                lease.protect_object(&path, PROTECT_NAMES)?;
+                lease.protect_new_children(&path, false)?;
                 for child in path.read_dir()? {
                     let child = child?.path();
-                    if !scope.own_archives.contains(&child) {
-                        lease.protect(temp, &child, FILE_ALL_ACCESS)?;
+                    if Some(child.as_path()) != own {
+                        lease.protect_object(&child, FILE_ALL_ACCESS)?;
+                    } else {
+                        lease.protect_object(
+                            &child,
+                            DELETE
+                                | WRITE_DAC
+                                | WRITE_OWNER
+                                | FILE_WRITE_ATTRIBUTES
+                                | FILE_WRITE_EA,
+                        )?;
                     }
                 }
-            } else if scope.archive_root.is_some()
-                || matches!(name, "teams" | "remote" | ".noending-v1")
-            {
-                lease.protect(temp, &path, FILE_ALL_ACCESS)?;
+            } else if !granted || matches!(name, "teams" | "remote" | ".noending-v1") {
+                lease.protect_object(&path, FILE_ALL_ACCESS)?;
             } else {
-                lease.protect(temp, &path, PROTECT_NAMES)?;
+                lease.protect_object(&path, PROTECT_NAMES)?;
                 if name == "data" {
+                    lease.protect_new_children(&path, true)?;
                     for part in super::DATA_CONTROLS {
                         let control = path.join(part);
                         if control.try_exists()? {
-                            lease.protect(temp, &control, FILE_ALL_ACCESS)?;
+                            lease.protect_object(&control, FILE_ALL_ACCESS)?;
                         }
                     }
                 }
             }
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+fn prepare(temp: &tempfile::TempDir, home: &NoEndingHome, scope: &FileScope) -> io::Result<Lease> {
+    let root = home.root.canonicalize()?;
+    assert_eq!(root, temp.path().canonicalize()?.join("home"));
+    let mut lease = Lease::new()?;
+    apply(
+        &mut lease,
+        &root,
+        scope.archive_root.is_none(),
+        scope.own_archives.first().map(|p| p.as_path()),
+    )?;
     Ok(lease)
 }
 
+#[cfg(test)]
 pub(super) fn check_access(
     temp: &tempfile::TempDir,
     db: &super::Db,
@@ -184,6 +245,34 @@ pub(super) fn check_access(
     let mut owner = prepare(temp, home, member).unwrap();
     probe(&owner, false, true);
     let mut allowed = prepare(temp, home, granted).unwrap();
+    probe(&allowed, true, false);
+    let staging = root.join("runtime/agent-create-new");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("private"), "new archive").unwrap();
+    fs::rename(staging, root.join("agents/new")).unwrap();
+    let restored = root.join("agents/restored");
+    fs::create_dir(&restored).unwrap();
+    fs::write(restored.join("private"), "restored").unwrap();
+    for name in ["agents/new/private", "agents/restored/private"] {
+        let arg = format!(r#"/d /c type "home\{}" >nul"#, name.replace('/', "\\"));
+        for (lease, read) in [(&owner, false), (&allowed, true)] {
+            assert_eq!(
+                Job::start(&lease.marker, &cmd, &arg, temp.path())
+                    .unwrap()
+                    .wait()
+                    .unwrap()
+                    == 0,
+                read,
+                "{arg}"
+            );
+        }
+    }
+    for sub in ["data", "vault/data"] {
+        let path = root.join(sub).join(credentials);
+        crate::cli::transport::publish_private(&path, "replacement").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+    }
+    probe(&owner, false, true);
     probe(&allowed, true, false);
     owner.release().unwrap();
     probe(&denied, false, false);

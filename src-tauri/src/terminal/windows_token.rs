@@ -20,6 +20,7 @@ use windows_sys::Win32::{
 };
 
 const WORKER: &str = "--noending-terminal-worker";
+pub(super) const ACCESS_CHECKS: &str = "NOENDING_TERMINAL_ACCESS_CHECKS";
 
 /// This entry runs inside portable-pty's console. Only the trusted worker
 /// owns the job handle. The agent inherits the console, never that handle.
@@ -129,26 +130,36 @@ fn check(success: i32) -> io::Result<()> {
 }
 
 // Aligned storage for the variable-size SID and token records.
-pub(super) struct Marker([u32; 6]);
+pub(super) struct Marker([u32; 8]);
 impl Marker {
     pub fn from_id(id: uuid::Uuid) -> io::Result<Self> {
         let (a, b, c, d) = id.as_fields();
-        let mut sid = Self([0; 6]);
-        // SAFETY: 8-byte SID header followed by four DWORD subauthorities.
+        let mut sid = Self([0; 8]);
+        // SAFETY: 8-byte SID header followed by six DWORD subauthorities.
         unsafe {
             check(InitializeSid(
                 sid.0.as_mut_ptr().cast(),
                 &SECURITY_NT_AUTHORITY,
-                4,
+                6,
             ))?;
         }
         sid.0[2..].copy_from_slice(&[
             21,
+            0x4e6f456e,
+            0x64696e67,
             a,
             (b as u32) << 16 | c as u32,
             u32::from_le_bytes(d[..4].try_into().unwrap()),
         ]);
         Ok(sid)
+    }
+    // The namespace has more subauthorities than a Windows account SID.
+    // SAFETY: caller passes a valid SID inside an OS-supplied ACL.
+    pub unsafe fn is_marker(&self, sid: PSID) -> bool {
+        unsafe {
+            GetLengthSid(sid) as usize == size_of::<Self>()
+                && std::slice::from_raw_parts(sid.cast::<u32>(), 5) == &self.0[..5]
+        }
     }
     pub fn ptr(&self) -> PSID {
         self.0.as_ptr().cast_mut().cast()
@@ -264,7 +275,7 @@ fn restricted(marker: &Marker) -> io::Result<OwnedHandle> {
 pub(super) struct Job {
     job: OwnedHandle,
     process: OwnedHandle,
-    _home: Option<(std::fs::File, std::fs::File)>,
+    _home: Option<Vec<std::fs::File>>,
 }
 
 enum Launch {
@@ -276,26 +287,107 @@ enum Launch {
 // Check actual access with the child token, before the first instruction.
 // A missing ACL or an owner able to rewrite it must fail closed. Keep the
 // directory pinned so it cannot be exchanged under the child.
-fn verify_boundary(token: &OwnedHandle) -> io::Result<(std::fs::File, std::fs::File)> {
+fn verify_boundary(token: &OwnedHandle) -> io::Result<Vec<std::fs::File>> {
+    let home = PathBuf::from(std::env::var_os("NOENDING_HOME").ok_or(io::ErrorKind::NotFound)?);
+    let checks: Vec<(PathBuf, u32)> =
+        serde_json::from_str(&std::env::var(ACCESS_CHECKS).map_err(io::Error::other)?)?;
+    let mut pins = vec![super::windows_acl::worker_lock(&home, false)?];
+    if checks
+        .first()
+        .is_none_or(|(root, _)| home.canonicalize().ok().as_ref() != Some(root))
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    for (index, (path, mask)) in checks.into_iter().enumerate() {
+        let pin = verify_denied(token, &path, mask)
+            .inspect_err(|_| eprintln!("NoEnding: 策略项 {index} (0x{mask:x})"))?;
+        if pin.metadata()?.is_dir() {
+            pins.push(pin);
+        }
+    }
+    Ok(pins)
+}
+
+// Test the security descriptor independently of CreateFileW's implicit
+// access requests and the sharing mode of the pinned directory.
+fn check_dacl(token: &OwnedHandle, pin: &std::fs::File, mask: u32) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut needed = 0;
+    // SAFETY: descriptors are aligned and sized by the OS, token and file
+    // handles are held for the duration of AccessCheck.
+    unsafe {
+        GetKernelObjectSecurity(pin.as_raw_handle(), info, null_mut(), 0, &mut needed);
+        if needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER {
+            return Err(io::Error::last_os_error());
+        }
+        let mut descriptor = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+        let sd = descriptor.as_mut_ptr().cast();
+        check(GetKernelObjectSecurity(
+            pin.as_raw_handle(),
+            info,
+            sd,
+            needed,
+            &mut needed,
+        ))?;
+        let mut raw = null_mut();
+        check(DuplicateToken(
+            token.as_raw_handle(),
+            SecurityIdentification,
+            &mut raw,
+        ))?;
+        let identity = OwnedHandle::from_raw_handle(raw);
+        let mapping = GENERIC_MAPPING {
+            GenericRead: FILE_GENERIC_READ,
+            GenericWrite: FILE_GENERIC_WRITE,
+            GenericExecute: FILE_GENERIC_EXECUTE,
+            GenericAll: FILE_ALL_ACCESS,
+        };
+        let mut privileges = [0usize; 64];
+        let mut size = size_of_val(&privileges) as u32;
+        let mut granted = 0;
+        let mut status = 0;
+        check(AccessCheck(
+            sd,
+            identity.as_raw_handle(),
+            0x02000000,
+            &mapping,
+            privileges.as_mut_ptr().cast(),
+            &mut size,
+            &mut granted,
+            &mut status,
+        ))?;
+        if status != 0 && granted & mask != 0 {
+            eprintln!("NoEnding: unexpected rights 0x{:x}", granted & mask);
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+}
+
+fn verify_denied(token: &OwnedHandle, home: &Path, mask: u32) -> io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::*;
-    let home = PathBuf::from(std::env::var_os("NOENDING_HOME").ok_or(io::ErrorKind::NotFound)?);
     if !home.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let open = |rights| {
         std::fs::File::options()
             .access_mode(rights)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            // Avoid implicitly requesting SYNCHRONIZE. Denial of that bit
+            // cannot prove denial of the requested individual access right.
+            .custom_flags(
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED,
+            )
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(&home)
     };
-    let pin = open(FILE_READ_ATTRIBUTES)?;
+    let pin = open(FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    check_dacl(token, &pin, mask)?;
     let meta = pin.metadata()?;
-    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let workers = super::windows_acl::worker_lock(&home, false)?;
     // SAFETY: Only this single-purpose worker thread impersonates the token.
     // No application or user callbacks are run before reverting.
     unsafe {
@@ -306,10 +398,13 @@ fn verify_boundary(token: &OwnedHandle) -> io::Result<(std::fs::File, std::fs::F
         FILE_LIST_DIRECTORY,
         FILE_ADD_FILE,
         FILE_DELETE_CHILD,
+        FILE_ADD_SUBDIRECTORY,
+        DELETE,
         WRITE_DAC,
         WRITE_OWNER,
     ]
     .into_iter()
+    .filter(|rights| rights & mask != 0)
     .find(|rights| !matches!(open(*rights),Err(ref e) if e.raw_os_error()==Some(5)));
     // SAFETY: Never continue the worker if the OS cannot revert the thread.
     if unsafe { RevertToSelf() } == 0 {
@@ -319,7 +414,7 @@ fn verify_boundary(token: &OwnedHandle) -> io::Result<(std::fs::File, std::fs::F
         eprintln!("NoEnding: Home 隔离检查失败 (0x{rights:x})");
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok((pin, workers))
+    Ok(pin)
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -469,5 +564,48 @@ impl Job {
             check(TerminateJobObject(self.job.as_raw_handle(), 1))?;
         }
         self.wait_for_count(0)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn owner_cannot_rewrite_the_boundary_and_peer_leases_survive_release() {
+    use super::windows_acl::Lease;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let open = |path: &Path| {
+        std::fs::File::options()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
+    };
+    let mut first = Lease::new().unwrap();
+    let mut second = Lease::new().unwrap();
+    let a = restricted(&first.marker).unwrap();
+    let b = restricted(&second.marker).unwrap();
+    assert!(check_dacl(&a, &open(&dir), WRITE_DAC).is_err());
+    for lease in [&mut first, &mut second] {
+        lease
+            .protect_object(&dir, WRITE_DAC | DELETE | FILE_DELETE_CHILD)
+            .unwrap();
+        lease.protect_new_children(&dir, true).unwrap();
+    }
+    let path = dir.join("atomic");
+    std::fs::write(&path, "fixture").unwrap();
+    for path in [&dir, &path] {
+        check_dacl(&a, &open(path), WRITE_DAC).unwrap();
+        check_dacl(&b, &open(path), WRITE_DAC).unwrap();
+    }
+    first.release().unwrap();
+    for path in [&dir, &path] {
+        assert!(check_dacl(&a, &open(path), WRITE_DAC).is_err());
+        check_dacl(&b, &open(path), WRITE_DAC).unwrap();
+    }
+    second.release().unwrap();
+    for path in [&dir, &path] {
+        assert!(check_dacl(&b, &open(path), WRITE_DAC).is_err());
     }
 }

@@ -50,11 +50,12 @@ fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup
 }
 
 #[test]
-fn a_single_home_fence_cannot_leave_a_relocated_copy_unprotected() {
+fn conpty_denies_both_retired_homes_after_two_relocations() {
     use noending_lib::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
     let temp = tempfile::tempdir().unwrap();
     let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();
     let old = create("原 Home");
+    let intermediate = create("中转 Home");
     let new = create("home");
     old.ensure_dirs().unwrap();
     let cwd = temp.path().join("普通项目");
@@ -66,19 +67,33 @@ fn a_single_home_fence_cannot_leave_a_relocated_copy_unprotected() {
          VALUES('chief','codex','chief','jsonl','chief',?1)", [workspace.id]
     ).unwrap();
     drop(db);
-    let plan = PendingMigration {
-        pointer_path: temp.path().join("bootstrap.json"),
-        from: old.root.clone(),
-        to: new.root.clone(),
-    };
-    BootstrapPointer {
-        current_home: Some(old.root_str()),
-        pending_home: Some(new.root_str()),
+    for (from, to) in [(&old, &intermediate), (&intermediate, &new)] {
+        let plan = PendingMigration {
+            pointer_path: temp.path().join("bootstrap.json"),
+            from: from.root.clone(),
+            to: to.root.clone(),
+        };
+        BootstrapPointer {
+            current_home: Some(from.root_str()),
+            pending_home: Some(to.root_str()),
+        }
+        .save(&plan.pointer_path)
+        .unwrap();
+        migrate_data_root(&plan).unwrap();
     }
-    .save(&plan.pointer_path)
-    .unwrap();
-    migrate_data_root(&plan).unwrap();
-    assert!(old.db_path.is_file() && new.db_path.is_file());
+    let mut script = String::from("@echo off\r\nchcp 65001 >nul\r\n");
+    for home in [&old, &intermediate, &new] {
+        assert!(home.db_path.is_file());
+        let file = home.data_dir.join("private");
+        fs::write(&file, "control").unwrap();
+        script.push_str(&format!(
+            "type \"{}\" >nul && exit /b 1\r\necho changed >>\"{}\" && exit /b 2\r\n",
+            file.display(),
+            file.display()
+        ));
+    }
+    script.push_str("echo ok>verified\r\n");
+    fs::write(cwd.join("probe.cmd"), script).unwrap();
     let db = Arc::new(Db::open(&new.db_path).unwrap());
     let (registry, _cleanup, host) = desktop(&new, &db);
     let fence = HomeFence::new(&temp).unwrap();
@@ -93,12 +108,31 @@ fn a_single_home_fence_cannot_leave_a_relocated_copy_unprotected() {
     };
     let cmd = AgentToolCommand {
         program: "cmd.exe".into(),
-        args: vec!["/c".into(), "exit".into()],
-        cwd: Some(cwd),
+        args: vec!["/d".into(), "/c".into(), "probe.cmd".into()],
+        cwd: Some(cwd.clone()),
     };
     let result = fence.launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target);
-    assert!(result.err().unwrap().to_string().contains("整目录隔离"));
-    assert!(registry.list().is_empty());
+    let id = result.unwrap().terminal_id.unwrap();
+    let start = Instant::now();
+    loop {
+        let snapshot = registry.attach(&id).unwrap();
+        if !snapshot.summary.live {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(snapshot.scrollback)
+                .unwrap();
+            assert!(
+                cwd.join("verified").is_file(),
+                "{}",
+                String::from_utf8_lossy(&bytes)
+            );
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    for home in [&old, &intermediate, &new] {
+        assert_eq!(fs::read(home.data_dir.join("private")).unwrap(), b"control");
+    }
 }
 
 #[test]
@@ -434,4 +468,139 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
         assert!(!registry.has_live("chief"));
         assert!(!registry.notification_state(&id).unwrap().managed);
     }
+}
+#[test]
+#[ignore = "requires Node.js with node:sqlite and an interactive Windows station"]
+fn conpty_projects_enforce_live_owner_and_granted_access() {
+    use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
+    let layer = WorkspaceLayer::new(&home);
+    let roots = Roots {
+        home: tmp.path().join("user"),
+        codex: tmp.path().join("user/.codex"),
+        claude: tmp.path().join("user/.claude"),
+        pi: tmp.path().join("user/.pi/agent"),
+        dsh: tmp.path().join("user/.dsh"),
+    };
+    let create = |name: &str| {
+        let project = agent::create_profile_with_roots(
+            &db,
+            &home,
+            &layer,
+            agent::AgentCreate {
+                name: name.into(),
+                template: None,
+                soul_md: None,
+            },
+            &roots,
+        )
+        .unwrap();
+        let (id, workspace): (String, String) = db
+            .read()
+            .query_row(
+                "SELECT agent_id,workspace_path_id FROM project_agents WHERE project_id=?1",
+                [project.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        (agent::directory(&home).join(id), workspace)
+    };
+    let (owner, member) = create("Owner");
+    let ordinary = tmp.path().join("ordinary");
+    fs::create_dir(&ordinary).unwrap();
+    let workspace = support::register_directory(&db, &home, &ordinary);
+    for (session, workspace) in [("owner", &member), ("guest", &workspace.id)] {
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id) VALUES(?1,'codex',?1,'jsonl',?1,?2)",[session,workspace]).unwrap();
+    }
+    let project = db.get_project(&workspace.project_id).unwrap().unwrap();
+    let controls = home.data_dir.join("project-permissions");
+    fs::create_dir_all(&controls).unwrap();
+    let grant = controls.join(format!("{:x}.json", Sha256::digest(project.id.as_bytes())));
+    let save = |vault: bool| {
+        let staged = grant.with_extension("temp");
+        fs::write(&staged,serde_json::json!({"project_id":project.id,"created_at":project.created_at,"permissions":{"vault":vault}}).to_string()).unwrap();
+        fs::rename(staged, &grant).unwrap();
+    };
+    save(true);
+    let credential = home.data_dir.join("codex-windows-desktop-mailbox.json");
+    fs::write(&credential, "old").unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
+    let fence = HomeFence::new(&tmp).unwrap();
+    let worker = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let probe = tmp.path().join("probe.cjs");
+    fs::write(&probe, include_str!("support/terminal_grants.cjs")).unwrap();
+    let start = |name: &str, cwd: &Path| {
+        let target = EmbeddedTarget {
+            registry: &registry,
+            agent: AgentTool::Codex,
+            session_id: Some(name),
+            root_native_session_id: Some(name),
+            require_cwd: true,
+            launch_agent_id: None,
+            user_initiated: true,
+        };
+        let cmd = AgentToolCommand {
+            program: std::env::var("NOENDING_TEST_NODE").unwrap(),
+            args: vec![
+                probe.display().to_string(),
+                name.into(),
+                grant.display().to_string(),
+                credential.display().to_string(),
+                worker.display().to_string(),
+            ],
+            cwd: Some(cwd.to_owned()),
+        };
+        fence
+            .launch(&cmd, worker, &host, &target)
+            .unwrap()
+            .terminal_id
+            .unwrap()
+    };
+    let wait = |id: &str, expected: &str| {
+        let start = Instant::now();
+        loop {
+            let snapshot = registry.attach(id).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(snapshot.scrollback)
+                .unwrap();
+            let output = String::from_utf8_lossy(&bytes);
+            if expected.is_empty() && !snapshot.summary.live
+                || !expected.is_empty() && output.contains(expected)
+            {
+                break;
+            }
+            assert!(
+                snapshot.summary.live && start.elapsed() < Duration::from_secs(15),
+                "{expected} {output}"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let own = start("owner", &owner);
+    wait(&own, "OWNER_READY");
+    let full = start("guest", &ordinary);
+    wait(&full, "GUEST_READY");
+    let (peer, _) = create("Peer");
+    let peer_file = peer.join("probe");
+    fs::write(&peer_file, "private").unwrap();
+    fs::write(credential.with_extension("tmp"), "new").unwrap();
+    fs::rename(credential.with_extension("tmp"), &credential).unwrap();
+    fs::write(tmp.path().join("peer.txt"), peer_file.to_str().unwrap()).unwrap();
+    for id in [&own, &full] {
+        registry.write(id, "p").unwrap();
+        wait(id, "CHECKED");
+    }
+    assert_eq!(fs::read(&peer_file).unwrap(), b"private+");
+    assert_eq!(fs::read(&credential).unwrap(), b"new");
+    assert!(owner.join("own-file").is_file());
+    save(false);
+    wait(&full, "");
+    assert!(registry.has_live("owner"));
+    registry.write(&own, "q").unwrap();
+    wait(&own, "");
+    assert_eq!(registry.attach(&own).unwrap().summary.exit_code, Some(0));
 }

@@ -4,10 +4,8 @@
 mod antigravity;
 #[cfg(target_os = "macos")]
 pub(super) mod macos;
-// The experimental mixed-grant layout is tested separately from the
-// all-denied Home boundary used by the Windows worker.
-#[cfg(all(windows, test))]
-mod windows;
+#[cfg(windows)]
+pub(super) mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     clean_stale_credentials, isolated_transcript, native_source_is_physical,
@@ -26,7 +24,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(target_os = "macos", test))]
 const DATA_CONTROLS: &[&str] = &[
     crate::workspace::file_permissions::DIRECTORY,
     "desktop-connector",
@@ -261,12 +258,35 @@ impl FileScope {
     }
 
     #[cfg(windows)]
-    pub(super) fn permits_whole_home_denial(&self, home: &Path) -> bool {
-        self.agent.is_none()
-            && self.archive_root.is_some()
-            && self.own_archives.is_empty()
-            && !self.cwd.starts_with(home)
-            && self.excluded.iter().all(|path| path.starts_with(home))
+    pub(super) fn windows_layout(
+        &self,
+        home: &Path,
+        previous: &[PathBuf],
+    ) -> Result<windows::Layout> {
+        let covered = |path: &Path| {
+            std::iter::once(home)
+                .chain(previous.iter().map(PathBuf::as_path))
+                .any(|root| {
+                    crate::workspace::is_within(&path.to_string_lossy(), &root.to_string_lossy())
+                })
+        };
+        if !self.excluded.iter().all(|path| covered(path))
+            || previous.iter().any(|p| self.cwd.starts_with(p))
+        {
+            return Err(other("终端权限涉及未受保护的目录。"));
+        }
+        if self.archive_root.is_none() {
+            return Ok(windows::Layout::Granted);
+        }
+        if self.agent.is_none() && !covered(&self.cwd) {
+            return Ok(windows::Layout::Private);
+        }
+        if let (Some(agent), Some(own)) = (self.agent, self.own_archives.first()) {
+            if self.own_archives.len() == 1 && own == &home.join("agents").join(agent.to_string()) {
+                return Ok(windows::Layout::Owner(agent));
+            }
+        }
+        Err(other("无法确认智能体对当前目录的独立访问权限。"))
     }
 }
 

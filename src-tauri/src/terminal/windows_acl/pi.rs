@@ -63,13 +63,13 @@ fn matches_cwd(reported: Option<&str>, expected: &Path) -> bool {
         .is_some_and(|(a, b)| is_within(a, b) && is_within(b, a))
 }
 
-fn check_header(file: &File, binding: &Binding) -> Result<()> {
+fn check_header(file: &File, id: &str, cwd: &Path) -> Result<()> {
     let mut line = Vec::new();
     BufReader::new(file.take(1024 * 1024)).read_until(b'\n', &mut line)?;
     let header: serde_json::Value = serde_json::from_slice(&line)?;
     if header["type"] != "session"
-        || header["id"] != binding.native_id
-        || !matches_cwd(header["cwd"].as_str(), &binding.cwd)
+        || header["id"] != id
+        || !matches_cwd(header["cwd"].as_str(), cwd)
     {
         return Err(other("Pi 续接记录与当前会话或工作目录不符。"));
     }
@@ -81,7 +81,8 @@ impl Admission {
         tool: &AgentToolCommand,
         terminal_id: &str,
         binding: &Binding,
-        root: &Path,
+        sandbox: Option<&Path>,
+        app: Option<tauri::AppHandle>,
     ) -> Result<(Self, AgentToolCommand)> {
         let invalid = || other("无法核实 Pi 会话选择器或记录位置。");
         let id = binding.native_id.clone();
@@ -91,8 +92,34 @@ impl Admission {
         {
             return Err(invalid());
         }
-        let directory = root.join("pi-sessions");
-        std::fs::create_dir_all(&directory)?;
+        let directory = if let Some(root) = sandbox {
+            let dir = root.join("pi-sessions");
+            std::fs::create_dir_all(&dir)?;
+            dir
+        } else {
+            let store = crate::platform::paths::resolve_agent_data_dir(binding.agent)
+                .filter(|p| p.is_absolute())
+                .ok_or_else(invalid)?;
+            std::fs::create_dir_all(&store)?;
+            if !matches_cwd(store.to_str(), &store.canonicalize()?) {
+                return Err(invalid());
+            }
+            let dir = if let Some(session) = binding.session.get() {
+                let parent = Path::new(&session.source).parent().ok_or_else(invalid)?;
+                if parent != store && parent.parent() != Some(&store) {
+                    return Err(invalid());
+                }
+                parent.to_owned()
+            } else {
+                let fresh = store.join(format!("noending-{id}"));
+                std::fs::create_dir(&fresh)?;
+                fresh
+            };
+            if !matches_cwd(dir.to_str(), &dir.canonicalize()?) {
+                return Err(invalid());
+            }
+            dir
+        };
         let directory_handle = pin(&directory, true)?;
         let mut options = tool.args.iter().take_while(|arg| arg.as_str() != "--");
         let mut selector = None;
@@ -117,7 +144,7 @@ impl Admission {
                     && Path::new(path).parent() == Some(&directory) =>
             {
                 let file = pin(Path::new(path), false)?;
-                check_header(&file, binding)?;
+                check_header(&file, &binding.native_id, &binding.cwd)?;
                 Some((PathBuf::from(path), file))
             }
             _ => return Err(invalid()),
@@ -132,12 +159,17 @@ impl Admission {
             ],
         );
         let cwd = binding.cwd.clone();
+        let terminal_id = terminal_id.to_owned();
         let state = Arc::new(Mutex::new(State::Pending(Instant::now())));
         let observed = state.clone();
         prepared.bridge.activate(Arc::new(move |event| {
             let _pin = &directory_handle;
             let mut current = observed.lock().unwrap_or_else(|e| e.into_inner());
-            let path = event.source_path.map(PathBuf::from).unwrap_or_default();
+            let path = event
+                .source_path
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_default();
             if event.native_id != id
                 || path.parent() != Some(&directory)
                 || !path.extension().is_some_and(|e| e == "jsonl")
@@ -162,11 +194,31 @@ impl Admission {
                 State::Confirmed(expected) => expected == &path,
                 State::Revoked => false,
             };
-            *current = if same_source {
-                State::Confirmed(path)
-            } else {
-                State::Revoked
-            };
+            if !same_source {
+                *current = State::Revoked;
+                return;
+            }
+            *current = State::Confirmed(path.clone());
+            drop(current);
+            if let Some(app) = &app {
+                use tauri::Manager;
+                let registry = app.state::<crate::terminal::TerminalRegistry>();
+                let db = &app.state::<crate::commands::AppState>().db;
+                // Pi can announce a session before its first persisted line.
+                // Never ask ingestion to scan surrounding global histories.
+                if matches!(path.try_exists(), Ok(false)) {
+                    registry.apply_native_identity(db, &terminal_id, &event);
+                    return;
+                }
+                let Ok(file) = pin(&path, false) else {
+                    return;
+                };
+                if check_header(&file, &id, &cwd).is_ok() {
+                    if let Some(scope) = registry.native_ingest_request(db, &terminal_id, &event) {
+                        crate::commands::ingestion::enqueue(app, scope);
+                    }
+                }
+            }
         }));
         Ok((
             Self {
@@ -191,7 +243,8 @@ impl Admission {
         let Ok(file) = pin(path, false) else {
             return false;
         };
-        check_header(&file, binding).is_ok() && self.new_file.set(file).is_ok()
+        check_header(&file, &binding.native_id, &binding.cwd).is_ok()
+            && self.new_file.set(file).is_ok()
     }
 
     pub(super) fn confirmed(&self) -> bool {

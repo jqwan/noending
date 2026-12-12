@@ -207,6 +207,8 @@ pub struct VerifiedTerminalAccess {
 /// Managed app state; `app` is `Some` in production (events flow to the
 /// webview) and `None` in tests (emits are skipped, everything else runs).
 pub struct TerminalRegistry {
+    #[cfg(windows)]
+    windows_boundary: Mutex<std::sync::Weak<windows_acl::Boundary>>,
     records: Mutex<HashMap<String, std::sync::Arc<Mutex<TerminalRecord>>>>,
     #[cfg(windows)]
     output_flows: Mutex<HashMap<String, std::sync::Arc<flow::OutputFlow>>>,
@@ -270,6 +272,8 @@ impl TerminalRegistry {
     }
     pub fn new(app: Option<AppHandle>) -> Self {
         Self {
+            #[cfg(windows)]
+            windows_boundary: Mutex::default(),
             records: Mutex::new(HashMap::new()),
             #[cfg(windows)]
             output_flows: Mutex::new(HashMap::new()),
@@ -1471,6 +1475,12 @@ fn spawn_embedded_with_management(
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
     #[cfg(windows)]
+    let isolated = match (target.registry.app.as_ref(), isolated) {
+        (Some(app), None) => Some(windows_acl::desktop(app, cmd, target)?),
+        (Some(_), Some(_)) => return Err(other("桌面不能接收外部构造的终端权限。")),
+        (None, value) => value,
+    };
+    #[cfg(windows)]
     let terminal_id = isolated
         .as_ref()
         .map(|launch| launch.terminal_id.clone())
@@ -1484,7 +1494,7 @@ fn spawn_embedded_with_management(
     #[cfg(not(any(windows, target_os = "macos")))]
     let unsupported = true;
     #[cfg(not(target_os = "macos"))]
-    if app.is_some() || (unsupported && !cfg!(test)) {
+    if unsupported && (app.is_some() || !cfg!(test)) {
         return Err(other(format!(
             "此平台暂不支持 {} 的内嵌终端文件隔离，已拒绝启动。",
             target.agent.display_name()
@@ -1530,7 +1540,9 @@ fn spawn_embedded_with_management(
         None if app.is_some() => identity::prepare(cmd, target.agent, &terminal_id)?,
         None => None,
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let prepared_identity: Option<identity::PreparedIdentityBridge> = None;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let prepared_identity = if app.is_some() {
         identity::prepare(cmd, target.agent, &terminal_id)?
     } else {

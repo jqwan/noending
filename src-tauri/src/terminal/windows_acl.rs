@@ -1,6 +1,13 @@
-//! Non-inheriting deny entries on pinned NTFS objects. An entire Home
-//! boundary covers future children and replacement files without a watcher.
+//! Per-scope deny entries on pinned NTFS objects. No change to the host token.
+//! New children receive one level of protection at creation, before publication.
+use super::isolation::windows::Layout;
 use super::windows_token::Marker;
+use crate::{
+    domain::AgentTool,
+    error::{other, Result},
+    workspace::home::NoEndingHome,
+};
+use std::{path::PathBuf, sync::Arc};
 mod pi;
 use std::{
     fs::File,
@@ -17,14 +24,22 @@ use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
-    System::SystemServices::{ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION},
+    System::SystemServices::{
+        ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+    },
 };
 
 /// Full denial for an ordinary project outside a disposable Home. A supplied
 /// path or environment variable alone can never enable ACL changes.
 pub struct HomeFence<'a> {
     root: &'a tempfile::TempDir,
+    boundary: Arc<Boundary>,
+}
+pub(super) struct Boundary {
+    root: PathBuf,
+    previous: Vec<PathBuf>,
     lease: Lease,
+    policies: std::sync::Mutex<std::collections::BTreeMap<Layout, Lease>>,
     _owner: File,
 }
 pub(super) struct Prepared {
@@ -47,6 +62,8 @@ pub(super) struct Binding {
     user_initiated: bool,
     revoked: AtomicBool,
     pi: Option<pi::Admission>,
+    _boundary: Arc<Boundary>,
+    launch_agent: Option<uuid::Uuid>,
 }
 
 struct BoundSession {
@@ -133,15 +150,158 @@ impl Binding {
         record.summary.session_id.as_ref() == self.session.get().map(|s| &s.id)
             && record.root_native_session_id.as_ref() == Some(&self.native_id)
             && record.summary.agent == self.agent
-            && record.launch_agent_id == self.scope.agent
+            && record.launch_agent_id == self.launch_agent
     }
 }
 
-impl<'a> HomeFence<'a> {
-    pub fn new(root: &'a tempfile::TempDir) -> io::Result<Self> {
-        let home = root.path().canonicalize()?.join("home");
+impl Boundary {
+    fn marker(home: uuid::Uuid, layout: Layout) -> uuid::Uuid {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(home.as_bytes());
+        match layout {
+            Layout::Owner(id) => hash.update(id.as_bytes()),
+            Layout::Granted => hash.update(b"vault"),
+            Layout::Private => return home,
+        }
+        uuid::Uuid::from_bytes(hash.finalize()[..16].try_into().unwrap())
+    }
+
+    fn journal(root: &Path) -> PathBuf {
+        root.join(".access/terminal-policies.json")
+    }
+
+    fn record(root: &Path, layouts: &[Layout]) -> io::Result<()> {
+        crate::cli::transport::publish_private(
+            &Self::journal(root),
+            &serde_json::to_string(layouts)?,
+        )
+        .map_err(|e| io::Error::other(e.message))
+    }
+
+    // This ledger contains scope identifiers only. Never take an ACL path
+    // or an arbitrary SID from disk. Run with both owner and worker locks.
+    fn recover(root: &Path, previous: &[PathBuf], seed: uuid::Uuid) -> Result<()> {
+        let data = match crate::platform::file_lock::read_control(&Self::journal(root)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        let layouts: Vec<Layout> = serde_json::from_slice(&data)?;
+        if layouts.is_empty() {
+            return Ok(());
+        }
+        for layout in layouts {
+            if layout == Layout::Private {
+                return Err(other("无效的终端隔离恢复记录。"));
+            }
+            let mut lease = Lease::with_id(Self::marker(seed, layout))?;
+            for old in previous {
+                lease.apply(old, 0, 0)?;
+            }
+            for sub in [
+                "",
+                "vault",
+                "agents",
+                "data",
+                "runtime",
+                "vault/agents",
+                "vault/data",
+            ] {
+                let path = root.join(sub);
+                if !path.try_exists()? {
+                    continue;
+                }
+                if path.canonicalize()? != path
+                    || path.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT
+                        != 0
+                {
+                    return Err(other("恢复终端隔离权限时遇到重定向。"));
+                }
+                for flags in [0, child_flags(true), child_flags(false)] {
+                    lease.apply(&path, 0, flags)?;
+                }
+                lease.tracked.push(path);
+            }
+            lease.release()?;
+        }
+        Self::record(root, &[])?;
+        Ok(())
+    }
+
+    fn policy(&self, layout: Layout) -> Result<(uuid::Uuid, String)> {
+        use std::collections::btree_map::Entry;
+        let describe =
+            |lease: &Lease| -> Result<_> { Ok((lease.id, serde_json::to_string(&lease.checks)?)) };
+        if layout == Layout::Private {
+            return describe(&self.lease);
+        }
+        let mut active = self
+            .policies
+            .lock()
+            .map_err(|_| other("终端权限状态不可用"))?;
+        if !active.contains_key(&layout) {
+            let mut layouts = active.keys().copied().collect::<Vec<_>>();
+            layouts.push(layout);
+            Self::record(&self.root, &layouts)?;
+        }
+        let lease = match active.entry(layout) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let own = if let Layout::Owner(id) = layout {
+                    Some(self.root.join("agents").join(id.to_string()))
+                } else {
+                    None
+                };
+                let mut lease = Lease::with_id(Self::marker(self.lease.id, layout))?;
+                super::isolation::windows::apply(
+                    &mut lease,
+                    &self.root,
+                    layout == Layout::Granted,
+                    own.as_deref(),
+                )?;
+                for old in &self.previous {
+                    lease.protect_object(old, FILE_ALL_ACCESS)?;
+                }
+                entry.insert(lease)
+            }
+        };
+        describe(lease)
+    }
+
+    fn acquire(active: &NoEndingHome, sandbox: Option<&Path>) -> Result<Self> {
+        let physical = |root: &Path| -> Result<PathBuf> {
+            let path = root.canonicalize()?;
+            // Never apply a policy to a drive root, a redirect, or an arbitrary
+            // path from a migration record. Only accept materialized local Homes.
+            if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::VerbatimDisk(_)))
+                || path.parent().is_none()
+                || sandbox.is_some_and(|temp| !path.starts_with(temp) || path == temp)
+                || !crate::workspace::is_within(&path.to_string_lossy(), &root.to_string_lossy())
+                || !crate::workspace::is_within(&root.to_string_lossy(), &path.to_string_lossy())
+            {
+                return Err(other("存储目录不是可以安全隔离的本地物理路径。"));
+            }
+            for part in [".access", ".access/lock", "data", "data/noending.db"] {
+                let meta = path.join(part).symlink_metadata()?;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    || meta.is_dir() != matches!(part, ".access" | "data")
+                {
+                    return Err(other("存储目录缺少可信的数据库或访问锁。"));
+                }
+            }
+            Ok(path)
+        };
+        let home = physical(&active.root)?;
+        let mut previous = Vec::new();
+        for old in crate::workspace::home::relocation::protected_homes(active)? {
+            let old = physical(&old)?;
+            if old.starts_with(&home) || home.starts_with(&old) {
+                return Err(other("当前和历史存储目录不能嵌套。"));
+            }
+            previous.push(old);
+        }
         if !home.symlink_metadata()?.is_dir() {
-            return Err(io::ErrorKind::InvalidInput.into());
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
         // One owner shares its marker across terminals. Use the directory's
         // stable identity to re-adopt a previous deny on crash recovery.
@@ -160,23 +320,43 @@ impl<'a> HomeFence<'a> {
             .truncate(false)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(0)
-            .open(root.path().join(".terminal-owner"))?;
+            .open(home.join(".access/terminal-owner"))?;
         let mut hash = Sha256::new();
         hash.update(b"noending/disposable-home-deny/v1");
         hash.update(meta.dev().to_le_bytes());
         hash.update(meta.ino().to_le_bytes());
         let id = uuid::Uuid::from_bytes(hash.finalize()[..16].try_into().unwrap());
-        match worker_lock(&home, false) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => drop(worker_lock(&home, true)?),
-            result => drop(result?),
-        }
+        let _exclusive = worker_lock(&home, true)?;
+        Self::recover(&home, &previous, id)?;
         let mut lease = Lease::with_id(id)?;
-        lease.protect(root, &home, FILE_ALL_ACCESS)?;
+        for directory in std::iter::once(&home).chain(&previous) {
+            lease.protect_object(directory, FILE_ALL_ACCESS)?;
+        }
         Ok(Self {
-            root,
+            root: home,
+            previous,
             lease,
+            policies: Default::default(),
             _owner: owner,
         })
+    }
+}
+
+impl<'a> HomeFence<'a> {
+    pub fn new(root: &'a tempfile::TempDir) -> Result<Self> {
+        let home = NoEndingHome::new(
+            root.path()
+                .join("home")
+                .to_str()
+                .ok_or_else(|| other("Home 路径无效"))?,
+            None,
+        )
+        .ok_or_else(|| other("Home 路径无效"))?;
+        let boundary = Arc::new(Boundary::acquire(
+            &home,
+            Some(&root.path().canonicalize()?),
+        )?);
+        Ok(Self { root, boundary })
     }
 
     /// Run the normal PTY and terminal registry path with a disposable Home
@@ -190,25 +370,19 @@ impl<'a> HomeFence<'a> {
     ) -> crate::error::Result<crate::platform::launcher::LaunchOutcome> {
         if target.registry.app.is_some()
             || (target.session_id.is_none() && target.agent != crate::domain::AgentTool::Pi)
-            || target.launch_agent_id.is_some()
         {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
-        let endpoint = host
-            .terminal_rpc_socket()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?
-            .to_owned();
         let cwd = tool
             .cwd
             .as_deref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
             .canonicalize()?;
         let root = self.root.path().canonicalize()?;
-        if !cwd.starts_with(&root) || cwd.starts_with(root.join("home")) {
+        if !cwd.starts_with(&root) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
-        use super::isolation::FileScope;
-        use crate::{storage::Db, workspace::home::NoEndingHome};
+
         let home = self
             .root
             .path()
@@ -216,59 +390,142 @@ impl<'a> HomeFence<'a> {
             .to_str()
             .and_then(|p| NoEndingHome::new(p, None))
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        if !host.serves_home(&home) {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
-        let db = Db::open(&home.db_path)?;
-        let scope = FileScope::resolve(&db, &home, &cwd, target.session_id, target.user_initiated)?;
-        if !scope.permits_whole_home_denial(&root.join("home")) {
-            return Err(crate::error::other(
-                "此终端需要单独的档案访问授权，无法按整目录隔离启动。",
-            ));
-        }
-        let native_id = target
-            .root_native_session_id
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| crate::error::other("缺少原生会话编号。"))?;
-        let session = std::sync::OnceLock::new();
-        if let Some(id) = target.session_id {
-            let row = db
-                .get_session(id)?
-                .ok_or_else(|| crate::error::other("会话已失效"))?;
-            session.get_or_init(|| BoundSession::from(&row));
-        } else if db
-            .find_session_by_root_native_id(target.agent, native_id)?
-            .is_some()
-        {
-            return Err(crate::error::other("原生会话编号已绑定，无法用于新会话。"));
-        }
-        let terminal_id = crate::storage::new_id();
-        let mut binding = Binding {
+        let prepared = prepare(
+            tool,
+            worker,
+            host,
+            target,
             home,
-            db,
-            scope,
-            session,
-            native_id: native_id.into(),
-            agent: target.agent,
-            cwd,
-            user_initiated: target.user_initiated,
-            revoked: AtomicBool::new(false),
-            pi: None,
-        };
-        if !binding.valid() {
-            return Err(crate::error::other("终端身份或档案权限已变更，无法启动。"));
-        }
-        let observed;
-        let runtime = if target.agent == crate::domain::AgentTool::Pi {
-            let (admission, command) =
-                pi::Admission::prepare(tool, &terminal_id, &binding, self.root.path())?;
-            observed = command;
-            binding.pi = Some(admission);
-            &observed
+            self.boundary.clone(),
+            Some(self.root.path()),
+        )?;
+        super::spawn_embedded_with_management(tool, target, false, Some(prepared))
+    }
+}
+
+/// A desktop launch always derives authority from the running host, not
+/// from an environment flag or a caller-supplied Home.
+pub(super) fn desktop(
+    app: &tauri::AppHandle,
+    tool: &crate::adapters::AgentToolCommand,
+    target: &super::EmbeddedTarget,
+) -> Result<Prepared> {
+    use tauri::Manager;
+    if target.agent != AgentTool::Pi {
+        return Err(other(
+            "当前工具或智能体档案尚无可核验的 Windows 终端隔离策略。",
+        ));
+    }
+    let home =
+        crate::commands::noending_home(app).ok_or_else(|| other("缺少运行中的存储目录。"))?;
+    let host = app.state::<crate::session_control::DesktopHost>();
+    if !host.serves_home(&home) || host.terminal_rpc_socket().is_none() {
+        return Err(other("本机会话工具连接未就绪。"));
+    }
+    let worker = crate::cli::executable()?;
+    if !cfg!(debug_assertions) && worker.file_name().is_none_or(|n| n != "ne.exe") {
+        return Err(other("缺少随应用安装的 ne.exe。"));
+    }
+    let boundary = {
+        let mut slot = target
+            .registry
+            .windows_boundary
+            .lock()
+            .map_err(|_| other("终端隔离状态不可用"))?;
+        if let Some(active) = slot.upgrade() {
+            active
         } else {
-            tool
-        };
-        let mut cmd = super::spawn::windows_worker_command(runtime, worker, self.lease.id)?;
+            let active = Arc::new(Boundary::acquire(&home, None)?);
+            *slot = Arc::downgrade(&active);
+            active
+        }
+    };
+    prepare(tool, &worker, &host, target, home, boundary, None)
+}
+
+fn prepare(
+    tool: &crate::adapters::AgentToolCommand,
+    worker: &Path,
+    host: &crate::session_control::DesktopHost,
+    target: &super::EmbeddedTarget,
+    home: NoEndingHome,
+    boundary: Arc<Boundary>,
+    sandbox: Option<&Path>,
+) -> Result<Prepared> {
+    use super::isolation::FileScope;
+    use crate::storage::Db;
+    let cwd = tool
+        .cwd
+        .as_ref()
+        .ok_or_else(|| other("缺少隔离终端工作目录"))?
+        .canonicalize()?;
+    let endpoint = host
+        .terminal_rpc_socket()
+        .ok_or_else(|| other("会话工具连接不可用"))?
+        .to_owned();
+    if !host.serves_home(&home) || home.root.canonicalize()? != boundary.root {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    let db = Db::open(&home.db_path)?;
+    let scope = FileScope::resolve(&db, &home, &cwd, target.session_id, target.user_initiated)?;
+    if (target.session_id.is_none() && target.launch_agent_id != scope.agent)
+        || (target.session_id.is_some() && target.launch_agent_id.is_some())
+    {
+        return Err(other("终端启动身份与当前档案不符。"));
+    }
+    let layout = scope.windows_layout(&boundary.root, &boundary.previous)?;
+    let native_id = target
+        .root_native_session_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| crate::error::other("缺少原生会话编号。"))?;
+    let session = std::sync::OnceLock::new();
+    if let Some(id) = target.session_id {
+        let row = db
+            .get_session(id)?
+            .ok_or_else(|| crate::error::other("会话已失效"))?;
+        session.get_or_init(|| BoundSession::from(&row));
+    } else if db
+        .find_session_by_root_native_id(target.agent, native_id)?
+        .is_some()
+    {
+        return Err(crate::error::other("原生会话编号已绑定，无法用于新会话。"));
+    }
+    let terminal_id = crate::storage::new_id();
+    let mut binding = Binding {
+        home,
+        db,
+        scope,
+        session,
+        native_id: native_id.into(),
+        agent: target.agent,
+        cwd,
+        user_initiated: target.user_initiated,
+        revoked: AtomicBool::new(false),
+        pi: None,
+        _boundary: boundary.clone(),
+        launch_agent: target.launch_agent_id,
+    };
+    if !binding.valid() {
+        return Err(crate::error::other("终端身份或档案权限已变更，无法启动。"));
+    }
+    let observed;
+    let runtime = if target.agent == crate::domain::AgentTool::Pi {
+        let (admission, command) = pi::Admission::prepare(
+            tool,
+            &terminal_id,
+            &binding,
+            sandbox,
+            target.registry.app.clone(),
+        )?;
+        observed = command;
+        binding.pi = Some(admission);
+        &observed
+    } else {
+        tool
+    };
+    let (marker, checks) = boundary.policy(layout)?;
+    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker)?;
+    if let Some(root) = sandbox {
         cmd.env_clear();
         // Pi resolves Git Bash from ProgramFiles before searching PATH,
         // which may otherwise select the WindowsApps WSL alias.
@@ -284,18 +541,6 @@ impl<'a> HomeFence<'a> {
                 cmd.env(key, value);
             }
         }
-        let worker_dir = worker
-            .parent()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        cmd.env(
-            "PATH",
-            std::env::join_paths(
-                std::iter::once(worker_dir.to_path_buf())
-                    .chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute())),
-            )
-            .map_err(crate::error::other)?,
-        );
         for key in [
             "USERPROFILE",
             "HOME",
@@ -304,21 +549,39 @@ impl<'a> HomeFence<'a> {
             "APPDATA",
             "LOCALAPPDATA",
         ] {
-            cmd.env(key, self.root.path());
+            cmd.env(key, root);
         }
-        cmd.env("NOENDING_HOME", self.root.path().join("home"));
-        super::spawn_embedded_with_management(
-            tool,
-            target,
-            false,
-            Some(Prepared {
-                command: cmd,
-                endpoint,
-                binding,
-                terminal_id,
-            }),
-        )
+    } else {
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("NOENDING_")
+            {
+                cmd.env_remove(key);
+            }
+        }
     }
+    let worker_dir = worker
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    cmd.env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(worker_dir.to_path_buf())
+                .chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute())),
+        )
+        .map_err(crate::error::other)?,
+    );
+    cmd.env("NOENDING_HOME", &binding.home.root);
+    cmd.env(super::windows_token::ACCESS_CHECKS, checks);
+    Ok(Prepared {
+        command: cmd,
+        endpoint,
+        binding,
+        terminal_id,
+    })
 }
 
 // A worker holds a read-sharing handle until the job is empty. If shutdown
@@ -340,15 +603,31 @@ pub(super) fn worker_lock(home: &Path, exclusive: bool) -> io::Result<File> {
     Ok(file)
 }
 
-impl Drop for HomeFence<'_> {
+impl Drop for Boundary {
     fn drop(&mut self) {
-        if let Ok(_exclusive) = worker_lock(&self.root.path().join("home"), true) {
+        let active = self.policies.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Ok(_exclusive) = worker_lock(&self.root, true) {
+            let mut clean = true;
+            for lease in active.values_mut() {
+                if let Err(error) = lease.release() {
+                    clean = false;
+                    eprintln!("NoEnding: terminal ACL cleanup: {error}");
+                }
+            }
+            if clean && !active.is_empty() {
+                let _ = Self::record(&self.root, &[]);
+            }
+            active.clear();
             if let Err(e) = self.lease.release() {
                 eprintln!("NoEnding: isolated Home cleanup failed: {e}");
             }
         }
         // Never retry outside the exclusive lock. A crash or a surviving
         // worker leaves just one deterministic deny, adopted on next open.
+        for lease in active.values_mut() {
+            lease.files.clear();
+            lease.tracked.clear();
+        }
         self.lease.files.clear();
     }
 }
@@ -371,7 +650,7 @@ fn ok(code: u32) -> io::Result<()> {
     }
 }
 
-fn edit(file: &File, marker: &Marker, rights: u32) -> io::Result<()> {
+fn edit(file: &File, marker: &Marker, rights: u32, flags: u32) -> io::Result<()> {
     static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _serial = EDIT
         .lock()
@@ -398,38 +677,100 @@ fn edit(file: &File, marker: &Marker, rights: u32) -> io::Result<()> {
             return Err(io::Error::other("null DACL"));
         }
         let _new;
-        {
-            // REVOKE_ACCESS does not remove a deny ACE. Match our own
-            // explicit deny by SID, leaving the rest of the live DACL intact.
-            for index in (0..u32::from((*dacl).AceCount)).rev() {
-                let mut raw = null_mut();
-                if GetAce(dacl, index, &mut raw) == 0 {
-                    return Err(io::Error::last_os_error());
+        // Owners otherwise have implicit WRITE_DAC even with a deny entry.
+        // Make the same standard owner rights explicit so the restricted SID's
+        // deny takes precedence. Refuse custom owner/deny policies: changing
+        // how these combine could change the actual owner's permissions.
+        let owner_mask = READ_CONTROL | WRITE_DAC;
+        let mut owner = None;
+        let mut other_marker = false;
+        let mut remove = None;
+        for index in 0..u32::from((*dacl).AceCount) {
+            let mut raw = null_mut();
+            if GetAce(dacl, index, &mut raw) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let header = &*raw.cast::<ACE_HEADER>();
+            let kind = u32::from(header.AceType);
+            if !matches!(kind, ACCESS_ALLOWED_ACE_TYPE | ACCESS_DENIED_ACE_TYPE) {
+                if rights != 0 {
+                    return Err(io::Error::other("unsupported access control entry"));
                 }
-                let header = &*raw.cast::<ACE_HEADER>();
-                if u32::from(header.AceType) == ACCESS_DENIED_ACE_TYPE && header.AceFlags == 0 {
-                    let ace = raw.cast::<ACCESS_DENIED_ACE>();
-                    if EqualSid((&raw mut (*ace).SidStart).cast(), marker.ptr()) != 0 {
-                        if rights != 0 && (*ace).Mask == rights {
+                continue;
+            }
+            // ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE share the standard layout.
+            let ace = raw.cast::<ACCESS_DENIED_ACE>();
+            let sid = (&raw mut (*ace).SidStart).cast();
+            let same_flags = u32::from(header.AceFlags) == flags;
+            if kind == ACCESS_DENIED_ACE_TYPE && marker.is_marker(sid) {
+                if same_flags {
+                    if EqualSid(sid, marker.ptr()) != 0 {
+                        if (*ace).Mask == rights && rights != 0 {
                             return Ok(());
                         }
-                        if DeleteAce(dacl, index) == 0 {
-                            return Err(io::Error::last_os_error());
-                        }
+                        remove = Some(index);
+                    } else {
+                        other_marker = true;
                     }
                 }
+            } else if kind == ACCESS_DENIED_ACE_TYPE && (*ace).Mask & owner_mask != 0 && rights != 0
+            {
+                return Err(io::Error::other(
+                    "existing deny affects implicit owner rights",
+                ));
+            } else if IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0 && same_flags {
+                if kind != ACCESS_ALLOWED_ACE_TYPE || (*ace).Mask != owner_mask || owner.is_some() {
+                    return Err(io::Error::other("custom owner rights"));
+                }
+                owner = Some(index);
             }
         }
         if rights == 0 {
+            let Some(index) = remove else {
+                return Ok(());
+            };
+            let owner = owner.filter(|_| !other_marker);
+            let mut indices = vec![index];
+            indices.extend(owner);
+            indices.sort_unstable();
+            for index in indices.into_iter().rev() {
+                if DeleteAce(dacl, index) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             updated = dacl;
         } else {
-            let mut entry = EXPLICIT_ACCESS_W {
-                grfAccessMode: DENY_ACCESS,
-                grfAccessPermissions: rights,
-                ..Default::default()
-            };
-            BuildTrusteeWithSidW(&mut entry.Trustee, marker.ptr());
-            ok(SetEntriesInAclW(1, &entry, dacl, &mut updated))?;
+            if remove.is_some() || (owner.is_some() && !other_marker) {
+                return Err(io::Error::other(
+                    "unrecognized owner or existing terminal policy",
+                ));
+            }
+            let mut entries = [EXPLICIT_ACCESS_W::default(); 2];
+            entries[0].grfAccessMode = DENY_ACCESS;
+            entries[0].grfAccessPermissions = rights;
+            entries[0].grfInheritance = flags;
+            BuildTrusteeWithSidW(&mut entries[0].Trustee, marker.ptr());
+            let mut owner_sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+            let mut len = SECURITY_MAX_SID_SIZE;
+            if CreateWellKnownSid(
+                WinCreatorOwnerRightsSid,
+                null_mut(),
+                owner_sid.as_mut_ptr().cast(),
+                &mut len,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            entries[1].grfAccessMode = GRANT_ACCESS;
+            entries[1].grfAccessPermissions = owner_mask;
+            entries[1].grfInheritance = flags;
+            BuildTrusteeWithSidW(&mut entries[1].Trustee, owner_sid.as_mut_ptr().cast());
+            ok(SetEntriesInAclW(
+                if owner.is_some() { 1 } else { 2 },
+                entries.as_ptr(),
+                dacl,
+                &mut updated,
+            ))?;
             _new = Local(updated.cast());
         }
         let mut sd = SECURITY_DESCRIPTOR::default();
@@ -447,7 +788,16 @@ fn edit(file: &File, marker: &Marker, rights: u32) -> io::Result<()> {
 pub(super) struct Lease {
     pub marker: Marker,
     pub id: uuid::Uuid,
-    files: Vec<File>,
+    files: Vec<(File, u32)>,
+    tracked: Vec<PathBuf>,
+    checks: Vec<(PathBuf, u32)>,
+}
+
+fn child_flags(files: bool) -> u32 {
+    INHERIT_ONLY_ACE
+        | NO_PROPAGATE_INHERIT_ACE
+        | CONTAINER_INHERIT_ACE
+        | if files { OBJECT_INHERIT_ACE } else { 0 }
 }
 
 impl Lease {
@@ -460,21 +810,32 @@ impl Lease {
             id,
             marker: Marker::from_id(id)?,
             files: vec![],
+            tracked: vec![],
+            checks: vec![],
         })
     }
-    pub fn protect(
-        &mut self,
-        temp: &tempfile::TempDir,
-        path: &Path,
-        rights: u32,
-    ) -> io::Result<()> {
-        let home = temp.path().canonicalize()?.join("home");
-        if !path.starts_with(&home) || path.canonicalize()? != path {
-            return Err(io::Error::other("outside isolated physical Home"));
+    pub fn protect_object(&mut self, path: &Path, rights: u32) -> io::Result<()> {
+        self.apply(path, rights, 0)?;
+        self.checks.push((path.to_owned(), rights));
+        Ok(())
+    }
+
+    pub fn protect_new_children(&mut self, path: &Path, files: bool) -> io::Result<()> {
+        self.apply(path, FILE_ALL_ACCESS, child_flags(files))?;
+        self.tracked.push(path.to_owned());
+        Ok(())
+    }
+    fn apply(&mut self, path: &Path, rights: u32, flags: u32) -> io::Result<()> {
+        if path.canonicalize()? != path {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let file = File::options()
             .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(
+                FILE_SHARE_READ
+                    | FILE_SHARE_WRITE
+                    | if path.is_file() { FILE_SHARE_DELETE } else { 0 },
+            )
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -490,15 +851,33 @@ impl Lease {
                 return Err(io::Error::other("multiple names for protected file"));
             }
         }
-        edit(&file, &self.marker, rights)?;
-        self.files.push(file);
+        edit(&file, &self.marker, rights, flags)?;
+        if file.metadata()?.is_dir() && rights != 0 {
+            self.files.push((file, flags));
+        }
         Ok(())
     }
 
     pub fn release(&mut self) -> io::Result<()> {
-        while let Some(file) = self.files.last() {
+        // Stop inheritance before sweeping immediate children while all
+        // original directories are still pinned against replacement.
+        for (file, flags) in &self.files {
+            if *flags != 0 {
+                edit(file, &self.marker, 0, *flags)?;
+            }
+        }
+        for parent in std::mem::take(&mut self.tracked) {
+            for entry in parent.read_dir()? {
+                let path = entry?.path();
+                if path.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                    self.apply(&path, 0, 0)?;
+                    self.apply(&path, 0, INHERITED_ACE)?;
+                }
+            }
+        }
+        while let Some((file, flags)) = self.files.last() {
             // Re-read, removing only this marker. Other terminals can still be live.
-            edit(file, &self.marker, 0)?;
+            edit(file, &self.marker, 0, *flags)?;
             self.files.pop();
         }
         Ok(())
@@ -510,4 +889,46 @@ impl Drop for Lease {
             eprintln!("failed to release isolated ACL: {error}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let _access = home.acquire_access().unwrap();
+    let _db = crate::storage::Db::open(&home.db_path).unwrap();
+    let acquire = || Boundary::acquire(&home, Some(&root));
+    let boundary = acquire().unwrap();
+    let (id, _) = boundary.policy(Layout::Granted).unwrap();
+    let marker = Marker::from_id(id).unwrap();
+    let path = home.data_dir.join("codex-windows-desktop-mailbox.json");
+    crate::cli::transport::publish_private(&path, "fixture").unwrap();
+    let executable =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let read = || {
+        super::windows_token::Job::start(
+            &marker,
+            &executable,
+            r"/d /c type home\data\codex-windows-desktop-mailbox.json >nul",
+            temp.path(),
+        )
+        .unwrap()
+        .wait()
+        .unwrap()
+    };
+    let active = worker_lock(&home.root, false).unwrap();
+    drop(boundary);
+    assert!(acquire().is_err());
+    assert_ne!(read(), 0);
+    drop(active);
+    let recovered = acquire().unwrap();
+    assert_eq!(read(), 0);
+    assert_eq!(
+        std::fs::read_to_string(Boundary::journal(&home.root)).unwrap(),
+        "[]"
+    );
+    drop(recovered);
 }
