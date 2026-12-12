@@ -83,8 +83,55 @@ fn open_read_only(path: &Path) -> Result<Connection> {
     if !crate::terminal::native_sqlite_is_physical(path) {
         return Err(other("Antigravity 隔离会话数据库或辅助文件不是物理文件。"));
     }
+    sqlite_read_only(&path.canonicalize()?)
+}
+
+// Only the lifecycle helper runs under the Windows PTY token. Resolving a
+// final Win32 path can require directory access the child deliberately lacks,
+// even when it can read the selected file. The host still independently pins
+// and validates the store, summary, root relationship, workspace and file.
+#[cfg(windows)]
+fn open_hook_database(path: &Path) -> Result<Connection> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let invalid = || other("Antigravity 终端记录路径无效或已重定向。");
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(invalid());
+    }
+    let pin = |path: &Path, directory: bool| -> Result<std::fs::File> {
+        let file = std::fs::File::options()
+            .read(true)
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (directory && !meta.is_dir())
+            || (!directory && !meta.is_file())
+        {
+            return Err(invalid());
+        }
+        Ok(file)
+    };
+    let _parent = pin(path.parent().ok_or_else(invalid)?, true)?;
+    let _source = pin(path, false)?;
+    sqlite_read_only(path)
+}
+
+#[cfg(not(windows))]
+use self::open_read_only as open_hook_database;
+
+fn sqlite_read_only(path: &Path) -> Result<Connection> {
     let connection = Connection::open_with_flags(
-        path.canonicalize()?,
+        path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|e| {
@@ -271,7 +318,7 @@ fn user_workspace(payload: &[u8]) -> Option<String> {
 pub(crate) fn is_root_conversation(store_root: &Path, conversation_id: &str) -> bool {
     // Hooks also fire for subagents. Unknown relations must wait for a later
     // native event, just as discovery waits for the summaries row.
-    open_read_only(&store_root.join("conversation_summaries.db"))
+    open_hook_database(&store_root.join("conversation_summaries.db"))
         .ok()
         .and_then(|conn| {
             conn.query_row(
@@ -291,7 +338,7 @@ pub(crate) fn invocation_user_input(
     conversation_id: &str,
     initial_steps: u64,
 ) -> Option<(i64, String)> {
-    let conn = open_read_only(
+    let conn = open_hook_database(
         &store_root
             .join("conversations")
             .join(format!("{conversation_id}.db")),
@@ -1106,6 +1153,26 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn terminal_hook_reader_rejects_a_redirected_store_and_disallows_writes() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("store");
+        let link = base.path().join("link");
+        std::fs::create_dir(&real).unwrap();
+        let id = "11111111-2222-4333-8444-555555555555";
+        summaries(&real, &[(id, "example", "", "")]);
+        let path = real.join("conversation_summaries.db");
+        let db = open_hook_database(&path).unwrap();
+        assert!(db
+            .execute("DELETE FROM conversation_summaries", [])
+            .is_err());
+        assert!(is_root_conversation(&real, id));
+        junction::create(&real, &link).unwrap();
+        assert!(!is_root_conversation(&link, id));
+        junction::delete(&link).unwrap();
     }
 
     #[test]
