@@ -14,9 +14,12 @@ pub enum MessageDelivery {
 pub(super) fn submit_key(
     agent: crate::domain::AgentTool,
     delivery: MessageDelivery,
+    native_root: Option<&std::path::Path>,
 ) -> Result<&'static str, DeliveryError> {
     let settings = if agent == crate::domain::AgentTool::Antigravity {
-        let path = crate::platform::paths::resolve_antigravity_cli_dir()
+        let path = native_root
+            .map(std::path::Path::to_owned)
+            .or_else(crate::platform::paths::resolve_antigravity_cli_dir)
             .ok_or_else(|| error("agent_settings_unavailable", "无法定位 Antigravity 配置"))?
             .join("settings.json");
         match std::fs::read(&path) {
@@ -156,6 +159,29 @@ pub(super) fn write_submit(
 mod tests {
     use super::*;
     use crate::domain::AgentTool::*;
+    #[test]
+    fn antigravity_reminders_follow_the_launched_terminal_store() {
+        use MessageDelivery::*;
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let prefs = a.path().join("settings.json");
+        std::fs::write(&prefs, r#"{"queuedMessages":"send-immediately"}"#).unwrap();
+        assert_eq!(
+            submit_key(Antigravity, Queue, Some(a.path())).unwrap(),
+            "\x1bm"
+        );
+        assert_eq!(
+            submit_key(Antigravity, Queue, Some(b.path())).unwrap(),
+            "\r"
+        );
+        std::fs::write(&prefs, b"not json").unwrap();
+        assert!(submit_key(Antigravity, Steer, Some(a.path())).is_err());
+        assert_eq!(
+            submit_key(Antigravity, Steer, Some(b.path())).unwrap(),
+            "\x1bm"
+        );
+    }
+
     #[test]
     fn native_queue_and_steer_shortcuts_follow_platform_and_antigravity_preference() {
         use MessageDelivery::*;

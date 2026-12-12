@@ -132,6 +132,14 @@ impl Admission {
         }
     }
 
+    pub(super) fn root(&self) -> &Path {
+        &self.selection.root
+    }
+
+    pub(super) fn verified_resume(&self) -> bool {
+        self.selection.resume().is_some() && self.proof.get().is_some()
+    }
+
     pub(super) fn confirmed(&self) -> bool {
         self.confirmed.load(Ordering::Acquire)
     }

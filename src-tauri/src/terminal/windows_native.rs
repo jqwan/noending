@@ -183,8 +183,16 @@ impl Selection {
             .ancestors()
             .find(|ancestor| same_path(ancestor, &self.root))?;
         let relative = path.strip_prefix(prefix).ok()?;
-        if !relative.components().all(|c| matches!(c,Component::Normal(name) if name.to_str().is_some_and(|s| !s.contains(':') && !s.ends_with([' ','.']))))
-            || !is_layout(relative,self.agent,id) { return None; }
+        let simple = relative.components().all(|c| {
+            let Component::Normal(name) = c else {
+                return false;
+            };
+            name.to_str()
+                .is_some_and(|s| !s.contains(':') && !s.ends_with([' ', '.']))
+        });
+        if !simple || !is_layout(relative, self.agent, id) {
+            return None;
+        }
         Some(self.root.join(relative))
     }
 }

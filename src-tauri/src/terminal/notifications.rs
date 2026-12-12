@@ -116,7 +116,7 @@ impl TerminalRegistry {
                 .unwrap()
                 .get(id)
                 .and_then(|record| record.lock().unwrap().windows_binding.clone());
-            if binding.is_some_and(|weak| weak.upgrade().is_none_or(|b| !b.authorized())) {
+            if binding.is_some_and(|weak| weak.upgrade().is_none_or(|b| !b.may_remind())) {
                 return Err(other("当前终端尚未确认会话授权"));
             }
         }
@@ -369,12 +369,26 @@ impl TerminalRegistry {
             .ok_or_else(|| other("终端不存在"))?;
         let mailbox = kind.mailbox();
         #[cfg(windows)]
-        {
+        let native_root = {
             let binding = record.lock().unwrap().windows_binding.clone();
-            if binding.is_some_and(|weak| weak.upgrade().is_none_or(|b| !b.authorized())) {
-                return Err(other("当前终端的会话授权已失效"));
+            if let Some(weak) = binding {
+                let binding = weak
+                    .upgrade()
+                    .filter(|b| {
+                        if mailbox {
+                            b.may_remind()
+                        } else {
+                            b.authorized()
+                        }
+                    })
+                    .ok_or_else(|| other("当前终端的会话授权已失效"))?;
+                binding.native_root().map(std::path::Path::to_owned)
+            } else {
+                None
             }
-        }
+        };
+        #[cfg(not(windows))]
+        let native_root: Option<std::path::PathBuf> = None;
         let (summary, writer, input_revision) = {
             let r = record.lock().unwrap();
             if !r.summary.live
@@ -408,8 +422,8 @@ impl TerminalRegistry {
             }
             return Ok(false);
         }
-        let key =
-            messaging::submit_key(summary.agent, kind.delivery()).map_err(|e| other(e.message))?;
+        let key = messaging::submit_key(summary.agent, kind.delivery(), native_root.as_deref())
+            .map_err(|e| other(e.message))?;
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live

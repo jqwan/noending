@@ -189,6 +189,24 @@ impl Binding {
         !self.revoked.load(Ordering::Acquire)
     }
 
+    pub(super) fn native_root(&self) -> Option<&Path> {
+        self.native.as_ref().map(native::Admission::root)
+    }
+
+    /// Codex and agy can wait for the first input before firing any hook.
+    /// A pinned, explicitly selected resume may receive the standard reminder.
+    /// Arbitrary text and all session RPCs still require the native event.
+    pub(super) fn may_remind(&self) -> bool {
+        if self
+            .native
+            .as_ref()
+            .is_some_and(native::Admission::verified_resume)
+        {
+            return self.session.get().is_some() && self.valid();
+        }
+        self.authorized()
+    }
+
     pub fn authorized(&self) -> bool {
         self.valid()
             && self.pi.as_ref().is_none_or(pi::Admission::confirmed)
