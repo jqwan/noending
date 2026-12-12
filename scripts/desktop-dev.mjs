@@ -4,7 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { constants, createReadStream, watch } from "node:fs";
-import { copyFile, mkdtemp, rmdir, unlink } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -49,12 +49,19 @@ async function status(file) {
   return data;
 }
 
+// Keep the debug/noending suffix checked both by the running desktop and
+// by previously installed macOS connectors, including after a handoff.
+export function developmentImage(folder, file, platform = process.platform) {
+  return join(platform === "darwin" ? join(folder, "debug") : folder, basename(file));
+}
+
 async function open({ file, id }) {
   // In particular, Windows cannot relink a running .exe. Keep its command
   // path intact for embedded tools and for restarts between compilations.
   const folder = await mkdtemp(join(dirname(file), "noending-dev-"));
-  const image = join(folder, basename(file));
+  const image = developmentImage(folder, file);
   try {
+    if (dirname(image) !== folder) await mkdir(dirname(image), { mode: 0o700 });
     await copyFile(file, image, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
     if (await digest(image) !== id) throw new Error("编译产物已变化，请重新保存。");
     const child = spawn(image, [], {
@@ -74,8 +81,10 @@ async function open({ file, id }) {
 async function discard(image) {
   if (!image) return;
   try {
-    await unlink(image);
-    await rmdir(dirname(image));
+    const dir = dirname(image);
+    await unlink(image).catch(error => { if (error.code !== "ENOENT") throw error; });
+    await rmdir(dir);
+    if (process.platform === "darwin" && basename(dir) === "debug") await rmdir(dirname(dir));
   } catch (error) {
     console.warn("[dev] 未清理旧开发副本", error.message);
   }

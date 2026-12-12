@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { reloader } from "./desktop-dev.mjs";
+import { join } from "node:path";
+import { developmentImage, reloader } from "./desktop-dev.mjs";
+
+it("keeps the macOS connector's debug executable path across isolated rebuilds", () => {
+  const staging = join("target", "debug", "noending-dev-QA");
+  expect(developmentImage(staging, "noending", "darwin")).toBe(join(staging, "debug", "noending"));
+  expect(developmentImage(staging, "noending.exe", "win32")).toBe(join(staging, "noending.exe"));
+});
 
 beforeEach(() => {
   for (const method of ["log", "warn", "error"]) vi.spyOn(console, method).mockImplementation(() => {});
