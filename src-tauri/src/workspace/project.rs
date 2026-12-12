@@ -68,8 +68,6 @@ use crate::workspace::identity::{auto_project_name, normalize_path, path_identit
 use crate::workspace::resolver::WorkspaceObserving;
 use crate::workspace::WorkspaceAttaching;
 
-pub use super::system_project::SYSTEM_PROJECT_ID;
-
 /// What the Project policy may ask about the surrounding world without touching
 /// it. `workspace::home` provides the real implementation; this seam exists so
 /// ownership rules are testable with a scripted answer instead of a Home
@@ -108,13 +106,11 @@ pub trait WorkspacePolicy {
 pub struct UnrestrictedWorkspace;
 
 pub fn project_purpose(
-    project_id: &str,
+    _project_id: &str,
     paths: &[String],
     policy: &dyn WorkspacePolicy,
 ) -> Option<ProjectPurpose> {
-    if project_id == SYSTEM_PROJECT_ID {
-        Some(ProjectPurpose::System)
-    } else if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
+    if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
         Some(ProjectPurpose::Chat)
     } else {
         None
@@ -126,9 +122,7 @@ pub fn project_kind(
     paths: &[String],
     policy: &dyn WorkspacePolicy,
 ) -> ProjectKind {
-    if project.id == SYSTEM_PROJECT_ID {
-        ProjectKind::DirectoryGroup
-    } else if project.git_id.is_some() {
+    if project.git_id.is_some() {
         ProjectKind::Git
     } else if paths.iter().any(|p| policy.chat_bucket(p).is_some()) {
         ProjectKind::DirectoryGroup
@@ -249,7 +243,7 @@ pub fn ensure_workspace_path_conn(
         )));
     }
     if policy.in_storage_home(&canonical) {
-        return super::system_project::attach(conn, policy, observation);
+        return super::archive_paths::attach(conn, policy, observation);
     }
     if policy.is_reserved(&canonical) {
         return Err(other(format!(
@@ -408,7 +402,7 @@ pub fn ensure_workspace_path_conn(
 }
 
 /// Called only while publishing a freshly allocated archive. Ingestion may
-/// have observed this path as part of the system project just before registration.
+/// have observed this path as an ordinary directory just before registration.
 pub(crate) fn create_profile_directory_conn(
     conn: &Connection,
     observation: &WorkspaceObservation,
@@ -445,9 +439,6 @@ pub(crate) fn rename_project_locked(
     id: &str,
     name: &str,
 ) -> Result<Project> {
-    if id == SYSTEM_PROJECT_ID {
-        return Err(other("系统项目名称固定"));
-    }
     let mut identity_written = false;
     let renamed = db.tx(|tx| {
         let project = crate::storage::workspace::rename_project_conn(tx, id, name)?;
@@ -486,9 +477,6 @@ pub(crate) fn set_project_archived_conn(
     id: &str,
     archived: bool,
 ) -> Result<Project> {
-    if id == SYSTEM_PROJECT_ID {
-        return Err(other("系统项目不能归档"));
-    }
     let mut project =
         get_project_conn(conn, id)?.ok_or_else(|| other(format!("Project {id} 不存在")))?;
     let visibility = if archived { "archived" } else { "normal" };
@@ -725,12 +713,8 @@ impl ProjectProjection<'_> {
         if raw_path.trim().is_empty() {
             return Ok(None);
         }
-        if let Some(obs) = super::system_project::observation(self.policy, raw_path) {
-            return Ok(Some(super::system_project::attach(
-                conn,
-                self.policy,
-                &obs,
-            )?));
+        if let Some(obs) = super::archive_paths::observation(self.policy, raw_path) {
+            return Ok(Some(super::archive_paths::attach(conn, self.policy, &obs)?));
         }
         let observation = self.observer.observe(raw_path);
         let Some(canonical) = normalize_path(&observation.canonical_path) else {
@@ -1002,9 +986,6 @@ fn pick_canonical(a: &Project, b: &Project) -> (Project, Project) {
 /// question but a real contradiction in the evidence, and the honest answer is
 /// to stop rather than pick a winner and silently drop an identity.
 pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeOutcome> {
-    if a == SYSTEM_PROJECT_ID || b == SYSTEM_PROJECT_ID {
-        return Err(other("系统项目不能合并"));
-    }
     let left = get_project_conn(conn, a)?.ok_or_else(|| other(format!("Project {a} 不存在")))?;
     let right = get_project_conn(conn, b)?.ok_or_else(|| other(format!("Project {b} 不存在")))?;
     if let (Some(g1), Some(g2)) = (&left.git_id, &right.git_id) {
@@ -1110,7 +1091,7 @@ impl ProjectProjection<'_> {
                 "WorkspacePath {path_id} 不在 registry 中：请先通过 ensure_workspace_path 注册"
             ))
         })?;
-        let observation = super::system_project::observation(self.policy, &row.canonical_path)
+        let observation = super::archive_paths::observation(self.policy, &row.canonical_path)
             .unwrap_or_else(|| self.observer.observe(&row.canonical_path));
         let outcome = ensure_workspace_path_outcome(db, &observation, self.policy)?;
         Ok(outcome.path)
@@ -1227,7 +1208,7 @@ fn reconcile_workspace_path_targets(
 
     for (path_id, canonical) in &targets {
         // No lock is held here — this is where `git` runs.
-        let observation = super::system_project::observation(projection.policy(), canonical)
+        let observation = super::archive_paths::observation(projection.policy(), canonical)
             .unwrap_or_else(|| projection.observer().observe(canonical));
         if !observation.exists {
             report.missing_paths += 1;
@@ -1274,6 +1255,7 @@ pub struct ProjectWorkstream {
 /// The frozen Project detail shape.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectDetail {
+    pub file_permissions: super::file_permissions::ProjectFilePermissions,
     pub project: Project,
     pub kind: ProjectKind,
     pub purpose: Option<ProjectPurpose>,
@@ -1350,6 +1332,7 @@ pub fn project_detail(
         .map(|(id, _)| id)
         .collect();
     Ok(Some(ProjectDetail {
+        file_permissions: super::file_permissions::load(home, &project)?,
         cleanable_missing_path_ids,
         agent_workstreams,
         purpose,

@@ -65,6 +65,11 @@ impl OutputFlow {
         }
     }
 
+    pub fn detach_window(&self) {
+        self.state.lock().unwrap().consumer = None;
+        self.changed.notify_all();
+    }
+
     pub fn close(&self) {
         self.state.lock().unwrap().closed = true;
         self.changed.notify_all();
@@ -75,6 +80,22 @@ impl OutputFlow {
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn destroying_the_window_releases_pressure_without_closing_the_reader() {
+        let flow = Arc::new(OutputFlow::default());
+        flow.attach("destroyed", 0);
+        flow.produced(HIGH);
+        let reader = flow.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || tx.send(reader.wait()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(30)).is_err());
+        flow.detach_window();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        thread.join().unwrap();
+        flow.attach("new", HIGH);
+        assert!(flow.wait());
+    }
 
     #[test]
     fn output_backpressure_requires_parsed_bytes_and_close_wakes_reader() {

@@ -38,13 +38,13 @@ it("keeps failed saves open with actionable error",async()=>{
 });
 it("opens project multi-select list and allows toggling projects", async () => {
   const secondProject = { id: "p2", name: "后端服务" } as ProjectCardData;
-  vi.mocked(api.listProjectCards).mockResolvedValue([project, secondProject, {...project,id:"mom-project",name:"Mom",is_agent:true},{...project,id:"noending-system",name:"系统项目",purpose:"system"}]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([project, secondProject, {...project,id:"mom-project",name:"Mom",is_agent:true},{...project,id:"noending-system",name:"旧目录"}]);
   render(<WorkstreamFormModal onClose={vi.fn()} />);
   fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "多项目任务" } });
   fireEvent.click(screen.getByRole("button", { name: "添加关联项目" }));
   const checkbox = await screen.findByRole("checkbox", { name: "后端服务" });
   expect(screen.queryByRole("checkbox",{name:"Mom"})).toBeNull();
-  expect(screen.queryByRole("checkbox",{name:"系统项目"})).toBeNull();
+  expect(screen.queryByRole("checkbox",{name:"旧目录"})).toBeTruthy();
   expect(checkbox).toHaveProperty("checked", false);
   fireEvent.click(checkbox);
   expect(checkbox).toHaveProperty("checked", true);

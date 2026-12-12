@@ -186,7 +186,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
         <DetailListRow icon={<Icon name="desktop" />} title="本地服务"
           meta={<span className={state.enabled ? "badge success" : "badge"}>{state.enabled ? "运行中" : "已关闭"}</span>}
           actions={<IconAction icon="power" label={state.enabled ? "关闭联机" : "启用联机"} disabled={busy} onClick={toggleService} />} />
-        <label className="remote-start-option">
+        <label className="settings-start-option">
           <span className="detail-list-icon"><Icon name="bolt" /></span>
           <span>启动 NoEnding 时自动恢复远程联机</span>
           <input type="checkbox" checked={state.start_on_launch} disabled={busy} onChange={event => {

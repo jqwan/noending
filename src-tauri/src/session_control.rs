@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -103,7 +103,7 @@ pub(crate) fn external_connector_connection(
 fn unavailable() -> CliError {
     CliError::new(
         "desktop_unavailable",
-        "会话终端控制需要同一数据目录的 NoEnding 桌面应用正在运行；其他数据命令无需应用运行",
+        "请启动同一数据目录的 NoEnding 后台服务，或在设置中打开「关闭窗口后继续运行」。",
     )
 }
 
@@ -347,7 +347,7 @@ pub struct DesktopHost {
     stopped: Arc<AtomicBool>,
     _lease: File,
     _access: crate::workspace::home::HomeAccess,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     external_sessions: Option<Arc<crate::external_session::ExternalSessions>>,
 }
 impl DesktopHost {
@@ -418,10 +418,10 @@ impl DesktopHost {
             stopped,
             _lease: lease,
             _access: access,
-            worker: None,
+            worker: Mutex::default(),
             external_sessions,
         };
-        host.worker = Some(
+        *host.worker.get_mut().unwrap() = Some(
             std::thread::Builder::new()
                 .name("desktop-session-control".into())
                 .spawn(move || {
@@ -528,15 +528,21 @@ impl DesktopHost {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn open_native_desktop(
+    pub(crate) fn refresh_desktop_configs(&self) {
+        if let Some(external) = &self.external_sessions {
+            external.refresh_desktop_configs();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_native_desktop(
         &self,
         host: crate::external_session::ExternalHost,
-        uri: &str,
-    ) -> CliResult<Option<bool>> {
+    ) -> CliResult<()> {
         self.external_sessions
             .as_ref()
             .ok_or_else(unavailable)?
-            .open_native_desktop(host, uri)
+            .prepare_native_desktop(host)
     }
 
     #[cfg(windows)]
@@ -545,18 +551,6 @@ impl DesktopHost {
             .as_ref()
             .ok_or_else(unavailable)?
             .open_windows_desktop(crate::external_session::ExternalHost::for_tool(tool)?)
-    }
-
-    pub fn set_codex_launch_enabled(&self, enabled: bool) -> CliResult<()> {
-        self.set_desktop_launch_enabled(AgentTool::Codex, enabled)
-    }
-
-    pub fn set_desktop_launch_enabled(&self, tool: AgentTool, enabled: bool) -> CliResult<()> {
-        let host = crate::external_session::ExternalHost::for_tool(tool)?;
-        self.external_sessions
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .set_launch_enabled(host, enabled)
     }
 
     pub fn issue_codex_launch_key(&self) -> CliResult<Option<String>> {
@@ -570,21 +564,32 @@ impl DesktopHost {
             .ok_or_else(unavailable)?
             .issue_launch_key(host)
     }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn discard_desktop_launch_key(&self, tool: AgentTool, key: &str) -> CliResult<()> {
-        let host = crate::external_session::ExternalHost::for_tool(tool)?;
-        self.external_sessions
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .discard_launch_key(host, key)
-    }
 }
-impl Drop for DesktopHost {
-    fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
+impl DesktopHost {
+    // Older builds did not take the early service lease. Detect them before
+    // a newer desktop opens storage or attempts a layout upgrade.
+    pub(crate) fn check_legacy_owner(home: &NoEndingHome) -> crate::error::Result<()> {
+        let path = lease_path(home);
+        if path.try_exists()? {
+            let _probe = crate::platform::file_lock::exclusive(&path).map_err(|_| {
+                crate::error::other("此数据目录已有其他版本的会话服务，请先完全退出该版本再启动。")
+            })?;
+        }
+        Ok(())
+    }
+
+    // Tauri handles are captured by dispatch callbacks, so Drop alone cannot
+    // unpublish the endpoint reliably when the application's event loop exits.
+    pub(crate) fn shutdown(&self) {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
         self.connection.deactivate();
-        if let Some(worker) = self.worker.take() {
+        #[cfg(unix)]
+        if let Some(rpc) = &self.terminal_rpc {
+            rpc.shutdown();
+        }
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = worker.join();
         }
         #[cfg(target_os = "macos")]
@@ -599,6 +604,12 @@ impl Drop for DesktopHost {
             let _ = std::fs::remove_file(&self.endpoint);
         }
         let _ = std::fs::remove_dir_all(&self.connection.directory);
+    }
+}
+
+impl Drop for DesktopHost {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

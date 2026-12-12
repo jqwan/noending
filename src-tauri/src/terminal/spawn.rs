@@ -83,11 +83,6 @@ impl PtyPair {
         })
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn device(&self) -> Option<std::path::PathBuf> {
-        self.master.tty_name()
-    }
-
     pub(crate) fn take_reader(&self) -> Result<Box<dyn std::io::Read + Send>> {
         self.master
             .try_clone_reader()

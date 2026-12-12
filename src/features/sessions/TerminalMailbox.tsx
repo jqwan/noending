@@ -1,4 +1,4 @@
-import { DetailPanelFooter } from "../../components/DetailLayout";
+import { DetailPanelBadge, DetailPanelFooter } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
@@ -71,6 +71,8 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
       {(error || loadError || listError || notification?.error) && <p role="alert" className="small warning">{error || loadError || listError || notification?.error}</p>}
     </>}>
 
+    {page && page.unread > 0 && <DetailPanelBadge><span className="badge" aria-label={`${page.unread} 封未读来信`}
+      title={`${page.unread} 封未读来信`}>{page.unread}</span></DetailPanelBadge>}
     {!session && notification && <p className="small muted">对话就绪后可以使用信箱。</p>}
     {((!session && !notification && !loadError) || (session && !page && !listError)) && <DetailLoading>正在读取信箱…</DetailLoading>}
     <div className="mailbox-unread-list" role="region" aria-label="未读来信列表" tabIndex={0}>

@@ -71,32 +71,46 @@ pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBu
         }
         return Ok(Some(path));
     }
-    let mut found = None;
-    let mut stack = roots.to_vec();
-    while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
-        };
-        for entry in entries {
-            let e = entry?;
-            let path = e.path();
-            if e.file_type()?.is_dir() {
-                stack.push(path);
-            } else if history::filename_ids(&path).is_some_and(|(thread, _)| thread == id)
-                && resolve_rollout(&path) == path
-            {
-                if found.is_some() {
-                    return Err(crate::error::other(
-                        "桌面 Codex 的会话有多个历史版本，无法确定当前版本。",
-                    ));
-                }
-                found = Some(path);
-            }
-        }
-    }
-    Ok(found)
+    let catalog = history::Catalog::load_for(&roots, Some(id))?;
+    Ok(catalog
+        .selected(Some(id))?
+        .first()
+        .map(|head| head.path.clone()))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use history::HistoryBase;
+
+#[cfg(target_os = "macos")]
+pub(crate) struct HandoffPrefix {
+    pub path: PathBuf,
+    pub limit: HistoryBase,
+    pub base: Option<HistoryBase>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn handoff_prefixes(
+    root: &Path,
+    path: &Path,
+    id: &str,
+    base: &HistoryBase,
+) -> Result<Vec<HandoffPrefix>> {
+    let roots = [root.join("sessions"), root.join("archived_sessions")];
+    let catalog = history::Catalog::load_for(&roots, Some(id))?;
+    let heads = catalog.selected(Some(id))?;
+    let head = heads
+        .first()
+        .filter(|r| history::same_path(&r.path, path) && r.base.as_ref() == Some(base))
+        .ok_or_else(|| crate::error::other("Codex 当前历史版本已变化，请刷新会话后重试。"))?;
+    Ok(catalog
+        .dependencies(head)?
+        .into_iter()
+        .map(|(r, limit)| HandoffPrefix {
+            path: r.path.clone(),
+            limit,
+            base: r.base.clone(),
+        })
+        .collect())
 }
 
 #[cfg(target_os = "macos")]

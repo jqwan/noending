@@ -229,7 +229,7 @@ pub(super) fn write_toml(
 }
 
 pub(super) fn template_directory(home: &Path) -> PathBuf {
-    home.join(TEMPLATE_DIRECTORY)
+    crate::workspace::vault::physical(home, Path::new(TEMPLATE_DIRECTORY))
 }
 
 fn template_filename(id: Uuid) -> String {

@@ -352,17 +352,17 @@ describe("Projects Board", () => {
     expect(navigate).toHaveBeenCalledWith({ view: "new-session", projectId: "p-123" });
   });
 
-  it("offers manual launch for the system directory group and keeps chat groups history-only", async () => {
+  it("allows ordinary operations for former storage projects and keeps chat groups history-only", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
       card({ id: "p-agent", name: "Codex Chat", kind: "directory_group", purpose: "chat" }),
-      card({ id: "noending-system", name: "系统项目", kind: "directory_group", purpose: "system" }),
+      card({ id: "noending-system", name: ".noending", kind: "single_directory" }),
     ]);
     render(<ProjectsView navigate={navigate} />);
-    await screen.findByText("系统项目");
+    await screen.findByText(".noending");
     for (const mode of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: mode }));
-      const system = within(screen.getByText("系统项目").closest("article")!);
-      expect(system.queryByRole("button", { name: "归档项目" })).toBeNull();
+      const system = within(screen.getByText(".noending").closest("article")!);
+      expect(system.getByRole("button", { name: "归档项目" })).toBeTruthy();
       fireEvent.click(system.getByRole("button", { name: "新建会话" }));
       expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "noending-system" });
       const chat = within(screen.getByText("Codex Chat").closest("article")!);

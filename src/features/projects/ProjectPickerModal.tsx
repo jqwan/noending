@@ -64,7 +64,7 @@ export default function ProjectPickerModal({
   }, [passedProjects, onProjectsChange]);
 
   const sortedProjects = useMemo(() => {
-    return projects.filter(p => p.purpose !== "system" && (!p.is_agent || initialSelectedIds.includes(p.id))).sort((a, b) => {
+    return projects.filter(p => (!p.is_agent || initialSelectedIds.includes(p.id))).sort((a, b) => {
       const aTime = a.last_activity_at || a.updated_at || a.created_at || "";
       const bTime = b.last_activity_at || b.updated_at || b.created_at || "";
       const cmp = bTime.localeCompare(aTime);
@@ -90,7 +90,7 @@ export default function ProjectPickerModal({
       const result = await api.addProjectPath(Array.isArray(path) ? path[0] : path);
       const nextProjects = await api.listProjectCards();
       const project = nextProjects.find(p => p.id === result.project_id);
-      if (!project || project.is_agent || project.purpose === "system") {
+      if (!project || project.is_agent) {
         setError("任务只能关联普通项目，请选择其他目录。");
         return;
       }

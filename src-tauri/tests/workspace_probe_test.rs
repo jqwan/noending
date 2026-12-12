@@ -89,15 +89,12 @@ fn probe_names_why_a_string_is_not_a_workspace_path() {
     let probe =
         probe_workspace_path(&db, &resolver, &policy, "/Users/tester/.noending/data").unwrap();
     assert_eq!(probe.status, ProbeStatus::Ok);
-    assert_eq!(
-        probe.project.unwrap().id.as_deref(),
-        Some(noending::workspace::project::SYSTEM_PROJECT_ID)
-    );
+    assert!(probe.project.unwrap().id.is_none());
 
     let probe = probe_workspace_path(&db, &resolver, &policy, "relative/path").unwrap();
     assert_eq!(probe.status, ProbeStatus::Unresolvable);
 
-    // A historical workspace directory is also covered by the storage project.
+    // Storage paths are available as ordinary working directories.
     let probe =
         probe_workspace_path(&db, &resolver, &policy, "/Users/tester/.noending/workspace").unwrap();
     assert_eq!(probe.status, ProbeStatus::Ok);
@@ -225,8 +222,8 @@ fn workspace_children_probe_as_independent_projects_without_writing() {
 // recent list
 
 /// The picker's candidates: known paths keep their Project, unknown Session
-/// cwds join as candidates in their own right, garbage and reserved cwds stay
-/// out, and the order follows the most recent activity per directory.
+/// cwds join as candidates in their own right, invalid cwds stay out, and the
+/// order follows the most recent activity per directory.
 #[test]
 fn recent_paths_union_the_registry_with_session_cwd_history() {
     let (_dir, db) = temp_db();
@@ -255,8 +252,7 @@ fn recent_paths_union_the_registry_with_session_cwd_history() {
         )
         .unwrap();
     let _ = s3_id;
-    // Noise: a relative cwd can never be normalized, and a reserved app path
-    // must never be offered as a working directory.
+    // A relative cwd is invalid. The database's parent is an ordinary cwd.
     session(&db, "bad", "relative/x", "2026-06-01T00:00:00+00:00");
     session(
         &db,
@@ -269,7 +265,9 @@ fn recent_paths_union_the_registry_with_session_cwd_history() {
 
     let paths: Vec<&str> = recent.iter().map(|r| r.path.as_str()).collect();
     assert!(!paths.iter().any(|p| p.contains("relative")), "{paths:?}");
-    assert!(!paths.iter().any(|p| p.contains(".noending")), "{paths:?}");
+    let data = canonical("/Users/tester/.noending/data");
+    assert_eq!(recent[0].path, data);
+    assert!(!recent[0].known);
 
     let alpha = recent
         .iter()
@@ -288,11 +286,12 @@ fn recent_paths_union_the_registry_with_session_cwd_history() {
     assert!(main.known);
     assert_eq!(main.project_name.as_deref(), Some("P1"));
 
-    // Newest activity first: alpha (03-01) outranks main (01-05).
-    assert_eq!(recent[0].path, alpha.path);
+    // Newest activity first: data (06-02), alpha (03-01), main (01-05).
+    assert_eq!(recent[1].path, alpha.path);
+    assert_eq!(recent[2].path, main.path);
 
     // The limit truncates AFTER ranking, so the newest directories survive.
     let recent = list_recent_workspace_paths(&db, &policy, 1).unwrap();
     assert_eq!(recent.len(), 1);
-    assert_eq!(recent[0].path, alpha.path);
+    assert_eq!(recent[0].path, data);
 }

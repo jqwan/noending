@@ -204,11 +204,9 @@ pub fn project_cards(
                     policy,
                 ),
                 is_agent: agent_projects.contains_key(&p.id),
-                default_session_directory: if p.id == crate::workspace::project::SYSTEM_PROJECT_ID {
-                    Some(home.root_str())
-                } else {
-                    agent_projects.get(&p.id).and_then(|(_, path)| path.clone())
-                },
+                default_session_directory: agent_projects
+                    .get(&p.id)
+                    .and_then(|(_, path)| path.clone()),
                 kind: project_kind(
                     &p,
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),
@@ -267,6 +265,104 @@ pub fn get_project_detail(
     })
 }
 
+/// Only the desktop detail page can change these grants. Never expose a
+/// setter through the terminal broker, CLI or MCP.
+#[tauri::command]
+pub async fn set_project_file_permissions(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    expected: crate::workspace::file_permissions::ProjectFilePermissions,
+    permissions: crate::workspace::file_permissions::ProjectFilePermissions,
+) -> Result<()> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::file_permissions::save(&db, &home, &project_id, expected, permissions)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn get_project_file_roots(
+    state: State<'_, AppState>,
+    layer: State<'_, Arc<WorkspaceLayer>>,
+    project_id: String,
+) -> Result<Option<crate::workspace::files::ProjectFileRoots>> {
+    let db = state.db.clone();
+    let layer = layer.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::roots(&db, &project_id, layer.projection().policy())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn list_project_files(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    root_id: String,
+    path: Vec<String>,
+    cursor: Option<String>,
+) -> Result<crate::workspace::files::DirectoryPage> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::list(&db, &home, &project_id, &root_id, &path, cursor.as_deref())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn read_project_file(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    root_id: String,
+    path: Vec<String>,
+) -> Result<crate::workspace::files::FilePreview> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::read(&db, &home, &project_id, &root_id, &path)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn get_project_file_revision(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    root_id: String,
+    path: Vec<String>,
+) -> Result<String> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::revision(&db, &home, &project_id, &root_id, &path)
+    })
+    .await?
+}
+
+/// Locate a pasted or terminal path without reading file contents.
+#[tauri::command]
+pub async fn locate_project_file(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
+    project_id: String,
+    path: String,
+    cwd: Option<String>,
+) -> Result<Vec<crate::workspace::files::FileLocation>> {
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    run_on_blocking_worker(move || {
+        crate::workspace::files::locate(&db, &home, &project_id, &path, cwd.as_deref())
+    })
+    .await?
+}
+
 #[derive(Serialize)]
 pub struct ProjectPathRefresh {
     refreshed: bool,
@@ -284,12 +380,6 @@ pub async fn refresh_project_paths(
     let db = state.db.clone();
     let layer = layer.inner().clone();
     run_on_blocking_worker(move || {
-        if manual && project_id == crate::workspace::project::SYSTEM_PROJECT_ID {
-            crate::workspace::system_project::discover_directories(
-                &db,
-                layer.projection().policy(),
-            )?;
-        }
         let (report, moved_to) = crate::workspace::project::reconcile_project_workspace_paths(
             &db,
             &layer.projection(),
@@ -346,7 +436,7 @@ pub fn add_project_path(
         return Err(other("目录路径不能为空"));
     }
     let projection = layer.projection();
-    let observation = crate::workspace::system_project::observation(projection.policy(), raw)
+    let observation = crate::workspace::archive_paths::observation(projection.policy(), raw)
         .unwrap_or_else(|| projection.observer().observe(raw));
     let outcome = with_db(&state, |db| {
         crate::workspace::project::ensure_workspace_path_outcome(
@@ -365,13 +455,6 @@ pub fn add_project_path(
     // Project-level Skills follow the project, not the directory. A conflicting
     // physical Skill must not block registration; project status shows the
     // directory as partially covered instead.
-    if project_id == crate::workspace::project::SYSTEM_PROJECT_ID {
-        return Ok(AddProjectPathResult {
-            path: outcome.path,
-            project_id,
-            project_name,
-        });
-    }
     let new_cwds: Vec<std::path::PathBuf> = std::iter::once(&outcome.path)
         .chain(outcome.discovered.iter())
         .map(|path| std::path::PathBuf::from(&path.canonical_path))

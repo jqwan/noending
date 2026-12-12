@@ -36,6 +36,8 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { connectTerminalKeyboard, isMacTerminal } from "./terminalKeyboard";
 import { terminalOptions, createTerminalRenderer, attachTerminalLayout } from "./terminalPresentation";
 import { connectTerminalLinks } from "./terminalLinks";
+import { connectTerminalFileLinks } from "./terminalFileLinks";
+import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import { subscribeTerminalStream, type TerminalStream } from "./terminalStream";
 import { sessionDetailCache } from "./sessionDetailCache";
 
@@ -48,8 +50,7 @@ import { sessionDetailCache } from "./sessionDetailCache";
  * `terminal-bound` 推送新版身份（尚未摄入时为 null），视图随之更新标题与
  * 详情入口。身份版本阻止迟到快照或详情请求把界面退回旧会话。
  *
- * 已知的产品边界：关闭 NoEnding 会结束后端里的内嵌 AgentTool（后端 RunEvent::Exit
- * 统一收割）。
+ * 后台运行时关窗只释放视图。完全退出后端才会结束内嵌终端。
  */
 
 type TerminalState =
@@ -59,8 +60,11 @@ type TerminalState =
 
 /** 注册表的身份广播：绑定、切换与 pending 清空都走同一个版本化通道。 */
 const EVENT_BOUND = "terminal-bound";
+// Readers retain the last handled gesture across terminal view remounts.
+let nextFileRequest = 0;
 
 type BoundIdentity = {
+  cwd: string | null;
   revision: number;
   sessionId: string | null;
   title: string | null;
@@ -93,6 +97,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   }, []);
   // 路由种子只填首帧；任何权威快照/事件（包括 null）都会替换它。
   const [identity, setIdentity] = useState<BoundIdentity>({
+    cwd: cachedTerminal?.snapshot.cwd ?? null,
     revision: cachedTerminal?.snapshot.identity_revision ?? -1,
     sessionId: cachedTerminal ? cachedTerminal.snapshot.session_id : initialSessionId ?? null,
     title: cachedTerminal ? cachedTerminal.snapshot.session_title : initialTitle ?? null,
@@ -112,10 +117,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     ? notification : null;
   const mailboxSessionId = mailboxNotification ? mailboxNotification.session_id : boundSessionId;
   const operationPending = useRef(false);
-  const [sessionMeta, setSessionMeta] = useState<{ id: string; sourceKind: string; archived: boolean } | null>(() => {
+  const [sessionMeta, setSessionMeta] = useState<{ id: string; projectId: string | null; sourceKind: string; archived: boolean } | null>(() => {
     const id = cachedTerminal?.snapshot.session_id ?? initialSessionId;
-    const session = id ? sessionDetailCache.get(id)?.session : undefined;
-    return session ? { id: id!, sourceKind: session.source_kind, archived: !!session.archived_at } : null;
+    const detail = id ? sessionDetailCache.get(id) : undefined;
+    return detail && id ? { id, projectId: sessionFilesProjectId(detail), sourceKind: detail.session.source_kind, archived: !!detail.session.archived_at } : null;
   });
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
@@ -130,9 +135,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       if (update.session_title != null) title = sessionDisplayTitle(update.session_title);
       else if (update.session_id === current.sessionId) title = current.title;
     }
-    const next = { revision: update.identity_revision, sessionId: update.session_id, title };
+    const next = { revision: update.identity_revision, sessionId: update.session_id, title,
+      cwd: update.cwd === undefined && update.session_id === current.sessionId ? current.cwd : update.cwd ?? null };
     const live = liveTerminals.get(terminalId);
-    if (live) live.snapshot = { ...live.snapshot, identity_revision: next.revision, session_id: next.sessionId, session_title: next.title };
+    if (live) live.snapshot = { ...live.snapshot, identity_revision: next.revision, session_id: next.sessionId, session_title: next.title, cwd: next.cwd };
     identityRef.current = next;
     setIdentity(next);
   }, [terminalId]);
@@ -210,7 +216,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       .then((d) => {
         const current = identityRef.current;
         if (!live || current.revision !== revision || current.sessionId !== sessionId) return;
-        setSessionMeta({ id: sessionId, sourceKind: d.session.source_kind, archived: !!d.session.archived_at });
+        setSessionMeta({ id: sessionId, projectId: sessionFilesProjectId(d), sourceKind: d.session.source_kind, archived: !!d.session.archived_at });
         if (current.title !== null) return;
         const next = { ...current, title: sessionDisplayTitle(d.session.title) };
         const cached = liveTerminals.get(terminalId);
@@ -267,8 +273,9 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
         term.unicode.activeVersion = "11";
         stopViewport = connectTerminalViewport(term);
         output = createTerminalOutput(term);
-        term.textarea?.setAttribute("aria-label", "终端输入；F6 返回页面操作");
       }
+      term.textarea?.setAttribute("aria-label", "终端输入");
+      term.textarea?.setAttribute("aria-description", "F6 返回页面操作");
       const stopLinks = connectTerminalLinks(term, isMacTerminal(), api.openRemoteUrl);
       const stopKeyboard = windows ? connectWindowsClipboard(term, {
         read: api.readClipboardForTerminal, copy: api.writeClipboardForTerminal,
@@ -291,7 +298,8 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       });
 
       entry = {
-        snapshot: { ...snapshot, session_title: identityRef.current.title },
+        snapshot: { ...snapshot, session_id: identityRef.current.sessionId, identity_revision: identityRef.current.revision,
+          session_title: identityRef.current.title, cwd: identityRef.current.cwd },
         term,
         fit,
         renderer,
@@ -310,7 +318,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       });
     } else {
       entry.snapshot = { ...snapshot, identity_revision: identityRef.current.revision,
-        session_id: identityRef.current.sessionId, session_title: identityRef.current.title };
+        session_id: identityRef.current.sessionId, session_title: identityRef.current.title, cwd: identityRef.current.cwd };
       entry.exited ||= !snapshot.live;
       // 重挂：搬回节点，不回放、不新建。状态（含 detach 期间的输出与退出
       // 事实）都在实例里。
@@ -387,6 +395,20 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   const headerTitle = boundTitle ?? (boundSessionId ? "" : "新会话");
   const headerAgent = snapshot?.agent ?? initialTool ?? null;
   const meta = sessionMeta?.id === boundSessionId ? sessionMeta : null;
+  const fileContext = useSessionFiles(identity.revision >= 0 ? boundSessionId : null, meta?.projectId ?? null, identity.cwd);
+  const [fileRequest, setFileRequest] = useState<{ sequence: number; text: string; cwd: string | null; revision: number; projectId: string } | null>(null);
+  // A cached xterm outlives its React view. Register file gestures for only the
+  // mounted view's current, bound project; web links belong to the terminal itself.
+  useEffect(() => {
+    const term = liveTerminals.get(terminalId)?.term;
+    if (!snapshot || !term || !fileContext) return;
+    const revision = identity.revision;
+    return connectTerminalFileLinks(term, isMacTerminal(), text => {
+      if (identityRef.current.revision !== revision) return;
+      setFileRequest({ sequence: ++nextFileRequest, text, cwd: identityRef.current.cwd,
+        revision, projectId: fileContext.project.project.id });
+    });
+  }, [terminalId, snapshot, fileContext, identity.revision]);
   const busy = operation !== null || terminalBusy;
   const recoveryUnavailable = state.kind !== "ready" ? "终端未连接"
     : !boundSessionId || identity.revision < 0 ? "终端尚未绑定会话"
@@ -411,7 +433,9 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   };
 
   return (
-    <DetailPanelProvider kind="terminal" hint={mailboxNotification?.managed ? "终端已自动托管，可从右侧栏发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
+    <DetailPanelProvider kind="terminal" fileContext={fileContext}
+      fileRequest={fileRequest?.revision === identity.revision && fileRequest.projectId === fileContext?.project.project.id ? fileRequest : null}
+      hint={mailboxNotification?.managed ? "终端已自动托管，可从右侧栏发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
       <PageHeader
         title={headerTitle} icon={headerAgent ? <AgentToolIcon agent={headerAgent} size={18} /> : <Icon name="terminal" />}
         navigation={<SessionSubpageTabs sessionId={boundSessionId} title={headerTitle} terminalId={terminalId} terminalLive={state.kind === "ready" ? !exited : undefined}

@@ -1,3 +1,4 @@
+import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import SessionSchedules from "../schedules/SessionSchedules";
 import { capsOf } from "./sessionFormats";
 import SummaryDelegationStatus from "./SummaryDelegationStatus";
@@ -52,6 +53,7 @@ export default function SessionDetailView({
   navigate: (r: Route) => void;
 }) {
   const [detail, setDetail] = useState<SessionDetail | null>(() => sessionDetailCache.get(sessionId) ?? null);
+  const fileContext = useSessionFiles(sessionId, sessionFilesProjectId(detail), detail?.session.cwd);
   const [failed, setFailed] = useState(false);
   const showSkeleton = useLoadingDelay(!detail && !failed);
   /** Current summary content is generated from session history. */
@@ -210,7 +212,7 @@ export default function SessionDetailView({
   const canRegenerateSummary = sessionCtx !== null && hasMessages;
 
   return (
-    <DetailPanelProvider kind="session"><div className="main session-detail detail-page">
+    <DetailPanelProvider kind="session" fileContext={fileContext}><div className="main session-detail detail-page">
       <PageHeader
         title={title} icon={<AgentToolIcon agent={session.agent} size={18} />}
         navigation={<SessionSubpageTabs

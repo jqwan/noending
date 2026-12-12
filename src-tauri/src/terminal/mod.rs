@@ -7,7 +7,7 @@
 //! here is the source of truth, so switching session subpages (a React
 //! remount) never touches the running agent tool.
 //!
-//! Deliberate product behavior: closing NoEnding kills the embedded Agents.
+//! Closing a WebView detaches output. Full service shutdown ends embedded agents.
 //! An agent tool that must outlive the app belongs in the external terminal,
 //! which keeps working exactly as before.
 
@@ -642,10 +642,24 @@ impl TerminalRegistry {
             }
             let identity_changed =
                 record.root_native_session_id.as_deref() != Some(event.native_id.as_str());
-            let cwd_changed = event
-                .cwd
-                .as_ref()
-                .is_some_and(|cwd| record.summary.cwd.as_ref() != Some(cwd));
+            let cwd_changed = event.cwd.as_ref().is_some_and(|cwd| {
+                if let Some(previous) = record.summary.cwd.as_deref() {
+                    if previous == cwd {
+                        return false;
+                    }
+                    if let Some(root) = std::path::Path::new(previous)
+                        .parent()
+                        .and_then(std::path::Path::parent)
+                    {
+                        if crate::workspace::vault::logical(root, std::path::Path::new(cwd))
+                            == std::path::Path::new(previous)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                true
+            });
             if record.launch_agent_id.is_some()
                 && (identity_changed && record.root_native_session_id.is_some()
                     || cwd_changed
@@ -667,8 +681,8 @@ impl TerminalRegistry {
                 record.summary.session_id = None;
                 record.summary.session_title = None;
             }
-            if let Some(cwd) = &event.cwd {
-                record.summary.cwd = Some(cwd.clone());
+            if cwd_changed {
+                record.summary.cwd.clone_from(&event.cwd);
             }
             if identity_changed || cwd_changed {
                 record.summary.identity_revision += 1;
@@ -966,6 +980,15 @@ impl TerminalRegistry {
     /// and other snapshot reads deliberately remain side-effect free.
     pub fn attach_output(&self, terminal_id: &str, consumer: &str) -> Result<TerminalSnapshot> {
         self.snapshot(terminal_id, Some(consumer))
+    }
+
+    // WebView destruction need not run React cleanup. Do not leave the PTY
+    // waiting for an ACK from a renderer that has gone away.
+    #[cfg(windows)]
+    pub(crate) fn detach_window(&self) {
+        for flow in self.output_flows.lock().unwrap().values() {
+            flow.detach_window();
+        }
     }
 
     pub fn release_output(&self, terminal_id: &str, consumer: &str) {
@@ -1329,7 +1352,6 @@ impl TerminalRegistry {
 /// so the dependency direction stays launcher → terminal.
 pub struct EmbeddedTarget<'a> {
     pub user_initiated: bool,
-    pub runtime_read_file: Option<&'a std::path::Path>,
     pub registry: &'a TerminalRegistry,
     /// None for a NEW-session launch: the session does not exist yet; the
     /// registry entry starts unbound and binds when its native identity is
@@ -1398,12 +1420,16 @@ fn spawn_embedded_with_management(
             target.session_id,
             target.user_initiated,
         )?;
+        if target.session_id.is_none() && target.launch_agent_id != scope.agent {
+            return Err(other("启动目录的智能体身份已变化，请重新选择工作目录。"));
+        }
         let state = isolation::macos::NativeState::prepare(
             &db,
             &home,
             target.agent,
             target.session_id,
             &terminal_id,
+            &scope,
         )?;
         Some((db, home, scope, state))
     };
@@ -1438,32 +1464,13 @@ fn spawn_embedded_with_management(
     let pty = spawn::PtyPair::open()?;
     #[cfg(target_os = "macos")]
     let mut wrapped = if let Some((db, _, scope, state)) = secured.as_mut() {
-        let mut files = crate::skills::noending_terminal_files(db)?;
-        files.extend(target.runtime_read_file.map(std::path::Path::to_path_buf));
+        let files = crate::skills::noending_terminal_files(db)?;
         let cli_bin = files
             .iter()
             .find(|path| path.ends_with("bin/ne"))
             .and_then(|path| path.parent())
             .map(std::path::Path::to_path_buf);
-        let mut ports = Vec::new();
-        if let Some(identity) = &prepared_identity {
-            ports.push(identity.address.port());
-            for entry in std::fs::read_dir(identity.bridge.resource_dir())? {
-                files.push(entry?.path());
-            }
-        }
-        let mut prepared = isolation::macos::Prepared::prepare(
-            runtime_cmd,
-            scope,
-            state,
-            &files,
-            &ports,
-            rpc_socket.as_deref(),
-            Some(
-                &pty.device()
-                    .ok_or_else(|| other("无法核验隔离终端的设备。"))?,
-            ),
-        )?;
+        let mut prepared = isolation::macos::Prepared::prepare(runtime_cmd, scope, state)?;
         if let Some(cli_bin) = cli_bin {
             let existing = prepared
                 .command
@@ -1628,7 +1635,7 @@ fn spawn_embedded_with_management(
                         registry.close(&id);
                         break;
                     }
-                    let current_stamp = isolation::stamp(&db, &home);
+                    let current_stamp = isolation::stamp(&scope, &db, &home);
                     let first_binding = initial_binding.is_none() && session.is_some();
                     if !first_binding
                         && current_stamp
@@ -1988,7 +1995,6 @@ mod tests {
     fn target<'a>(registry: &'a TerminalRegistry, session: &'a str) -> EmbeddedTarget<'a> {
         EmbeddedTarget {
             user_initiated: false,
-            runtime_read_file: None,
             registry,
             session_id: Some(session),
             launch_agent_id: None,
@@ -2480,7 +2486,6 @@ mod tests {
             &sh("exit 0"),
             &EmbeddedTarget {
                 user_initiated: false,
-                runtime_read_file: None,
                 registry: &registry,
                 session_id: None,
                 launch_agent_id: None,
@@ -3194,7 +3199,6 @@ mod tests {
             &cmd,
             &EmbeddedTarget {
                 user_initiated: false,
-                runtime_read_file: None,
                 registry: &registry,
                 session_id: None,
                 launch_agent_id: None,
@@ -3248,7 +3252,6 @@ mod tests {
             &sh("sleep 30"),
             &EmbeddedTarget {
                 user_initiated: false,
-                runtime_read_file: None,
                 registry: &registry,
                 session_id: Some("s-live"),
                 launch_agent_id: None,

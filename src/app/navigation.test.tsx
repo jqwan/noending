@@ -18,7 +18,7 @@ import { setPackageCatalogCache } from "../features/packages/packageDetailCache"
 vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
-  collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(),
+  collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
   listPackages: vi.fn(), mailboxList: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));

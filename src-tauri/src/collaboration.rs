@@ -837,9 +837,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(list(None, 20, Some("noending-system"), None, &[])
-            .items
-            .is_empty());
+        assert_eq!(
+            list(None, 20, Some("noending-system"), None, &[]).items,
+            ["system-session"]
+        );
         let project_leads = [
             (Some("room-project".to_owned()), agent),
             (Some("second-project".to_owned()), agent),
@@ -870,7 +871,7 @@ mod tests {
         let first = list(None, 2, None, None, &project_leads);
         assert_eq!(first.items, ["a", "b"]);
         let second = list(first.next_cursor.as_deref(), 2, None, None, &project_leads);
-        assert_eq!(second.items, ["lead-session"]);
+        assert_eq!(second.items, ["lead-session", "system-session"]);
         assert!(second.next_cursor.is_none());
 
         let members = ["a", "lead-session"].map(|id| store::SelectedMember {

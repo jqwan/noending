@@ -18,9 +18,6 @@ pub fn set_projects_conn(conn: &Connection, id: &str, projects: &[String]) -> Re
     }
     let previous = project_ids_for_workstream(conn, id)?;
     for project in projects {
-        if project == crate::workspace::project::SYSTEM_PROJECT_ID {
-            return Err(other("任务只能关联普通项目"));
-        }
         if !previous.contains(project)
             && super::agent_profiles::path_for_project(conn, project)?.is_some()
         {

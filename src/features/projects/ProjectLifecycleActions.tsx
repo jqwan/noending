@@ -107,7 +107,6 @@ export default function ProjectLifecycleActions({ project, onChanged, onDeleted,
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  if (project.purpose === "system") return null;
   const archived = project.visibility === "archived";
   const perform = async (remove: boolean) => {
     if (busyRef.current) return;

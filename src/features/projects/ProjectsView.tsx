@@ -400,7 +400,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
                   onClick={() => openProject(c.id, c.name)}
                 >
                   <div className="project-list-title" title={c.name}>
-                    <Icon name={c.is_agent ? "spark" : c.purpose === "system" ? "database" : "project"} />
+                    <Icon name={c.is_agent ? "spark" : "project"} />
                     <span>{c.name}</span>
                     {!agentOnly && c.is_agent && <span className="badge accent">智能体</span>}
                     {!agentOnly && c.missing_path_count > 0 && isProjectAllPathsMissing(c) && (
@@ -409,7 +409,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
                   </div>
                   {agentOnly && <AgentBoardSummary details={agentDetails?.get(c.id)} />}
                   <div className="project-list-meta">
-                    {!agentOnly && <><span>{c.path_count} 目录</span>{c.purpose !== "system" && <span>{c.workstream_count} 任务</span>}</>}
+                    {!agentOnly && <><span>{c.path_count} 目录</span><span>{c.workstream_count} 任务</span></>}
                     <span>{c.session_count} 会话</span>
                     <span title={c.last_activity_at ?? c.updated_at ?? undefined}>{timeAgo(c.last_activity_at ?? c.updated_at)}</span>
                   </div>
@@ -477,7 +477,7 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
       <div className="ws-card-head">
         <button type="button" className="ws-card-title board-card-open" title={card.name}
           aria-label={card.name} onClick={onOpen}>
-          <Icon name={card.is_agent ? "spark" : card.purpose === "system" ? "database" : "project"} />
+          <Icon name={card.is_agent ? "spark" : "project"} />
           <span className="truncate">{card.name}</span>
           {!agentOnly && card.is_agent && <span className="badge accent">智能体</span>}
         </button>
@@ -491,7 +491,7 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
       <div className="ws-card-body">
         {agentOnly ? <AgentBoardSummary details={agentDetail} /> : <div className="board-stats">
           <span title="工作目录"><Icon name="folder" />{card.path_count}<span>目录</span></span>
-          {card.purpose !== "system" && <span title="与本项目有工作路径关联的任务"><Icon name="tasks" />{card.workstream_count}<span>任务</span></span>}
+          <span title="与本项目有工作路径关联的任务"><Icon name="tasks" />{card.workstream_count}<span>任务</span></span>
           <span title="会话"><Icon name="chat" />{card.session_count}<span>会话</span></span>
         </div>}
       </div>

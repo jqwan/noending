@@ -769,7 +769,6 @@ fn embedded_pi_requires_the_desktop_to_resolve_its_permissions() {
         },
         &noending::terminal::EmbeddedTarget {
             require_cwd: true,
-            runtime_read_file: None,
             user_initiated: true,
             registry: &registry,
             session_id: None,

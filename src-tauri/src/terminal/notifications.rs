@@ -207,8 +207,7 @@ impl TerminalRegistry {
                 }
             } else if let Some(s) = db.get_session(&session)? {
                 let adapter = crate::adapters::adapter_for(s.agent);
-                if s.project_id.as_deref() != Some(crate::workspace::project::SYSTEM_PROJECT_ID)
-                    && s.archived_at.is_none()
+                if s.archived_at.is_none()
                     && adapter.has_terminal_cli()
                     && adapter.continue_route(&s) == crate::adapters::ResumeRoute::Terminal
                 {

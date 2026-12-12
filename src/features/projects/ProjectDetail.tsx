@@ -13,6 +13,7 @@ import { GitStateBadge, MissingBadge, PathError } from "../workstreams/Workspace
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
+import ProjectPermissions from "./ProjectPermissions";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -136,11 +137,10 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const detail = data;
   const project = detail?.project ?? null;
   const agent = detail?.agent;
-  const systemProject = detail?.purpose === "system";
   const agentView = entry === "agent" && Boolean(agent);
   const relatedTasks = (agentView ? detail?.agent_workstreams : detail?.workstreams) ?? [];
   const taskSectionTitle = agentView ? "负责的任务" : "关联任务";
-  const icon = (detail ? agentView : entry === "agent") ? "spark" : systemProject ? "database" : "project";
+  const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
   const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
   const onAgentSaved = (updated: ProjectAgent, file: AgentFileName) => {
     if (removedTargets.projects.has(projectId)) return;
@@ -154,7 +154,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     clearProjectCardsCache();
     notifyDataChanged(["projects"]);
   };
-  useEffect(() => setNewTaskOpen(false), [projectId, entry]);
+  useEffect(() => {
+    setNewTaskOpen(false);
+  }, [projectId, entry]);
 
   const sortedWorkspacePaths = useMemo(() => {
     if (!detail) return [];
@@ -310,7 +312,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   };
 
   return (
-    <DetailPanelProvider kind="project"><div className="main project-detail detail-page">
+    <DetailPanelProvider kind="project" fileContext={project.id === projectId
+      ? { project: detail, scopeKey: `project:${projectId}` } : null}><div className="main project-detail detail-page">
       <PageHeader
         title={project.name} icon={<Icon name={icon} />}
         navigation={agent && <div className="settings-seg icon-seg" role="group" aria-label="项目子页">
@@ -323,7 +326,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             <Icon name="spark" />
           </button>
         </div>}
-        actions={!systemProject &&
+        actions={
           <>
           <button className="btn ghost icon-button" title="重命名" aria-label="重命名"
             onClick={() => { setNameInput(project.name); setRenameError(""); setRenaming(true); }}>
@@ -384,14 +387,14 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             )}
             <Field label="项目统计">
               {detail.workspace_paths.length} 个工作目录 ·{" "}
-              {!systemProject && `${detail.workstreams.length} 个任务 · `}{detail.sessions.length} 个会话
+              {detail.workstreams.length} 个任务 · {detail.sessions.length} 个会话
             </Field>
             <Field label="项目 ID" copyValue={project.id}><code>{project.id}</code></Field>
             <Field label="创建时间">{timeAgo(project.created_at)}</Field>
             </DetailFields>
           </DetailSection>
         )}
-        {!agent && !systemProject && <TargetAppointmentSection key={projectId} kind="project_lead" targetId={projectId} navigate={navigate} />}
+        {!agent && <TargetAppointmentSection key={projectId} kind="project_lead" targetId={projectId} navigate={navigate} />}
         {agentView && agent ? (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
             actions={canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
@@ -427,7 +430,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 title="刷新工作目录" aria-label="刷新工作目录" disabled={refreshingPaths} onClick={() => void refreshPaths(true)}>
                 <Icon name="refresh" />
               </button>}
-              {!systemProject && unusedMissingPaths.length > 0 && <button type="button" className="btn ghost icon-button small"
+              {unusedMissingPaths.length > 0 && <button type="button" className="btn ghost icon-button small"
                 title="清理失效目录" aria-label="清理失效目录" disabled={cleanupBusy} onClick={() => setConfirmCleanup(true)}>
                 <Icon name="trash" />
               </button>}
@@ -447,13 +450,24 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailList>
           </DetailSection>
         )}
+        {project.id === projectId && <ProjectPermissions
+          key={JSON.stringify([projectId, detail.file_permissions])}
+          projectId={projectId} agent={Boolean(agent)} value={detail.file_permissions} onRefresh={refresh}
+          onSaved={permissions => {
+            if (removedTargets.projects.has(projectId)) return;
+            projectDetailCache.delete(projectId);
+            if (currentProjectId.current !== projectId) return;
+            ++seqRef.current;
+            setData(current => current?.project.id === projectId ? { ...current, file_permissions: permissions } : current);
+            notifyDataChanged(["projects"]);
+          }} />}
           {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
             archived={project.visibility === "archived"} sessions={displayedSessions} />}
-          {!systemProject && <SkillScopeConfig projectId={projectId} navigate={navigate}
-            workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />}
+          <SkillScopeConfig projectId={projectId} navigate={navigate}
+            workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
         {!agentView && <ProjectSummary key={projectId} projectId={projectId} sessions={detail.sessions} />}
-          {!systemProject && <DetailSection sectionId="tasks" label={taskSectionTitle} title={<>
+          <DetailSection sectionId="tasks" label={taskSectionTitle} title={<>
                 <Icon name="tasks" />
                 <span>{taskSectionTitle}（{relatedTasks.length}）</span>
               </>} actions={!agent && <button type="button" className="btn ghost icon-button small"
@@ -473,7 +487,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 ))}
               </DetailList>
             )}
-          </DetailSection>}
+          </DetailSection>
           <DetailSection sectionId="sessions" label="会话" className="project-sessions-section" title={<>
                 <Icon name="chat" />
                 <span>会话（{displayedSessions.length}）</span>

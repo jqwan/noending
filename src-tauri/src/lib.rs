@@ -4,6 +4,7 @@
 pub mod adapters;
 pub mod agent;
 pub mod agent_runtime;
+mod background;
 pub mod cli;
 pub mod collaboration;
 pub mod commands;
@@ -32,21 +33,37 @@ pub mod workspace;
 use tauri::{Emitter, Manager};
 
 pub fn run() {
+    let quiet =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(platform::login::ARG));
+    // Take ownership before migrations, storage, host registration or any
+    // scheduling. A peer activation never opens the database or a WebView.
+    let owner = match background::prepare(quiet) {
+        Ok(Some(owner)) => Ok(owner),
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("[noending] {error}");
+            if quiet {
+                std::process::exit(1);
+            }
+            Err(error)
+        }
+    };
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows[0].create = false;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            #[cfg(target_os = "macos")]
-            if let Some(window) = app.get_webview_window("main") {
-                platform::webview::prefer_native_refresh_rate(&window);
-            }
-
-            // NoEnding Home first, always before the database opens:
-            // it resolves $NOENDING_HOME → bootstrap.current_home → ~/.noending,
-            // applies any pending relocation, and creates data/ runtime/ logs/. A *migration* failure
-            // is not fatal here — it returns the old Home with the reason in
-            // `notes` — because "no database found" would look like data loss.
-            let startup =
-                workspace::home::prepare_home(&workspace::home::StartupInputs::from_environment())?;
+        .setup(move |app| {
+            let (startup, runtime) = match owner {
+                Ok(owner) => owner,
+                Err(error) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    let handle = app.handle().clone();
+                    app.dialog().message(error.to_string()).title("无法启动 NoEnding")
+                        .kind(MessageDialogKind::Error).show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
+            app.manage(runtime);
             for note in &startup.notes {
                 eprintln!("[noending] {note}");
             }
@@ -68,7 +85,7 @@ pub fn run() {
             // ingestion, whose discovery resolves Session cwds through it.
             app.manage(home.clone());
             let layer = std::sync::Arc::new(workspace::wiring::WorkspaceLayer::new(&home));
-            workspace::system_project::initialize(&db, &home, layer.projection().policy())?;
+            workspace::archive_paths::retire_legacy_project(&db)?;
             app.manage(layer.clone());
             let _ = workspace::session::register_workspace_attacher(std::sync::Arc::new(
                 workspace::wiring::BackgroundWorkspaceAttacher(layer.clone()),
@@ -115,6 +132,11 @@ pub fn run() {
                     move || commands::notify_mailbox_changed(&mailbox_handle),
                 )?;
                 app.manage(host);
+                #[cfg(target_os="macos")]
+                {
+                    let handle=app.handle().clone();
+                    std::thread::spawn(move || handle.state::<session_control::DesktopHost>().refresh_desktop_configs());
+                }
             }
 
             // Observe standalone CLI writes for binding, notifications and UI refresh.
@@ -123,7 +145,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 let collaboration_cache =
                     std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
-                let watcher = cli::watch_changes(state.db.clone(), &home, move || {
+                let watcher = cli::watch_with_tick(state.db.clone(), &home, move || {
                     let state = handle.state::<commands::AppState>();
                     let registry = handle.state::<terminal::TerminalRegistry>();
                     registry.bind_discovered(&state.db);
@@ -136,7 +158,7 @@ pub fn run() {
                         );
                     }
                     let _ = handle.emit("cli-data-changed", ());
-                });
+                }, background::ticker(app.handle().clone()));
                 app.manage(watcher);
                 app.state::<terminal::TerminalRegistry>()
                     .kick_notifications("");
@@ -212,10 +234,15 @@ pub fn run() {
             let remote = remote::RemoteState::new(&home, &app.state::<commands::AppState>().db);
             app.manage(remote.clone());
             remote.restore_on_launch(app.handle().clone());
+            background::start(app.handle(), quiet)?;
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            background::background_status,
+            background::background_set_keep_running,
+            background::background_set_start_on_login,
+            background::background_quit,
             commands::skills::list_skills,
             commands::skills::list_skill_catalog,
             commands::skills::get_skill_detail,
@@ -241,6 +268,12 @@ pub fn run() {
             commands::project::list_projects,
             commands::project::list_project_cards,
             commands::project::get_project_detail,
+            commands::project::set_project_file_permissions,
+            commands::project::get_project_file_roots,
+            commands::project::list_project_files,
+            commands::project::read_project_file,
+            commands::project::get_project_file_revision,
+            commands::project::locate_project_file,
             commands::project::refresh_project_paths,
             commands::project::rename_project,
             commands::project::add_project_path,
@@ -291,10 +324,7 @@ pub fn run() {
             // Session Lifecycle: Trash / Restore and the
             // stateless permanent LOCAL deletion. The UI submits ids only.
             commands::session_lifecycle::archive_session,
-            commands::session_lifecycle::codex_launch_status,
-            commands::session_lifecycle::set_codex_launch_enabled,
             commands::session_lifecycle::desktop_launch_status,
-            commands::session_lifecycle::set_desktop_launch_enabled,
             commands::session_lifecycle::restore_session,
             commands::session_lifecycle::get_session_local_delete_preview,
             commands::session_lifecycle::permanently_delete_session,
@@ -394,11 +424,11 @@ pub fn run() {
             remote::remote_cancel_pairing,
             remote::remote_revoke_device,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Documented product behavior: closing NoEnding ends every
-            // embedded agent tool. The external-terminal path is unaffected.
+            background::on_event(app, &event);
+            // Only a full runtime shutdown tears down the embedded agents.
             if let tauri::RunEvent::Exit = event {
                 if let Some(remote) = app.try_state::<remote::RemoteState>() {
                     let _ = remote.stop();
@@ -408,6 +438,9 @@ pub fn run() {
                 }
                 if let Some(watcher) = app.try_state::<cli::ChangeWatcher>() {
                     watcher.shutdown();
+                }
+                if let Some(host) = app.try_state::<session_control::DesktopHost>() {
+                    host.shutdown();
                 }
                 if let Some(registry) = app.try_state::<terminal::TerminalRegistry>() {
                     registry.kill_all();

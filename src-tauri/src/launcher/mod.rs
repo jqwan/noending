@@ -424,10 +424,6 @@ impl SessionLauncher {
                     &crate::terminal::EmbeddedTarget {
                         registry: embedded.registry,
                         user_initiated: embedded.user_initiated,
-                        runtime_read_file: initial
-                            .as_ref()
-                            .and_then(|m| m.file.as_ref())
-                            .map(|file| file.path()),
                         session_id: None,
                         launch_agent_id,
                         require_cwd: true,
@@ -537,10 +533,6 @@ impl SessionLauncher {
                     &crate::terminal::EmbeddedTarget {
                         registry: embedded.registry,
                         user_initiated: embedded.user_initiated,
-                        runtime_read_file: initial
-                            .as_ref()
-                            .and_then(|m| m.file.as_ref())
-                            .map(|file| file.path()),
                         session_id: Some(session_id),
                         launch_agent_id: None,
                         require_cwd: true,
@@ -638,7 +630,23 @@ fn compute_state_fingerprint_with_runtime(
         return Err(other("该 运行工具 已关闭用于新建会话"));
     }
     let archive_project = if mode == "new" {
-        archive_launch_identity(db, resolution.cwd.as_deref())?
+        let logical = workspace
+            .home_root
+            .as_deref()
+            .zip(resolution.cwd.as_deref())
+            .map(|(root, cwd)| {
+                crate::workspace::vault::logical(
+                    std::path::Path::new(root),
+                    std::path::Path::new(cwd),
+                )
+            });
+        archive_launch_identity(
+            db,
+            logical
+                .as_deref()
+                .and_then(std::path::Path::to_str)
+                .or(resolution.cwd.as_deref()),
+        )?
     } else {
         None
     };
@@ -738,6 +746,11 @@ fn archive_launch_identity(db: &Db, cwd: Option<&str>) -> Result<Option<(uuid::U
     let directory = std::path::Path::new(cwd);
     if !directory.parent().is_some_and(|parent| {
         std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir())
+            || parent.parent().is_some_and(|root| {
+                parent.ends_with("agents")
+                    && crate::workspace::vault::physical(root, std::path::Path::new("agents"))
+                        == root.join("vault/agents")
+            })
     }) || !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
     {
         return Err(other("智能体档案目录不可用，请先在详情页修复"));

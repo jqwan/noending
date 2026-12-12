@@ -7,8 +7,6 @@ import AgentToolsView, { clearAgentToolsCache } from "./AgentToolsView";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api";
 import type { AgentToolStatusEntry, IngestSource, IngestTaskStatus } from "../../types";
-import { renderToStaticMarkup } from "react-dom/server";
-import Icon from "../../components/Icon";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
@@ -24,10 +22,7 @@ vi.mock("../../api", () => ({
     listPackages: vi.fn(async () => ({ packages: [], warnings: [] })),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn(),
-    codexLaunchStatus: vi.fn(),
-    setCodexLaunchEnabled: vi.fn(),
     desktopLaunchStatus: vi.fn(),
-    setDesktopLaunchEnabled: vi.fn(),
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
     redetectTool: vi.fn(),
@@ -134,10 +129,7 @@ beforeEach(() => {
   vi.mocked(api.addIngestSource).mockReset();
   vi.mocked(open).mockReset().mockResolvedValue(null);
   vi.mocked(api.getToolStatus).mockReset().mockResolvedValue(mockToolStatus);
-  vi.mocked(api.codexLaunchStatus).mockReset().mockResolvedValue({ supported: false, enabled: false, connected: false });
-  vi.mocked(api.setCodexLaunchEnabled).mockReset().mockImplementation(async enabled => ({ supported: true, enabled, connected: false }));
   vi.mocked(api.desktopLaunchStatus).mockReset().mockResolvedValue({ supported: false, enabled: false, connected: false });
-  vi.mocked(api.setDesktopLaunchEnabled).mockReset().mockImplementation(async (_agent, enabled) => ({ supported: true, enabled, connected: false }));
   vi.mocked(api.getDefaultTool).mockReset().mockResolvedValue("codex");
   vi.mocked(api.listIngestSources).mockReset().mockResolvedValue(mockSources);
   vi.mocked(api.getIngestionStatus).mockReset().mockResolvedValue(mockIngestStatus);
@@ -154,30 +146,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AgentToolsView", () => {
-  it.each(["codex", "dsh", "zcode", "qoder", "antigravity", "workbuddy"] as const)("reads and changes desktop authorization only for the %s detail", async agent => {
-    const saved = { supported: true, enabled: true, connected: false };
-    if (agent === "codex") vi.mocked(api.codexLaunchStatus).mockResolvedValue(saved);
-    else vi.mocked(api.desktopLaunchStatus).mockImplementation(async tool => ({ ...saved, supported: tool === agent }));
-
+  it.each(["codex", "dsh", "zcode", "qoder", "antigravity", "workbuddy"] as const)("shows read-only desktop support for the %s detail", async agent => {
+    vi.mocked(api.desktopLaunchStatus).mockResolvedValue({ supported: true, enabled: true, connected: false });
     render(<AgentToolsView initialTool={agent} navigate={vi.fn()} />);
-    const authorization = await screen.findByRole("button", { name: "桌面会话授权" });
-    expect(authorization.getAttribute("aria-pressed")).toBe("true");
-    expect(authorization.querySelector("svg")?.outerHTML).toBe(renderToStaticMarkup(<Icon name="shieldCheck" />));
-    expect(authorization.getAttribute("title")).toContain("关闭桌面会话授权");
-    if (agent === "workbuddy") expect(authorization.getAttribute("title")).toContain("信任 noending_session_mailbox");
-    fireEvent.click(authorization);
-    await waitFor(() => expect(authorization.getAttribute("aria-pressed")).toBe("false"));
-    expect(authorization.querySelector("svg")?.outerHTML).toBe(renderToStaticMarkup(<Icon name="shield" />));
-    expect(authorization.getAttribute("title")).toBe("开启桌面会话授权");
+    const status = await screen.findByText("桌面会话授权 · 已支持");
+    expect(api.desktopLaunchStatus).toHaveBeenCalledWith(agent);
+    expect(screen.queryByRole("button", { name: /桌面会话授权/ })).toBeNull();
+    if (agent === "workbuddy") expect(status.title).toContain("信任 noending_session_mailbox");
+    vi.mocked(api.desktopLaunchStatus).mockResolvedValue({ supported: true, enabled: true, connected: true });
+    fireEvent.focus(window);
+    await screen.findByText("桌面会话授权 · 已连接");
+  });
 
-    if (agent === "codex") {
-      expect(api.setCodexLaunchEnabled).toHaveBeenCalledWith(false);
-      expect(api.desktopLaunchStatus).not.toHaveBeenCalled();
-    } else {
-      expect(api.setDesktopLaunchEnabled).toHaveBeenCalledWith(agent, false);
-      expect(api.desktopLaunchStatus).toHaveBeenCalledWith(agent);
-      expect(api.codexLaunchStatus).not.toHaveBeenCalled();
-    }
+  it("distinguishes unsupported tools and lookup failures", async () => {
+    render(<AgentToolsView initialTool="codex" navigate={vi.fn()} />);
+    await screen.findByText("桌面会话授权 · 暂不支持");
+    vi.mocked(api.desktopLaunchStatus).mockRejectedValue(new Error("error"));
+    fireEvent.focus(window);
+    await screen.findByText("桌面会话授权 · 状态未知");
   });
 
   it("renders synchronization counts, configured source counts and both Antigravity formats", async () => {

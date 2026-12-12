@@ -63,7 +63,7 @@ export default function PageHeader(props: HeaderProps) {
 
 function HeaderBar({ title, icon, navigation, actions, panel }: HeaderProps & { panel: ReturnType<typeof useDetailPanel> }) {
   // 右栏打开时，操作区按右栏宽度切分；没有子页导航的详情页同样适用。
-  const alignPanel = Boolean(panel?.open);
+  const alignPanel = Boolean(panel?.docked);
   return (
     <>
       <div className={`page-head${alignPanel ? " page-head-panel-open" : ""}`} data-tauri-drag-region="deep"

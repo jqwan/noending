@@ -110,13 +110,10 @@ fn directory_reassignment_moves_session_and_preserves_explicit_task_projects() {
 #[test]
 fn task_project_edits_are_atomic() {
     let f = Fixture::new();
-    let system = project::SYSTEM_PROJECT_ID;
-    f.db()
-        .upsert_project(&support::project(system.into(), "System"))
-        .unwrap();
     let task = f.task("Scope", &["a", "a"]);
     assert!(
-        workstream::set_workstream_projects(f.db(), &task, &["b".into(), system.into()]).is_err()
+        workstream::set_workstream_projects(f.db(), &task, &["b".into(), "missing".into()])
+            .is_err()
     );
     let mut edit = f.db().get_workstream(&task).unwrap().unwrap();
     edit.title = "Edited".into();

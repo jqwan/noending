@@ -1,7 +1,10 @@
-//! Share only the selected JSONL inode. Installing a second name is atomic and
-//! never truncates, replaces or merges a transcript. Both tools keep their own
-//! indexes, authentication and remaining histories.
+//! Share only the writable head. Codex ancestors are private prefix snapshots.
+//! Original transcripts are never truncated or replaced. Tool indexes,
+//! authentication and unrelated histories stay separate.
+mod codex_pages;
+
 use crate::{
+    adapters::codex::{self, HistoryBase},
     domain::AgentTool,
     error::{other, Result},
 };
@@ -100,7 +103,12 @@ fn link(src: &File, a: &CStr, dst: &File, b: &CStr) -> io::Result<()> {
     }
 }
 
-fn checked_transcript(file: &File, tool: AgentTool, id: &str, cwd: Option<&str>) -> Result<()> {
+fn checked_transcript(
+    file: &File,
+    tool: AgentTool,
+    id: &str,
+    cwd: Option<&str>,
+) -> Result<Option<HistoryBase>> {
     if !file.metadata()?.is_file() {
         return Err(other("会话记录必须是普通文件。"));
     }
@@ -120,26 +128,31 @@ fn checked_transcript(file: &File, tool: AgentTool, id: &str, cwd: Option<&str>)
                 && cwd.is_some()
                 && line["cwd"].as_str() == cwd
             {
-                return Ok(());
+                return Ok(None);
             }
             break;
         }
         if tool == AgentTool::Codex && line["type"] == "session_meta" {
             let meta = &line["payload"];
-            if !meta["history_base"].is_null() {
-                return Err(other(
-                    "这份 Codex 转录引用其他历史版本，无法作为单文件接续。",
-                ));
-            }
             if meta["id"].as_str().or_else(|| meta["session_id"].as_str()) == Some(id) {
-                return Ok(());
+                let base: Option<HistoryBase> =
+                    serde_json::from_value(meta["history_base"].clone())?;
+                if let Some(base) = &base {
+                    if line["ordinal"]
+                        .as_u64()
+                        .is_some_and(|n| n != base.end_ordinal_exclusive)
+                    {
+                        return Err(other("Codex 当前版本的起始序号与历史引用不一致。"));
+                    }
+                }
+                return Ok(base);
             }
             break;
         }
         if tool == AgentTool::ClaudeCode {
             if let Some(session) = line["sessionId"].as_str() {
                 if session == id {
-                    return Ok(());
+                    return Ok(None);
                 }
                 break;
             }
@@ -169,7 +182,7 @@ fn is_layout(path: &Path, tool: AgentTool, id: &str) -> bool {
     }
 }
 
-fn simple_rollout(file: &str, id: &str) -> bool {
+pub(super) fn simple_rollout(file: &str, id: &str) -> bool {
     let Some(stem) = file
         .strip_prefix("rollout-")
         .and_then(|name| name.strip_suffix(".jsonl"))
@@ -203,6 +216,12 @@ fn private_location<'a>(private: &Path, source: &'a Path, tool: AgentTool) -> Op
     Some(parts.as_path())
 }
 
+enum Handoff<'a> {
+    Pi(Option<&'a str>),
+    Resume(&'a Path),
+    Publish,
+}
+
 fn share(
     from: &Path,
     src: &Path,
@@ -210,11 +229,15 @@ fn share(
     dest: &Path,
     tool: AgentTool,
     id: &str,
-    cwd: Option<&str>,
+    handoff: Handoff<'_>,
 ) -> Result<()> {
     let (sdir, sname) = parent_at(from, src, false)?;
     let source = open_at(&sdir, &sname, libc::O_RDONLY)?;
-    checked_transcript(&source, tool, id, cwd)?;
+    let cwd = match handoff {
+        Handoff::Pi(cwd) => cwd,
+        _ => None,
+    };
+    let base = checked_transcript(&source, tool, id, cwd)?;
     let (ddir, dname) = parent_at(to, dest, true)?;
     match open_at(&ddir, &dname, libc::O_RDONLY) {
         Ok(existing) => {
@@ -226,6 +249,12 @@ fn share(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
+    }
+    if let Some(base) = base {
+        let Handoff::Resume(root) = handoff else {
+            return Err(other("桌面端缺少该 Codex 会话的历史版本，已保留隔离记录。"));
+        };
+        codex_pages::seed_prefixes(root, &from.join(src), id, &base, to)?;
     }
     // Stage and check the link before installing its public name: an untrusted
     // source may be replaced between openat and linkat. The random temporary
@@ -298,7 +327,7 @@ pub(super) fn seed_pi(
         &dest,
         AgentTool::Pi,
         id,
-        session.cwd.as_deref(),
+        Handoff::Pi(session.cwd.as_deref()),
     )?;
     Ok(target.join(dest))
 }
@@ -330,18 +359,32 @@ pub(super) fn seed(
         (root, path.strip_prefix(root).map_err(other)?, relative)
     };
     if !is_layout(layout, tool, id) {
-        return Err(other("该会话的原生记录布局不能作为单文件接续。"));
+        return Err(other("无法核验该会话的原生记录路径。"));
     }
+    let mut history_root = path
+        .ancestors()
+        .nth(layout.components().count())
+        .ok_or_else(|| other("会话目录无效。"))?;
     if tool == AgentTool::Codex {
         if let Some(root) = real_native.as_deref() {
-            if crate::adapters::codex::native_handoff_head(root, id)?
-                .is_some_and(|head| !same_transcript(path, &head))
-            {
-                return Err(other(CONFLICT));
+            if let Some(head) = codex::native_handoff_head(root, id)? {
+                if !same_transcript(path, &head) {
+                    return Err(other(CONFLICT));
+                }
+                // Prefer the original ancestors even when ingestion selected a private alias.
+                history_root = root;
             }
         }
     }
-    share(from, src, new_root, layout, tool, id, None)
+    share(
+        from,
+        src,
+        new_root,
+        layout,
+        tool,
+        id,
+        Handoff::Resume(history_root),
+    )
 }
 
 pub(crate) fn prepare_desktop(
@@ -412,7 +455,7 @@ fn publish_codex(private: &Path, source: &Path, native: &Path, id: &str) -> Resu
         layout,
         AgentTool::Codex,
         id,
-        None,
+        Handoff::Publish,
     )
 }
 
@@ -480,6 +523,238 @@ mod tests {
         assert_eq!(fs::read_to_string(next_file).unwrap(), text);
     }
 
+    fn page(root: &Path, version: Option<&str>, base: Option<HistoryBase>) -> std::path::PathBuf {
+        let path = match version {
+            Some(v) => Path::new(ROLLOUT)
+                .with_file_name(format!("rollout-2026-12-11T01-00-00-{ID}_{v}.jsonl")),
+            None => Path::new(ROLLOUT).to_owned(),
+        };
+        let ordinal = base.as_ref().map_or(0, |b| b.end_ordinal_exclusive);
+        let meta = serde_json::json!({"type":"session_meta","ordinal":ordinal,"payload":{
+            "id":ID,"cwd":"/fixture","history_mode":"paginated","history_base":base}});
+        let line = serde_json::json!({"type":"event_msg","ordinal":ordinal+1,"payload":{"message":"kept"}});
+        fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
+        fs::write(root.join(&path), format!("{meta}\n{line}\n")).unwrap();
+        path
+    }
+
+    fn limit(version: &str, end: u64, path: &Path) -> HistoryBase {
+        let bytes = fs::metadata(path).unwrap().len();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(format!("{{\"ordinal\":{end},\"payload\":\"discarded\"}}\n").as_bytes())
+            .unwrap();
+        HistoryBase {
+            thread_id: version.into(),
+            end_ordinal_exclusive: end,
+            end_byte_offset: Some(bytes),
+        }
+    }
+
+    #[test]
+    fn paginated_rollout_shares_the_head_and_only_inherits_the_selected_prefixes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let native = root.join("desktop");
+        let private = root.join("private");
+        let target = private.join(TERMINAL).join("home/.codex");
+        fs::create_dir_all(&target).unwrap();
+        let first = page(&native, None, None);
+        let first_limit = limit(ID, 2, &native.join(&first));
+        let second = page(&native, Some(TERMINAL), Some(first_limit));
+        let mut second_limit = limit(TERMINAL, 4, &native.join(&second));
+        second_limit.end_byte_offset = None;
+        let last = page(&native, Some(&crate::storage::new_id()), Some(second_limit));
+        let neighbor = first.with_file_name(format!(
+            "rollout-2026-12-11T00-00-00-{}.jsonl",
+            crate::storage::new_id()
+        ));
+        write(&native.join(&neighbor), "unrelated");
+        let source = native.join(&last);
+        let current = target.join(&last);
+        seed(AgentTool::Codex, ID, &source, &native, &private, &target).unwrap();
+        assert!(!target.join(neighbor).exists());
+        for old in [&first, &second] {
+            let original = native.join(old);
+            let snapshot = target.join(old);
+            assert!(!same_transcript(&original, &snapshot));
+            assert!(fs::read_to_string(original).unwrap().contains("discarded"));
+            let snapshot = fs::read_to_string(snapshot).unwrap();
+            assert!(!snapshot.contains("discarded"));
+            assert!(snapshot.contains("kept"));
+        }
+        assert!(same_transcript(&current, &source));
+        assert!(desktop_history(&private, &current, &native, ID)
+            .unwrap()
+            .is_none());
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&current)
+            .unwrap()
+            .write_all(b"{\"ordinal\":6}\n")
+            .unwrap();
+        assert!(fs::read_to_string(&source)
+            .unwrap()
+            .ends_with("{\"ordinal\":6}\n"));
+        let next = root.join("next");
+        fs::create_dir(&next).unwrap();
+        fs::write(target.join(&first), b"tampered").unwrap();
+        seed(AgentTool::Codex, ID, &current, &native, &private, &next).unwrap();
+        assert!(same_transcript(&next.join(last), &source));
+        assert!(fs::read_to_string(next.join(first))
+            .unwrap()
+            .contains("kept"));
+    }
+
+    #[test]
+    fn reverting_past_an_intermediate_page_exposes_only_its_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let native = tmp.path().join("original");
+        let dest = tmp.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let first = native.join(page(&native, None, None));
+        let mut base = limit(ID, 2, &first);
+        base.end_byte_offset = Some(fs::metadata(&first).unwrap().len());
+        base.end_ordinal_exclusive = 3;
+        let middle = page(&native, Some(TERMINAL), Some(base));
+        let reference = HistoryBase {
+            thread_id: TERMINAL.into(),
+            end_ordinal_exclusive: 2,
+            end_byte_offset: Some(0),
+        };
+        let current = page(&native, Some(&crate::storage::new_id()), Some(reference));
+        seed(
+            AgentTool::Codex,
+            ID,
+            &native.join(current),
+            &native,
+            tmp.path(),
+            &dest,
+        )
+        .unwrap();
+        assert!(fs::read_to_string(first).unwrap().contains("discarded"));
+        let snapshot = fs::read_to_string(dest.join(ROLLOUT)).unwrap();
+        assert!(!snapshot.contains("discarded"));
+        let header: serde_json::Value =
+            serde_json::from_slice(&fs::read(dest.join(middle)).unwrap()).unwrap();
+        assert_eq!(
+            header["payload"]["history_base"]["end_ordinal_exclusive"],
+            2
+        );
+        assert_eq!(
+            header["payload"]["history_base"]["end_byte_offset"],
+            snapshot.len()
+        );
+    }
+
+    #[test]
+    fn active_index_selects_one_branch_with_a_compressed_ancestor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let native = root.join("desktop");
+        let dest = root.join("isolated");
+        fs::create_dir(&dest).unwrap();
+        let first = native.join(page(&native, None, None));
+        let base = limit(ID, 2, &first);
+        let bytes = fs::read(&first).unwrap();
+        fs::write(
+            first.with_extension("jsonl.zst"),
+            zstd::encode_all(bytes.as_slice(), 1).unwrap(),
+        )
+        .unwrap();
+        fs::remove_file(&first).unwrap();
+        let stale = page(&native, Some(TERMINAL), Some(base.clone()));
+        let current = page(&native, Some(&crate::storage::new_id()), Some(base));
+        let db = rusqlite::Connection::open(native.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT, rollout_path TEXT)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES (?1,?2)",
+            [ID, native.join(&current).to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(seed(
+            AgentTool::Codex,
+            ID,
+            &native.join(&stale),
+            &native,
+            &root,
+            &dest
+        )
+        .is_err());
+        seed(
+            AgentTool::Codex,
+            ID,
+            &native.join(&current),
+            &native,
+            &root,
+            &dest,
+        )
+        .unwrap();
+        assert!(dest.join(current).is_file());
+        assert!(!dest.join(stale).exists());
+        let data = fs::read_to_string(dest.join(ROLLOUT)).unwrap();
+        assert!(data.contains("kept") && !data.contains("discarded"));
+    }
+
+    #[test]
+    fn broken_or_foreign_bases_never_publish_a_partial_rollout() {
+        for case in [
+            "short",
+            "long",
+            "ordinal",
+            "missing",
+            "foreign",
+            "cycle",
+            "symlink",
+            "duplicate",
+            "ambiguous",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let native = tmp.path().join("native");
+            let dest = tmp.path().join("dest");
+            fs::create_dir(&dest).unwrap();
+            let first = native.join(page(&native, None, None));
+            let mut base = limit(ID, 2, &first);
+            match case {
+                "short" => *base.end_byte_offset.as_mut().unwrap() -= 1,
+                "long" => *base.end_byte_offset.as_mut().unwrap() += 1,
+                "ordinal" => base.end_ordinal_exclusive = 3,
+                "missing" => fs::remove_file(&first).unwrap(),
+                "foreign" => write(&first, TERMINAL),
+                "cycle" => base.thread_id = TERMINAL.into(),
+                "symlink" => {
+                    let other = tmp.path().join("redirect");
+                    fs::rename(&first, &other).unwrap();
+                    symlink(other, &first).unwrap();
+                }
+                "duplicate" => {
+                    fs::copy(
+                        &first,
+                        first.with_file_name(format!("rollout-2026-12-11T00-01-00-{ID}.jsonl")),
+                    )
+                    .unwrap();
+                }
+                "ambiguous" => {
+                    page(&native, Some(&crate::storage::new_id()), None);
+                }
+                _ => unreachable!(),
+            }
+            let last = native.join(page(&native, Some(TERMINAL), Some(base)));
+            assert!(
+                seed(AgentTool::Codex, ID, &last, &native, tmp.path(), &dest).is_err(),
+                "{case}"
+            );
+            assert!(!dest.join(ROLLOUT).exists(), "{case}");
+            assert!(
+                !dest.join(last.strip_prefix(&native).unwrap()).exists(),
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn mismatch_conflict_and_redirect_keep_both_transcripts_intact() {
         let base = tempfile::tempdir().unwrap();
@@ -544,7 +819,17 @@ mod tests {
         fs::write(old.join(transcript), format!("{body}\n")).unwrap();
         fs::write(old.join("neighbor.jsonl"), "another session").unwrap();
         let dest = Path::new("sessions/selected.jsonl");
-        let seed = |id, cwd| share(&old, transcript, &new, dest, AgentTool::Pi, id, Some(cwd));
+        let seed = |id, cwd| {
+            share(
+                &old,
+                transcript,
+                &new,
+                dest,
+                AgentTool::Pi,
+                id,
+                Handoff::Pi(Some(cwd)),
+            )
+        };
         assert!(seed("other", "/project").is_err());
         assert!(seed(ID, "/other").is_err());
         assert!(!new.join(dest).exists());

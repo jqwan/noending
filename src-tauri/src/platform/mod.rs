@@ -9,6 +9,7 @@ pub mod file_lock;
 #[cfg(target_os = "macos")]
 mod finder;
 pub mod launcher;
+pub(crate) mod login;
 pub mod paths;
 #[cfg(target_os = "macos")]
 pub(crate) mod trusted_desktop;

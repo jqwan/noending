@@ -91,22 +91,8 @@ pub fn probe_workspace_path(
         return Ok(probe);
     }
 
-    if let Some(obs) = super::system_project::observation(policy, trimmed) {
-        let conn = db.read();
-        let id = super::system_project::owner(&conn, policy, &obs.canonical_path)?;
-        let project = get_project_conn(&conn, &id)?;
-        probe.status = ProbeStatus::Ok;
-        probe.canonical_path = Some(obs.canonical_path);
-        probe.exists = obs.exists;
-        probe.git_state = Some(git_state::NONE.into());
-        probe.project = Some(ProjectHint {
-            id: Some(id),
-            known: project.is_some(),
-            name: project.map(|p| p.name).or_else(|| Some("系统项目".into())),
-        });
-        return Ok(probe);
-    }
-    let observation = observing.observe(trimmed);
+    let observation = super::archive_paths::observation(policy, trimmed)
+        .unwrap_or_else(|| observing.observe(trimmed));
     if !is_observable(&observation) {
         probe.status = match observing.probe_rejection(trimmed) {
             ProbeRejection::Reserved => ProbeStatus::Reserved,
@@ -132,6 +118,17 @@ pub fn probe_workspace_path(
     probe.git_kind = kind;
 
     let conn = db.read();
+    if policy.in_storage_home(&observation.canonical_path) {
+        if let Some(id) = super::archive_paths::owner(&conn, policy, &observation.canonical_path)? {
+            let project = get_project_conn(&conn, &id)?;
+            probe.project = Some(ProjectHint {
+                id: Some(id),
+                known: project.is_some(),
+                name: project.map(|p| p.name),
+            });
+            return Ok(probe);
+        }
+    }
     probe.project = Some(
         match get_workspace_path_conn(&conn, &observation.path_id)? {
             Some(row) => ProjectHint {
@@ -274,9 +271,7 @@ pub fn list_recent_workspace_paths(
             if known_ids.contains(&id) {
                 continue;
             }
-            // A session cwd should never be a reserved path or the Home, but
-            // the picker must not be the thing that finds out otherwise.
-            if policy.is_reserved(&canonical) {
+            if !policy.in_storage_home(&canonical) && policy.is_reserved(&canonical) {
                 continue;
             }
             // Dedupe distinct raw spellings of one directory against entries
@@ -344,7 +339,19 @@ pub fn resolve_project(
     };
     if policy.in_storage_home(&canonical) {
         let conn = db.read();
-        let id = super::system_project::owner(&conn, policy, &canonical)?;
+        let id = match super::archive_paths::owner(&conn, policy, &canonical)? {
+            Some(id) => id,
+            None => {
+                let exact = get_workspace_path_conn(&conn, &identity::path_identity(&canonical))?;
+                let Some(row) = exact else { return Ok(answer) };
+                if crate::storage::agent_profiles::path_for_project(&conn, &row.project_id)?
+                    .is_some()
+                {
+                    return Ok(answer);
+                }
+                row.project_id
+            }
+        };
         answer.project = get_project_conn(&conn, &id)?;
         if answer.project.is_some() {
             answer.found = true;

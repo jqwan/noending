@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct HistoryBase {
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct HistoryBase {
     pub thread_id: String,
     pub end_ordinal_exclusive: u64,
     pub end_byte_offset: Option<u64>,
@@ -210,12 +210,20 @@ pub(super) struct Catalog {
 }
 impl Catalog {
     pub fn load(roots: &[PathBuf]) -> Result<Self> {
+        Self::load_for(roots, None)
+    }
+
+    // A terminal handoff must not inspect other sessions or follow redirects.
+    pub(super) fn load_for(roots: &[PathBuf], thread: Option<&str>) -> Result<Self> {
         let mut rollouts = Vec::new();
         let mut stack = roots.to_vec();
         let mut seen = HashSet::new();
         while let Some(dir) = stack.pop() {
             #[cfg(target_os = "macos")]
             if !crate::terminal::native_source_is_physical(&dir) {
+                continue;
+            }
+            if thread.is_some() && std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
                 continue;
             }
             let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
@@ -228,7 +236,17 @@ impl Catalog {
                 Err(e) => return Err(e.into()),
             };
             for entry in entries {
-                let path = entry?.path();
+                let entry = entry?;
+                let path = entry.path();
+                if let Some(id) = thread {
+                    let kind = entry.file_type()?;
+                    if !kind.is_dir()
+                        && (!kind.is_file()
+                            || !filename_ids(&path).is_some_and(|(owner, _)| owner == id))
+                    {
+                        continue;
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 if !crate::terminal::native_source_is_physical(&path) {
                     continue;
@@ -240,7 +258,13 @@ impl Catalog {
                 if rollout_stem(&path).is_none() || resolve_rollout(&path) != path {
                     continue;
                 }
-                if let Some(rollout) = Rollout::open(path)? {
+                let rollout = Rollout::open(path)?;
+                if let Some(id) = thread {
+                    if !rollout.as_ref().is_some_and(|r| r.thread_id == id) {
+                        return Err(other("Codex 历史版本与当前会话的身份不符。"));
+                    }
+                }
+                if let Some(rollout) = rollout {
                     rollouts.push(rollout);
                 }
             }
@@ -311,7 +335,7 @@ impl Catalog {
         }
         Ok(found[0])
     }
-    fn dependencies(&self, head: &Rollout) -> Result<Vec<(&Rollout, HistoryBase)>> {
+    pub(super) fn dependencies(&self, head: &Rollout) -> Result<Vec<(&Rollout, HistoryBase)>> {
         let mut result = Vec::new();
         let mut visited = HashSet::from([head.rollout_id.clone()]);
         let mut next = head.base.clone();

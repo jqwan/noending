@@ -84,7 +84,7 @@ type WorkstreamVisibility = "normal" | "archived";
 export type WorkspaceGitState = "none" | "detected" | "missing";
 export type ProjectKind = "git" | "single_directory" | "directory_group";
 
-export type ProjectPurpose = "chat" | "system";
+export type ProjectPurpose = "chat";
 
 export interface Project {
   id: string;
@@ -131,6 +131,24 @@ export interface WorkspacePath {
   exists: boolean;
 }
 
+export interface ProjectFileEntry {
+  name: string;
+  kind: "directory" | "file" | "unavailable";
+}
+
+export interface ProjectFileListing {
+  entries: ProjectFileEntry[];
+  next_cursor: string | null;
+}
+
+export interface ProjectFilePreview {
+  revision: string;
+  kind: "text" | "binary";
+  text: string | null;
+  size: number;
+  truncated: boolean;
+}
+
 export interface AddProjectPathResult {
   path: WorkspacePath;
   project_id: string;
@@ -172,6 +190,15 @@ export interface RecentWorkspacePath {
   last_used_at: string | null;
 }
 
+export interface BackgroundStatus {
+  keep_running: boolean;
+  start_on_login: boolean;
+  login_configurable: boolean;
+  development: boolean;
+  version: string;
+  pid: number;
+}
+
 /** Workspace settings surface (backend: get_workspace_settings). */
 export interface WorkspaceSettings {
   noending_home: string;
@@ -182,8 +209,11 @@ export interface WorkspaceSettings {
   home_source: string;
 }
 
+export interface ProjectFilePermissions { vault: boolean }
+
 /** Project detail (backend: get_project_detail). */
 export interface ProjectDetailData {
+  file_permissions?: ProjectFilePermissions;
   project: Project;
   kind: ProjectKind;
   purpose?: ProjectPurpose | null;
@@ -198,6 +228,9 @@ export interface ProjectDetailData {
    *  目录项目或无 remote 的仓库为 `null`。URL 已剥除内嵌凭据。 */
   remote_url: string | null;
 }
+
+/** File browsing requires only this projection of the project. */
+export type ProjectFileRoots = Pick<ProjectDetailData, "project" | "purpose" | "workspace_paths">;
 
 /** A task associated with a Project through any working path. */
 interface ProjectWorkstreamRow {

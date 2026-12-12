@@ -4,7 +4,6 @@ use super::{
     service::{Command, Kind},
     CliError, CliResult,
 };
-use crate::workspace::project::SYSTEM_PROJECT_ID;
 use crate::{agent, storage::Db, workspace::home::NoEndingHome};
 use rusqlite::{params, Connection, Params};
 use std::collections::BTreeSet;
@@ -81,30 +80,18 @@ impl Access {
         // administrative role can view every ordinary project.
         let projects = "SELECT p.id FROM projects p LEFT JOIN project_agents a ON a.project_id=p.id
               WHERE (a.agent_id=?1 AND p.id=?2) OR (a.project_id IS NULL AND
-                (p.id=?2 OR (p.id<>?5 AND (?3 OR p.id IN (SELECT value FROM json_each(?4))))))";
+                (p.id=?2 OR ?3 OR p.id IN (SELECT value FROM json_each(?4))))";
         let all_raw = access.specialist || access.office;
         access.raw_projects = ids(
             &tx,
             projects,
-            params![
-                agent,
-                access.own_project,
-                all_raw,
-                project_leads,
-                SYSTEM_PROJECT_ID
-            ],
+            params![agent, access.own_project, all_raw, project_leads],
         )?;
         access.projects = if access.chief && !all_raw {
             ids(
                 &tx,
                 projects,
-                params![
-                    agent,
-                    access.own_project,
-                    true,
-                    project_leads,
-                    SYSTEM_PROJECT_ID
-                ],
+                params![agent, access.own_project, true, project_leads],
             )?
         } else {
             access.raw_projects.clone()
@@ -115,7 +102,7 @@ impl Access {
           UNION SELECT m.session_id FROM collaboration_rooms r
           JOIN json_each(r.selected_members) choice
           JOIN project_session_membership m ON m.session_id=json_extract(choice.value,'$.session_id')
-          WHERE m.project_id<>?4 AND r.task_id IN (SELECT value FROM json_each(?3))
+          WHERE r.task_id IN (SELECT value FROM json_each(?3))
             AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=m.project_id)";
         access.sessions = ids(
             &tx,
@@ -123,8 +110,7 @@ impl Access {
             params![
                 serde_json::to_string(&access.raw_projects)?,
                 session,
-                task_leads,
-                SYSTEM_PROJECT_ID
+                task_leads
             ],
         )?;
         access.session_summaries = if access.projects == access.raw_projects {
@@ -136,8 +122,7 @@ impl Access {
                 params![
                     serde_json::to_string(&access.projects)?,
                     session,
-                    task_leads,
-                    SYSTEM_PROJECT_ID
+                    task_leads
                 ],
             )?
         };

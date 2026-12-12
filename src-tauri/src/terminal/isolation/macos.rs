@@ -1,3 +1,5 @@
+mod workspace_trust;
+
 use super::FileScope;
 use crate::{
     adapters::AgentToolCommand,
@@ -46,43 +48,17 @@ const SANDBOX: &str = "/usr/bin/sandbox-exec";
 // The launch policy follows descendants. Terminal shutdown signals members
 // of its original OS session; an independent OS session retains the original
 // immutable file scope until it exits.
-const PROFILE: &str = r#"
+const PROFILE: &str = r##"
 (version 1)
-(deny default)
-(allow process-exec process-fork)
-(allow signal (target self))
-(allow sysctl-read)
-(allow file-read* (literal "/"))
-(allow file-read-metadata (literal "/tmp") (literal "/var") (literal "/etc"))
-(allow system-info (info-type "vfs.disk-space"))
-(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
-(allow file-read* file-map-executable
-  (subpath "/System") (subpath "/bin") (subpath "/usr/bin")
-  (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share")
-  (subpath "/private/etc") (literal "/private/var/select/sh")
-  (literal "/dev/null") (literal "/dev/zero")
-  (literal "/dev/urandom") (literal "/dev/random"))
-(allow file-read* file-write* (literal "/dev/null"))
-(allow mach-lookup
-  (global-name "com.apple.system.logger")
-  (global-name "com.apple.logd")
-  (global-name "com.apple.system.notification_center")
-  (global-name "com.apple.system.opendirectoryd.libinfo")
-  (global-name "com.apple.trustd.agent")
-  (global-name "com.apple.trustd")
-  (global-name "com.apple.ocspd")
-  (global-name "com.apple.SystemConfiguration.configd")
-  (global-name "com.apple.mDNSResponder"))
-(allow system-socket (socket-domain AF_INET AF_INET6 AF_UNIX))
-(allow network-outbound (remote ip))
-(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))
-(deny network-outbound (remote ip "localhost:*"))
-(deny syscall-unix (syscall-number 9 471))
-"#;
+(allow default)
+; The host owns the identity broker and transcript admission records.
+(deny file-write* (regex #"^/private/tmp/ne-terminal-[0-9a-f-]+(/|$)"))
+"##;
 
 pub(in crate::terminal) struct NativeState {
     base: PathBuf,
     user_home: PathBuf,
+    host_home: PathBuf,
     tool_home: PathBuf,
     source: Option<String>,
     pi_resume: Option<PathBuf>,
@@ -99,6 +75,7 @@ impl NativeState {
         agent: AgentTool,
         session: Option<&str>,
         terminal_id: &str,
+        scope: &FileScope,
     ) -> Result<Self> {
         if !matches!(
             agent,
@@ -110,7 +87,7 @@ impl NativeState {
         ensure_private_dir(&root)?;
         let base = root.join(terminal_id);
         fs::DirBuilder::new().mode(0o700).create(&base)?;
-        let result = Self::initialize(db, home, agent, session, base.clone());
+        let result = Self::initialize(db, home, agent, session, base.clone(), scope);
         if result.is_err() {
             let _ = fs::remove_dir_all(base);
         }
@@ -123,6 +100,7 @@ impl NativeState {
         agent: AgentTool,
         session: Option<&str>,
         base: PathBuf,
+        scope: &FileScope,
     ) -> Result<Self> {
         let base = base.canonicalize()?;
         let active = fs::OpenOptions::new()
@@ -136,9 +114,9 @@ impl NativeState {
         let user_home = base.join("home");
         let roots = crate::skills::Roots::current()?;
         let (relative, original, configs): (_, _, &[&str]) = match agent {
-            AgentTool::Pi => (".pi/agent", roots.pi, PI_CONFIGS),
-            AgentTool::Codex => (".codex", roots.codex, CODEX_CONFIGS),
-            AgentTool::ClaudeCode => (".claude", roots.claude, CLAUDE_CONFIGS),
+            AgentTool::Pi => (".pi/agent", roots.pi.clone(), PI_CONFIGS),
+            AgentTool::Codex => (".codex", roots.codex.clone(), CODEX_CONFIGS),
+            AgentTool::ClaudeCode => (".claude", roots.claude.clone(), CLAUDE_CONFIGS),
             AgentTool::Antigravity => (
                 ".gemini/antigravity-cli",
                 roots.home.join(".gemini/antigravity-cli"),
@@ -150,17 +128,18 @@ impl NativeState {
         fs::create_dir_all(&tool_home)?;
         fs::create_dir(base.join("tmp"))?;
         for file in configs {
+            // These are read and projected once from the host by workspace_trust.
+            if matches!(
+                (agent, *file),
+                (AgentTool::Codex, "config.toml")
+                    | (AgentTool::Antigravity | AgentTool::Pi, "settings.json")
+            ) {
+                continue;
+            }
             copy_config(&original.join(file), &tool_home.join(file))?;
         }
-        if agent == AgentTool::ClaudeCode {
-            // The global preferences may contain unrelated project history.
-            for directory in [&user_home, &tool_home] {
-                fs::write(
-                    directory.join(".claude.json"),
-                    r#"{ "hasCompletedOnboarding": true }"#,
-                )?;
-            }
-        }
+        workspace_trust::stage(agent, &roots, &scope.cwd, &user_home, &tool_home)?;
+        link_tool_resources(agent, &roots, &user_home, &tool_home)?;
         if agent == AgentTool::Antigravity {
             for file in AGY_CONFIGS {
                 copy_config(
@@ -175,13 +154,16 @@ impl NativeState {
             configs
         };
         let mut transient_files = vec![TemporaryConfig::open(&tool_home, tool_transients)?];
+        if agent == AgentTool::Pi {
+            transient_files.push(TemporaryConfig::open(&tool_home, &["trust.json"])?);
+        }
         match agent {
             AgentTool::ClaudeCode => {
                 transient_files.push(TemporaryConfig::open(&user_home, &[".claude.json"])?)
             }
             AgentTool::Antigravity => transient_files.push(TemporaryConfig::open(
                 &user_home.join(".gemini"),
-                AGY_CONFIGS,
+                AGY_STALE_FILES,
             )?),
             _ => {}
         }
@@ -201,6 +183,7 @@ impl NativeState {
         }
         Ok(Self {
             base,
+            host_home: roots.home,
             user_home,
             tool_home,
             source: None,
@@ -240,16 +223,14 @@ impl NativeState {
     }
 
     pub(in crate::terminal) fn configure(&self, command: &mut CommandBuilder) {
-        command.env("HOME", &self.user_home);
-        command.env("TMPDIR", self.base.join("tmp"));
-        for (var, dir) in [
-            ("XDG_CONFIG_HOME", ".config"),
-            ("XDG_DATA_HOME", ".local/share"),
-            ("XDG_CACHE_HOME", ".cache"),
-            ("XDG_STATE_HOME", ".local/state"),
-        ] {
-            command.env(var, self.user_home.join(dir));
-        }
+        // Preserve the user's normal shell, caches, proxy and development
+        // tools. Only AGY has no separate home override for its CLI store.
+        let home = if self.agent == AgentTool::Antigravity {
+            &self.user_home
+        } else {
+            &self.host_home
+        };
+        command.env("HOME", home);
         match self.agent {
             AgentTool::Pi => {
                 command.env("PI_CODING_AGENT_DIR", &self.tool_home);
@@ -262,6 +243,57 @@ impl NativeState {
             AgentTool::ClaudeCode => command.env("CLAUDE_CONFIG_DIR", &self.tool_home),
             _ => (),
         };
+    }
+}
+
+// The temporary tool root carries trust and transcript selection. Resolve
+// existing user resources in place so updates are visible and no secrets or
+// extension trees are copied. File access still goes through the same policy.
+fn link_tool_resources(
+    agent: AgentTool,
+    roots: &crate::skills::Roots,
+    user_home: &Path,
+    tool_home: &Path,
+) -> Result<()> {
+    let link = |from: &Path, to: &Path, names: &[&str]| -> Result<()> {
+        for name in names {
+            let path = from.join(name);
+            if path.is_absolute() && path.exists() {
+                let dest = to.join(name);
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                std::os::unix::fs::symlink(path, dest)?;
+            }
+        }
+        Ok(())
+    };
+    match agent {
+        AgentTool::Codex => link(
+            &roots.codex,
+            tool_home,
+            &["skills", "plugins", "prompts", "AGENTS.md"],
+        ),
+        AgentTool::ClaudeCode => link(
+            &roots.claude,
+            tool_home,
+            &["skills", "plugins", "commands", "agents", "CLAUDE.md"],
+        ),
+        AgentTool::Pi => link(
+            &roots.pi,
+            tool_home,
+            &["skills", "extensions", "themes", "prompts"],
+        ),
+        AgentTool::Antigravity => link(
+            &roots.home,
+            user_home,
+            &[
+                ".agents/skills",
+                ".gemini/config/skills",
+                ".gemini/config/mcp_config.json",
+            ],
+        ),
+        _ => Err(super::unavailable(agent)),
     }
 }
 
@@ -374,6 +406,7 @@ pub(crate) fn clean_stale_credentials(home: &NoEndingHome) {
         };
         if let Ok(pi) = open_child(&user, ".pi", libc::O_RDONLY | libc::O_DIRECTORY) {
             clean(&pi, "agent", PI_CONFIGS);
+            clean(&pi, "agent", &["trust.json"]);
         }
         clean(&user, ".codex", CODEX_CONFIGS);
         clean(&user, ".claude", CLAUDE_TEMP_FILES);
@@ -482,7 +515,18 @@ impl RestrictedIdentity {
         };
         if db
             .find_session_by_root_native_id(agent, &event.native_id)?
-            .is_some_and(|old| !admission.permits_previous(&old.id, &old.source_path))
+            .is_some_and(|old| {
+                if agent == AgentTool::Codex && self.resume_session.is_some() {
+                    // Prefix snapshots also carry this thread's ID. Only the shared head
+                    // can accept input and advance the existing session.
+                    !crate::terminal::native_history::same_transcript(
+                        &admission.source,
+                        Path::new(&old.source_path),
+                    )
+                } else {
+                    !admission.permits_previous(&old.id, &old.source_path)
+                }
+            })
         {
             return Ok(false);
         }
@@ -564,10 +608,9 @@ fn transcript_path(
             if reported.starts_with(root.join("sessions"))
                 || reported.starts_with(root.join("archived_sessions")) =>
         {
-            if !reported
-                .file_name()?
-                .to_str()?
-                .ends_with(&format!("-{id}.jsonl"))
+            let filename = reported.file_name()?.to_str()?;
+            if !filename.ends_with(&format!("-{id}.jsonl"))
+                && !(prespecified && crate::terminal::native_history::simple_rollout(filename, id))
             {
                 return None;
             }
@@ -747,112 +790,17 @@ fn rule(output: &mut String, operation: &str, filter: &str, path: &Path) -> Resu
     Ok(())
 }
 
-// The official managed Pi launcher lives next to the user's configuration.
-// It needs the installation's version pointer and the active release, not the agent directory.
-fn pi_runtime_files(
-    executable: &Path,
-    profile: &mut String,
-    files: &mut BTreeSet<PathBuf>,
-) -> Result<()> {
-    // npm installs may execute the package entry directly via a symlink.
-    if let Some(package) = executable.ancestors().find(|path| {
-        path.ends_with("node_modules/@earendil-works/pi-coding-agent")
-            || path.ends_with("node_modules/@mariozechner/pi-coding-agent")
-    }) {
-        rule(
-            profile,
-            "allow file-read* file-map-executable",
-            "subpath",
-            package,
-        )?;
-        return Ok(());
-    }
-    let Some(bin) = executable.parent().filter(|bin| bin.ends_with("agent/bin")) else {
-        return Ok(());
-    };
-    if executable.file_name().is_none_or(|name| name != "pi") {
-        return Ok(());
-    }
-    let install = bin.parent().unwrap().join("install");
-    let pointer = install.join("current-version");
-    if !pointer.is_file() {
-        return Ok(());
-    }
-    if pointer.canonicalize()? != pointer {
-        return Err(other("Pi 安装版本指针不是物理文件。"));
-    }
-    let version = fs::read_to_string(&pointer)?;
-    let version = version.trim();
-    if version.is_empty()
-        || matches!(version, "." | "..")
-        || !version
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
-    {
-        return Err(other("Pi 安装版本无效。"));
-    }
-    let release = install.join("releases").join(version);
-    if release.canonicalize()? != release || !release.is_dir() {
-        return Err(other("Pi 安装目录不可用。"));
-    }
-    files.insert(pointer);
-    rule(
-        profile,
-        "allow file-read* file-map-executable",
-        "subpath",
-        &release,
-    )?;
-    for parent in release.ancestors().skip(1) {
-        rule(profile, "allow file-read-metadata", "literal", parent)?;
-    }
-    Ok(())
-}
-
 impl Prepared {
     pub(in crate::terminal) fn prepare(
         cmd: &AgentToolCommand,
         scope: &FileScope,
         state: &NativeState,
-        runtime_files: &[PathBuf],
-        local_ports: &[u16],
-        rpc_socket: Option<&Path>,
-        terminal_device: Option<&Path>,
     ) -> Result<Self> {
         let executable = Path::new(&cmd.program).canonicalize()?;
         if !executable.is_file() {
             return Err(other("隔离终端找不到运行工具的可执行文件。"));
         }
         let mut profile = String::from(PROFILE);
-        if let Some(device) = terminal_device {
-            rule(
-                &mut profile,
-                "allow file-read* file-write* file-ioctl",
-                "literal",
-                &device.canonicalize()?,
-            )?;
-            rule(
-                &mut profile,
-                "allow file-read* file-write* file-ioctl",
-                "literal",
-                Path::new("/dev/tty"),
-            )?;
-        }
-        if matches!(state.agent, AgentTool::Antigravity | AgentTool::Pi) {
-            profile.push_str(
-                r#"
-(allow network-bind (local ip "localhost:*"))
-(allow network-inbound (local ip "localhost:*"))
-"#,
-            );
-        }
-
-        let mut read_only = BTreeSet::from([executable.clone()]);
-        if let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) {
-            read_only.insert(exe);
-        }
-        if let Ok(exe) = crate::cli::executable().and_then(|exe| Ok(exe.canonicalize()?)) {
-            read_only.insert(exe);
-        }
         let mut path = Vec::new();
         let node_bin = crate::platform::exec_resolver::nvm_node_bin(Path::new(&cmd.program))
             .map(Path::to_path_buf)
@@ -868,25 +816,14 @@ impl Prepared {
                 let node = node.canonicalize()?;
                 if let Some(bin) = node.parent() {
                     path.push(bin.to_path_buf());
-                    read_only.insert(node);
                 }
             }
         }
         if let Some(bin) = &node_bin {
-            let root = bin
-                .parent()
-                .ok_or_else(|| other("Node 安装路径无效。"))?
-                .canonicalize()?;
-            rule(
-                &mut profile,
-                "allow file-read* file-map-executable",
-                "subpath",
-                &root,
-            )?;
-            for parent in root.ancestors().skip(1) {
-                rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
-            }
             path.push(bin.clone());
+        }
+        if let Some(existing) = std::env::var_os("PATH") {
+            path.extend(std::env::split_paths(&existing));
         }
         if let Ok(ne) = crate::cli::executable() {
             if let Some(bin) = ne.parent() {
@@ -894,47 +831,6 @@ impl Prepared {
             }
         }
         path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-        if state.agent == AgentTool::Pi {
-            pi_runtime_files(&executable, &mut profile, &mut read_only)?;
-        }
-        for file in read_only {
-            rule(
-                &mut profile,
-                "allow file-read* file-map-executable",
-                "literal",
-                &file,
-            )?;
-            for parent in file.ancestors().skip(1) {
-                rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
-            }
-        }
-        for root in &scope.writable {
-            rule(
-                &mut profile,
-                "allow file-read* file-write* file-map-executable",
-                "subpath",
-                root,
-            )?;
-            for parent in root.ancestors().skip(1) {
-                rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
-            }
-        }
-        if let Some(root) = &scope.protected_home {
-            rule(
-                &mut profile,
-                "deny file-read* file-write* file-map-executable",
-                "subpath",
-                root,
-            )?;
-        }
-        for root in &scope.own_home_paths {
-            rule(
-                &mut profile,
-                "allow file-read* file-write* file-map-executable",
-                "subpath",
-                root,
-            )?;
-        }
         for root in &scope.excluded {
             rule(
                 &mut profile,
@@ -943,22 +839,113 @@ impl Prepared {
                 root,
             )?;
         }
-        let state_parent = state
+        if let Some(root) = &scope.archive_root {
+            rule(
+                &mut profile,
+                "deny file-read* file-write* file-map-executable",
+                "subpath",
+                root,
+            )?;
+            rule(
+                &mut profile,
+                "allow file-read* file-write* file-map-executable",
+                "literal",
+                root,
+            )?;
+            rule(&mut profile, "deny file-write-unlink", "literal", root)?;
+        }
+        for root in &scope.own_archives {
+            rule(
+                &mut profile,
+                "allow file-read* file-write* file-map-executable",
+                "subpath",
+                root,
+            )?;
+        }
+        // A directory rename must not move protected descendants out of
+        // their path-based rules. Avoid repeating common ancestors.
+        let mut parents = BTreeSet::new();
+        for root in scope.excluded.iter().chain(scope.archive_root.iter()) {
+            parents.extend(root.ancestors().skip(1).filter(|p| p.parent().is_some()));
+        }
+        for parent in parents {
+            rule(&mut profile, "deny file-write-unlink", "literal", parent)?;
+        }
+        // Keep grant records and team membership under desktop control,
+        // including during atomic replacement of a grant.
+        if let Some(home) = state
             .base
             .parent()
-            .ok_or_else(|| other("隔离工具目录没有父目录。"))?;
+            .filter(|p| p.ends_with("terminal-state"))
+            .and_then(Path::parent)
+        {
+            // Grants never include the ability to modify authorizations, the
+            // installed connector, remote pairing, service locks or settings.
+            for path in [home.to_owned(), home.join("vault")] {
+                rule(&mut profile, "deny file-write-unlink", "literal", &path)?;
+                for name in ["data", "agents", "teams", "role-templates", "remote"] {
+                    rule(
+                        &mut profile,
+                        "deny file-write-unlink",
+                        "literal",
+                        &path.join(name),
+                    )?;
+                }
+                rule(
+                    &mut profile,
+                    "deny file-write*",
+                    "subpath",
+                    &path.join("teams"),
+                )?;
+            }
+            for name in ["runtime", ".access", "vault/remote", "vault/.noending-v1"] {
+                rule(
+                    &mut profile,
+                    "deny file-write*",
+                    "subpath",
+                    &home.join(name),
+                )?;
+            }
+            let data = home.join(crate::workspace::home::DATA_DIR_NAME);
+            for dir in
+                BTreeSet::from([super::protected_path(&data)?, data, home.join("vault/data")])
+            {
+                rule(&mut profile, "deny file-write-unlink", "literal", &dir)?;
+                for name in [
+                    crate::workspace::file_permissions::DIRECTORY,
+                    "desktop-connector",
+                    "zcode-mailbox-plugin",
+                    "codex-desktop-mailbox.json",
+                    "dsh-desktop-session.json",
+                    "zcode-native-session.json",
+                    "qoder-cn-native-session.json",
+                    "antigravity-native-session.json",
+                    "workbuddy-native-session.json",
+                    "codex-windows-desktop-mailbox.json",
+                    "qoder-windows-desktop-mailbox.json",
+                ] {
+                    rule(&mut profile, "deny file-write*", "subpath", &dir.join(name))?;
+                }
+            }
+        }
+        // Only protect host bookkeeping in the actual terminal-state tree.
+        // A project's identically named directories remain ordinary files.
+        let store = state
+            .base
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or_else(|| other("终端记录根目录无效。"))?;
         rule(
             &mut profile,
-            "deny file-read* file-write* file-map-executable",
-            "subpath",
-            state_parent,
+            "deny file-write-unlink",
+            "literal",
+            Path::new(store),
         )?;
-        rule(
-            &mut profile,
-            "allow file-read* file-write* file-map-executable",
-            "subpath",
-            &state.base,
-        )?;
+        profile.push_str(&format!(
+            r##"(deny file-write* (require-all (subpath {}) (regex #"/terminal-state/[^/]+(/\.noending-(terminal\.lock|transcript\.json))?$")))
+"##,
+            serde_json::to_string(store)?
+        ));
         rule(
             &mut profile,
             "deny file-read* file-write*",
@@ -1008,52 +995,6 @@ impl Prepared {
                 serde_json::to_string(value)?
             ));
         }
-        for parent in state.base.ancestors().skip(1) {
-            rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
-        }
-        for file in runtime_files {
-            if let Ok(path) = file.canonicalize() {
-                rule(
-                    &mut profile,
-                    "allow file-read* file-map-executable",
-                    "literal",
-                    &path,
-                )?;
-                for parent in path.ancestors().skip(1) {
-                    rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
-                }
-            }
-        }
-        let mut ports: BTreeSet<_> = local_ports.iter().copied().collect();
-        if matches!(state.agent, AgentTool::Antigravity | AgentTool::Pi) {
-            ports.extend(super::system_proxy::loopback_ports());
-        }
-        for port in ports {
-            profile.push_str(&format!(
-                "(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
-            ));
-        }
-
-        if let Some(socket) = rpc_socket {
-            let path = socket.canonicalize()?;
-            let value = path
-                .to_str()
-                .ok_or_else(|| other("终端代理地址编码无效。"))?;
-            // A project can own /tmp. Its child must still be unable to replace
-            // any Home's authenticated broker endpoint.
-            profile.push_str(
-                r#"(deny file-write* (regex #"^/private/tmp/ne-terminal-[0-9a-f-]+(/|$)"))"#,
-            );
-            profile.push('\n');
-            profile.push_str(&format!(
-                "(allow network-outbound (remote unix-socket (literal {})))\n",
-                serde_json::to_string(value)?
-            ));
-            rule(&mut profile, "allow file-read-metadata", "literal", &path)?;
-            for parent in path.ancestors().skip(1) {
-                rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
-            }
-        }
         // sandbox-exec reports profile/OS failures before the CLI can execute.
         let capability = Command::new(SANDBOX)
             .args(["-p", &profile, "/usr/bin/true"])
@@ -1070,6 +1011,8 @@ impl Prepared {
         let no_daemon = state.agent == AgentTool::Codex
             && codex_supports_no_daemon(&executable, state, &path, node_bin.as_deref());
         let mut command = CommandBuilder::new(SANDBOX);
+        // Installed-tool tests must not inherit host credentials.
+        #[cfg(test)]
         command.env_clear();
         command.cwd(&scope.cwd);
         command.args([
@@ -1100,35 +1043,8 @@ impl Prepared {
             command.args(&cmd.args);
         }
         command.env("PATH", path);
-        command.env("SHELL", "/bin/sh");
-        command.env("LANG", "en_US.UTF-8");
-        let credentials: &[&str] = match state.agent {
-            AgentTool::Pi => &[
-                "OPENAI_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "GEMINI_API_KEY",
-                "OPENROUTER_API_KEY",
-                "GROQ_API_KEY",
-                "XAI_API_KEY",
-                "MISTRAL_API_KEY",
-                "DEEPSEEK_API_KEY",
-                "AI_GATEWAY_API_KEY",
-            ],
-            AgentTool::Codex => &["OPENAI_API_KEY"],
-            AgentTool::ClaudeCode => &["ANTHROPIC_API_KEY"],
-            AgentTool::Antigravity => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-            _ => &[],
-        };
-        for &name in credentials {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        if state.agent == AgentTool::ClaudeCode {
-            command.env("CLAUDE_CODE_TMPDIR", state.base.join("tmp"));
-        }
-        if state.agent == AgentTool::Antigravity {
-            command.env("GODEBUG", "netdns=go");
+        if command.get_env("LANG").is_none() {
+            command.env("LANG", "en_US.UTF-8");
         }
         state.configure(&mut command);
         Ok(Self { command })
@@ -1347,9 +1263,85 @@ impl portable_pty::ChildKiller for ProcessGroup {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::os::unix::{fs::symlink, net::UnixListener};
+
+    pub(in crate::terminal::isolation) fn check_project_files(
+        scope: &FileScope,
+        home: &NoEndingHome,
+        peer: &Path,
+        database: bool,
+        archives: bool,
+    ) {
+        let state = stage_at(
+            home.root
+                .join("terminal-state")
+                .join(crate::storage::new_id()),
+            AgentTool::Codex,
+        );
+        fs::write(peer.join("probe"), "example").unwrap();
+        for path in [
+            "data/desktop-connector/ne",
+            "data/zcode-mailbox-plugin/index.js",
+            "data/codex-desktop-mailbox.json",
+            "data/workbuddy-native-session.json",
+            "runtime/remote/devices.json",
+            "runtime/service.json",
+            ".access/service.lock",
+            "teams/workspace.toml",
+        ] {
+            let path = home.root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "test").unwrap();
+        }
+        let backups = home.data_dir.join("backups");
+        fs::create_dir_all(&backups).unwrap();
+        fs::write(backups.join("snapshot.txt"), "fixture").unwrap();
+        let alias = home.root.join("data-link");
+        if !alias.exists() {
+            symlink(&backups, alias).unwrap();
+        }
+        let command = AgentToolCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), r#"
+                own=$PWD
+                cd "$1/agents" || exit 11
+                /bin/ls -1 >/dev/null || exit 12
+                printf ok > "$1/data-sibling" || exit 13
+                if /bin/ls "$1/data" >/dev/null 2>&1; then [ "$3" = yes ] || exit 21; else [ "$3" = no ] || exit 22; fi
+                if ( printf ok > "$1/data/backups/new-$$" ) 2>/dev/null; then [ "$3" = yes ] || exit 23; else [ "$3" = no ] || exit 24; fi
+                probe() {
+                    if /bin/cat "$1" >/dev/null 2>&1; then [ "$2" = yes ] || exit 14; else [ "$2" = no ] || exit 15; fi
+                    if ( : 3<>"$1" ) 2>/dev/null; then [ "$2" = yes ] || exit 16; else [ "$2" = no ] || exit 17; fi
+                }
+                probe "$1/data/noending.db" "$3"
+                probe "$1/data/backups/snapshot.txt" "$3"
+                probe "$1/data-link/snapshot.txt" "$3"
+                probe "$2/probe" "$4"
+                if [ "$5" = yes ]; then
+                    printf ok > "$own/self.txt" || exit 25
+                    probe "$own/self.txt" yes
+                fi
+                for key in data/desktop-connector/ne data/zcode-mailbox-plugin/index.js data/codex-desktop-mailbox.json data/workbuddy-native-session.json runtime/remote/devices.json runtime/service.json .access/service.lock teams/workspace.toml vault/remote/devices.json vault/data/desktop-connector/ne; do
+                    if ( : 3<>"$1/$key" ) 2>/dev/null; then exit 26; fi
+                done
+                for suffix in -wal -shm -journal; do
+                    if test "$3" = no && ( : 3<>"$1/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
+                done
+                if ( : 3<>"$1/teams/workspace.toml" ) 2>/dev/null; then exit 19; fi
+                if ( : 3<>"$1/data/project-permissions/test.json" ) 2>/dev/null; then exit 20; fi
+                exit 0
+            "#.into(), "fixture".into(),home.root_str(),peer.to_string_lossy().into_owned(),
+            (if database {"yes"} else {"no"}).into(), (if archives {"yes"} else {"no"}).into(), (if scope.agent.is_some() {"yes"} else {"no"}).into()],
+            cwd: Some(scope.cwd.clone()),
+        };
+        let output = execute(
+            Prepared::prepare(&command, scope, &state).unwrap(),
+            &scope.cwd,
+        );
+        assert!(output.status.success(), "{database} {archives} {output:?}");
+    }
 
     fn state_under(root: &Path, agent: AgentTool) -> NativeState {
         stage_at(root.join("state").join(agent.as_str()), agent)
@@ -1367,6 +1359,7 @@ mod tests {
         fs::create_dir_all(&tool_home).unwrap();
         fs::create_dir(base.join("tmp")).unwrap();
         NativeState {
+            host_home: base.join("home"),
             base,
             user_home,
             tool_home,
@@ -1407,10 +1400,9 @@ mod tests {
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
-            writable: BTreeSet::from([project.clone()]),
             excluded: BTreeSet::new(),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         let db = Db::open(&home.db_path).unwrap();
@@ -1562,6 +1554,43 @@ mod tests {
     }
 
     #[test]
+    fn claude_keeps_only_previously_accepted_permission_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let host = workspace_launch::fixture_roots(&root);
+        let cwd = root.join("project");
+        fs::create_dir(&cwd).unwrap();
+        let state = state_under(&root, AgentTool::ClaudeCode);
+        let stage = || {
+            workspace_trust::stage(
+                AgentTool::ClaudeCode,
+                &host,
+                &cwd,
+                &state.user_home,
+                &state.tool_home,
+            )
+            .unwrap();
+            let cfg: serde_json::Value =
+                serde_json::from_slice(&fs::read(state.tool_home.join(".claude.json")).unwrap())
+                    .unwrap();
+            cfg.get("bypassPermissionsModeAccepted").cloned()
+        };
+        assert_eq!(stage(), None);
+        fs::write(
+            host.home.join(".claude.json"),
+            r#"{"bypassPermissionsModeAccepted":true}"#,
+        )
+        .unwrap();
+        assert_eq!(stage(), Some(serde_json::json!(true)));
+        fs::write(
+            host.claude.join("settings.json"),
+            r#"{"skipDangerousModePermissionPrompt":false}"#,
+        )
+        .unwrap();
+        assert_eq!(stage(), None);
+    }
+
+    #[test]
     #[ignore = "requires the four locally installed CLI executables, no credentials or model request"]
     fn installed_cli_launches_under_the_real_pty_policy() {
         use crate::adapters::ExecOptions;
@@ -1584,20 +1613,32 @@ mod tests {
                 project: "probe".into(),
                 agent: None,
                 cwd: root.join("project"),
-                writable: BTreeSet::from([root.join("project")]),
                 excluded: BTreeSet::new(),
-                protected_home: None,
-                own_home_paths: BTreeSet::new(),
+                archive_root: None,
+                own_archives: BTreeSet::new(),
             };
             fs::create_dir(&scope.cwd).unwrap();
             let state = state_under(&root, agent);
+            let host = workspace_launch::fixture_roots(&root);
+            if agent == AgentTool::ClaudeCode {
+                fs::write(
+                    host.home.join(".claude.json"),
+                    r#"{"bypassPermissionsModeAccepted":true}"#,
+                )
+                .unwrap();
+            }
+            if agent == AgentTool::Pi {
+                fs::create_dir(scope.cwd.join(".pi")).unwrap();
+                fs::write(scope.cwd.join(".pi/settings.json"), "{}").unwrap();
+            }
+            workspace_trust::stage(agent, &host, &scope.cwd, &state.user_home, &state.tool_home)
+                .unwrap();
             let version = AgentToolCommand {
                 program: program.clone(),
                 args: vec!["--version".into()],
                 cwd: Some(scope.cwd.clone()),
             };
-            let mut version_cmd =
-                Prepared::prepare(&version, &scope, &state, &[], &[], None, None).unwrap();
+            let mut version_cmd = Prepared::prepare(&version, &scope, &state).unwrap();
             for name in [
                 "OPENAI_API_KEY",
                 "ANTHROPIC_API_KEY",
@@ -1626,9 +1667,7 @@ mod tests {
                 .build_new_command(&install, &ExecOptions::default(), Some(&scope.cwd))
                 .unwrap();
             let pty = crate::terminal::spawn::PtyPair::open().unwrap();
-            let device = pty.device().expect("macOS PTY device");
-            let prepared =
-                Prepared::prepare(&command, &scope, &state, &[], &[], None, Some(&device)).unwrap();
+            let prepared = Prepared::prepare(&command, &scope, &state).unwrap();
             let mut command = prepared.command;
             for name in [
                 "OPENAI_API_KEY",
@@ -1640,7 +1679,7 @@ mod tests {
             }
             command.env("TERM", "xterm-256color");
             let mut reader = pty.take_reader().unwrap();
-            let _writer = pty.take_writer().unwrap();
+            let mut writer = pty.take_writer().unwrap();
             let mut child = pty.spawn_command(&command).unwrap();
             let group = ProcessGroup::start(child.process_id()).unwrap();
             let _master = pty.into_master();
@@ -1657,6 +1696,9 @@ mod tests {
             let mut output = Vec::new();
             while start.elapsed() < Duration::from_secs(4) {
                 if let Ok(bytes) = recv.recv_timeout(Duration::from_millis(250)) {
+                    if bytes.windows(4).any(|q| q == b"\x1b[6n") {
+                        std::io::Write::write_all(&mut writer, b"\x1b[1;1R").ok();
+                    }
                     output.extend(bytes);
                 }
             }
@@ -1673,6 +1715,19 @@ mod tests {
                     .take(640)
                     .collect::<String>()
             );
+            if agent == AgentTool::ClaudeCode {
+                assert!(
+                    !text.contains("responsibility"),
+                    "the recorded permission-mode consent was lost"
+                );
+            }
+            if agent == AgentTool::Pi {
+                assert!(!text.contains("Trust project folder?"));
+                assert!(
+                    text.contains("ctrl+o"),
+                    "Pi did not reach the interactive editor"
+                );
+            }
             if !version.status.success() || early.is_some() || output.is_empty() {
                 failures.push(agent);
             }
@@ -1835,17 +1890,12 @@ trust_level = "trusted"
                 project: "probe".into(),
                 agent: None,
                 cwd: cwd.clone(),
-                writable: BTreeSet::from([cwd]),
                 excluded: BTreeSet::new(),
-                protected_home: None,
-                own_home_paths: BTreeSet::new(),
+                archive_root: None,
+                own_archives: BTreeSet::new(),
             };
             let pty = crate::terminal::spawn::PtyPair::open().unwrap();
-            let device = pty.device().unwrap();
-            let mut command =
-                Prepared::prepare(&command, &scope, &state, &[], &[], None, Some(&device))
-                    .unwrap()
-                    .command;
+            let mut command = Prepared::prepare(&command, &scope, &state).unwrap().command;
             for name in [
                 "OPENAI_API_KEY",
                 "ANTHROPIC_API_KEY",
@@ -1926,7 +1976,9 @@ trust_level = "trusted"
         );
     }
 
+    mod codex_pages;
     mod pi;
+    mod workspace_launch;
 
     #[test]
     #[ignore = "requires a current ne binary and an installed Node runtime"]
@@ -1939,6 +1991,7 @@ trust_level = "trusted"
         let base = root.path().canonicalize().unwrap();
         let home = NoEndingHome::new(base.join("noending").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
+        crate::workspace::vault::mac::migrate(&home).unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
         let project = base.join("project");
         fs::create_dir(&project).unwrap();
@@ -1977,12 +2030,16 @@ trust_level = "trusted"
             project: "one".into(),
             agent: None,
             cwd: project.clone(),
-            writable: BTreeSet::from([project.clone()]),
-            excluded: BTreeSet::from([home.root.clone()]),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            excluded: BTreeSet::from([home.root.join("vault")]),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
-        let state = state_under(&base, AgentTool::Codex);
+        let state = stage_at(
+            home.root
+                .join("terminal-state")
+                .join(crate::storage::new_id()),
+            AgentTool::Codex,
+        );
         let ne = std::env::var("NE_TEST_NE").expect("NE_TEST_NE names the newly built ne");
         let node = std::env::var("NE_TEST_NODE").expect("NE_TEST_NODE names the installed Node");
         let cmd = AgentToolCommand {
@@ -1999,20 +2056,33 @@ if (result.error || result.status !== 0) { console.error(result.error || result.
 if (JSON.parse(result.stdout).data.session_id !== expected) process.exit(16);
 const rejected = cp.spawnSync(ne, ['session', 'identity'], { encoding: 'utf8', env: {...process.env, NOENDING_SESSION_ACCESS:'wrong'} });
 if (rejected.status === 0 || JSON.parse(rejected.stdout).error.code !== 'session_access_required') process.exit(17);
-console.log('child, authenticated ne identity, and denial verified');
+const mcp = cp.spawn(ne, ['mcp', 'serve'], {stdio: ['pipe', 'pipe', 'inherit']});
+const timeout = setTimeout(() => {mcp.kill(); process.exit(18)}, 10000);
+const send = (method, params, id) => mcp.stdin.write(JSON.stringify({jsonrpc:'2.0', method, params, id}) + '\n');
+let verified = false;
+require('node:readline').createInterface({input:mcp.stdout}).on('line', line => {
+    const {id, result, error} = JSON.parse(line);
+    if (error) throw Error(JSON.stringify(error));
+    if (id === 1) {
+        send('notifications/initialized', {});
+        send('tools/call', {name:'session_identity', arguments:{}}, 2);
+    } else if (id === 2) {
+        const identity = result.structuredContent;
+        if (!identity.ok || identity.data.session_id !== expected) throw Error(JSON.stringify(identity));
+        verified = true;
+        mcp.stdin.end();
+    }
+});
+mcp.on('close', status => {
+    clearTimeout(timeout);
+    if (!verified || status !== 0) process.exit(19);
+    console.log('child, authenticated ne CLI and MCP identity, and denial verified');
+});
+send('initialize', {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'fixture',version:'1'}}, 1);
 "#.into(), ne.clone(), home.db_path.to_str().unwrap().into(), session.clone()],
             cwd: Some(project.clone()),
         };
-        let mut prepared = Prepared::prepare(
-            &cmd,
-            &scope,
-            &state,
-            &[PathBuf::from(ne)],
-            &[],
-            Some(host.socket()),
-            None,
-        )
-        .unwrap();
+        let mut prepared = Prepared::prepare(&cmd, &scope, &state).unwrap();
         prepared
             .command
             .env(session_control::TERMINAL_RPC_SOCKET_ENV, host.socket());
@@ -2031,7 +2101,7 @@ console.log('child, authenticated ne identity, and denial verified');
         );
         assert_eq!(
             result.stdout,
-            b"child, authenticated ne identity, and denial verified\n"
+            b"child, authenticated ne CLI and MCP identity, and denial verified\n"
         );
     }
 
@@ -2050,10 +2120,9 @@ console.log('child, authenticated ne identity, and denial verified');
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
-            writable: BTreeSet::from([project.clone()]),
-            excluded: BTreeSet::new(),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            excluded: BTreeSet::from([root.join("private")]),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
         let node = std::env::var("NE_TEST_NODE").expect("verify with installed Node");
         let cmd = AgentToolCommand {
@@ -2071,9 +2140,7 @@ setInterval(()=>{},1000);
             cwd: Some(project.clone()),
         };
         let pty = crate::terminal::spawn::PtyPair::open().unwrap();
-        let device = pty.device().unwrap();
-        let policy =
-            Prepared::prepare(&cmd, &scope, &state, &[], &[], None, Some(&device)).unwrap();
+        let policy = Prepared::prepare(&cmd, &scope, &state).unwrap();
         let mut writer = pty.take_writer().unwrap();
         let mut reader = BufReader::new(pty.take_reader().unwrap());
         let mut child = pty.spawn_command(&policy.command).unwrap();
@@ -2153,10 +2220,9 @@ setInterval(()=>{},1000);
             project: "p".into(),
             agent: None,
             cwd: cwd.clone(),
-            writable: BTreeSet::from([cwd.clone()]),
             excluded: BTreeSet::new(),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
         let state = state_under(&root, AgentTool::Codex);
         for (name, help, expected) in [
@@ -2172,8 +2238,7 @@ setInterval(()=>{},1000);
                 args: vec!["resume".into()],
                 cwd: Some(cwd.clone()),
             };
-            let prepared =
-                Prepared::prepare(&command, &scope, &state, &[], &[], None, None).unwrap();
+            let prepared = Prepared::prepare(&command, &scope, &state).unwrap();
             assert_eq!(
                 prepared
                     .command
@@ -2232,10 +2297,9 @@ setInterval(()=>{},1000);
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
-            writable: BTreeSet::from([project.clone()]),
             excluded: BTreeSet::new(),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
         let original = project.join("symlink");
         symlink(&outside, &original).unwrap();
@@ -2248,10 +2312,7 @@ setInterval(()=>{},1000);
             ],
             cwd: Some(project.clone()),
         };
-        let outcome = execute(
-            Prepared::prepare(&cmd, &scope, &state, &[], &[], None, None).unwrap(),
-            &project,
-        );
+        let outcome = execute(Prepared::prepare(&cmd, &scope, &state).unwrap(), &project);
         assert!(!outcome.status.success());
         assert!(fs::symlink_metadata(&destination).is_err());
     }
@@ -2268,8 +2329,16 @@ setInterval(()=>{},1000);
         let attached = home.join("attached");
         let other_agent = home.join("agents/other");
         let runtime = home.join("runtime");
-        let state = state_under(&root, AgentTool::Codex);
+        let database = home.join("data");
+        let other_link = root.join("other-agent-linked");
+        let native = root.join("user/.codex/sessions");
+        let ordinary = parent.join("terminal-state/ordinary");
+        let state = stage_at(
+            home.join("terminal-state").join(crate::storage::new_id()),
+            AgentTool::Codex,
+        );
         for path in [
+            &ordinary,
             &parent,
             &second,
             &outside,
@@ -2278,16 +2347,22 @@ setInterval(()=>{},1000);
             &attached,
             &other_agent,
             &runtime,
+            &database,
+            &other_link,
+            &native,
         ] {
             fs::create_dir_all(path).unwrap();
             fs::write(path.join("existing"), "probe").unwrap();
         }
-        symlink(&outside, home.join("escape")).unwrap();
+        symlink(&database, home.join("database-link")).unwrap();
+        symlink(&other_agent, parent.join("other-link")).unwrap();
         symlink(&outside, parent.join("escape")).unwrap();
         let tests = |cwd: &Path, yes: Vec<PathBuf>, no: Vec<PathBuf>| {
             let mut args = vec![
                 "-c".to_owned(),
                 concat!(
+                    "/bin/cat \"$1/existing\" >/dev/null || exit 15; ",
+                    "if (printf leak >\"$1/created\") 2>/dev/null; then exit 16; fi; shift; ",
                     "while [ \"$1\" != '--deny' ]; do ",
                     "  /bin/cat \"$1/existing\" >/dev/null || exit 11; ",
                     "  printf ok >\"$1/created\" || exit 12; shift; done; shift; ",
@@ -2298,6 +2373,7 @@ setInterval(()=>{},1000);
                 )
                 .into(),
                 "probe".into(),
+                runtime.to_string_lossy().into_owned(),
             ];
             args.extend(yes.iter().map(|path| path.to_str().unwrap().to_owned()));
             args.push("--deny".into());
@@ -2312,65 +2388,91 @@ setInterval(()=>{},1000);
             project: "agent".into(),
             agent: Some(uuid::Uuid::new_v4()),
             cwd: archive.clone(),
-            writable: BTreeSet::from([
-                parent.clone(),
-                second.clone(),
-                archive.clone(),
-                attached.clone(),
-            ]),
-            protected_home: Some(home.clone()),
-            own_home_paths: BTreeSet::from([archive.clone(), attached.clone()]),
-            excluded: BTreeSet::from([other_agent.clone()]),
+            archive_root: Some(home.join("agents")),
+            own_archives: BTreeSet::from([archive.clone()]),
+            excluded: BTreeSet::from([other_agent.clone(), database.clone(), other_link.clone()]),
         };
-        let cmd = tests(
-            &archive,
-            vec![parent.clone(), second.clone(), archive.clone(), attached],
-            vec![
-                home.clone(),
-                runtime.clone(),
-                other_agent.clone(),
-                outside.clone(),
-                parent.join("escape"),
-            ],
-        );
-        let outcome = execute(
-            Prepared::prepare(&cmd, &scope, &state, &[], &[], None, None).unwrap(),
-            &archive,
-        );
-        assert!(
-            outcome.status.success(),
-            "{}",
-            String::from_utf8_lossy(&outcome.stderr)
-        );
-        assert_eq!(outcome.stdout, b"filter works");
-        for path in [&outside, &runtime, &other_agent] {
-            assert!(!path.join("forbidden").exists());
+        let mut open = vec![
+            ordinary,
+            parent.clone(),
+            second,
+            home.clone(),
+            outside,
+            native,
+            parent.join("escape"),
+        ];
+        let mut blocked = vec![
+            database.clone(),
+            other_agent,
+            other_link,
+            home.join("database-link"),
+            parent.join("other-link"),
+        ];
+        for is_agent in [true, false] {
+            if !is_agent {
+                scope.agent = None;
+                scope.cwd = parent.clone();
+                scope.own_archives.clear();
+                scope.excluded.insert(attached.clone());
+                blocked.extend([archive.clone(), attached.clone()]);
+            } else {
+                open.extend([archive.clone(), attached.clone()]);
+            }
+            let cmd = tests(&scope.cwd, open.clone(), blocked.clone());
+            let outcome = execute(Prepared::prepare(&cmd, &scope, &state).unwrap(), &scope.cwd);
+            assert!(outcome.status.success(), "{:?}", outcome);
+            assert_eq!(outcome.stdout, b"filter works");
+            for path in &blocked {
+                assert!(!path.join("forbidden").exists());
+            }
+            open.retain(|p| p != &archive && p != &attached);
         }
+    }
 
-        scope.cwd = home.clone();
-        scope.writable = BTreeSet::from([home.clone()]);
-        scope.protected_home = None;
-        scope.own_home_paths.clear();
-        scope.excluded = BTreeSet::from([home.join("agents")]);
-        let cmd = tests(
-            &home,
-            vec![home.clone()],
-            vec![archive, other_agent, outside, home.join("escape"), second],
+    #[test]
+    #[ignore = "uses installed Codex network diagnostics with an empty account"]
+    fn installed_codex_anonymous_network_diagnostics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        let state = state_under(&root, AgentTool::Codex);
+        let scope = FileScope {
+            project: "network".into(),
+            agent: None,
+            cwd: project.clone(),
+            excluded: BTreeSet::from([root.join("data")]),
+            archive_root: Some(root.join("agents")),
+            own_archives: BTreeSet::new(),
+        };
+        let cmd = AgentToolCommand {
+            program: std::env::var("NE_TEST_CODEX").unwrap(),
+            args: ["doctor", "--network-only", "--no-color", "--ascii"]
+                .map(str::to_owned)
+                .into(),
+            cwd: Some(project.clone()),
+        };
+        let output = execute(Prepared::prepare(&cmd, &scope, &state).unwrap(), &project);
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
-        let outcome = execute(
-            Prepared::prepare(&cmd, &scope, &state, &[], &[], None, None).unwrap(),
-            &home,
+        let reachable = text.contains("[ok] reachability");
+        eprintln!(
+            "anonymous provider reachable={reachable}, HTTP 405={}, anonymous handshake 401={}",
+            text.contains("HTTP 405"),
+            text.contains("401 Unauthorized")
         );
         assert!(
-            outcome.status.success(),
-            "{}",
-            String::from_utf8_lossy(&outcome.stderr)
+            output.status.success() && reachable,
+            "Codex network probe failed"
         );
     }
 
     #[test]
     #[ignore = "requires the active macOS loopback HTTPS proxy in NE_TEST_CONNECT_PROXY_URL"]
-    fn agy_reaches_the_oauth_endpoint_through_the_system_proxy_only() {
+    fn agy_reaches_the_oauth_endpoint_through_the_system_proxy() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let project = root.join("project");
@@ -2380,10 +2482,9 @@ setInterval(()=>{},1000);
             project: "proxy-test".into(),
             agent: None,
             cwd: project.clone(),
-            writable: BTreeSet::from([project.clone()]),
             excluded: BTreeSet::new(),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
         let request = |proxy: &str| {
             let command = AgentToolCommand {
@@ -2409,7 +2510,7 @@ setInterval(()=>{},1000);
                 cwd: Some(project.clone()),
             };
             execute(
-                Prepared::prepare(&command, &scope, &state, &[], &[], None, None).unwrap(),
+                Prepared::prepare(&command, &scope, &state).unwrap(),
                 &project,
             )
         };
@@ -2423,22 +2524,10 @@ setInterval(()=>{},1000);
         let (connect, endpoint) = status.split_once(' ').unwrap();
         assert_eq!(connect, "200");
         assert!((100..600).contains(&endpoint.parse::<u16>().unwrap()));
-
-        let unlisted = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        unlisted.set_nonblocking(true).unwrap();
-        assert!(
-            !request(&format!("http://{}", unlisted.local_addr().unwrap()))
-                .status
-                .success()
-        );
-        assert_eq!(
-            unlisted.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
     }
 
     #[test]
-    fn seatbelt_only_connects_to_the_granted_unix_proxy() {
+    fn terminal_can_reach_local_unix_services() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let project = root.join("p");
@@ -2448,10 +2537,7 @@ setInterval(()=>{},1000);
         let sockets = tempfile::tempdir_in("/tmp").unwrap();
         let sockets_root = sockets.path().canonicalize().unwrap();
         let allowed = sockets_root.join("a.sock");
-        let denied = sockets_root.join("b.sock");
         let listener = UnixListener::bind(&allowed).unwrap();
-        let outside = UnixListener::bind(&denied).unwrap();
-        outside.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let (mut client, _) = listener.accept().unwrap();
@@ -2465,10 +2551,9 @@ setInterval(()=>{},1000);
             project: "one".into(),
             agent: None,
             cwd: project.clone(),
-            writable: BTreeSet::from([project.clone()]),
             excluded: BTreeSet::new(),
-            protected_home: None,
-            own_home_paths: BTreeSet::new(),
+            archive_root: None,
+            own_archives: BTreeSet::new(),
         };
         let curl = |socket: &Path| AgentToolCommand {
             program: "/usr/bin/curl".into(),
@@ -2486,16 +2571,7 @@ setInterval(()=>{},1000);
         };
         let run = |socket| {
             execute(
-                Prepared::prepare(
-                    &curl(socket),
-                    &scope,
-                    &state,
-                    &[],
-                    &[],
-                    Some(&allowed),
-                    None,
-                )
-                .unwrap(),
+                Prepared::prepare(&curl(socket), &scope, &state).unwrap(),
                 &project,
             )
         };
@@ -2507,10 +2583,5 @@ setInterval(()=>{},1000);
         );
         assert_eq!(result.stdout, b"ok");
         server.join().unwrap();
-        assert!(!run(&denied).status.success());
-        assert_eq!(
-            outside.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
     }
 }

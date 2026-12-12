@@ -24,8 +24,7 @@ fn manages_projects(db: &Db, access: &Access, projects: &[String]) -> CliResult<
     }
     let conn = db.read();
     for id in projects {
-        if id == crate::workspace::project::SYSTEM_PROJECT_ID
-            || !(access.is_office() || access.leads_project(id))
+        if !(access.is_office() || access.leads_project(id))
             || crate::storage::agent_profiles::path_for_project(&conn, id)?.is_some()
         {
             return Ok(false);
@@ -61,9 +60,6 @@ pub(crate) fn authorized_launch_directory(
     }
     let physical = crate::workspace::resolver::physical_directory(&path.to_string_lossy())
         .ok_or_else(|| CliError::new("invalid_arguments", "启动目录不存在或不可访问"))?;
-    require(!crate::workspace::system_project::owns_path(
-        db, home, &physical,
-    )?)?;
     let layer = crate::workspace::wiring::WorkspaceLayer::new(home);
     let projection = layer.projection();
     let resolved = crate::workspace::probe::resolve_project(
@@ -92,9 +88,6 @@ pub(crate) fn check_resume(
     let target = db
         .get_session(session)?
         .ok_or_else(|| CliError::new("permission_denied", "无法恢复目标会话"))?;
-    require(!crate::launcher::availability::system_session(
-        db, home, &target,
-    )?)?;
     let project = target
         .project_id
         .ok_or_else(|| CliError::new("permission_denied", "会话没有归属的普通项目"))?;

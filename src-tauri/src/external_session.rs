@@ -1,5 +1,5 @@
-//! Trusted external session access. The connector holds its signing
-//! key and an OS lock that the desktop checks before accepting its proof.
+//! External sessions. macOS verifies live transport peers on each call.
+//! Windows uses the launch-bound signing and presence protocol.
 #[cfg(target_os = "macos")]
 pub(crate) mod dsh_desktop;
 #[cfg(any(windows, target_os = "macos"))]
@@ -54,7 +54,9 @@ impl ExternalHost {
         Self::QoderWindows,
     ];
     #[cfg(target_os = "macos")]
-    const NATIVE: [Self; 4] = [
+    const NATIVE: [Self; 6] = [
+        Self::Codex,
+        Self::Dsh,
         Self::ZCode,
         Self::QoderCn,
         Self::Antigravity,
@@ -128,10 +130,11 @@ impl ExternalHost {
     }
 
     pub(crate) fn uses_native_launch(self) -> bool {
-        matches!(
-            self,
-            Self::ZCode | Self::QoderCn | Self::Antigravity | Self::WorkBuddy
-        )
+        cfg!(target_os = "macos")
+            || matches!(
+                self,
+                Self::ZCode | Self::QoderCn | Self::Antigravity | Self::WorkBuddy
+            )
     }
 
     pub(crate) fn connector_name(self) -> &'static str {
@@ -150,11 +153,12 @@ impl ExternalHost {
     #[cfg(target_os = "macos")]
     pub(crate) fn accepts_native_uri(self, uri: &str) -> bool {
         let scheme = match self {
+            Self::Codex => "codex",
+            Self::Dsh => "dsh",
             Self::ZCode => "zcode",
             Self::QoderCn => "qoder-cn",
             Self::Antigravity => "antigravity",
             Self::WorkBuddy => "workbuddy",
-            _ => return false,
         };
         url::Url::parse(uri).is_ok_and(|destination| destination.scheme() == scheme)
     }
@@ -162,6 +166,7 @@ impl ExternalHost {
     #[cfg(target_os = "macos")]
     fn owns_native_session(self, session: &Session) -> bool {
         match self {
+            Self::Codex | Self::Dsh => session.agent == self.tool(),
             Self::ZCode => session.agent == AgentTool::ZCode,
             Self::QoderCn => {
                 session.agent == AgentTool::Qoder
@@ -179,21 +184,26 @@ impl ExternalHost {
                 session.agent == AgentTool::WorkBuddy
                     && session.source_kind == "workbuddy_transcript"
             }
-            _ => false,
         }
     }
 
     pub(crate) fn access_required(self) -> CliError {
+        if cfg!(target_os = "macos") {
+            return CliError::new(
+                "session_access_required",
+                "无法核验桌面会话。请检查 NoEnding 的桌面会话授权及应用连接器是否已加载。",
+            );
+        }
         match self {
             Self::Codex => access_required(),
             #[cfg(windows)]
             Self::QoderWindows => CliError::new(
                 "session_access_required",
-                "请从 NoEnding 启动已开启桌面会话授权的 Qoder 国际版",
+                "请从 NoEnding 的「在桌面应用中继续」启动 Qoder 国际版",
             ),
             Self::Dsh => CliError::new(
                 "session_access_required",
-                "请启用 DeepSeek Harness 桌面会话授权，再从 NoEnding 启动 DeepSeek Harness",
+                "请从 NoEnding 的「在桌面应用中继续」启动 DeepSeek Harness",
             ),
             Self::ZCode => CliError::new(
                 "session_access_required",
@@ -201,7 +211,7 @@ impl ExternalHost {
             ),
             Self::QoderCn | Self::Antigravity | Self::WorkBuddy => CliError::new(
                 "session_access_required",
-                "请通过 NoEnding 冷启动已启用授权的正式桌面应用。",
+                "请通过 NoEnding 的「在桌面应用中继续」启动正式桌面应用。",
             ),
         }
     }
@@ -350,6 +360,9 @@ impl Connector {
 
     pub(crate) fn from_launch(host: ExternalHost) -> Self {
         let connector = Self::new(host);
+        if host.uses_native_launch() {
+            return connector;
+        }
         let key = host
             .launch_env()
             .and_then(|name| std::env::var(name).ok())
@@ -553,7 +566,6 @@ impl ExternalSessions {
                 supported: native_desktop::available(host),
                 enabled: saved.enabled,
                 connected: saved.enabled && self.native_desktop.connected(host),
-                restart_needed: false,
             });
             #[cfg(not(target_os = "macos"))]
             return Ok(LaunchStatus {
@@ -583,28 +595,7 @@ impl ExternalSessions {
             },
             enabled: saved.enabled,
             connected: saved.connected(&self.home),
-            #[cfg(target_os = "macos")]
-            restart_needed: saved.restart_needed(),
         })
-    }
-
-    pub(super) fn set_launch_enabled(&self, host: ExternalHost, enabled: bool) -> CliResult<()> {
-        let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
-        let mut saved = if enabled {
-            LaunchAuthorization::load(&self.home, host)?
-        } else {
-            LaunchAuthorization::disabled(host)
-        };
-        saved.enabled = enabled;
-        saved.save(&self.home)?;
-        if !enabled {
-            proofs.retain(|(proof_host, _), _| *proof_host != host);
-            #[cfg(target_os = "macos")]
-            if host.uses_native_launch() {
-                self.native_desktop.revoke(&self.home, host);
-            }
-        }
-        Ok(())
     }
 
     #[cfg(windows)]
@@ -661,12 +652,6 @@ impl ExternalSessions {
         saved.enabled.then(|| saved.issue(&self.home)).transpose()
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn discard_launch_key(&self, host: ExternalHost, key: &str) -> CliResult<()> {
-        let _proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
-        LaunchAuthorization::load(&self.home, host)?.discard(&self.home, key)
-    }
-
     pub(super) fn register_launch(
         &self,
         epoch: &str,
@@ -694,6 +679,9 @@ impl ExternalSessions {
         let mut proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
         proofs.retain(|_, proof| proof.presence.is_live());
         for &host in ExternalHost::ALL {
+            if host.uses_native_launch() {
+                continue;
+            }
             if let Ok(mut saved) = LaunchAuthorization::load(&self.home, host) {
                 let _ = saved.clear_disconnected(&self.home);
             }
@@ -774,12 +762,25 @@ impl ExternalSessions {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn open_native_desktop(
-        &self,
-        host: ExternalHost,
-        uri: &str,
-    ) -> CliResult<Option<bool>> {
-        self.native_desktop.open(&self.home, host, uri)
+    pub(crate) fn prepare_native_desktop(&self, host: ExternalHost) -> CliResult<()> {
+        self.native_desktop.prepare(&self.home, host)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn refresh_desktop_configs(&self) {
+        for host in ExternalHost::NATIVE {
+            // Automatic migration is limited to previously configured hosts.
+            // Continuing a desktop session provisions a new profile.
+            if native_desktop::available(host)
+                && (LaunchAuthorization::path(&self.home, host).is_file()
+                    || native_desktop::managed_profile(&self.home, host))
+                && LaunchAuthorization::load(&self.home, host).is_ok_and(|status| status.enabled)
+            {
+                if let Err(error) = self.prepare_native_desktop(host) {
+                    eprintln!("[noending] {host:?} desktop connector: {error}");
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -809,21 +810,7 @@ impl ExternalSessions {
                 &self.home,
                 host,
                 |native_id, command, request_id| {
-                    let saved = LaunchAuthorization::load(&self.home, host)?;
-                    let denied = || host.access_required();
-                    if !saved.enabled || native_id.is_empty() || native_id.len() > 256 {
-                        return Err(denied());
-                    }
-                    let session = self.resolve(&Origin {
-                        host: host.tool(),
-                        native_id,
-                    })?;
-                    if !host.owns_native_session(&session)
-                        || session.is_archived()
-                        || saved.excluded_sessions.contains(&session.id)
-                    {
-                        return Err(denied());
-                    }
+                    let session = self.resolve_desktop_session(host, native_id)?;
                     self.dispatch(
                         &self.home,
                         session.id,
@@ -835,6 +822,26 @@ impl ExternalSessions {
                 },
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resolve_desktop_session(&self, host: ExternalHost, native_id: String) -> CliResult<Session> {
+        let saved = LaunchAuthorization::load(&self.home, host)?;
+        let denied = || host.access_required();
+        if !saved.enabled || native_id.is_empty() || native_id.len() > 256 {
+            return Err(denied());
+        }
+        let session = self.resolve(&Origin {
+            host: host.tool(),
+            native_id,
+        })?;
+        if !host.owns_native_session(&session)
+            || session.is_archived()
+            || saved.excluded_sessions.contains(&session.id)
+        {
+            return Err(denied());
+        }
+        Ok(session)
     }
 
     fn dispatch(
@@ -917,6 +924,140 @@ impl ExternalSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_identity_is_resolved_for_every_call_and_mailbox_claims_are_checked() {
+        let root = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(root.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Arc::new(Db::open(&home.db_path).unwrap());
+        let make = |tool, id| {
+            db.upsert_logical_session_unchecked(tool, id, None, None, None, None, None, None)
+                .unwrap()
+                .0
+        };
+        let first = make(AgentTool::Codex, "shared");
+        let other = make(AgentTool::Codex, "second");
+        let dsh = make(AgentTool::Dsh, "shared");
+        let sessions = ExternalSessions::new(db.clone(), home.clone());
+        let notifications = std::cell::Cell::new(0);
+        let call = |host, id: &str, command, request| {
+            let session = sessions.resolve_desktop_session(host, id.into())?;
+            sessions.dispatch(
+                &home,
+                session.id,
+                command,
+                request,
+                || notifications.set(notifications.get() + 1),
+                &|_| unreachable!(),
+            )
+        };
+        let identity = |host, id| {
+            call(
+                host,
+                id,
+                Command::SessionControl {
+                    command: ControlCommand::Identity { claimed: None },
+                },
+                None,
+            )
+        };
+        let codex = ExternalHost::Codex;
+        assert_eq!(identity(codex, "shared").unwrap()["session_id"], first);
+        assert_eq!(identity(codex, "second").unwrap()["session_id"], other);
+        assert_eq!(
+            identity(ExternalHost::Dsh, "shared").unwrap()["session_id"],
+            dsh
+        );
+        assert_eq!(
+            identity(ExternalHost::Dsh, "second").unwrap_err().code,
+            "not_found"
+        );
+        let list = |session: &str| {
+            Command::MailboxList(serde_json::from_value(json!({"session":session})).unwrap())
+        };
+        assert_eq!(
+            call(codex, "shared", list(&other), None).unwrap_err().code,
+            "identity_mismatch"
+        );
+        let send = || {
+            Command::MailboxSend(mailbox::Send {
+                session: other.clone(),
+                message: "desktop delivery".into(),
+            })
+        };
+        let result = call(codex, "shared", send(), Some("desktop-send")).unwrap();
+        assert_eq!(
+            call(codex, "shared", send(), Some("desktop-send")).unwrap(),
+            result
+        );
+        assert_eq!(notifications.get(), 1);
+        let items = call(codex, "second", list(&other), None).unwrap();
+        assert_eq!(items["items"][0]["sender_session_id"], first);
+        assert_eq!(items["items"][0]["id"], result["message_id"]);
+        // Load a real legacy record, including a revoked individual session.
+        let mut saved = LaunchAuthorization::load(&home, codex).unwrap();
+        saved.enabled = false;
+        saved.excluded_sessions.insert(first);
+        saved.save(&home).unwrap();
+        assert!(sessions.launch_status(codex).unwrap().enabled);
+        assert_eq!(
+            identity(codex, "shared").unwrap_err().code,
+            "session_access_required"
+        );
+        assert_eq!(identity(codex, "second").unwrap()["session_id"], other);
+        crate::lifecycle::archive_session(&db, &other).unwrap();
+        assert_eq!(
+            identity(codex, "second").unwrap_err().code,
+            "session_access_required"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_tools_reject_unrelated_sources_with_the_same_id() {
+        let root = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(root.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        for host in ExternalHost::NATIVE {
+            let id = db
+                .upsert_logical_session_unchecked(
+                    host.tool(),
+                    "common-id",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .0;
+            let mut row = db.get_session(&id).unwrap().unwrap();
+            match host {
+                ExternalHost::QoderCn => {
+                    assert!(!host.owns_native_session(&row));
+                    row.source_path = "/test/.qoder-cn/transcripts/sample".into();
+                }
+                ExternalHost::WorkBuddy => {
+                    assert!(!host.owns_native_session(&row));
+                    row.source_kind = "workbuddy_transcript".into();
+                }
+                ExternalHost::Antigravity => {
+                    row.source_path = "/test/antigravity-cli/session".into();
+                    row.source_kind = "antigravity_conversation".into();
+                    assert!(!host.owns_native_session(&row));
+                    row.source_path = "/test/desktop/session".into();
+                }
+                _ => {}
+            }
+            for candidate in ExternalHost::NATIVE {
+                assert_eq!(candidate.owns_native_session(&row), candidate == host);
+            }
+        }
+    }
 
     #[test]
     fn proof_binds_origin_command_and_receipt_and_is_single_use() {

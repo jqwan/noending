@@ -138,7 +138,17 @@ pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathB
     {
         return None;
     }
-    Some(data.parent()?.join("terminal-state"))
+    // SQLite may report the resolved path through data -> vault/data.
+    // Admission records intentionally remain under the stable Home.
+    let parent = data.parent()?;
+    let root = parent
+        .parent()
+        .filter(|base| {
+            parent.ends_with(crate::workspace::vault::NAME)
+                && crate::workspace::vault::physical(base, std::path::Path::new("data")) == data
+        })
+        .unwrap_or(parent);
+    Some(root.join("terminal-state"))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,6 +33,8 @@ dirs = "5"
 thiserror = "2"
 portable-pty = "0.9.0"
 base64 = "0.23.1"
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
 arboard = { version = "3.6.1", default-features = false }
 rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
@@ -46,11 +48,11 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 junction = { version = "2.1", default-features = false }
 tempfile = "3"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_Pipes", "Win32_Security"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
 libc = "0.2"
+plist = "1"
 tempfile = "3"
 objc2 = "0.6"
 block2 = "0.6"

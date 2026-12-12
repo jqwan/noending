@@ -58,7 +58,6 @@ fn reconnect_fixture(
         },
         &crate::terminal::EmbeddedTarget {
             user_initiated: false,
-            runtime_read_file: None,
             require_cwd: false,
             registry,
             session_id: Some(sid),

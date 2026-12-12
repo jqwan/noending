@@ -232,7 +232,7 @@ pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec
     Ok(Some((instructions, revision)))
 }
 
-pub(super) fn read_document(root: &Path, name: &str) -> Result<Option<(String, String)>> {
+pub(crate) fn read_document(root: &Path, name: &str) -> Result<Option<(String, String)>> {
     read_document_bytes(root, name)?
         .map(|(bytes, revision)| {
             Ok((
@@ -322,11 +322,11 @@ fn create_document_bytes(root: &Path, name: &str, content: &[u8]) -> std::io::Re
     Ok(())
 }
 
-pub(super) fn document_hash(content: impl AsRef<[u8]>) -> String {
+pub(crate) fn document_hash(content: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(content))
 }
 
-pub(super) fn write_document(
+pub(crate) fn write_document(
     root: &Path,
     name: &str,
     previous: Option<&str>,

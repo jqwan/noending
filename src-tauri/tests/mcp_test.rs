@@ -128,6 +128,10 @@ fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
     command.env("NOENDING_EXTERNAL_HOST", "zcode");
     let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+    assert!(
+        !fixture.home.db_path.exists(),
+        "external connectors must not open or migrate SQLite"
+    );
     let args = json!({});
     let metadata = |session, scoped| {
         Some(json!({
@@ -384,6 +388,22 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
         let mut client = Client::start(f.command(exe));
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
+        // WorkBuddy rejects the entire tools/list if any input property is a boolean schema.
+        for tool in tools {
+            if let Some(properties) = tool["inputSchema"]["properties"].as_object() {
+                for (name, schema) in properties {
+                    assert!(schema.is_object(), "{}.{name}: {schema}", tool["name"]);
+                }
+            }
+        }
+        let submit = tools
+            .iter()
+            .find(|t| t["name"] == "summary_submit")
+            .unwrap();
+        assert_eq!(
+            submit["inputSchema"]["properties"]["reply"]["type"],
+            "object"
+        );
         assert!(!tools.iter().any(|tool| tool["name"] == "summary_update"));
         let retired = client.request(
             "tools/call",
@@ -2329,464 +2349,93 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
-fn desktop_hosts_verify_separate_launch_credentials_and_resolve_identity_in_their_own_namespace() {
+fn desktop_support_is_automatic_for_new_and_previously_disabled_tools() {
     use noending_lib::session_control::DesktopHost;
-    use std::sync::Arc;
-
     let f = Fixture::new();
-    let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-    let native_id = "same-native-id";
-    let session = |tool| {
-        db.upsert_logical_session_unchecked(tool, native_id, None, None, None, None, None, None)
-            .unwrap()
-            .0
-    };
-    let codex_session = session(AgentTool::Codex);
-    let dsh_session = session(AgentTool::Dsh);
-    let (mora, from, to) = chief_and_seats(&db, &f, &dsh_session);
-    let host = DesktopHost::start_with_external_sessions(&f.home, db, |_, _| unreachable!(), || {})
+    let db = std::sync::Arc::new(Db::open(&f.home.db_path).unwrap());
+    #[cfg(target_os = "macos")]
+    let tools = [
+        (AgentTool::Codex, "codex-desktop-mailbox"),
+        (AgentTool::Qoder, "qoder-cn-native-session"),
+        (AgentTool::Dsh, "dsh-desktop-session"),
+        (AgentTool::ZCode, "zcode-native-session"),
+        (AgentTool::Antigravity, "antigravity-native-session"),
+        (AgentTool::WorkBuddy, "workbuddy-native-session"),
+    ];
+    #[cfg(windows)]
+    let tools = [
+        (AgentTool::Codex, "codex-windows-desktop-mailbox"),
+        (AgentTool::Qoder, "qoder-windows-desktop-mailbox"),
+    ];
+    for legacy in [false, true] {
+        if legacy {
+            for (_, name) in tools {
+                std::fs::write(
+                    f.home.data_dir.join(format!("{name}.json")),
+                    r#"{"enabled":false,"tickets":[],"active":null,"excluded_sessions":["blocked"]}"#,
+                )
+                .unwrap();
+            }
+        }
+        let host = DesktopHost::start_with_external_sessions(
+            &f.home,
+            db.clone(),
+            |_, _| unreachable!(),
+            || {},
+        )
         .unwrap();
-    for agent in [AgentTool::Codex, AgentTool::Dsh] {
-        let status = host.desktop_launch_status(agent).unwrap();
-        assert!(status.enabled);
-        assert!(!status.connected);
+        for (tool, _) in tools {
+            let status = host.desktop_launch_status(tool).unwrap();
+            assert!(status.enabled, "{tool:?}, legacy={legacy}");
+            assert!(!status.connected);
+        }
     }
-    let codex_key = host.issue_codex_launch_key().unwrap().unwrap();
-    let dsh_key = host
-        .issue_desktop_launch_key(AgentTool::Dsh)
-        .unwrap()
-        .unwrap();
-
-    let connector = |tool: AgentTool, key: &str| {
-        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
-        command
-            .env("NOENDING_EXTERNAL_HOST", tool.as_str())
-            .env_remove("NOENDING_DSH_LAUNCH_KEY")
-            .env(
-                match tool {
-                    AgentTool::Codex => "NOENDING_CODEX_LAUNCH_KEY",
-                    AgentTool::Dsh => "NOENDING_DSH_LAUNCH_KEY",
-                    _ => unreachable!(),
-                },
-                key,
-            );
-        Client::start_with_guidance(command, &["NoEnding"])
-    };
-    let identity = |client: &mut Client, key: &str| {
-        let mut meta = serde_json::Map::new();
-        meta.insert(key.into(), json!(native_id));
-        client.call_with_meta("session_identity", json!({}), Some(Value::Object(meta)))
-    };
-    let mut cross_codex = connector(AgentTool::Codex, &dsh_key);
-    let mut cross_dsh = connector(AgentTool::Dsh, &codex_key);
-    assert_eq!(
-        identity(&mut cross_codex, "threadId")["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
-        identity(&mut cross_dsh, "sessionId")["error"]["code"],
-        "session_access_required"
-    );
-
-    let mut codex = connector(AgentTool::Codex, &codex_key);
-    let mut dsh = connector(AgentTool::Dsh, &dsh_key);
-    assert_eq!(
-        identity(&mut dsh, "threadId")["error"]["code"],
-        "session_context_missing"
-    );
-    assert_eq!(
-        identity(&mut dsh, "sessionId")["data"]["session_id"],
-        dsh_session
-    );
-    assert_eq!(
-        identity(&mut codex, "threadId")["data"]["session_id"],
-        codex_session
-    );
-    let dsh_call = |client: &mut Client, tool, args| {
-        client.call_with_meta(tool, args, Some(json!({"sessionId":native_id})))
-    };
-    let team = dsh_call(&mut dsh, "team_show", json!({}))["data"].clone();
-    let appointment = json!({"position_id":from,"agent_id":mora,"revision":team["revision"],"request_id":"external-appointment"});
-    let denied = codex.call_with_meta(
-        "team_appoint",
-        appointment.clone(),
-        Some(json!({"threadId":native_id})),
-    );
-    assert!(denied.get("error").is_some(), "{denied}");
-    let appointed = dsh_call(&mut dsh, "team_appoint", appointment.clone());
-    assert_eq!(appointed["ok"], true, "{appointed}");
-    assert_eq!(dsh_call(&mut dsh, "team_appoint", appointment), appointed);
-    let revision = dsh_call(&mut dsh, "team_show", json!({}))["data"]["revision"].clone();
-    let moved = dsh_call(
-        &mut dsh,
-        "team_transfer",
-        json!({"agent_id":mora,"from_position_ids":[from],"to_position_id":to,"revision":revision}),
-    );
-    assert_eq!(moved["ok"], true, "{moved}");
-    let revision = dsh_call(&mut dsh, "team_show", json!({}))["data"]["revision"].clone();
-    let dismissed = dsh_call(
-        &mut dsh,
-        "team_dismiss",
-        json!({"agent_id":mora,"position_id":to,"revision":revision}),
-    );
-    assert_eq!(dismissed["ok"], true, "{dismissed}");
-    let inbound = codex.call_with_meta(
-        "mailbox_send",
-        json!({"session":dsh_session,"message":"From Codex"}),
-        Some(json!({"threadId":native_id})),
-    );
-    assert_eq!(inbound["ok"], true, "{inbound}");
-    assert_eq!(
-        dsh_call(&mut dsh, "mailbox_list", json!({"session":dsh_session}))["data"]["unread"],
-        1
-    );
-    assert_eq!(
-        dsh_call(&mut dsh, "mailbox_list", json!({"session":codex_session}))["error"]["code"],
-        "identity_mismatch"
-    );
-    let message_id = &inbound["data"]["message_id"];
-    let letter = dsh_call(
-        &mut dsh,
-        "mailbox_read",
-        json!({"session":dsh_session,"message_id":message_id}),
-    );
-    assert_eq!(letter["data"]["body"], "From Codex");
-    assert_eq!(
-        dsh_call(
-            &mut dsh,
-            "mailbox_mark",
-            json!({"session":dsh_session,"message_id":message_id,"revision":letter["data"]["revision"],"state":"read"}),
-        )["ok"],
-        true
-    );
-    let reply = dsh_call(
-        &mut dsh,
-        "mailbox_send",
-        json!({"session":codex_session,"message":"From DeepSeek Harness","request_id":"dsh-reply"}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    let received = codex.call_with_meta(
-        "mailbox_read",
-        json!({"session":codex_session,"message_id":reply["data"]["message_id"]}),
-        Some(json!({"threadId":native_id})),
-    );
-    assert_eq!(received["data"]["sender_session_id"], dsh_session);
-    assert_eq!(received["data"]["body"], "From DeepSeek Harness");
-    dsh.finish();
-    assert!(
-        host.desktop_launch_status(AgentTool::Dsh)
-            .unwrap()
-            .connected
-    );
-    let mut dsh = connector(AgentTool::Dsh, &dsh_key);
-
-    host.set_desktop_launch_enabled(AgentTool::Dsh, false)
-        .unwrap();
-    assert!(!host.desktop_launch_status(AgentTool::Dsh).unwrap().enabled);
-    assert!(host
-        .issue_desktop_launch_key(AgentTool::Dsh)
-        .unwrap()
-        .is_none());
-    assert_eq!(
-        identity(&mut dsh, "sessionId")["error"]["code"],
-        "session_access_required"
-    );
-    assert_eq!(
-        identity(&mut codex, "threadId")["data"]["session_id"],
-        codex_session
-    );
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn trusted_codex_backend_verifies_each_threads_mailbox_access_across_connectors() {
+fn legacy_launch_keys_and_matching_metadata_cannot_grant_macos_access() {
     use noending_lib::session_control::DesktopHost;
     use std::sync::Arc;
-
     let f = Fixture::new();
     let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-    let session = |native| {
-        db.upsert_logical_session_unchecked(
+    let host = DesktopHost::start_with_external_sessions(
+        &f.home,
+        db.clone(),
+        |_, _| unreachable!(),
+        || {},
+    )
+    .unwrap();
+    for (agent, key, metadata) in [
+        (
             AgentTool::Codex,
-            native,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .0
-    };
-    let owner = session("native-one");
-    let other = session("native-two");
-    let (wake_tx, wake_rx) = mpsc::channel();
-    let start_host = || {
-        let notify = wake_tx.clone();
-        let db_at_notification = db.clone();
-        let recipient = other.clone();
-        DesktopHost::start_with_external_sessions(
-            &f.home,
-            db.clone(),
-            |_, _| unreachable!(),
-            move || {
-                notify
-                    .send(db_at_notification.mailbox_unread(&recipient).unwrap())
-                    .unwrap();
-            },
-        )
-        .unwrap()
-    };
-    let host = start_host();
-    let connector = |key: Option<&str>, another_backend: bool| {
-        let exe = env!("CARGO_BIN_EXE_ne");
-        let mut command = if another_backend {
-            let mut shell = Command::new("/bin/sh");
-            shell
-                .args([
-                    "-c",
-                    "exec 3<&0; \"$@\" <&3 3<&- & wait \"$!\"",
-                    "fixture",
-                    exe,
-                ])
-                .arg("--home")
-                .arg(&f.home.root)
-                .args(["mcp", "serve"])
-                .env_remove("NOENDING_TERMINAL_ID")
-                .env_remove("NOENDING_SESSION_ACCESS");
-            shell
-        } else {
-            f.command(exe)
-        };
-        command
-            .env("NOENDING_EXTERNAL_HOST", "codex")
-            .env_remove("NOENDING_CODEX_LAUNCH_KEY");
-        if let Some(key) = key {
-            command.env("NOENDING_CODEX_LAUNCH_KEY", key);
-        }
-        Client::start(command)
-    };
-    let send = |client: &mut Client, thread: &str, recipient: &str, message: &str| {
-        client.call_with_meta(
-            "mailbox_send",
-            json!({"session":recipient,"message":message}),
-            Some(json!({"threadId":thread})),
-        )
-    };
-    host.set_codex_launch_enabled(false).unwrap();
-    let mut existing = connector(None, false);
-    assert!(!host.codex_launch_status().unwrap().enabled);
-    host.set_codex_launch_enabled(true).unwrap();
-    let key = host.issue_codex_launch_key().unwrap().unwrap();
-    assert_eq!(
-        send(&mut existing, "native-one", &other, "untrusted reused host")["error"]["code"],
-        "session_access_required"
-    );
-    // Catalog discovery may use a short-lived connector, which should leave
-    // the launch credential available for the first actual tool call.
-    let mut discovery = connector(Some(&key), false);
-    let catalog = discovery.request("tools/list", json!({}));
-    assert!(catalog["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|tool| tool["name"] == "mailbox_send"));
-    assert!(!host.codex_launch_status().unwrap().connected);
-    discovery.finish();
-    let mut trusted = connector(Some(&key), false);
-    let call = |client: &mut Client, thread: &str, tool, args| {
-        client.call_with_meta(tool, args, Some(json!({"threadId":thread})))
-    };
-    assert_eq!(
-        call(&mut trusted, "native-one", "session_identity", json!({}))["data"]["session_id"],
-        owner
-    );
-    assert!(host.codex_launch_status().unwrap().connected);
-    let first_request =
-        json!({"session":other,"message":"first trusted letter","request_id":"trusted-wake"});
-    let first = trusted.call_with_meta(
-        "mailbox_send",
-        first_request.clone(),
-        Some(json!({"threadId":"native-one"})),
-    );
-    assert_eq!(first["ok"], true, "{first}");
-    assert_eq!(wake_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
-    assert_eq!(
-        trusted.call_with_meta(
-            "mailbox_send",
-            first_request,
-            Some(json!({"threadId":"native-one"})),
+            "NOENDING_CODEX_LAUNCH_KEY",
+            json!({"threadId":"same-id"}),
         ),
-        first
-    );
-    assert!(wake_rx.try_recv().is_err());
-    assert!(host.codex_launch_status().unwrap().connected);
-
-    let message_id = first["data"]["message_id"].as_str().unwrap();
-    let read = json!({"session":other,"message_id":message_id});
-    let letter = call(&mut trusted, "native-two", "mailbox_read", read.clone());
-    assert_eq!(letter["data"]["body"], "first trusted letter");
-    assert!(letter["data"]["read_at"].is_null());
-    let mark = json!({"session":other,"message_id":message_id,"revision":letter["data"]["revision"],"state":"read"});
-    for (tool, args) in [
-        ("mailbox_list", json!({"session":other})),
-        ("mailbox_read", read),
-        ("mailbox_mark", mark.clone()),
+        (
+            AgentTool::Dsh,
+            "NOENDING_DSH_LAUNCH_KEY",
+            json!({"sessionId":"same-id"}),
+        ),
     ] {
+        db.upsert_logical_session_unchecked(agent, "same-id", None, None, None, None, None, None)
+            .unwrap();
+        assert!(host.issue_desktop_launch_key(agent).unwrap().is_none());
+        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+        command
+            .env("NOENDING_EXTERNAL_HOST", agent.as_str())
+            .env(key, "A".repeat(43));
+        let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+        let status = host.desktop_launch_status(agent).unwrap();
+        assert!(status.enabled);
+        assert!(!status.connected);
         assert_eq!(
-            call(&mut trusted, "native-one", tool, args)["error"]["code"],
-            "identity_mismatch"
+            client.call_with_meta("session_identity", json!({}), Some(metadata))["error"]["code"],
+            "session_access_required"
         );
     }
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-two",
-            "mailbox_list",
-            json!({"session":other})
-        )["data"]["unread"],
-        1
-    );
-    let marked = call(&mut trusted, "native-two", "mailbox_mark", mark);
-    assert_eq!(marked["ok"], true, "{marked}");
-    assert_eq!(db.mailbox_unread(&other).unwrap(), 0);
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-one",
-            "request_get",
-            json!({"id":"trusted-wake"})
-        )["data"]["response"]["data"]["message_id"],
-        message_id
-    );
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-two",
-            "request_get",
-            json!({"id":"trusted-wake"})
-        )["error"]["code"],
-        "not_found"
-    );
-    noending_lib::lifecycle::archive_session(&db, &other).unwrap();
-    assert_eq!(
-        call(
-            &mut trusted,
-            "native-two",
-            "mailbox_list",
-            json!({"session":other})
-        )["error"]["code"],
-        "permission_denied"
-    );
-    noending_lib::lifecycle::restore_session(&db, &other).unwrap();
-    assert_eq!(
-        call(&mut trusted, "native-two", "session_identity", json!({}))["data"]["session_id"],
-        other
-    );
-
-    let mut unrelated = connector(Some(&key), true);
-    assert_eq!(
-        send(
-            &mut unrelated,
-            "native-one",
-            &other,
-            "different backend cannot use the bound launch key"
-        )["error"]["code"],
-        "session_access_required"
-    );
-    unrelated.finish();
-    assert_eq!(
-        send(
-            &mut trusted,
-            "unregistered-native",
-            &other,
-            "unknown origin"
-        )["error"]["code"],
-        "not_found"
-    );
-    assert_eq!(
-        trusted.call(
-            "mailbox_send",
-            json!({"session":other,"message":"missing origin"})
-        )["error"]["code"],
-        "session_context_missing"
-    );
-
-    let mut sibling = connector(Some(&key), false);
-    let second = send(&mut sibling, "native-two", &owner, "concurrent connector");
-    assert_eq!(second["ok"], true, "{second}");
-    drop(host);
-    let host = start_host();
-    assert!(host.codex_launch_status().unwrap().connected);
-    let recovered = send(
-        &mut trusted,
-        "native-two",
-        &owner,
-        "reused authenticated host",
-    );
-    assert_eq!(recovered["ok"], true, "{recovered}");
-    trusted.finish();
-    sibling.finish();
-    assert!(!host.codex_launch_status().unwrap().connected);
-    let mut replacement = connector(Some(&key), false);
-    assert_eq!(
-        call(
-            &mut replacement,
-            "native-two",
-            "mailbox_list",
-            json!({"session":other,"state":"all"})
-        )["data"]["total"],
-        1
-    );
-    let third = send(
-        &mut replacement,
-        "native-two",
-        &owner,
-        "replacement connector",
-    );
-    assert_eq!(third["ok"], true, "{third}");
-    for (source, recipient, message) in [
-        (&owner, &other, first),
-        (&other, &owner, second),
-        (&other, &owner, recovered),
-        (&other, &owner, third),
-    ] {
-        let saved = db
-            .mailbox_read(recipient, message["data"]["message_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(saved.sender_session_id.as_deref(), Some(source.as_str()));
-    }
-
-    let retired_key = host.issue_codex_launch_key().unwrap().unwrap();
-    let mut short_lived_backend = connector(Some(&retired_key), true);
-    let sent = send(
-        &mut short_lived_backend,
-        "native-two",
-        &owner,
-        "separately authorized backend",
-    );
-    assert_eq!(sent["ok"], true, "{sent}");
-    short_lived_backend.finish();
-    let mut reused_retired_key = connector(Some(&retired_key), false);
-    assert_eq!(
-        send(
-            &mut reused_retired_key,
-            "native-two",
-            &owner,
-            "retired backend cannot be replaced with a different one",
-        )["error"]["code"],
-        "session_access_required"
-    );
-    host.set_codex_launch_enabled(false).unwrap();
-    assert_eq!(
-        send(&mut replacement, "native-one", &other, "revoked launch")["error"]["code"],
-        "session_access_required"
-    );
-    assert!(!host.codex_launch_status().unwrap().connected);
-    assert_eq!(db.mailbox_list(&other, "all", None, 10).unwrap().total, 1);
 }
 
 #[test]
@@ -3395,28 +3044,23 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         "needle system-secret"
     );
     system_client.finish();
-    for (tool, arguments) in [
-        ("session_messages", message(&system)),
-        ("summary_get", summary(&system)),
-        (
-            "object_get",
-            json!({"kind":"project", "id":"noending-system"}),
-        ),
-        ("session_resume", json!({"id":system})),
-        (
-            "task_create",
-            json!({"title":"Unexpected","projects":["noending-system"]}),
-        ),
-    ] {
-        assert_eq!(
-            manager.call(tool, arguments)["error"]["code"],
-            "permission_denied",
-            "{tool}"
-        );
-    }
     assert_eq!(
-        manager.ok("session_search", json!({"query":"system-secret"}))["items"],
-        json!([])
+        manager.ok("session_messages", message(&system))["messages"][0]["content"],
+        "needle system-secret"
+    );
+    assert_eq!(
+        manager.ok(
+            "object_get",
+            json!({"kind":"project", "id":"noending-system"})
+        )["project"]["id"],
+        "noending-system"
+    );
+    assert_eq!(
+        manager.ok("session_search", json!({"query":"system-secret"}))["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
     let context = |id: &str| json!({"kind":"session","id":id,"mode":"regenerate"});
     let c = manager.ok("summary_context", context(&other));
@@ -3436,7 +3080,7 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     );
     let team =
         serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
-    assert!(!team["positions"]
+    assert!(team["positions"]
         .as_array()
         .unwrap()
         .iter()

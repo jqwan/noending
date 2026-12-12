@@ -1045,7 +1045,3 @@ button.btn.terminal-message-submit:disabled {
 button.btn.ghost.terminal-delivery-toggle.on { background: var(--accent-wash); color: var(--accent); }
 .terminal-message-help { padding: var(--space-xs); }
 .terminal-message-help p + p { margin-top: var(--space-xs); }
-
-.modal:has(> .desktop-restart-copy) { width: 440px; }
-.desktop-restart-copy { display: grid; gap: var(--space-sm); line-height: var(--line-height-body); }
-.desktop-restart-copy p { margin: 0; }

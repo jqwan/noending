@@ -141,7 +141,7 @@ impl Client {
 pub(crate) struct Host {
     socket: PathBuf,
     stopped: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Host {
@@ -160,7 +160,7 @@ impl Host {
         let mut host = Self {
             socket,
             stopped,
-            thread: None,
+            thread: Mutex::default(),
         };
         let listener = UnixListener::bind(&host.socket)?;
         std::fs::set_permissions(&host.socket, std::fs::Permissions::from_mode(0o600))?;
@@ -174,7 +174,7 @@ impl Host {
             tokio::net::UnixListener::from_std(listener)?
         };
         let stop = host.stopped.clone();
-        host.thread = Some(
+        *host.thread.get_mut().unwrap() = Some(
             std::thread::Builder::new()
                 .name("terminal-session-rpc".into())
                 .spawn(move || {
@@ -197,18 +197,24 @@ impl Host {
     pub(crate) fn socket(&self) -> &Path {
         &self.socket
     }
-}
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
+    pub(super) fn shutdown(&self) {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = thread.join();
         }
         let _ = std::fs::remove_file(&self.socket);
         if let Some(directory) = self.socket.parent() {
             let _ = std::fs::remove_dir(directory);
         }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

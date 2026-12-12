@@ -143,11 +143,11 @@ export default function NewSessionView({
           setProjectDetailPaths(paths => ({ ...paths, [initialProjectId]: archiveProject.workspace_paths }));
         }
         if (!projectId && initialProjectId !== "none"
-          && cards.some(p => p.id === preferences.projectId && p.purpose !== "system" && isSelectableProject(p))) {
+          && cards.some(p => p.id === preferences.projectId && isSelectableProject(p))) {
           projectId = preferences.projectId;
         }
         const defaultProject = !projectId
-          ? cards.find(p => p.purpose !== "system" && p.default_session_directory && isSelectableProject(p))
+          ? cards.find(p => p.default_session_directory && isSelectableProject(p))
           : undefined;
         projectId ||= defaultProject?.id ?? "";
         setProjects(cards);
@@ -160,13 +160,12 @@ export default function NewSessionView({
           setArchiveNotice(preferArchive && !archiveDirectory ? "档案目录不可用。请核对当前工作目录，或选择其他目录。" : "");
           updateNewSessionPreferences(current => ({
             ...current,
-            projectId: entryProject && entryProject.purpose !== "system" ? projectId : current.projectId,
+            projectId: entryProject ? projectId : current.projectId,
           }));
           const project = cards.find(p => p.id === projectId);
           const directories = project?.search_paths.length ? project.search_paths : (project?.representative_paths ?? []);
           const rememberedDir = preferences.directories[projectId];
           setSelectedDirPath(archiveDirectory ?? defaultProject?.default_session_directory
-            ?? (entryProject?.purpose === "system" ? entryProject.default_session_directory : undefined)
             ?? (directories.includes(rememberedDir) ? rememberedDir : directories[0] ?? ""));
           if (!messageChanged.current) setMessage(preferences.drafts[projectId] ?? preferences.drafts[""] ?? "");
           // Text typed before the project query completed belongs to the resolved project.
@@ -344,7 +343,7 @@ export default function NewSessionView({
         drafts[next] = unassignedDraft;
         delete drafts[""];
       }
-      return { ...current, projectId: project?.purpose === "system" ? current.projectId : next, drafts };
+      return { ...current, projectId: next, drafts };
     });
   };
 

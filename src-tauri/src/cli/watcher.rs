@@ -28,6 +28,15 @@ pub fn watch_changes(
     home: &NoEndingHome,
     changed: impl Fn() + Send + 'static,
 ) -> ChangeWatcher {
+    watch_with_tick(db, home, changed, || {})
+}
+
+pub(crate) fn watch_with_tick(
+    db: Arc<Db>,
+    home: &NoEndingHome,
+    changed: impl Fn() + Send + 'static,
+    mut tick: impl FnMut() + Send + 'static,
+) -> ChangeWatcher {
     // Team edits and appointments are saved via atomic file replacement.
     let team_file = crate::agent::workspace_team_path(home);
     let team_stamp = move || {
@@ -50,6 +59,7 @@ pub fn watch_changes(
             if worker_stop.load(Ordering::Acquire) {
                 break;
             }
+            tick();
             let current = db
                 .write()
                 .pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));

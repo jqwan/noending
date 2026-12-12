@@ -1,6 +1,6 @@
 # NoEnding MCP
 
-NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的桌面端核验调用会话，再按所属项目和现任职位处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。MCP 不通过 shell 调用 ne，也不启动网络监听或系统常驻服务。
+NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的[后台服务](background.md)核验调用会话，再按所属项目和现任职位处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。MCP 不通过 shell 调用 ne，也不启动网络监听或系统常驻服务。
 
 ## 启动与接入
 
@@ -110,7 +110,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。已授权桌面会话通过宿主连接器调用 `session_identity` 核验当前会话。信箱使用经过桌面授权的连接。
 
-普通会话和智能体档案会话使用相同的信箱校验。须保持同一 Home 的桌面端运行。查阅、标记和等待仅作用于已验证会话自己的信箱。
+普通会话和智能体档案会话使用相同的信箱校验。同一 Home 的后台服务必须在运行，窗口可以关闭。查阅、标记和等待仅作用于已验证会话自己的信箱。
 
 | 工具 | 参数与语义 |
 | --- | --- |
@@ -128,13 +128,13 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 桌面会话授权
 
-Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex。在「运行工具 → Codex」详情右上角点击盾牌按钮开启授权，再从会话选择「在桌面应用中继续」。如果 ChatGPT 已经打开且还未授权，请先正常退出，再从 NoEnding 打开。Windows 会通过 ChatGPT 的已注册应用入口启动，沿用当前用户的登录配置。打开后请在 ChatGPT 中选定会话，信箱跟随当前会话。Store 更新后，NoEnding 按同一应用包族识别 Windows 实际启动的版本，并使用该版本随附的后端核验连接。
+支持的工具默认启用桌面会话授权。「运行工具」详情页只显示状态。「已支持」表示具备接入能力，「已连接」表示已核验运行中的桌面应用，每次调用还会核验当前会话。旧版曾关闭的工具也会自动启用。针对单条会话的撤权仍然有效，已停用时留下的旧启动凭证不会恢复。
 
-Windows 的 Qoder 国际版也支持桌面会话授权。在「运行工具 → Qoder」打开盾牌按钮，正常退出已有的 Qoder，再从 NoEnding 会话选择「在桌面应用中继续」。进入 Qoder 后选定目标对话，使用 `noending_session_mailbox` 的 `session_identity` 或信箱工具。NoEnding 会核对启动的 Qoder 实例，并要求工具请求中的两个宿主会话标识一致。每次冷启动从发布者签名的更新清单校验当前安装的运行文件。保留该清单格式和会话协议的更新可以继续使用原有授权开关。
+macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。NoEnding 启动时会更新已有的受管配置。首次安装或连接器协议升级后，正在运行的工具可能需要重新加载连接器或重开应用。WorkBuddy 可能要求在「自定义连接器」中信任 `noending_session_mailbox`。
 
-在 macOS 的「运行工具」中打开对应工具的详情页，点击右上角的盾牌按钮可以开关桌面会话授权。首次使用默认开启，手动关闭后会保留这一选择。请从 NoEnding 会话的「在桌面应用中继续」打开应用。桌面应用和连接器使用同一个 NoEnding Home，使用信箱的会话须已同步且处于活动状态。信箱与职位任免均按实际调用的会话核验身份。
+Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版。请正常退出未授权的应用，从 NoEnding 会话选择「在桌面应用中继续」，再在应用中选定目标会话。ChatGPT 通过已注册的应用入口启动并沿用当前用户的登录配置。Store 更新后，NoEnding 按应用包族识别实际启动的版本，并使用该版本随附的后端核验连接。Qoder 每次冷启动会校验发布者签名的更新清单和运行文件，调用时核对应用实例及两个宿主会话标识。
 
-首次调用时，NoEnding 将 Codex 和 DeepSeek Harness 的启动凭证绑定到实际后台进程。这个后台启动的后续连接器会自动登记各自的签名密钥。NoEnding 重启后可恢复仍在运行的后台的授权。后台退出或关闭开关会撤销该后台的信箱访问。NoEnding 每次操作都校验宿主提供的会话 ID。
+macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。使用同一数据目录的正式版和开发版会复用已运行的后台。切换后台版本前，请先完全退出 NoEnding。后台停止期间，需要身份核验的请求会失败。重新启动后再次调用即可。写入结果不确定时先查回执，重试时复用原请求编号。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
 - `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的 NoEnding 会话 ID，发件人由 NoEnding 根据已核验会话填写。
@@ -149,13 +149,9 @@ Windows 的 Qoder 国际版也支持桌面会话授权。在「运行工具 → 
 | Antigravity 桌面（Apple 芯片） | 请求中的 `antigravity.google/root_conversation_id` | 在 Antigravity 中选择已同步的桌面会话 |
 | WorkBuddy（Apple 芯片） | 请求中的 `workbuddy.ai/conversationId` | 定位已同步的 WorkBuddy 会话，首次使用时在自定义连接器中信任 `noending_session_mailbox` |
 
-ZCode、Qoder CN、Antigravity 和 WorkBuddy 的官方新版沿用现有接入时，可以直接通过 NoEnding 建立授权。NoEnding 核验指定厂商的代码签名和会话身份组件，每次调用也核验实际后台进程和宿主提供的会话身份。签名校验不通过时，仍可普通打开会话。宿主缺少有效身份时，信箱会拒绝该次操作。
+NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件的签名资源。每次请求都检查当前桌面服务、连接器、应用进程链和双向通信管道，并根据运行工具及其提供的原生会话标识查找本工作区的未归档会话。权限取决于当前项目和现任职位。单独提交会话 ID、在命令行运行连接器或使用旧启动凭证都无法获得授权。应用更新后如果无法核验，仍可打开会话，工作区工具会拒绝请求。
 
-应用已经打开且未经授权时，请正常退出再从 NoEnding 启动。只重启 NoEnding 时，同一 Home 会重新验证仍在运行的应用并恢复授权。关闭授权开关或退出对应应用会撤销本次授权。升级 NoEnding 并替换了连接器后，需要从 NoEnding 重新启动对应应用来建立授权。
-
-NoEnding 为 ZCode、Qoder CN、Antigravity 和 WorkBuddy 创建独立的 macOS 用户启动任务，以保证桌面应用退出时运行工具和它们的后台可以继续运行。对于同一 Home 内由 NoEnding 管理的连接器，正式版或开发版的可执行文件位置变化后会在下一次授权启动时更新原有配置。
-
-打开 Codex 或 DeepSeek Harness 期间，NoEnding 等待 macOS 报告结果，同一应用的后续打开操作可以在结果返回后重试。已授权的后台可以直接复用。确认当前后台缺少授权时，NoEnding 会提示「直接打开」或「重启并授权」。选择重启后，NoEnding 等待指定应用正常退出，再通过可信入口启动。启动凭证尚待登记或后台状态无法确认时，NoEnding 会继续打开应用。
+桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，每次请求重新查找桌面服务。稳定路径只承载通信，工作区数据库由桌面端访问。不同 Home 的同名配置冲突时，需要先处理原有配置。运行工具、它加载的插件、NoEnding 安装与数据目录都应由可信用户维护。宿主若被篡改，NoEnding 无法独立证明该宿主提供的会话标识真实。
 
 ### 智能体身份
 
@@ -170,7 +166,7 @@ NoEnding 为 ZCode、Qoder CN、Antigravity 和 WorkBuddy 创建独立的 macOS 
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
 
-受信宿主从 NoEnding 内嵌终端启动 stdio MCP，并继承 `NOENDING_TERMINAL_ID` 和 `NOENDING_SESSION_ACCESS`。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
+受信宿主从 NoEnding 内嵌终端启动 stdio MCP。macOS 上的 `ne mcp serve` 需继承 `NOENDING_TERMINAL_ID`、`NOENDING_SESSION_ACCESS` 和 `NOENDING_TERMINAL_RPC_SOCKET`，通过桌面端代理访问工作区。不要把这些变量的值写入配置或转发给其他服务。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
 `agent_self` 和智能体档案会话的信箱在每次请求时重新验证凭证。收发信使用[会话信箱](#会话控制与信箱)。历史、摘要、搜索及计数也按调用会话可见范围返回。原生运行工具的文件访问由操作系统和启动权限决定。
 

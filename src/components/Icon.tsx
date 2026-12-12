@@ -19,6 +19,9 @@ const paths = {
   edit: "M11 3l4 4M3 15l1-5 8-8 4 4-8 8Z",
   plus: "M9 3v12M3 9h12",
   minus: "M4 9h10",
+  maximize: "M2.5 7V2.5H7M11 2.5h4.5V7M15.5 11v4.5H11M7 15.5H2.5V11",
+  minimize: "M2.5 6.5h4v-4M11.5 2.5v4h4M15.5 11.5h-4v4M6.5 15.5v-4h-4",
+  chevronLeft: "M11.25 4.5 6.75 9l4.5 4.5",
   chevronRight: "M6.75 4.5 11.25 9 6.75 13.5",
   chevronDown: "M4.5 6.75 9 11.25 13.5 6.75",
   // 收入托盘的箭头，用于把外部 Skill 收进 NoEnding。

@@ -17,6 +17,9 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(),
     getProjectDetail: vi.fn(),
+    setProjectFilePermissions: vi.fn(),
+    listProjectFiles: vi.fn(),
+    readProjectFile: vi.fn(),
     refreshProjectPaths: vi.fn(),
     openPath: vi.fn(),
     listSkills: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
@@ -86,6 +89,8 @@ beforeEach(() => {
   vi.mocked(api.updateProjectContext).mockReset();
   vi.mocked(api.regenerateProjectContext).mockReset();
   vi.mocked(api.getProjectDetail).mockReset();
+  vi.mocked(api.listProjectFiles).mockReset();
+  vi.mocked(api.readProjectFile).mockReset();
   vi.mocked(api.refreshProjectPaths).mockReset().mockResolvedValue({ refreshed: false, moved_to: null, failed: 0 });
   vi.mocked(api.updateAgentProfile).mockReset();
   vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
@@ -248,6 +253,39 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
 }
 
 describe("ProjectDetail", () => {
+  it.each([false, true])("edits the current project's single vault grant (agent %s)", async isAgent => {
+    const detail = isAgent ? agentProject() : mockDetail();
+    const initial = { vault: false };
+    detail.file_permissions = initial;
+    vi.mocked(api.getProjectDetail).mockImplementation(async () => ({ ...detail }));
+    const save = vi.mocked(api.setProjectFilePermissions).mockReset().mockImplementation(async (_, __, value) => {
+      detail.file_permissions = value;
+    });
+    render(<ProjectDetail projectId="p1" entry={isAgent ? "agent" : undefined} navigate={navigate} />);
+    const panel = () => within(screen.getByRole("region", { name: "终端文件权限" }));
+    await screen.findByRole("region", { name: "终端文件权限" });
+    const grant = () => panel().getByRole("checkbox", { name: "NoEnding 档案权限" });
+    expect(panel().getAllByRole("checkbox")).toHaveLength(1);
+    expect(grant()).toHaveProperty("checked", false);
+    fireEvent.click(grant());
+    expect(panel().getByText(/使用 CLI 或 MCP 无需/)).toBeTruthy();
+    fireEvent.click(panel().getByText("取消"));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(grant());
+    fireEvent.click(panel().getByText("保存权限"));
+    const one = { vault: true };
+    await waitFor(() => expect(panel().queryByText("保存权限")).toBeNull());
+    expect(save).toHaveBeenCalledWith("p1", initial, one);
+    expect(grant()).toHaveProperty("checked", true);
+    fireEvent.click(grant());
+    expect(panel().getByText(/关闭权限被收回的终端/)).toBeTruthy();
+    save.mockRejectedValueOnce("授权记录写入失败");
+    fireEvent.click(panel().getByText("保存权限"));
+    await screen.findByText("授权记录写入失败");
+    expect(save).toHaveBeenLastCalledWith("p1", one, initial);
+    expect(detail.file_permissions).toEqual(one);
+  });
+
   it("shows the agent's assigned tasks separately from the archive project's linked tasks", async () => {
     const detail = agentProject();
     const assigned = { id: "assigned", title: "按分工负责的任务", description: "", visibility: "normal" as const, created_at: "", updated_at: "" };
@@ -642,23 +680,19 @@ describe("ProjectDetail", () => {
     expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
   });
 
-  it("opens sessions in the fixed system project without appointment, task or lifecycle actions", async () => {
+  it("treats former storage projects like ordinary projects", async () => {
     const detail = mockDetail();
-    detail.kind = "directory_group";
-    detail.purpose = "system";
-    detail.project = { ...detail.project, id: "noending-system", name: "系统项目", git_id: null };
+    detail.kind = "single_directory";
+    detail.project = { ...detail.project, id: "noending-system", name: ".noending", git_id: null };
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     render(<ProjectDetail projectId={detail.project.id} navigate={navigate} />);
-    await screen.findByRole("heading", { name: "系统项目" });
+    await screen.findByRole("heading", { name: ".noending" });
     const sessions = within(screen.getByRole("region", { name: "会话" }));
     expect(sessions.getByRole("button", { name: /^Session 1/ })).toBeTruthy();
     fireEvent.click(sessions.getByRole("button", { name: "新建会话" }));
     expect(navigate).toHaveBeenCalledWith({ view: "new-session", projectId: "noending-system" });
-    expect(screen.queryByRole("region", { name: "项目负责人席位" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "关联任务" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "归档项目" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "重命名" })).toBeNull();
-    expect(api.listTeams).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "重命名" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "归档项目" })).toBeTruthy();
   });
 
   it("uses the same project route when directories are missing", async () => {
@@ -1098,4 +1132,17 @@ it("keeps missing directories referenced by archived sessions out of the cleanup
   await screen.findByRole("heading", { name: "工作目录（2）" });
   expect(screen.getByRole("button", { name: /main.*worktree/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "清理失效目录" })).toBeNull();
+});
+
+it("opens project files inside the existing details sidebar and restores project properties", async () => {
+  vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
+  render(<ProjectDetail projectId="p1" navigate={navigate} />);
+  const launcher = await screen.findByRole("button", { name: "浏览文件" });
+  expect(api.listProjectFiles).not.toHaveBeenCalled();
+  fireEvent.click(launcher);
+  const side = screen.getByRole("complementary", { name: "详情栏" });
+  expect(await within(side).findByText("空目录")).toBeTruthy();
+  fireEvent.click(within(side).getByRole("button", { name: "详情" }));
+  expect(within(side).getByRole("heading", { name: "属性" })).toBeTruthy();
 });

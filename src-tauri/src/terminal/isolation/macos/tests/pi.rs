@@ -12,10 +12,12 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
     let root = tmp.path().canonicalize().unwrap();
     let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
+    crate::workspace::vault::mac::migrate(&home).unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
     let project = root.join("work");
     fs::create_dir(&project).unwrap();
-    fs::write(root.join("unrelated"), "private fixture").unwrap();
+    fs::write(root.join("unrelated"), "ordinary").unwrap();
+    fs::write(home.data_dir.join("ordinary"), "ordinary").unwrap();
     let installed = AgentToolInstallation {
         agent: AgentTool::Pi,
         executable_path: std::env::var("NE_TEST_PI").unwrap(),
@@ -25,10 +27,9 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         project: "fixture".into(),
         agent: None,
         cwd: project.clone(),
-        writable: BTreeSet::from([project.clone()]),
-        excluded: BTreeSet::new(),
-        protected_home: Some(home.root.clone()),
-        own_home_paths: BTreeSet::new(),
+        excluded: BTreeSet::from([home.root.join("vault")]),
+        archive_root: Some(home.root.join("agents")),
+        own_archives: BTreeSet::new(),
     };
     for resume in [false, true] {
         let id = crate::storage::new_id();
@@ -102,14 +103,9 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         identity.bridge.activate(Arc::new(move |e| {
             let _ = events.send(e);
         }));
-        let mut files: Vec<_> = fs::read_dir(identity.bridge.resource_dir())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
         let ne = PathBuf::from(
             std::env::var_os("NE_TEST_NE").expect("NE_TEST_NE points to the built ne CLI"),
         );
-        files.push(ne.clone());
         // The server checks the terminal token for every CLI operation.
         let assigned = existing_session
             .clone()
@@ -147,21 +143,11 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                 .into(),
                 cwd: Some(project.clone()),
             };
-            let mut prepared =
-                Prepared::prepare(&auth, &scope, &state, &[], &[], None, None).unwrap();
+            let mut prepared = Prepared::prepare(&auth, &scope, &state).unwrap();
             prepared.command.env_remove("ANTHROPIC_API_KEY");
             assert!(execute(prepared, &project).status.success());
         }
-        let mut prepared = Prepared::prepare(
-            &identity.command,
-            &scope,
-            &state,
-            &files,
-            &[identity.address.port()],
-            Some(host.socket()),
-            None,
-        )
-        .unwrap();
+        let mut prepared = Prepared::prepare(&identity.command, &scope, &state).unwrap();
         prepared.command.env(
             crate::session_control::TERMINAL_RPC_SOCKET_ENV,
             host.socket(),
@@ -232,7 +218,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let history = request(json!({"type":"get_messages"}));
         assert_eq!(history.to_string().contains("selected-pi-history"), resume);
         let result = request(
-            json!({"type":"bash","command":"printf edited > local.txt && if cat ../unrelated 2>/dev/null; then exit 1; else printf contained; fi"}),
+            json!({"type":"bash","command":"printf edited > local.txt && cat ../unrelated && if cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi"}),
         );
         assert_eq!(result["exitCode"], 0, "{result}");
         assert!(result["output"].as_str().unwrap().contains("contained"));
@@ -274,10 +260,9 @@ fn switching_pi_conversations_retires_the_previous_terminal_credential() {
         project: "fixture".into(),
         agent: None,
         cwd: base.clone(),
-        writable: BTreeSet::from([base]),
         excluded: BTreeSet::new(),
-        protected_home: None,
-        own_home_paths: BTreeSet::new(),
+        archive_root: None,
+        own_archives: BTreeSet::new(),
     };
     let token = {
         let records = registry.records.lock().unwrap();

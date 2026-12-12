@@ -212,7 +212,7 @@ struct TeamDocument {
 }
 
 fn directory(home: &NoEndingHome) -> PathBuf {
-    home.root.join("teams")
+    crate::workspace::vault::physical(&home.root, Path::new("teams"))
 }
 
 pub(crate) fn workspace_team_path(home: &NoEndingHome) -> PathBuf {
@@ -415,11 +415,6 @@ impl TeamTargets {
             let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
             for row in rows {
                 let (target, display_name) = row?;
-                if kind == TeamPositionKind::ProjectLead
-                    && target == crate::workspace::project::SYSTEM_PROJECT_ID
-                {
-                    continue;
-                }
                 let id = target_position_id(kind, &target);
                 let mut content = defaults.clone();
                 content.name = display_name;

@@ -287,7 +287,7 @@ pub fn resolve_explicit_override() -> Option<PathBuf> {
 /// * the Home **root** is reserved by *equality* only — its non-reserved
 ///   children (`workspace/`) are ordinary paths, so treating the root as a
 ///   container would reserve the whole Home and contradict that;
-/// * `data/`, `runtime/`, `logs/`, `.access/` are reserved by *containment*, segment-wise via
+/// * `vault/`, `data/`, `runtime/`, `logs/`, `.access/` are reserved by *containment*, segment-wise via
 ///   [`identity::is_within`], so `~/.noending/datax` is an ordinary directory
 ///   and `~/.noending/data/noending.db` is not.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -302,6 +302,10 @@ impl ReservedPaths {
             home_root: Some(home.root.to_string_lossy().to_string()),
             app_dirs: vec![
                 home.data_dir.to_string_lossy().to_string(),
+                home.root
+                    .join(super::vault::NAME)
+                    .to_string_lossy()
+                    .to_string(),
                 home.runtime_dir.to_string_lossy().to_string(),
                 home.logs_dir.to_string_lossy().to_string(),
                 home.root.join(".access").to_string_lossy().to_string(),
@@ -592,6 +596,12 @@ pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport
         }
     }
 
+    if identity::is_within(
+        &to,
+        &from_home.root.join(super::vault::NAME).to_string_lossy(),
+    ) {
+        return Err(other("新的 NoEnding Home 不能放在现有档案目录内。"));
+    }
     std::fs::create_dir_all(&to_home.root)?;
     let _source_access = if from_home.root.is_dir() {
         Some(
@@ -610,6 +620,8 @@ pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport
                 "目标数据目录仍被桌面应用或 CLI 使用，迁移未执行：{e}"
             ))
         })?;
+    #[cfg(target_os = "macos")]
+    super::vault::mac::before_move(&from_home, &to_home)?;
     for dir in MIGRATABLE_DIRS {
         let (outcome, note) = relocate_dir(&from_home.root, &to_home.root, dir)?;
         report.dirs.push((dir.to_string(), outcome));
@@ -879,6 +891,10 @@ pub fn prepare_home(inputs: &StartupInputs) -> Result<StartupOutcome> {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    if let Some(note) = super::vault::mac::prepare(&home)? {
+        notes.push(note.to_owned());
+    }
     if let Err(e) = home.ensure_dirs() {
         notes.push(format!(
             "无法创建 NoEnding Home 目录 {root}: {e}",
@@ -1007,6 +1023,8 @@ mod tests {
         let reserved = home.reserved();
         assert!(reserved.contains("/Users/me/.noending"), "the Home itself");
         assert!(reserved.contains("/Users/me/.noending/data"));
+        assert!(reserved.contains("/Users/me/.noending/vault/data/noending.db"));
+        assert!(!reserved.contains("/Users/me/.noending/vault-backup"));
         assert!(reserved.contains("/Users/me/.noending/data/noending.db"));
         assert!(reserved.contains("/Users/me/.noending/runtime/context-bundles"));
         assert!(reserved.contains("/Users/me/.noending/logs"));

@@ -1,6 +1,6 @@
 # NoEnding CLI
 
-CLI 通过同一 Home 的桌面端核验当前会话，按所属项目和现任职位查询或编辑数据。帮助、接入状态和运行工具基础信息可直接查看。普通命令完成后退出，不自动扫描会话、技能或项目；协作室 `room join` 会维持本次参与的心跳进程，退出参与或协作停止后结束。`ne` 是短命令，`noending` 保留完整名称，子命令不使用缩写。输出为 JSON，日志不写入标准输出。
+CLI 通过同一 Home 的[后台服务](background.md)核验当前会话，按所属项目和现任职位查询或编辑数据。帮助、接入状态和运行工具基础信息可直接查看。普通命令完成后退出，不自动扫描会话、技能或项目；协作室 `room join` 会维持本次参与的心跳进程，退出参与或协作停止后结束。`ne` 是短命令，`noending` 保留完整名称，子命令不使用缩写。输出为 JSON，日志不写入标准输出。
 
 会话也可以使用 `ne mcp serve [--home PATH]` 启动 stdio MCP 服务，直接调用同一业务能力。该服务保持连接期间运行，标准输出专供 MCP 协议；配置及工具见 [MCP 使用说明](mcp.md)。
 
@@ -37,13 +37,17 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 应用更新只维护内置定义、操作参考及访问入口，保留其他支持文件；项目／用户级停用和删除源文件的卸载不会在重启时被恢复。存储位置变更后保留现有技能源和加载链接，更新它们访问的 Home。同名、未经应用管理的目录会保留，不自动覆盖。
 
-macOS 内嵌终端由 NoEnding 在启动 Codex、Claude Code、Pi、Antigravity 及其子进程前设置文件访问范围。可读写目录按项目和现任职位确定，见[职位与目录权限](agent-roles.md#内嵌终端的项目目录)。工具自身的审批参数在这个进程边界内生效。受限终端内的 `ne` 和 MCP 通过桌面端的本地连接访问工作区，由桌面端逐次核验会话身份和当前操作权限。
+macOS 内嵌终端中的 Codex、Claude Code、Pi、Antigravity 及其子进程沿用工具本身的访问设置。NoEnding 按项目控制[NoEnding 档案权限](agent-roles.md#终端文件权限)，普通项目和工具数据目录按本机权限访问。内嵌终端中的 `ne` 和 MCP 通过桌面端的本地连接访问工作区，桌面端逐次核验会话身份和当前操作权限。
 
-在 macOS 上，Codex 和 Claude Code 续接普通 JSONL 会话时共享所选记录。首次从隔离 Codex 会话点击「在桌面应用中继续」，NoEnding 会为同一份记录建立原生入口。共享要求两处位于同一磁盘卷，且记录是可独立读取的可写文件。已有两份独立记录时保留双方内容，界面会说明实际打开了哪一份。Claude Code 仍从内嵌终端续接。
+启动时，NoEnding 只在本次终端的隔离配置里信任已通过权限检查的工作目录，方便来信和定时指令自动唤醒会话。运行工具中明确拒绝信任的设置仍然有效。登录和独立的风险确认仍由用户完成。
+
+Codex 和 Claude Code 续接时共享所选会话当前可写的 JSONL 文件，要求该文件与 NoEnding 存储目录位于同一磁盘卷。对于分段的 Codex 历史，NoEnding 只向终端提供当前版本实际继承的旧内容。旧版本原件保持不变。历史版本缺失、引用循环或无法确定当前版本时，NoEnding 会停止接续并提示原因。
+
+首次从独立的隔离 Codex 会话点击「在桌面应用中继续」，NoEnding 会为同一份记录建立原生入口。已有两份独立记录时保留双方内容，界面会说明实际打开了哪一份。Claude Code 仍从内嵌终端续接。
 
 每个内嵌 Pi 终端绑定一条会话。请从 NoEnding 新建或切换会话；在 Pi 内换到另一条原生会话时，原终端授权会随之结束。新建会话使用独立的会话目录。续接时根据已登记的会话 ID 和工作目录核对 JSONL 文件，只共享选中的一份记录；共享要求源文件和 NoEnding 位于同一磁盘卷。终端在启动时读取 Pi 已有的模型配置和登录凭据。要让以后新开的终端也沿用账号，请在系统终端的 Pi 中登录。内嵌终端里的配置和凭据副本随终端关闭清理。
 
-Antigravity CLI 续接时，隔离目录里只载入所选会话的数据库及其索引条目。隔离终端无法直接复用 macOS 钥匙串中的 Antigravity 登录态。使用本机代理登录时，NoEnding 会在启动终端时读取 macOS 已启用的 HTTP、HTTPS 和 SOCKS 代理，允许连接对应的本机回环端口。修改系统代理端口后，重新启动内嵌终端即可加载新设置。
+Antigravity CLI 续接时，临时工具目录里只载入所选会话的数据库及其索引条目。Antigravity 使用独立的临时用户目录，登录状态以工具实际提示为准。NoEnding 不再限制运行工具使用本机代理的端口。
 
 参数依据：[Codex CLI](https://developers.openai.com/codex/cli/reference)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 与[沙箱说明](https://code.claude.com/docs/en/sandboxing)、[Antigravity CLI 权限](https://www.antigravity.google/docs/permissions?tab=cli)、[Pi 安全模型](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md)。
 
@@ -141,7 +145,7 @@ task update 只更改提供的字段，保留归档状态及关联。至少提�
 
 对象归档与恢复、目录登记由用户在桌面管理。任务可关联多个普通项目。`--assigned` 按当前任命汇总并去重，在任务列表和计数中与项目、归档范围共同生效。task project set 替换任务的完整项目列表，空列表解除所有项目关联。任务的 --path 查询匹配其关联项目当前的所有目录。
 
-桌面应用运行时会观察这些写操作的数据库提交并刷新。CLI 不提供原始消息编辑、原生会话标题改写、项目身份修改或永久删除。
+后台服务会观察这些写操作的数据库提交并刷新。CLI 不提供原始消息编辑、原生会话标题改写、项目身份修改或永久删除。
 
 ## 会话终端控制
 
@@ -157,7 +161,7 @@ ne session terminals --session SESSION_ID
 
 可用 `--model`、`--provider`、`--effort` 覆盖运行参数。省略消息只打开 TUI。新建先返回终端 ID、`session_id=null` 和 `binding=pending`；原生会话被摄入后通过 terminals 查询实际绑定，不猜测 ID。一个会话最多一个有效的 NoEnding 运行终端。
 
-`ne session identity` 只查询当前命令继承的 NoEnding 终端身份，返回 `data.session_id`，不接收显式身份参数，不需要自行读取环境变量或筛选终端列表。缺少终端上下文返回 `terminal_context_missing`，外部会话通过受信桌面连接器调用 `session_identity`；尚未绑定返回 `sender_unbound`，等待摄入后重试。桌面不可用返回 `desktop_unavailable`，终端失效返回 `sender_unavailable`，不回退到其他会话。此查询不启动、同步或修改会话，也不需要请求编号。
+`ne session identity` 只查询当前命令继承的 NoEnding 终端身份，返回 `data.session_id`，不接收显式身份参数，不需要自行读取环境变量或筛选终端列表。缺少终端上下文返回 `terminal_context_missing`，外部会话通过受信桌面连接器调用 `session_identity`；尚未绑定返回 `sender_unbound`，等待摄入后重试。后台服务不可用返回 `desktop_unavailable`，终端失效返回 `sender_unavailable`，不回退到其他会话。此查询不启动、同步或修改会话，也不需要请求编号。
 
 ## 会话信箱
 
@@ -174,7 +178,7 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 `list` 可用 `unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 
-`wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待期间桌面端保持运行，返回消息前会重新验证身份。其他进程仍可写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
+`wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待期间后台服务需保持运行，返回消息前会重新验证身份。其他进程仍可写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
 
 桌面和移动端界面以用户身份发信。普通会话和智能体档案会话都凭经验证的会话身份使用信箱，发件 ID 由 NoEnding 填写。内嵌终端可用 `session identity` 查找自己的会话 ID。外部会话通过已授权的运行工具使用信箱。见[桌面会话授权](mcp.md#桌面会话授权)。
 
@@ -209,7 +213,7 @@ ne agent self
 
 `ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片向每个已核验的会话开放。
 
-`ne agent self` 需要运行中的 NoEnding 桌面端验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，团队任命用 `ne team show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
+`ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，团队任命用 `ne team show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 智能体项目的重命名、归档和恢复由桌面端执行。联系智能体时，选择它的具体会话并使用[会话信箱](#会话信箱)。
 

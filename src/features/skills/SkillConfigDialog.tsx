@@ -44,9 +44,8 @@ export default function SkillConfigDialog({ resource, locations, onClose, onDone
     let live = true;
     void api.listProjectCards().then(rows => {
       if (!live) return;
-      const configurable = rows.filter(project => project.purpose !== "system");
-      setProjects(configurable);
-      setSelected(userLevel ? configurable.filter(usable).map(project => project.id) : [...configuredIds(configurable, resource, locations)]);
+      setProjects(rows);
+      setSelected(userLevel ? rows.filter(usable).map(project => project.id) : [...configuredIds(rows, resource, locations)]);
       setMaster(userLevel);
     }).catch(e => {
       if (live) { setProjects([]); setError(String(e)); }

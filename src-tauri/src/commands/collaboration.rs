@@ -301,13 +301,6 @@ fn wake_one(app: &AppHandle, state: &AppState, session_id: &str, wake_method: &s
                 let session = db
                     .get_session(session_id)?
                     .ok_or_else(|| crate::error::other("成员会话不存在"))?;
-                if crate::launcher::availability::system_session(
-                    db,
-                    &app.state::<crate::workspace::home::NoEndingHome>(),
-                    &session,
-                )? {
-                    return Err(crate::error::other("请从系统项目手动继续此会话"));
-                }
                 Ok(crate::adapters::adapter_for(session.agent).desktop_resume_route(&session))
             })?;
             match route {

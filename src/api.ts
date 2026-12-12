@@ -1,13 +1,12 @@
 import type { AgentHeartbeat, ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule, SessionScheduleDefinition } from "./types";
 import { invalidateTargets } from "./app/removedTargets";
-import { openDesktopSession } from "./app/desktopRestart";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentTool, AgentRuntimeDiscovery, AgentRuntimeOverrides, AgentRuntimeSettings,
 
   CwdResolution, IngestTaskStatus, LaunchResult, LocalDeletePreview, PathProbe,
   PermanentDeleteResult,
-  Project, ProjectCardData, ProjectDetailData, ProjectContextView, ProjectUpdateOutcome,
+  Project, ProjectCardData, ProjectDetailData, ProjectFilePermissions, ProjectContextView, ProjectFileRoots, ProjectFileListing, ProjectFilePreview, ProjectUpdateOutcome,
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
@@ -68,8 +67,20 @@ export const api = {
   listProjects: () => invoke<Project[]>("list_projects"),
   /** 一次拿完整 Board 数据，替代 1 + N 的 getProjectDetail。 */
   listProjectCards: () => invoke<ProjectCardData[]>("list_project_cards"),
+  setProjectFilePermissions: (projectId: string, expected: ProjectFilePermissions, permissions: ProjectFilePermissions) =>
+    invoke<void>("set_project_file_permissions", { projectId, expected, permissions }),
   getProjectDetail: (projectId: string) =>
     invoke<ProjectDetailData>("get_project_detail", { projectId }),
+  getProjectFileRoots: (projectId: string) =>
+    invoke<ProjectFileRoots | null>("get_project_file_roots", { projectId }),
+  locateProjectFile: (projectId: string, path: string, cwd: string | null) =>
+    invoke<{ rootId: string; path: string[] }[]>("locate_project_file", { projectId, path, cwd }),
+  listProjectFiles: (projectId: string, rootId: string, path: string[], cursor: string | null) =>
+    invoke<ProjectFileListing>("list_project_files", { projectId, rootId, path, cursor }),
+  getProjectFileRevision: (projectId: string, rootId: string, path: string[]) =>
+    invoke<string>("get_project_file_revision", { projectId, rootId, path }),
+  readProjectFile: (projectId: string, rootId: string, path: string[]) =>
+    invoke<ProjectFilePreview>("read_project_file", { projectId, rootId, path }),
   refreshProjectPaths: (projectId: string, manual: boolean) =>
     invoke<{ refreshed: boolean; moved_to: string | null; failed: number }>("refresh_project_paths", { projectId, manual }),
   renameProject: (projectId: string, name: string) =>
@@ -86,6 +97,10 @@ export const api = {
   cleanMissingProjectPaths: (projectId: string) =>
     invoke<number>("clean_missing_project_paths", { projectId }),
 
+  backgroundStatus: () => invoke<import("./types").BackgroundStatus>("background_status"),
+  backgroundSetKeepRunning: (enabled: boolean) => invoke<void>("background_set_keep_running", { enabled }),
+  backgroundSetStartOnLogin: (enabled: boolean) => invoke<void>("background_set_start_on_login", { enabled }),
+  backgroundQuit: () => invoke<void>("background_quit"),
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */
   openContextExtractionLogs: () => invoke<void>("open_context_extraction_logs"),
@@ -146,10 +161,7 @@ export const api = {
   },
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   getSessionPermissions: (sessionId: string) => invoke<SessionPermissions>("get_session_permissions", { sessionId }),
-  codexLaunchStatus: () => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("codex_launch_status"),
-  setCodexLaunchEnabled: (enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_codex_launch_enabled", { enabled }),
-  desktopLaunchStatus: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy") => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
-  setDesktopLaunchEnabled: (tool: "dsh" | "zcode" | "qoder" | "antigravity" | "workbuddy", enabled: boolean) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("set_desktop_launch_enabled", { tool, enabled }),
+  desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
   revealSessionSource: (sessionId: string) => invoke<void>("reveal_session_source", { sessionId }),
   /** 在系统默认浏览器打开 http(s) 链接（后端只放行 http/https）。 */
   openRemoteUrl: (url: string) => invoke<void>("open_remote_url", { url }),
@@ -236,7 +248,7 @@ export const api = {
     }),
 
   /** AgentTool 图标「继续」按钮：在会话对应的桌面应用里打开。取消确认时返回 null。 */
-  continueSessionDesktop: openDesktopSession,
+  continueSessionDesktop: (sessionId: string) => invoke<{ uri: string; note: string } | null>("continue_session_desktop", { sessionId }),
 
   /** 新建会话的内嵌直启：prepare + 起一个未绑定会话的内嵌终端（会话身份由
    *  AgentTool 通知或预设原生 ID 与摄入记录精确匹配后绑定）。返回携带 terminal_id。 */

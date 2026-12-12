@@ -82,9 +82,6 @@ pub struct LaunchStatus {
     pub supported: bool,
     pub enabled: bool,
     pub connected: bool,
-    #[cfg(target_os = "macos")]
-    #[serde(skip)]
-    pub(crate) restart_needed: bool,
 }
 
 pub(super) fn connector_directory(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
@@ -92,7 +89,7 @@ pub(super) fn connector_directory(home: &NoEndingHome, host: ExternalHost) -> Pa
 }
 
 impl LaunchAuthorization {
-    fn path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
+    pub(super) fn path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
         #[cfg(windows)]
         if host.is_codex() {
             // Process approvals belong to the OS that issued them, including in a moved Home.
@@ -101,23 +98,29 @@ impl LaunchAuthorization {
         home.data_dir.join(format!("{}.json", host.storage_name()))
     }
 
-    pub(super) fn disabled(host: ExternalHost) -> Self {
-        Self {
-            host,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn load(home: &NoEndingHome, host: ExternalHost) -> CliResult<Self> {
+        let enabled = cfg!(target_os = "macos")
+            || cfg!(windows)
+                && matches!(
+                    host.tool(),
+                    crate::domain::AgentTool::Codex | crate::domain::AgentTool::Qoder
+                );
         let mut saved: Self = match fs::read(Self::path(home, host)) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Self {
-                enabled: cfg!(target_os = "macos"),
-                ..Self::default()
-            },
+            Err(error) if error.kind() == ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(error.into()),
         };
+        // The old tool-wide switch is retired. Never resurrect a ticket or
+        // process approval from a disabled profile. Individual revocations
+        // still apply, including when an earlier build wrote the profile.
+        if !saved.enabled {
+            saved = Self {
+                excluded_sessions: saved.excluded_sessions,
+                ..Self::default()
+            };
+        }
         saved.host = host;
+        saved.enabled = enabled;
         Ok(saved)
     }
 
@@ -161,29 +164,6 @@ impl LaunchAuthorization {
         self.backends.clear();
         self.active = None;
         self.save(home)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn public_key(key: &str) -> CliResult<[u8; 32]> {
-        use base64::Engine;
-        let bytes: [u8; 32] = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(key)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| CliError::new("invalid_launch_key", "无效的桌面启动凭证"))?;
-        Ok(ed25519_dalek::SigningKey::from_bytes(&bytes)
-            .verifying_key()
-            .to_bytes())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn discard(&mut self, home: &NoEndingHome, key: &str) -> CliResult<()> {
-        let public_key = Self::public_key(key)?;
-        if let Some(index) = self.tickets.iter().position(|ticket| *ticket == public_key) {
-            self.tickets.remove(index);
-            self.save(home)?;
-        }
-        Ok(())
     }
 
     pub(super) fn register(
@@ -314,13 +294,6 @@ impl LaunchAuthorization {
             .any(|backend| backend.process.is_live())
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn restart_needed(&self) -> bool {
-        // Launch Services does not identify which Codex backend a URL will use.
-        // Only infer lack of authorization when none of the backends could have it.
-        self.enabled && self.tickets.is_empty() && self.active.is_none() && !self.has_live_backend()
-    }
-
     pub(super) fn restore_proof(&self, home: &NoEndingHome, id: Uuid) -> Option<ConnectorProof> {
         if !self.enabled {
             return None;
@@ -429,11 +402,16 @@ pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> Cli
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) fn prepare_codex_config(home: &NoEndingHome) -> CliResult<()> {
+pub(crate) fn prepare_codex_config(
+    home: &NoEndingHome,
+    #[cfg(target_os = "macos")] cli: &std::path::Path,
+) -> CliResult<()> {
+    #[cfg(windows)]
+    let cli = &crate::cli::executable()?;
     let root = crate::platform::paths::resolve_agent_data_dir(crate::domain::AgentTool::Codex)
         .ok_or_else(|| CliError::new("codex_config_missing", "找不到 Codex 配置目录"))?;
     fs::create_dir_all(&root)?;
-    configure_codex(&root.join("config.toml"), &crate::cli::executable()?, home)
+    configure_codex(&root.join("config.toml"), cli, home)
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
@@ -513,14 +491,15 @@ fn configure_codex(
                     .and_then(|env| env.get("NOENDING_EXTERNAL_HOST"))
                     .and_then(Item::as_str)
                     == Some("codex")
-                && server
-                    .get("env_vars")
-                    .and_then(Item::as_array)
-                    .is_some_and(|names| {
-                        names
-                            .iter()
-                            .any(|name| name.as_str() == Some(LAUNCH_KEY_ENV))
-                    });
+                && (cfg!(target_os = "macos")
+                    || server
+                        .get("env_vars")
+                        .and_then(Item::as_array)
+                        .is_some_and(|names| {
+                            names
+                                .iter()
+                                .any(|name| name.as_str() == Some(LAUNCH_KEY_ENV))
+                        }));
             if !managed {
                 return Err(invalid());
             }
@@ -540,32 +519,42 @@ fn configure_codex(
         }
     }
 
-    fn append_env_name(table: &mut dyn toml_edit::TableLike, field: &str) -> CliResult<()> {
-        let array = table
-            .entry(field)
-            .or_insert(value(Array::new()))
-            .as_array_mut()
-            .ok_or_else(|| {
-                CliError::new(
-                    "codex_config_invalid",
-                    format!("Codex 的 {field} 必须为数组"),
-                )
-            })?;
-        if !array
-            .iter()
-            .any(|value| value.as_str() == Some(LAUNCH_KEY_ENV))
-        {
-            array.push(LAUNCH_KEY_ENV);
+    #[cfg(target_os = "macos")]
+    if let Some(names) = server.get_mut("env_vars").and_then(Item::as_array_mut) {
+        names.retain(|v| v.as_str() != Some(LAUNCH_KEY_ENV));
+        if names.is_empty() {
+            server.remove("env_vars");
         }
-        Ok(())
     }
-    append_env_name(server, "env_vars")?;
-    let policy = config
-        .entry("shell_environment_policy")
-        .or_insert(Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or_else(invalid)?;
-    append_env_name(policy, "exclude")?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        fn append_env_name(table: &mut dyn toml_edit::TableLike, field: &str) -> CliResult<()> {
+            let array = table
+                .entry(field)
+                .or_insert(value(Array::new()))
+                .as_array_mut()
+                .ok_or_else(|| {
+                    CliError::new(
+                        "codex_config_invalid",
+                        format!("Codex 的 {field} 必须为数组"),
+                    )
+                })?;
+            if !array
+                .iter()
+                .any(|value| value.as_str() == Some(LAUNCH_KEY_ENV))
+            {
+                array.push(LAUNCH_KEY_ENV);
+            }
+            Ok(())
+        }
+        append_env_name(server, "env_vars")?;
+        let policy = config
+            .entry("shell_environment_policy")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(invalid)?;
+        append_env_name(policy, "exclude")?;
+    }
 
     let after = config.to_string();
     if after != before {
@@ -595,6 +584,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn retired_switch_does_not_restore_old_proofs_or_remove_individual_revocations() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let mut legacy = LaunchAuthorization {
+            host: ExternalHost::Codex,
+            enabled: false,
+            active: Some(Approval {
+                connector_id: Uuid::new_v4(),
+                public_key: [1; 32],
+            }),
+            excluded_sessions: HashSet::from(["blocked".to_string()]),
+            ..Default::default()
+        };
+        legacy.new_ticket();
+        legacy.save(&home).unwrap();
+
+        let current = LaunchAuthorization::load(&home, legacy.host).unwrap();
+        assert!(current.enabled);
+        assert!(current.tickets.is_empty());
+        assert!(current.approvals().next().is_none());
+        assert_eq!(current.excluded_sessions, legacy.excluded_sessions);
+
+        // Never treat an unreadable exclusion list as an empty one.
+        fs::write(LaunchAuthorization::path(&home, legacy.host), b"{").unwrap();
+        assert!(LaunchAuthorization::load(&home, legacy.host).is_err());
     }
 
     #[test]
@@ -629,67 +648,8 @@ mod tests {
         assert_eq!(serde_json::to_value(&registration).unwrap()["host"], "dsh");
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn restart_is_suggested_only_when_existing_authorization_can_be_ruled_out() {
-        let mut launch = LaunchAuthorization::default();
-        assert!(!launch.restart_needed());
-        launch.enabled = true;
-        assert!(launch.restart_needed());
-
-        let key = super::super::new_signing_key().verifying_key().to_bytes();
-        launch.tickets.push(key);
-        assert!(!launch.restart_needed());
-        launch.tickets.clear();
-
-        launch.backends.push(BackendApproval {
-            launch_key: key,
-            process: ProcessIdentity::current().unwrap(),
-            connectors: Vec::new(),
-        });
-        assert!(
-            !launch.restart_needed(),
-            "a live backend can register a connector later"
-        );
-        launch.backends.clear();
-
-        launch.active = Some(Approval {
-            connector_id: Uuid::new_v4(),
-            public_key: key,
-        });
-        assert!(!launch.restart_needed());
-        launch.active = None;
-        assert!(launch.restart_needed());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn retry_replaces_an_unclaimed_launch_key_and_failure_discards_only_its_own_key() {
-        let root = std::env::temp_dir().join(format!("noending-codex-launch-{}", Uuid::new_v4()));
-        let _cleanup = Cleanup(root.clone());
-        let home = NoEndingHome::new(&root.to_string_lossy(), None).unwrap();
-        home.ensure_dirs().unwrap();
-        let mut launch = LaunchAuthorization::default();
-        let earlier = launch.issue(&home).unwrap();
-        let latest = launch.issue(&home).unwrap();
-        assert_ne!(earlier, latest);
-        launch.discard(&home, &earlier).unwrap();
-        assert_eq!(
-            LaunchAuthorization::load(&home, ExternalHost::Codex)
-                .unwrap()
-                .tickets
-                .len(),
-            1
-        );
-        launch.discard(&home, &latest).unwrap();
-        assert!(LaunchAuthorization::load(&home, ExternalHost::Codex)
-            .unwrap()
-            .tickets
-            .is_empty());
-    }
-
-    #[test]
-    fn codex_config_forwards_only_the_launch_variable_name_and_preserves_unrelated_settings() {
+    fn codex_config_preserves_unrelated_settings_and_limits_launch_variables_to_legacy_hosts() {
         let root = std::env::temp_dir().join(format!("noending-codex-config-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let _cleanup = Cleanup(root.clone());
@@ -705,7 +665,11 @@ mod tests {
         let once = fs::read_to_string(&path).unwrap();
         assert!(once.contains("# existing configuration"));
         assert!(once.contains("command = \"keep-me\""));
+        #[cfg(not(target_os = "macos"))]
         assert!(once.contains("exclude = [\"EXISTING\", \"NOENDING_CODEX_LAUNCH_KEY\"]"));
+        #[cfg(target_os = "macos")]
+        assert!(!once.contains(LAUNCH_KEY_ENV));
+        #[cfg(not(target_os = "macos"))]
         assert!(once.contains("env_vars = [\"NOENDING_CODEX_LAUNCH_KEY\"]"));
         configure_codex(&path, &cli, &home).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), once);

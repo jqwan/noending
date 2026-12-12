@@ -300,20 +300,17 @@ describe("NewSessionView task and project selection", () => {
     expect(screen.queryByRole("button", { name: "无项目" })).toBeNull();
   });
 
-  it("launches the system root only after an explicit project choice", async () => {
-    const system: ProjectCardData = { ...mockProjects[0], kind: "directory_group", purpose: "system",
-      id: "noending-system", name: "系统项目", default_session_directory: "/store",
-      representative_paths: ["/store/data", "/store"], search_paths: ["/store/data", "/store"] };
+  it("remembers a former storage path like any other project", async () => {
+    const system: ProjectCardData = { ...mockProjects[0], kind: "single_directory",
+      id: "noending-system", name: ".noending", default_session_directory: undefined,
+      representative_paths: ["/store"], search_paths: ["/store"] };
     vi.mocked(api.listProjectCards).mockResolvedValue([system, moraProject]);
     render(<NewSessionView projectId={system.id} navigate={vi.fn()} />);
     await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/store", NATIVE_RUNTIME));
     expect(screen.getByLabelText("所属项目")).toHaveProperty("value", system.id);
     cleanup();
     render(<NewSessionView navigate={vi.fn()} />);
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", NATIVE_RUNTIME));
-    expect(screen.getByLabelText("所属项目")).toHaveProperty("value", moraProject.id);
-    fireEvent.change(screen.getByLabelText("所属项目"), { target: { value: system.id } });
-    await waitFor(() => expect(api.previewNewSession).toHaveBeenLastCalledWith("codex", "/store", NATIVE_RUNTIME));
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", system.id));
   });
 
   it("requires a project choice when the preset has been removed, even with a namesake", async () => {

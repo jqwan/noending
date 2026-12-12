@@ -1,10 +1,10 @@
 # DeepSeek Harness 桌面会话授权
 
-DeepSeek Harness 的桌面会话授权默认开启，可以在 NoEnding 的「运行工具」中打开 DeepSeek Harness 详情页调整。从已同步的 DeepSeek Harness 会话打开「在桌面应用中继续」，然后在应用内选择要继续的会话。每个会话使用同一个桌面授权。
+macOS 上默认开启桌面会话授权。首次从 NoEnding 的「在桌面应用中继续」打开 DeepSeek Harness。可在「运行工具」详情页查看授权状态。已打开的应用可能需要重新加载插件。之后可以直接打开 DeepSeek Harness。
 
-NoEnding 会把 `session-bridge.mjs` 安装到 DeepSeek Harness 的桌面 profile，并在 `profiles/desktop/cordis.patch.yml` 中登记。启动时传入本次使用的 NoEnding Home、CLI 路径和启动凭证。关闭授权后，NoEnding 会立即拒绝这个后台的受信会话请求。
+NoEnding 在桌面 profile 中安装 `session-bridge.mjs`，并在 `profiles/desktop/cordis.patch.yml` 登记插件。旁边的 `noending-connector.json` 只记录 NoEnding Home 和连接器路径。切换到同一 Home 的兼容正式版或开发版后，下次工具调用会找到当前桌面服务。
 
-Cordis 插件每次都从工具执行上下文读取当前会话的原生 ID。NoEnding 核验启动后台、连接器签名和该 ID。工作区查询、任务管理、摘要与任免工具沿用同一调用会话的现任职位和可见范围。查阅和标记时，插件自动填入核验后的本会话 ID。发信时提供收件人的 NoEnding 会话 ID，NoEnding 根据核验结果记录发件人。
+Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEnding 核验官方桌面应用、后台进程、连接器及其通信两端，再按当前会话的权限执行操作。查阅和标记时，插件自动填入核验后的会话 ID。发信只需提供收件人的 NoEnding 会话 ID 和正文。旧版曾关闭的桌面会话授权会自动启用，已单独撤权的会话仍会被拒绝。
 
 | 工具 | 用法 |
 | --- | --- |

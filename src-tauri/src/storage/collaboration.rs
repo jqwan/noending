@@ -230,7 +230,7 @@ fn require_task_open(c: &Connection, task_id: &str) -> Result<()> {
 // A null project in the supplied appointments denotes this task's own lead.
 const CANDIDATE_SCOPE: &str = "WITH linked_projects AS (
         SELECT wp.project_id FROM workstream_projects wp
-        WHERE wp.workstream_id=:task AND wp.project_id<>:system AND NOT EXISTS (
+        WHERE wp.workstream_id=:task AND NOT EXISTS (
             SELECT 1 FROM project_agents a WHERE a.project_id=wp.project_id
         )
     )
@@ -261,7 +261,6 @@ fn require_members(
         if !stmt.query_row(
             named_params! {
                 ":task": task_id,
-                ":system": crate::workspace::project::SYSTEM_PROJECT_ID,
                 ":leads": leads,
                 ":session": id,
             },
@@ -466,7 +465,6 @@ impl Db {
             .query_map(
                 named_params! {
                     ":task": task_id,
-                    ":system": crate::workspace::project::SYSTEM_PROJECT_ID,
                     ":leads": serde_json::to_string(leads)?,
                     ":project": project_id,
                     ":agent": agent_id,

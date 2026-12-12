@@ -30,6 +30,8 @@ vi.mock("../../api", () => ({
     continueSessionDesktop: vi.fn(),
     getSessionDetail: vi.fn(),
     getSessionPermissions: vi.fn(),
+    getProjectFileRoots: vi.fn(),
+    listProjectFiles: vi.fn(),
     revealSessionSource: vi.fn(),
     revealSessionMemberSource: vi.fn(),
     getSessionContext: vi.fn().mockResolvedValue({
@@ -157,6 +159,23 @@ async function renderDetail(d: SessionDetail) {
   await screen.findByText("会话信息");
   return { navigate, container: document.body, rerender: view.rerender, unmount: view.unmount };
 }
+
+it("browses all roots of the session workspace's current project", async () => {
+  const d = detail(session("s1", { cwd: "/src/tools", project_id: "old-project" }), {
+    workspace_path: { id: "first", canonical_path: "/src", project_name: "现项目", project_id: "current", exists: true },
+  });
+  vi.mocked(api.getProjectFileRoots).mockResolvedValue({ project: { id: "current" }, workspace_paths: [
+    { id: "first", canonical_path: "/src", exists: true },
+    { id: "second", canonical_path: "/library", exists: true },
+  ] } as never);
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
+  await renderDetail(d);
+  fireEvent.click(await screen.findByRole("button", { name: "浏览文件" }));
+  expect(api.getProjectFileRoots).toHaveBeenCalledWith("current");
+  expect(await screen.findByRole("button", { name: "/library" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "/src" })).toBeTruthy();
+});
+
 
 
 it("renders session message stats in the sidebar", async () => {

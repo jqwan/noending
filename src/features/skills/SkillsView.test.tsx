@@ -429,7 +429,7 @@ it("applies project-level changes from a card, including removals", async () => 
   vi.mocked(api.listProjectCards).mockResolvedValue([
     projectCard({ id: "p1", name: "Alpha", search_paths: ["/work/one"] }),
     projectCard({ id: "p2", name: "Beta", representative_paths: ["/work/two"], search_paths: ["/work/two"] }),
-    projectCard({ id: "noending-system", name: "系统项目", purpose: "system", search_paths: ["/work"] }),
+    projectCard({ id: "noending-system", name: "旧目录", search_paths: ["/work"] }),
     projectCard({ id: "p3", name: "Empty", path_count: 0, missing_path_count: 0, representative_paths: [], search_paths: [] }),
   ]);
   vi.mocked(api.enableSkillProjects).mockResolvedValue({ message: "Enabled" });
@@ -440,7 +440,7 @@ it("applies project-level changes from a card, including removals", async () => 
   const alpha = await screen.findByRole("checkbox", { name: /Alpha/ }) as HTMLInputElement;
   expect(alpha.checked).toBe(true);
   expect(alpha.disabled).toBe(false);
-  expect(screen.queryByRole("checkbox", { name: /系统项目/ })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /旧目录/ })).toBeTruthy();
   expect((screen.getByRole("checkbox", { name: /Empty/ }) as HTMLInputElement).disabled).toBe(true);
   fireEvent.click(alpha);
   fireEvent.click(screen.getByRole("checkbox", { name: /Beta/ }));

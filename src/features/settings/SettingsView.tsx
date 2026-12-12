@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api";
 import "./settings.css";
 
+import BackgroundSettings from "./BackgroundSettings";
 import ContextSettings from "./ContextSettings";
 import RemoteSettings from "./RemoteSettings";
 import { remoteSettingsClient } from "./remoteSettingsTypes";
@@ -22,6 +23,7 @@ export default function SettingsView() {
       <PageHeader title="设置" icon={<Icon name="settings" />} />
       <div className="settings-pane">
         <AppearanceSettings />
+        <BackgroundSettings />
         <ContextSettings />
         <RemoteSettings client={remoteSettingsClient} />
         <WorkspaceStorageSettings />
@@ -274,7 +276,7 @@ function WorkspaceStorageSettings() {
       )}
 
       {relocationPending && (
-        <WarnCallout title="搬迁已登记，下次重启时生效">
+        <WarnCallout title="搬迁已登记，请完全退出后重新打开">
           <div>
             {pending ? (
               <>
@@ -360,7 +362,7 @@ function ChangeHomeModal({ current, onClose, onSaved }: {
     setError("");
     try {
       onSaved(await api.setNoendingHome(trimmed));
-      showToast("迁移已安排：重启 NoEnding 后生效。");
+      showToast("迁移已安排，完全退出 NoEnding 后重新打开即可生效。");
     } catch (e) {
       console.error(e);
       setError(String(e));
@@ -403,8 +405,8 @@ function ChangeHomeModal({ current, onClose, onSaved }: {
 
       <WarnCallout title="迁移机制说明">
         <div>
-          此操作仅<strong>登记迁移计划</strong>：重启 NoEnding 后，会在打开数据库之前完成数据搬迁，
-          迁移成功后才会切换到新位置。因此这一项<strong>需要重启应用后生效</strong>。
+          此操作仅<strong>登记迁移计划</strong>。请在设置中选择「完全退出」，再次启动时会在打开数据库之前完成数据搬迁，
+          迁移成功后才会切换到新位置。
         </div>
         <div>
           搬迁的内容包含应用专属的 <span className="mono">data/</span>（数据库）、<span className="mono">runtime/</span>（运行缓存）与 <span className="mono">logs/</span>（日志）。

@@ -2,27 +2,23 @@ import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 
-const HOST_LAUNCH_KEY = "DSH_NOENDING_LAUNCH_KEY";
-const CALL_TIMEOUT_MS = 8000;
+import { readFile } from "node:fs/promises";
+const CALL_TIMEOUT_MS = 20000;
 
 export const name = "noending-session-bridge";
 export const inject = ["tools"];
 
 export async function apply(ctx) {
-  const key = process.env[HOST_LAUNCH_KEY];
-  if (!key) return;
-  const executable = process.env.DSH_NOENDING_EXECUTABLE;
-  const home = process.env.DSH_NOENDING_HOME;
-  delete process.env[HOST_LAUNCH_KEY];
-  delete process.env.DSH_NOENDING_EXECUTABLE;
-  delete process.env.DSH_NOENDING_HOME;
+  const { executable, home } = JSON.parse(await readFile(
+    new URL("./noending-connector.json", import.meta.url), "utf8",
+  ));
   if (typeof executable !== "string" || typeof home !== "string"
       || !isAbsolute(executable) || !isAbsolute(home)) {
     throw new Error("NoEnding requires absolute executable and Home paths");
   }
 
   // Use the exact schemas offered by this installed NoEnding version.
-  const catalog = await withConnector(executable, home, key, AbortSignal.timeout(CALL_TIMEOUT_MS),
+  const catalog = await withConnector(executable, home, AbortSignal.timeout(CALL_TIMEOUT_MS),
     request => request("tools/list", {}));
   for (const tool of catalog.tools) {
     const ownMailbox = ["mailbox_list", "mailbox_read", "mailbox_mark"].includes(tool.name);
@@ -44,7 +40,7 @@ export async function apply(ctx) {
         if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) {
           throw new Error("DeepSeek Harness did not supply the calling session ID");
         }
-        return withConnector(executable, home, key, execution.signal, async request => {
+        return withConnector(executable, home, execution.signal, async request => {
           async function call(name, input) {
             const reply = await request("tools/call", { name, arguments: input, _meta: { sessionId } });
             const result = reply.structuredContent;
@@ -63,9 +59,9 @@ export async function apply(ctx) {
   }
 }
 
-async function withConnector(executable, home, key, signal, operation) {
+async function withConnector(executable, home, signal, operation) {
   const child = spawn(executable, ["--home", home, "mcp", "serve"], {
-    env: { NOENDING_EXTERNAL_HOST: "dsh", NOENDING_DSH_LAUNCH_KEY: key },
+    env: { NOENDING_EXTERNAL_HOST: "dsh" },
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]) : AbortSignal.timeout(CALL_TIMEOUT_MS),
     stdio: ["pipe", "pipe", "ignore"],
   });
