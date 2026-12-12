@@ -2,7 +2,7 @@
 //! from the database so database write access cannot edit the grants file.
 use super::home::NoEndingHome;
 use crate::{
-    agent::{document_hash, read_document, write_document},
+    agent::{document_hash, write_document},
     domain::Project,
     error::{other, Result},
     storage::Db,
@@ -59,9 +59,20 @@ fn read(
     home: &NoEndingHome,
     project: &Project,
 ) -> Result<(ProjectFilePermissions, Option<String>)> {
-    let Some((text, revision)) =
-        read_document(&home.data_dir.join(DIRECTORY), &filename(&project.id))?
-    else {
+    let dir = home.data_dir.join(DIRECTORY);
+    let name = filename(&project.id);
+    #[cfg(not(windows))]
+    let document = crate::agent::read_document(&dir, &name)?;
+    #[cfg(windows)]
+    let document = match crate::platform::file_lock::read_control(&dir.join(name)) {
+        Ok(bytes) => {
+            let revision = document_hash(&bytes);
+            Some((String::from_utf8(bytes).map_err(other)?, revision))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let Some((text, revision)) = document else {
         return Ok((ProjectFilePermissions::default(), None));
     };
     let record: Record =
@@ -100,6 +111,8 @@ pub(crate) fn save(
         return Ok(());
     }
     std::fs::create_dir_all(&root)?;
+    #[cfg(windows)]
+    let _store = crate::platform::file_lock::pin_store(&root.join(filename(project_id)))?;
     if root.canonicalize()? != home.data_dir.canonicalize()?.join(DIRECTORY)
         || !root.symlink_metadata()?.is_dir()
     {

@@ -90,7 +90,7 @@ fn matches_digest(a: &str, b: &str) -> bool {
 }
 impl Auth {
     pub fn load(path: &Path) -> CliResult<Self> {
-        let devices: Vec<Device> = match std::fs::read(path) {
+        let devices: Vec<Device> = match crate::platform::file_lock::read_control(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
@@ -114,22 +114,9 @@ impl Auth {
 
     fn commit(&mut self, devices: Vec<Device>) -> CliResult<()> {
         transport::private_dir(self.path.parent().unwrap())?;
-        let tmp = self
-            .path
-            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        transport::private_write(&tmp, &serde_json::to_string(&devices)?)?;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&tmp)?
-            .sync_all()?;
-        // Failure on Windows leaves no usable old grant if replacement was
-        // interrupted. Never report success before persistence.
         #[cfg(windows)]
-        if self.path.exists() {
-            std::fs::remove_file(&self.path)?;
-        }
-        std::fs::rename(&tmp, &self.path)?;
+        let _store = crate::platform::file_lock::pin_store(&self.path)?;
+        transport::publish_private(&self.path, &serde_json::to_string(&devices)?)?;
         self.devices = devices;
         Ok(())
     }
@@ -299,6 +286,58 @@ mod tests {
         }
         assert!(auth.pair(&ticket.code, "手机").is_err());
         assert!(auth.devices().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_device_stores_cannot_supply_or_receive_approvals() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("remote");
+        let file = store.join("devices.json");
+        let mut auth = Auth::load(&file).unwrap();
+        let other = root.path().join("outside");
+        std::fs::create_dir(&other).unwrap();
+        let original = other.join("devices.json");
+        std::fs::write(&original, "[]").unwrap();
+        junction::create(&other, &store).unwrap();
+        assert!(Auth::load(&file).is_err());
+        assert!(auth.commit(vec![]).is_err());
+        junction::delete(&store).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::hard_link(&original, &file).unwrap();
+        assert!(Auth::load(&file).is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"[]");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_device_store_keeps_memory_and_disk_in_sync_until_revoke_succeeds() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("devices.json");
+        let mut auth = Auth::load(&file).unwrap();
+        let code = auth.create().code;
+        let secret = auth.pair(&code, "phone").unwrap();
+        let id = auth.pairing().unwrap().id;
+        auth.approve(&id).unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&file)
+            .unwrap();
+        assert!(auth.revoke(&id).is_err());
+        assert!(auth.authenticate(Some(&secret)).is_some());
+        assert!(Auth::load(&file)
+            .unwrap()
+            .authenticate(Some(&secret))
+            .is_some());
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+        drop(lock);
+        auth.revoke(&id).unwrap();
+        assert!(Auth::load(&file)
+            .unwrap()
+            .authenticate(Some(&secret))
+            .is_none());
     }
 
     #[test]

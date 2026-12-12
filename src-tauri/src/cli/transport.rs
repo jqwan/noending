@@ -40,6 +40,18 @@ pub(crate) fn private_write(path: &Path, content: &str) -> CliResult<()> {
     options.open(path)?.write_all(content.as_bytes())?;
     Ok(())
 }
+/// Stage beside the destination. A failed replacement must leave the previous
+/// credentials in place and remove the unpublished copy, including on Windows.
+pub(crate) fn publish_private(path: &Path, content: &str) -> CliResult<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(content.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
 impl Connection {
     pub(crate) fn read(path: &Path) -> CliResult<Self> {
         let text = std::fs::read_to_string(path)
@@ -62,16 +74,7 @@ impl Connection {
         Ok(connection)
     }
     pub fn publish(&self, path: &Path) -> CliResult<()> {
-        let temp = path.with_extension(format!("{}.tmp", self.token));
-        private_write(&temp, &serde_json::to_string(self)?)?;
-        // Windows rename cannot replace an existing file. Discovery is allowed
-        // to be briefly unavailable; an old connection never becomes a new one.
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(temp, path)?;
-        Ok(())
+        publish_private(path, &serde_json::to_string(self)?)
     }
     pub fn deactivate(&self) {
         let _ = std::fs::remove_file(self.directory.join("active"));

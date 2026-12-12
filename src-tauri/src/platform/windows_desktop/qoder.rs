@@ -173,7 +173,16 @@ fn verified_images(
     let mut images = Vec::new();
     while let Some(relative) = pending.pop() {
         let path = directory.join(&relative);
-        let meta = fs::symlink_metadata(&path)?;
+        let meta = match fs::symlink_metadata(&path) {
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && relative == Path::new("resources/app.asar")
+                    && path.with_extension("asar.qoder-pending").try_exists()? =>
+            {
+                return Err(io::Error::other("Qoder 更新尚未完成，请完成更新后再授权"));
+            }
+            result => result?,
+        };
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(io::Error::other("Qoder 运行文件包含外部路径引用"));
         }
@@ -329,6 +338,14 @@ mod tests {
             3
         );
         assert!(verified_images(dir.path(), &manifest, "other manifest").is_err());
+        let asar = dir.path().join("resources/app.asar");
+        let staged = asar.with_extension("asar.qoder-pending");
+        fs::rename(&asar, &staged).unwrap();
+        assert!(verified_images(dir.path(), &manifest, &digest)
+            .unwrap_err()
+            .to_string()
+            .contains("更新尚未完成"));
+        fs::rename(staged, asar).unwrap();
         fs::write(dir.path().join(worker), "changed worker").unwrap();
         assert!(verified_images(dir.path(), &manifest, &digest).is_err());
     }

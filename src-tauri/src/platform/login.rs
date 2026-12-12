@@ -116,7 +116,7 @@ mod platform {
     use windows_sys::{
         core::w,
         Win32::{
-            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS},
             System::Registry::*,
         },
     };
@@ -124,8 +124,39 @@ mod platform {
     const KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     const NAME: *const u16 = w!("NoEndingBackground");
 
+    const MAX_COMMAND: usize = 260;
+
+    fn command(path: &std::path::Path) -> Result<Vec<u16>> {
+        let exe = path
+            .to_str()
+            .ok_or_else(|| other("应用路径无法写入登录项"))?;
+        Ok(format!("\"{exe}\" {ARG}\0").encode_utf16().collect())
+    }
+
+    fn matches(value: &[u16], bytes: u32, path: &std::path::Path) -> Result<bool> {
+        let expected = command(path)?;
+        Ok(bytes as usize == expected.len() * 2 && value.starts_with(&expected))
+    }
+
+    #[test]
+    fn login_requires_this_executable_and_only_the_background_flag() {
+        let exe = std::path::Path::new(r"C:\测试 目录\NoEnding.exe");
+        let check = |line: &str| {
+            let value: Vec<_> = line.encode_utf16().chain([0]).collect();
+            matches(&value, (value.len() * 2) as u32, exe).unwrap()
+        };
+        assert!(check(r#""C:\测试 目录\NoEnding.exe" --background"#));
+        assert!(!check(r#""D:\测试 目录\NoEnding.exe" --background"#));
+        assert!(!check(r#""C:\测试 目录\NoEnding.exe""#));
+        assert!(!check(
+            r#""C:\测试 目录\NoEnding.exe" --background --extra"#
+        ));
+    }
+
     pub(super) fn enabled() -> Result<bool> {
-        // SAFETY: Both names are NUL-terminated statics. A size query has no output buffer.
+        let mut value = [0u16; MAX_COMMAND];
+        let mut bytes = std::mem::size_of_val(&value) as u32;
+        // SAFETY: Both names are NUL-terminated and bytes is the buffer capacity in bytes.
         let code = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -133,25 +164,21 @@ mod platform {
                 NAME,
                 RRF_RT_REG_SZ,
                 null_mut(),
-                null_mut(),
-                &mut 0u32,
+                value.as_mut_ptr().cast(),
+                &mut bytes,
             )
         };
         match code {
-            ERROR_FILE_NOT_FOUND => Ok(false),
-            ERROR_SUCCESS => Ok(true),
+            ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA => Ok(false),
+            ERROR_SUCCESS => matches(&value, bytes, &std::env::current_exe()?),
             _ => Err(std::io::Error::from_raw_os_error(code as i32).into()),
         }
     }
 
-    pub(super) fn set(enabled: bool) -> Result<()> {
-        let code = if enabled {
-            let path = std::env::current_exe()?;
-            let exe = path
-                .to_str()
-                .ok_or_else(|| other("应用路径无法写入登录项"))?;
-            let command: Vec<u16> = format!("\"{exe}\" {ARG}\0").encode_utf16().collect();
-            if command.len() > 260 {
+    pub(super) fn set(enable: bool) -> Result<()> {
+        let code = if enable {
+            let command = command(&std::env::current_exe()?)?;
+            if command.len() > MAX_COMMAND {
                 return Err(other("应用路径过长，无法设置登录启动"));
             }
             // SAFETY: REG_SZ size is in bytes, including the terminating NUL.
@@ -166,10 +193,13 @@ mod platform {
                 )
             }
         } else {
+            if !enabled()? {
+                return Ok(());
+            }
             // SAFETY: Only this application's named value is removed.
             unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, NAME) }
         };
-        if code != ERROR_SUCCESS && (enabled || code != ERROR_FILE_NOT_FOUND) {
+        if code != ERROR_SUCCESS && (enable || code != ERROR_FILE_NOT_FOUND) {
             return Err(std::io::Error::from_raw_os_error(code as i32).into());
         }
         Ok(())

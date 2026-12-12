@@ -950,19 +950,7 @@ impl Prepared {
                 BTreeSet::from([super::protected_path(&data)?, data, home.join("vault/data")])
             {
                 rule(&mut profile, "deny file-write-unlink", "literal", &dir)?;
-                for name in [
-                    crate::workspace::file_permissions::DIRECTORY,
-                    "desktop-connector",
-                    "zcode-mailbox-plugin",
-                    "codex-desktop-mailbox.json",
-                    "dsh-desktop-session.json",
-                    "zcode-native-session.json",
-                    "qoder-cn-native-session.json",
-                    "antigravity-native-session.json",
-                    "workbuddy-native-session.json",
-                    "codex-windows-desktop-mailbox.json",
-                    "qoder-windows-desktop-mailbox.json",
-                ] {
+                for name in super::DATA_CONTROLS {
                     rule(&mut profile, "deny file-write*", "subpath", &dir.join(name))?;
                 }
             }

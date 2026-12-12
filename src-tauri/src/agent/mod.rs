@@ -2,7 +2,9 @@
 //! Each profile owns a registered directory; native sessions reuse the shared
 //! launcher, ingestion, project and Skill loading services.
 mod files;
-pub(crate) use files::{document_hash, read_document, write_document};
+#[cfg(not(windows))]
+pub(crate) use files::read_document;
+pub(crate) use files::{document_hash, write_document};
 mod models;
 mod profiles;
 mod roles;

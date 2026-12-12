@@ -5,6 +5,52 @@ use std::{
     path::Path,
 };
 
+/// Read the same file we checked. An approval record must not be supplied
+/// by a junction at the store or a link to a different file.
+pub(crate) fn read_control(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(not(windows))]
+    return std::fs::read(path);
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::MetadataExt;
+        use cap_std::fs::MetadataExt as WindowsMetadataExt;
+        use std::{io::Read, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let _dir = pin_store(path)?;
+        let file = File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let mut file = cap_std::fs::File::from_std(file);
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(io::Error::other("授权记录必须是独立的普通文件"));
+        }
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        Ok(data)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn pin_store(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let dir = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("授权目录不可重定向"));
+    }
+    Ok(dir)
+}
+
 /// Keep the returned handle alive for the entire operation. Never unlink the
 /// lock file: another process may already have it open. The OS releases a lock
 /// when its owner exits, including after a crash.

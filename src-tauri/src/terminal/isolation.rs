@@ -4,6 +4,10 @@
 mod antigravity;
 #[cfg(target_os = "macos")]
 pub(super) mod macos;
+// Native enforcement remains confined to disposable Homes until host-side
+// replacement and newly created archive entries have a durable boundary.
+#[cfg(all(windows, test))]
+mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     clean_stale_credentials, isolated_transcript, native_source_is_physical,
@@ -21,6 +25,20 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
+
+const DATA_CONTROLS: &[&str] = &[
+    crate::workspace::file_permissions::DIRECTORY,
+    "desktop-connector",
+    "zcode-mailbox-plugin",
+    "codex-desktop-mailbox.json",
+    "dsh-desktop-session.json",
+    "zcode-native-session.json",
+    "qoder-cn-native-session.json",
+    "antigravity-native-session.json",
+    "workbuddy-native-session.json",
+    "codex-windows-desktop-mailbox.json",
+    "qoder-windows-desktop-mailbox.json",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FileScope {
@@ -459,6 +477,16 @@ mod tests {
         assert!(set("linked", none, both).is_err());
         assert!(set("missing", none, both).is_err());
         let granted = resolve(&linked);
+        #[cfg(windows)]
+        windows::check_access(
+            &fixture,
+            &db,
+            &home,
+            &normal,
+            &member_scope,
+            &granted,
+            &other_archive,
+        );
         assert_eq!(resume(&linked).unwrap(), granted);
         assert!(resume(&archive).is_err());
         assert!(normal.retains(&granted));

@@ -173,15 +173,13 @@ impl FileScope {
             });
         // Desktop file browsing never inherits a terminal grant. An agent's
         // own registered archive is the sole exception inside the vault.
+        // A registered Home (or its ancestor) must not expose service
+        // credentials, terminal admission records or live control channels.
+        for part in ["runtime", ".access", "terminal-state"] {
+            excluded_paths.push(base.join(part).to_string_lossy().into_owned());
+        }
         if !own {
-            for part in [
-                "vault",
-                "agents",
-                "data",
-                "teams",
-                "role-templates",
-                "runtime/remote",
-            ] {
+            for part in ["vault", "agents", "data", "teams", "role-templates"] {
                 excluded_paths.push(base.join(part).to_string_lossy().into_owned());
             }
         }
@@ -985,6 +983,25 @@ mod tests {
             .is_err());
         assert!(fixture.list(&outside_id, &[], None).is_err());
         assert!(list(&fixture.db, &fixture.home, "home", &system_id, &[], None).is_ok());
+        for dir in ["runtime", ".access", "terminal-state"] {
+            let private = fixture.home.root.join(dir);
+            fs::create_dir_all(&private).unwrap();
+            fs::write(private.join("active"), "fixture").unwrap();
+            assert!(read(
+                &fixture.db,
+                &fixture.home,
+                "home",
+                &system_id,
+                &names(&[dir, "active"])
+            )
+            .is_err());
+            let private_id = fixture.register("home", &private);
+            assert!(list(&fixture.db, &fixture.home, "home", &private_id, &[], None).is_err());
+            let ordinary = fixture.base.join(dir);
+            fs::create_dir_all(&ordinary).unwrap();
+            fs::write(ordinary.join("active"), "ordinary").unwrap();
+            assert!(fixture.read(root_id, &[dir, "active"]).is_ok());
+        }
         let nested = fixture.home.data_dir.join("backups");
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("snapshot.txt"), "fixture").unwrap();

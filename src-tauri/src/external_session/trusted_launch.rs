@@ -105,11 +105,12 @@ impl LaunchAuthorization {
                     host.tool(),
                     crate::domain::AgentTool::Codex | crate::domain::AgentTool::Qoder
                 );
-        let mut saved: Self = match fs::read(Self::path(home, host)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Self::default(),
-            Err(error) => return Err(error.into()),
-        };
+        let mut saved: Self =
+            match crate::platform::file_lock::read_control(&Self::path(home, host)) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(error) if error.kind() == ErrorKind::NotFound => Self::default(),
+                Err(error) => return Err(error.into()),
+            };
         // The old tool-wide switch is retired. Never resurrect a ticket or
         // process approval from a disabled profile. Individual revocations
         // still apply, including when an earlier build wrote the profile.
@@ -125,6 +126,8 @@ impl LaunchAuthorization {
     }
 
     pub(super) fn save(&self, home: &NoEndingHome) -> CliResult<()> {
+        #[cfg(windows)]
+        let _store = crate::platform::file_lock::pin_store(&Self::path(home, self.host))?;
         write_private_atomic(&Self::path(home, self.host), &serde_json::to_string(self)?)
     }
 
@@ -392,13 +395,7 @@ impl LaunchAuthorization {
 }
 
 pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> CliResult<()> {
-    let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    transport::private_write(&tmp, content)?;
-    let result = fs::rename(&tmp, path);
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    Ok(result?)
+    transport::publish_private(path, content)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
