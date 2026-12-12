@@ -324,6 +324,17 @@ impl Backend {
             ));
         }
         match command {
+            Command::SessionControl {
+                command:
+                    control @ ControlCommand::Service {
+                        operation: super::ServiceOperation::Status,
+                        instance_id: None,
+                        offer_settings: false,
+                    },
+            } if request_id.is_none() => (self.dispatch)(control, Some(terminal)),
+            Command::SessionControl {
+                command: ControlCommand::Service { .. } | ControlCommand::Handoff { .. },
+            } => Err(crate::background::service::terminal_denied()),
             Command::SessionControl { command } => {
                 let session = identity.session_id.ok_or_else(super::sender_unbound)?;
                 super::dispatch_verified(

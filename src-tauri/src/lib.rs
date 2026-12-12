@@ -235,14 +235,20 @@ pub fn run() {
             let remote = remote::RemoteState::new(&home, &app.state::<commands::AppState>().db);
             app.manage(remote.clone());
             remote.restore_on_launch(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            if let Err(error) = external_session::native_desktop::remember_service_desktop(&home) {
+                eprintln!("[noending] managed MCP service launcher unavailable: {error}");
+            }
             background::start(app.handle(), quiet)?;
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             background::background_status,
+            background::take_background_settings_request,
             background::background_set_keep_running,
             background::background_set_start_on_login,
+            background::background_restart,
             background::background_quit,
             commands::skills::list_skills,
             commands::skills::list_skill_catalog,

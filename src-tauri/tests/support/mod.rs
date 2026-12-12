@@ -31,6 +31,17 @@ pub fn session_desktop(
         identities.insert(session.to_owned(), agent);
     }
     DesktopHost::start(home, move |command, terminal| {
+        if let ControlCommand::Service {
+            operation: noending::session_control::ServiceOperation::Status,
+            instance_id: None,
+            offer_settings: false,
+        } = &command
+        {
+            assert!(terminal
+                .as_ref()
+                .is_some_and(|t| identities.contains_key(t)));
+            return Ok(serde_json::json!({"state":"running","terminals":identities.len()}));
+        }
         let profile = matches!(command, ControlCommand::VerifyAgentProfile { .. });
         if let (
             ControlCommand::VerifyAgentSession { access }

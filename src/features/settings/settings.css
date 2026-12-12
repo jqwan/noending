@@ -2,6 +2,7 @@
 
 /* ---------- Settings ---------- */
 .settings-page { max-width: none; }
+.settings-page .background-settings { scroll-margin-top: calc(var(--page-head-height) + var(--head-gap)); }
 .settings-pane section { margin-bottom: var(--space-lg); }
 .settings-pane section > h3:first-child { margin-top: 0; }
 .settings-pane .settings-row-hint { overflow-wrap: anywhere; }
@@ -207,6 +208,8 @@
 }
 .background-settings h3 { display: flex; align-items: center; gap: var(--space-sm); }
 .background-settings p { margin: var(--space-2xs) 0 0; }
+.background-settings .settings-section-header { flex-wrap: wrap; }
+.background-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .settings-start-option .settings-row-hint { display: block; }
 .settings-start-option {
   display: grid; grid-template-columns: auto 1fr var(--control-height-sm); align-items: center;

@@ -2,6 +2,12 @@
 //! disposable client: login can start without one, close detaches it, and a
 //! later launch can recreate it without starting workers or issuing credentials.
 mod instance;
+mod lifecycle;
+mod restart;
+pub(crate) mod service;
+mod settings_link;
+pub(crate) use instance::handoff_lock_path;
+pub(crate) use lifecycle::{begin_terminal, hold_reply};
 
 use crate::{
     commands::{ingestion, AppState},
@@ -15,6 +21,7 @@ use std::{
     time::Instant,
 };
 use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const STOP_ON_CLOSE: &str = "stop-on-window-close";
 
@@ -22,7 +29,11 @@ pub(crate) struct Runtime {
     instance: Instance,
     keep_running: AtomicBool,
     showing: AtomicBool,
-    stopping: AtomicBool,
+    confirming: AtomicBool,
+    settings_link: settings_link::Links,
+    settings_pending: AtomicBool,
+    lifecycle: std::sync::Arc<lifecycle::Lifecycle>,
+    program: restart::Program,
 }
 
 // Keep the desktop's control setting in the protected runtime directory.
@@ -54,10 +65,17 @@ pub(crate) struct BackgroundStatus {
     development: bool,
     version: &'static str,
     pid: u32,
+    build_id: &'static str,
+    terminals: usize,
+    busy_reason: Option<String>,
+    ready: bool,
 }
 
 #[tauri::command]
-pub(crate) fn background_status(runtime: State<Runtime>) -> Result<BackgroundStatus> {
+pub(crate) fn background_status(
+    app: AppHandle,
+    runtime: State<Runtime>,
+) -> Result<BackgroundStatus> {
     Ok(BackgroundStatus {
         keep_running: runtime.keep_running.load(Ordering::Acquire),
         start_on_login: login::enabled()?,
@@ -65,6 +83,10 @@ pub(crate) fn background_status(runtime: State<Runtime>) -> Result<BackgroundSta
         development: cfg!(debug_assertions),
         version: env!("CARGO_PKG_VERSION"),
         pid: std::process::id(),
+        build_id: service::build_id(),
+        terminals: live_terminals(&app),
+        busy_reason: busy_reason(&app),
+        ready: runtime.lifecycle.ready(),
     })
 }
 
@@ -84,14 +106,154 @@ pub(crate) fn background_set_start_on_login(enabled: bool) -> Result<()> {
     login::set(enabled)
 }
 
+// Listen first and then consume on mount, so a newly created WebView
+// cannot miss the request even if it was still loading when we emitted it.
+#[tauri::command]
+pub(crate) fn take_background_settings_request(app: AppHandle) -> bool {
+    app.state::<Runtime>()
+        .settings_pending
+        .swap(false, Ordering::AcqRel)
+}
+
+fn open_settings(app: &AppHandle) {
+    use tauri::Emitter;
+    let runtime = app.state::<Runtime>();
+    if !runtime.lifecycle.ready() {
+        return;
+    }
+    runtime.settings_pending.store(true, Ordering::Release);
+    request_open(app, false);
+    let _ = app.emit_to("main", "background-settings-requested", ());
+}
+
 #[tauri::command]
 pub(crate) fn background_quit(app: AppHandle) {
+    // Only the explicitly confirmed desktop action may end active sessions.
     app.exit(0);
+}
+
+pub(crate) fn ready(app: &AppHandle) -> bool {
+    app.try_state::<Runtime>()
+        .is_some_and(|r| r.lifecycle.ready())
+}
+
+pub(crate) fn stopping(app: &AppHandle) -> bool {
+    app.try_state::<Runtime>()
+        .is_some_and(|r| r.lifecycle.stopping())
+}
+
+fn count_terminals(app: &AppHandle) -> Result<usize> {
+    app.try_state::<crate::terminal::TerminalRegistry>()
+        .ok_or_else(|| other("内嵌终端尚未就绪。"))?
+        .live_count()
+}
+
+pub(crate) fn live_terminals(app: &AppHandle) -> usize {
+    count_terminals(app).unwrap_or_default()
+}
+
+pub(crate) fn busy_reason(app: &AppHandle) -> Option<String> {
+    let runtime = app.try_state::<Runtime>()?;
+    if runtime.lifecycle.launching() {
+        return Some("内嵌终端正在启动，请稍后重试。".into());
+    }
+    match count_terminals(app) {
+        Ok(0) => None,
+        Ok(count) => Some(lifecycle::terminal_busy(count)),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+fn alert(app: &AppHandle, message: impl ToString) {
+    app.dialog()
+        .message(message.to_string())
+        .title("NoEnding 后台")
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
+}
+
+fn schedule_exit(app: &AppHandle, restarting: bool) -> Result<()> {
+    let runtime = app
+        .try_state::<Runtime>()
+        .ok_or_else(|| other("后台未运行。"))?;
+    let drain = runtime.lifecycle.drain(|| count_terminals(app))?;
+    let candidate = if restarting {
+        let home = app
+            .try_state::<NoEndingHome>()
+            .ok_or_else(|| other("工作区尚未就绪。"))?;
+        let quiet = app.get_webview_window("main").is_none();
+        Some(runtime.program.stage(&home, quiet)?)
+    } else {
+        None
+    };
+    let wait = lifecycle::wait_before_exit();
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("background-exit".into())
+        .spawn(move || {
+            wait();
+            if let Some(candidate) = candidate {
+                if let Err(e) = candidate.commit() {
+                    drop(drain);
+                    alert(&app, e);
+                    return;
+                }
+            }
+            drain.commit();
+            app.exit(0);
+        })?;
+    Ok(())
+}
+
+pub(crate) fn request_stop(app: &AppHandle) -> Result<()> {
+    schedule_exit(app, false)
+}
+
+pub(crate) fn request_restart(app: &AppHandle) -> Result<()> {
+    schedule_exit(app, true)
+}
+
+#[tauri::command]
+pub(crate) async fn background_restart(app: AppHandle) -> Result<()> {
+    let _reply = hold_reply();
+    tauri::async_runtime::spawn_blocking(move || request_restart(&app))
+        .await
+        .map_err(other)?
+}
+
+fn confirm_quit(app: &AppHandle) {
+    let runtime = app.state::<Runtime>();
+    if runtime.lifecycle.stopping() || runtime.confirming.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message("正在运行的内嵌终端将结束，后台服务和远程联机将停止。")
+        .title("完全退出 NoEnding？")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "确认退出".into(),
+            "取消".into(),
+        ))
+        .show(move |confirmed| {
+            handle
+                .state::<Runtime>()
+                .confirming
+                .store(false, Ordering::Release);
+            if confirmed {
+                background_quit(handle);
+            }
+        });
 }
 
 pub(crate) fn prepare(
     quiet: bool,
 ) -> Result<Option<(crate::workspace::home::StartupOutcome, Runtime)>> {
+    let _ = service::build_id();
+    if service::in_terminal() {
+        return Err(other(service::terminal_denied()));
+    }
+    let program = restart::Program::capture()?;
     let Some((startup, instance)) = instance::prepare(&StartupInputs::from_environment(), quiet)?
     else {
         return Ok(None);
@@ -102,13 +264,17 @@ pub(crate) fn prepare(
             instance,
             keep_running: AtomicBool::new(false),
             showing: AtomicBool::new(false),
-            stopping: AtomicBool::new(false),
+            confirming: AtomicBool::new(false),
+            settings_link: Default::default(),
+            settings_pending: AtomicBool::new(false),
+            lifecycle: Default::default(),
+            program,
         },
     )))
 }
 
 fn show(app: &AppHandle) -> tauri::Result<()> {
-    if app.state::<Runtime>().stopping.load(Ordering::Acquire) {
+    if app.state::<Runtime>().lifecycle.stopping() {
         return Ok(());
     }
     let window = match app.get_webview_window("main") {
@@ -145,7 +311,7 @@ fn request_open(app: &AppHandle, from_peer: bool) {
     std::thread::spawn(move || {
         let result = show(&app);
         let runtime = app.state::<Runtime>();
-        if from_peer && result.is_ok() && !runtime.stopping.load(Ordering::Acquire) {
+        if from_peer && result.is_ok() && !runtime.lifecycle.stopping() {
             runtime.instance.acknowledge();
         }
         runtime.showing.store(false, Ordering::Release);
@@ -168,8 +334,10 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
         MenuItem::with_id(app, "show-main", "打开 NoEnding", true, None::<&str>).map_err(other)?;
     let quit = MenuItem::with_id(app, "quit-service", "完全退出 NoEnding", true, None::<&str>)
         .map_err(other)?;
+    let restart =
+        MenuItem::with_id(app, "restart-service", "重启后台", true, None::<&str>).map_err(other)?;
     let separator = PredefinedMenuItem::separator(app).map_err(other)?;
-    let menu = Menu::with_items(app, &[&open, &separator, &quit]).map_err(other)?;
+    let menu = Menu::with_items(app, &[&open, &separator, &restart, &quit]).map_err(other)?;
     let icon = app
         .default_window_icon()
         .ok_or_else(|| other("缺少应用图标"))?;
@@ -183,18 +351,27 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show-main" => request_open(app, false),
-            "quit-service" => app.exit(0),
+            "restart-service" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(err) = request_restart(&app) {
+                        alert(&app, err);
+                    }
+                });
+            }
+            "quit-service" => confirm_quit(app),
             _ => {}
         })
         .build(app)
         .map_err(other)?;
+    if !quiet {
+        show(app).map_err(other)?;
+    }
+    runtime.lifecycle.started();
     eprintln!(
         "[noending] background service {} ready (quiet={quiet})",
         std::process::id()
     );
-    if !quiet {
-        show(app).map_err(other)?;
-    }
     Ok(())
 }
 
@@ -204,7 +381,7 @@ pub(crate) fn ticker(app: AppHandle) -> impl FnMut() + Send {
     let mut checked = Instant::now();
     move || {
         let runtime = app.state::<Runtime>();
-        if runtime.stopping.load(Ordering::Acquire) {
+        if runtime.lifecycle.stopping() {
             return;
         }
         if runtime.instance.requested() {
@@ -219,10 +396,6 @@ pub(crate) fn ticker(app: AppHandle) -> impl FnMut() + Send {
             }
         }
     }
-}
-
-fn keep_alive(code: Option<i32>, enabled: bool, stopping: bool) -> bool {
-    code.is_none() && enabled && !stopping
 }
 
 pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
@@ -243,17 +416,16 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
             eprintln!("[noending] main window detached");
         }
         RunEvent::ExitRequested { code, api, .. } => {
-            if keep_alive(
-                *code,
-                runtime.keep_running.load(Ordering::Acquire),
-                runtime.stopping.load(Ordering::Acquire),
-            ) {
+            if runtime
+                .lifecycle
+                .keep_alive(*code, runtime.keep_running.load(Ordering::Acquire))
+            {
                 api.prevent_exit();
             } else {
-                runtime.stopping.store(true, Ordering::Release);
+                runtime.lifecycle.exit();
             }
         }
-        RunEvent::Exit => runtime.stopping.store(true, Ordering::Release),
+        RunEvent::Exit => runtime.lifecycle.exit(),
         _ => {}
     }
 }
@@ -261,15 +433,6 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_last_window_close_can_be_prevented() {
-        assert!(keep_alive(None, true, false));
-        assert!(!keep_alive(None, false, false));
-        assert!(!keep_alive(None, true, true));
-        assert!(!keep_alive(Some(0), true, false));
-        assert!(!keep_alive(Some(tauri::RESTART_EXIT_CODE), true, false));
-    }
-
     #[test]
     fn keeping_the_backend_is_default_on_and_can_be_disabled_per_home() {
         let dir = tempfile::tempdir().unwrap();

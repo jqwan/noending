@@ -53,10 +53,10 @@ export type Route =
   | { view: "schedule-template"; templateId: string; initialTitle?: string }
   | { view: "agent-template"; templateId: string; initialTitle?: string }
   | { view: "project"; projectId: string; initialTitle?: string; entry?: ProjectEntry; fromAgents?: boolean }
-  | { view: "settings" };
+  | { view: "settings"; action?: "background" };
 
 export function withoutAction(route: Route): Route {
-  if (route.view !== "workstreams" || !route.action) return route;
+  if (!("action" in route) || !route.action) return route;
   const { action: _action, ...destination } = route;
   return destination;
 }

@@ -100,6 +100,15 @@ pub(crate) fn envelope(result: CliResult<Value>) -> Value {
 pub(crate) fn resolve_home(
     explicit: Option<&Path>,
 ) -> CliResult<crate::workspace::home::NoEndingHome> {
+    let home = locate_home(explicit)?;
+    home.ensure_dirs()?;
+    Ok(home)
+}
+
+/// Resolve only. Checking an unused Home must never initialize or relocate it.
+pub(crate) fn locate_home(
+    explicit: Option<&Path>,
+) -> CliResult<crate::workspace::home::NoEndingHome> {
     use crate::workspace::home::{BootstrapPointer, HomeRequest, NoEndingHome, StartupInputs};
     let inputs = StartupInputs::from_environment();
     let pointer = inputs.pointer_path.as_ref().map(|p| {
@@ -116,7 +125,6 @@ pub(crate) fn resolve_home(
         user_home: inputs.user_home.as_deref(),
         style: None,
     })?;
-    home.ensure_dirs()?;
     Ok(home)
 }
 pub fn run(args: Vec<String>) -> i32 {
@@ -125,10 +133,17 @@ pub fn run(args: Vec<String>) -> i32 {
     let invocation = crate::platform::cancellation::install()
         .map_err(CliError::from)
         .and_then(|_| arguments::parse(&args));
+    let watching = matches!(
+        invocation,
+        Ok(arguments::Invocation::Service { watch: true, .. })
+    );
     let result = match invocation {
         Ok(arguments::Invocation::Mcp { home }) => return crate::mcp::run(home.as_deref()),
         other => other.and_then(execute_invocation),
     };
+    if watching && (result.is_ok() || result.as_ref().is_err_and(|e| e.code == "cancelled")) {
+        return 0;
+    }
     let code = if result.is_ok() { 0 } else { 1 };
     println!("{}", envelope(result));
     code
@@ -147,6 +162,11 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
         arguments::Invocation::Install { directory, action } => {
             installation::run(&directory, &action)
         }
+        arguments::Invocation::Service {
+            home,
+            operation,
+            watch,
+        } => crate::background::service::cli(home.as_deref(), operation, watch),
         arguments::Invocation::Request {
             home,
             connection,

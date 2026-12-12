@@ -17,13 +17,13 @@ import Icon from "../../components/Icon";
 import type { WorkspaceSettings } from "../../types";
 
 /** Settings：设置页合并为统一平铺视图，聚焦于主题外观、摘要提取与本地存储数据。 */
-export default function SettingsView() {
+export default function SettingsView({ backgroundRequest }: { backgroundRequest?: number }) {
   return (
     <div className="main settings-page">
       <PageHeader title="设置" icon={<Icon name="settings" />} />
       <div className="settings-pane">
         <AppearanceSettings />
-        <BackgroundSettings />
+        <BackgroundSettings focusRequest={backgroundRequest} />
         <ContextSettings />
         <RemoteSettings client={remoteSettingsClient} />
         <WorkspaceStorageSettings />

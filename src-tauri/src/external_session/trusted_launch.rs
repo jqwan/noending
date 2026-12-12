@@ -452,6 +452,7 @@ pub(super) fn relocated_command(
     #[cfg(target_os = "macos")]
     if let Some(base) = command
         .strip_suffix("/desktop-connector/v3/ne")
+        .or_else(|| command.strip_suffix("/desktop-connector/v4/ne"))
         .map(std::path::Path::new)
     {
         return base
@@ -797,8 +798,8 @@ mod tests {
         from.ensure_dirs().unwrap();
         drop(crate::storage::Db::open(&from.db_path).unwrap());
         crate::workspace::vault::mac::migrate(&from).unwrap();
-        let old = from.root.join("vault/data/desktop-connector/ne");
-        let next = to.data_dir.join("desktop-connector/ne");
+        let old = from.root.join("vault/data/desktop-connector/v4/ne");
+        let next = to.data_dir.join("desktop-connector/v4/ne");
         let mut previous = LaunchAuthorization {
             enabled: true,
             tickets: vec![[12; 32]],
@@ -840,6 +841,15 @@ mod tests {
         assert!(configure_codex(&config, &next, &to).is_err());
         assert_eq!(fs::read_to_string(&config).unwrap(), saved);
         migrate_data_root(&pending).unwrap();
+        let origins = crate::workspace::home::relocation::connectors::origins(&to.root_str());
+        for version in ["ne", "v3/ne", "v4/ne"] {
+            let path = from.data_dir.join("desktop-connector").join(version);
+            assert!(origins.iter().any(|origin| relocated_command(
+                origin,
+                path.to_str().unwrap(),
+                &next
+            )));
+        }
         let clean = LaunchAuthorization::load(&to, ExternalHost::Codex).unwrap();
         assert!(clean.tickets.is_empty() && clean.excluded_sessions.contains("revoked"));
         for bad in [

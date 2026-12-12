@@ -30,11 +30,32 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
     let current = serde_json::from_str::<serde_json::Value>(&before).ok();
     let changed = current.as_ref() != Some(&expected);
     let managed = current.as_ref().is_some_and(|entry| {
+        // Upgrade only the exact connector for this Home, preserving all
+        // unrelated or manually edited desktop registrations.
+        let root = Path::new(home);
+        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let relative = Path::new("data/desktop-connector");
+        let base = canonical.join(relative);
+        if executable == base.join("v4/ne")
+            && [
+                base,
+                root.join(relative),
+                crate::workspace::vault::physical(&canonical, relative),
+            ]
+            .iter()
+            .any(|dir| {
+                ["ne", "v3/ne"].iter().any(|name| {
+                    *entry == serde_json::json!({"home":home,"executable":dir.join(name)})
+                })
+            })
+        {
+            return true;
+        }
         crate::workspace::home::relocation::connectors::origins(home)
             .iter()
             .any(|origin| {
                 entry["executable"].as_str().is_some_and(|cmd| {
-                    origin.command_matches(cmd, executable)
+                    super::trusted_launch::relocated_command(origin, cmd, executable)
                         && *entry == serde_json::json!({"home":origin.root,"executable":cmd})
                 })
             })
@@ -225,6 +246,13 @@ mod tests {
             fs::read(path.join("noending-connector.json")).unwrap(),
             original
         );
+        let current = Path::new("/qa/data/desktop-connector/v4/ne");
+        ensure_endpoint(path, current, "/qa").unwrap();
+        let installed: serde_json::Value =
+            serde_json::from_slice(&fs::read(path.join("noending-connector.json")).unwrap())
+                .unwrap();
+        assert_eq!(installed["executable"], serde_json::json!(current));
+        assert!(ensure_endpoint(path, executable, "/qa").is_err());
         assert!(!SOURCE.contains("LAUNCH_KEY"));
     }
 

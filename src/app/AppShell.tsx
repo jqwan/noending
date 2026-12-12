@@ -167,6 +167,26 @@ export default function AppShell() {
     });
   }, [prepareDestination, startTransition]);
 
+  useEffect(() => {
+    let active = true;
+    const report = (error: unknown) => {
+      if (active) console.error("无法读取后台设置定位请求", error);
+    };
+    const consume = () => {
+      if (!active) return;
+      void api.takeBackgroundSettingsRequest().then(requested => {
+        if (active && requested) navigate({ view: "settings", action: "background" });
+      }).catch(report);
+    };
+    // 先订阅再取一次，补上原生窗口创建到 React 挂载之间的请求。
+    const subscription = listen("background-settings-requested", consume);
+    void subscription.then(consume, report);
+    return () => {
+      active = false;
+      void subscription.then(stop => stop(), report);
+    };
+  }, [navigate]);
+
   // An async launch can finish after switching sections. Remember its result
   // for the session section without pulling the user away from another page.
   const navigateSession = useCallback((target: Route) => {

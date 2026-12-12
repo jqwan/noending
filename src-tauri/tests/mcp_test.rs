@@ -83,6 +83,22 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     };
     let mut chief = Client::start(command("chief"));
     let mut reply = Client::start(command("reply"));
+    let catalog = chief.request("tools/list", json!({}));
+    let services: Vec<_> = catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|spec| spec["name"].as_str())
+        .filter(|n| n.starts_with("service_"))
+        .collect();
+    assert_eq!(services, ["service_status"]);
+    assert_eq!(chief.ok("service_status", json!({}))["state"], "running");
+    for name in ["service_start", "service_stop", "service_restart"] {
+        assert_eq!(
+            chief.request("tools/call", json!({"name":name,"arguments":{}}))["error"]["code"],
+            -32602
+        );
+    }
     assert_eq!(
         chief.ok("session_identity", json!({}))["session_id"],
         "chief"
@@ -903,7 +919,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
         ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
         ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
-        |ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        |ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
         ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
@@ -3338,4 +3354,47 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     manager.finish();
     ordinary.finish();
     unassigned.finish();
+}
+
+#[test]
+fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
+    for external in [false, true] {
+        let fixture = Fixture::new();
+        let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
+        command.env_remove("NOENDING_TERMINAL_RPC_SOCKET");
+        if external {
+            command.env("NOENDING_EXTERNAL_HOST", "codex");
+        }
+        let mut client = Client::start(command);
+        let catalog = client.request("tools/list", json!({}));
+        let tools = catalog["result"]["tools"].as_array().unwrap();
+        for tool in [
+            "service_status",
+            "service_start",
+            "service_stop",
+            "service_restart",
+        ] {
+            let entry = tools.iter().find(|t| t["name"] == tool).unwrap();
+            assert_eq!(
+                entry["annotations"]["readOnlyHint"],
+                tool == "service_status"
+            );
+        }
+        assert_eq!(client.ok("service_status", json!({}))["state"], "stopped");
+        assert_eq!(client.ok("service_stop", json!({}))["state"], "stopped");
+        assert_eq!(
+            client.call("service_restart", json!({}))["error"]["code"],
+            "service_stopped"
+        );
+        assert_eq!(
+            client.call("service_start", json!({"path":"/tmp/other"}))["error"]["code"],
+            "invalid_arguments"
+        );
+        assert_eq!(
+            client.call("service_stop", json!({"force":true}))["error"]["code"],
+            "invalid_arguments"
+        );
+        client.finish();
+        assert!(!fixture.home.db_path.exists());
+    }
 }

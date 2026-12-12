@@ -33,9 +33,31 @@ pub struct StartSession {
     pub runtime: Option<AgentRuntimeOverrides>,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceOperation {
+    Status,
+    Start,
+    Stop,
+    Restart,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlCommand {
+    Service {
+        operation: ServiceOperation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance_id: Option<String>,
+        #[serde(default)]
+        offer_settings: bool,
+    },
+    Handoff {
+        current_build: String,
+        candidate_build: String,
+        pid: u32,
+        instance_id: String,
+    },
     List {
         session: Option<String>,
     },
@@ -67,6 +89,10 @@ impl ControlCommand {
         !matches!(
             self,
             Self::List { .. }
+                | Self::Service {
+                    operation: ServiceOperation::Status,
+                    ..
+                }
                 | Self::Identity { .. }
                 | Self::VerifyAgentSession { .. }
                 | Self::VerifyAgentProfile { .. }
@@ -94,6 +120,31 @@ fn endpoint(home: &NoEndingHome) -> PathBuf {
 fn lease_path(home: &NoEndingHome) -> PathBuf {
     home.runtime_dir.join("desktop-control.lock")
 }
+/// The status path does not acquire workspace access or initialize the database.
+/// Always talk to the owner of the live lease, never a stale connection file.
+pub(crate) fn service_request(
+    home: &NoEndingHome,
+    command: ControlCommand,
+    timeout: Duration,
+) -> CliResult<Value> {
+    debug_assert!(matches!(
+        command,
+        ControlCommand::Service { .. } | ControlCommand::Handoff { .. }
+    ));
+    if !crate::background::service::held(&lease_path(home))? {
+        return Err(unavailable());
+    }
+    transport::request_with_timeout(
+        &endpoint(home),
+        serde_json::to_value(Request {
+            command,
+            sender_terminal: None,
+            session_access: None,
+            request_id: None,
+        })?,
+        timeout,
+    )
+}
 pub(crate) fn external_connector_connection(
     home: &NoEndingHome,
 ) -> CliResult<transport::Connection> {
@@ -102,7 +153,7 @@ pub(crate) fn external_connector_connection(
 fn unavailable() -> CliError {
     CliError::new(
         "desktop_unavailable",
-        "请启动同一数据目录的 NoEnding 后台服务，或在设置中打开「关闭窗口后继续运行」。",
+        "请打开同一工作区的 NoEnding，或执行 ne service start 启动后台。",
     )
 }
 
@@ -428,11 +479,32 @@ impl DesktopHost {
                 .spawn(move || {
                     let mut last_external_cleanup = Instant::now();
                     while !worker_stop.load(Ordering::Acquire) {
+                        // Do not let an accepted service exit race its final IPC reply.
+                        let mut replies = None;
                         transport::serve_pending(&worker_connection, |value| {
                             if worker_stop.load(Ordering::Acquire) {
                                 return Err(unavailable());
                             }
                             let request: Request = serde_json::from_value(value)?;
+                            if matches!(
+                                request.command,
+                                ControlCommand::Service { .. } | ControlCommand::Handoff { .. }
+                            ) {
+                                if request.sender_terminal.is_some()
+                                    || request.session_access.is_some()
+                                {
+                                    return Err(crate::background::service::terminal_denied());
+                                }
+                                if !matches!(
+                                    request.command,
+                                    ControlCommand::Service {
+                                        operation: ServiceOperation::Status,
+                                        ..
+                                    }
+                                ) {
+                                    replies.get_or_insert_with(crate::background::hold_reply);
+                                }
+                            }
                             // Authenticate on the desktop as well as at the tool entry.
                             // The terminal ID alone is never a session credential.
                             if matches!(
@@ -484,6 +556,7 @@ impl DesktopHost {
                                 }
                             }
                         });
+                        drop(replies);
                         if let Some(external) = &worker_external {
                             #[cfg(target_os = "macos")]
                             external
@@ -664,6 +737,14 @@ pub(crate) fn dispatch_verified(
     request_id: Option<&str>,
     run: impl FnOnce(ControlCommand) -> CliResult<Value>,
 ) -> CliResult<Value> {
+    if matches!(
+        command,
+        ControlCommand::Service { .. } | ControlCommand::Handoff { .. }
+    ) {
+        // Lifecycle writes only use the local management endpoint. A session
+        // RPC must never be able to smuggle one in as a terminal operation.
+        return Err(crate::background::service::terminal_denied());
+    }
     if !command.is_write() && request_id.is_some() {
         return Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"));
     }
@@ -745,6 +826,30 @@ pub(crate) fn dispatch(
     let registry = app.state::<crate::terminal::TerminalRegistry>();
     let state = app.state::<crate::commands::AppState>();
     match command {
+        ControlCommand::Service {
+            operation,
+            instance_id,
+            offer_settings,
+        } => crate::background::service::on_command(
+            app,
+            operation,
+            instance_id.as_deref(),
+            sender_terminal.is_some(),
+            offer_settings,
+        ),
+        ControlCommand::Handoff {
+            current_build,
+            candidate_build,
+            pid,
+            instance_id,
+        } => crate::background::service::on_handoff(
+            app,
+            &current_build,
+            &candidate_build,
+            pid,
+            &instance_id,
+            sender_terminal.is_some(),
+        ),
         ControlCommand::List { session } => Ok(
             json!({"items":registry.list().into_iter().filter(|t|session.as_ref().is_none_or(|s|t.session_id.as_ref()==Some(s))).collect::<Vec<_>>()}),
         ),

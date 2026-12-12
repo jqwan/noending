@@ -5,7 +5,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 // Bump when the MCP catalog, wire format, or connector security policy changes.
 // Never use a build timestamp here: compatible builds share the same signed file.
-const REVISION: u32 = 3; // Forward per-call CLI evidence to the desktop.
+const REVISION: u32 = 4; // Add service controls without retiring existing connections.
+const CURRENT: &str = "v4";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,18 +15,60 @@ struct Manifest {
     hash: CodeHash,
 }
 
-pub(super) struct Connector {
-    pub executable: PathBuf,
-    pub hash: CodeHash,
+struct Image {
+    executable: PathBuf,
+    hash: CodeHash,
     revision: u32,
-    legacy_gui: Option<(PathBuf, CodeHash)>,
+}
+
+pub(super) struct Connector {
+    active: Image,
+    previous: Vec<Image>,
 }
 
 pub(super) fn directory(home: &NoEndingHome) -> PathBuf {
     home.data_dir.join("desktop-connector")
 }
 
+fn owned(path: &Path, folder: bool) -> bool {
+    path.symlink_metadata().is_ok_and(|m| {
+        m.uid() == unsafe { libc::geteuid() }
+            && m.mode() & 0o022 == 0
+            && if folder {
+                m.is_dir()
+            } else {
+                m.is_file() && m.nlink() == 1
+            }
+    })
+}
+
+// Permit the standard Home data -> vault/data alias, not a redirected store.
+fn store(home: &NoEndingHome, create: bool) -> CliResult<PathBuf> {
+    let root = home.root.canonicalize()?;
+    let data = crate::workspace::vault::physical(&root, Path::new("data"));
+    if home.data_dir.canonicalize()? != data {
+        return Err(config_conflict());
+    }
+    let dir = data.join("desktop-connector");
+    if create && !dir.try_exists()? {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Err(err) = fs::DirBuilder::new().mode(0o700).create(&dir) {
+            if err.kind() != io::ErrorKind::AlreadyExists {
+                return Err(err.into());
+            }
+        }
+    }
+    if !owned(&dir, true) {
+        return Err(config_conflict());
+    }
+    Ok(dir)
+}
+
 impl Connector {
+    pub fn executable(&self) -> &Path {
+        &self.active.executable
+    }
+
     pub fn matches(&self, identity: &ProcessIdentity, cli: bool) -> bool {
         let Some(path) = process_path(identity) else {
             return false;
@@ -37,77 +80,66 @@ impl Connector {
     }
 
     fn accepts(&self, path: &Path, hash: CodeHash, cli: bool) -> bool {
-        (path == self.executable && hash == self.hash && (!cli || self.revision == REVISION))
-            || (!cli
-                && self
-                    .legacy_gui
-                    .as_ref()
-                    .is_some_and(|(p, h)| path == p && hash == *h))
+        std::iter::once(&self.active)
+            .chain(&self.previous)
+            .any(|image| {
+                path == image.executable && hash == image.hash && (!cli || image.revision >= 3)
+            })
     }
 }
 
-fn read(dir: PathBuf) -> Option<Connector> {
+fn read(dir: &Path, revisions: &[u32]) -> Option<Image> {
     let executable = dir.join("ne");
     let manifest = dir.join("manifest.json");
-    for (path, folder) in [(&dir, true), (&manifest, false), (&executable, false)] {
-        let m = fs::symlink_metadata(path).ok()?;
-        if m.uid() != unsafe { libc::geteuid() }
-            || m.mode() & 0o022 != 0
-            || (if folder {
-                !m.is_dir()
-            } else {
-                !m.is_file() || m.nlink() != 1
-            })
-        {
-            return None;
-        }
-    }
-    let saved: Manifest = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
-    if !matches!(saved.revision, 2 | REVISION) || hardened_file(&executable) != Some(saved.hash) {
+    if !owned(dir, true) || !owned(&executable, false) || !owned(&manifest, false) {
         return None;
     }
-    Some(Connector {
-        executable: executable.canonicalize().ok()?,
+    let saved: Manifest = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+    if !revisions.contains(&saved.revision) || hardened_file(&executable) != Some(saved.hash) {
+        return None;
+    }
+    Some(Image {
+        executable,
         hash: saved.hash,
         revision: saved.revision,
-        legacy_gui: None,
     })
 }
 
-// v2 is wire compatible for desktops only. Never replace its executable while
-// a long-lived GUI may have that inode open. Only CLI-capable hosts need v3.
+// The base path previously held v2 or v3 for every host. v3/ne was the
+// side-by-side upgrade specifically for the two native CLI-capable hosts.
 pub(super) fn installed(home: &NoEndingHome, host: ExternalHost) -> Option<Connector> {
-    let base = read(directory(home))?;
-    if base.revision == 2 && matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
-        if let Some(mut current) =
-            read(directory(home).join("v3")).filter(|c| c.revision == REVISION)
-        {
-            current.legacy_gui = Some((base.executable, base.hash));
-            return Some(current);
+    let base = store(home, false).ok()?;
+    let mut images = Vec::new();
+    if let Some(old) = read(&base, &[2, 3]) {
+        images.push(old);
+    }
+    if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
+        if let Some(old) = read(&base.join("v3"), &[3]) {
+            images.push(old);
         }
     }
-    Some(base)
+    if let Some(current) = read(&base.join(CURRENT), &[REVISION]) {
+        images.push(current);
+    }
+    Some(Connector {
+        active: images.pop()?,
+        previous: images,
+    })
 }
 
-pub(super) fn install(
-    home: &NoEndingHome,
-    host: ExternalHost,
-    cli_enabled: bool,
-) -> CliResult<Connector> {
-    let mut dir = directory(home);
-    if let Some(current) = installed(home, host) {
-        if current.revision == REVISION || !cli_enabled {
-            return Ok(current);
-        }
-        dir.push("v3");
+pub(super) fn install(home: &NoEndingHome, host: ExternalHost) -> CliResult<Connector> {
+    let base = store(home, true)?;
+    let dir = base.join(CURRENT);
+    if let Some(current) = installed(home, host).filter(|c| c.active.revision == REVISION) {
+        return Ok(current);
     }
-    if dir.is_symlink() {
+    if dir.is_symlink() || dir.try_exists()? {
         return Err(config_conflict());
     }
-    cli::transport::private_dir(&dir)?;
     let staged = tempfile::Builder::new()
         .prefix(".install-")
-        .tempdir_in(&dir)?;
+        .tempdir_in(&base)?;
+    fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o700))?;
     let copy = staged.path().join("ne");
     // Only copy our own running build. Never sign an existing configured command.
     fs::copy(cli::executable()?, &copy)?;
@@ -130,16 +162,17 @@ pub(super) fn install(
         return Err(signing_error());
     }
     let hash = hardened_file(&copy).ok_or_else(signing_error)?;
-    fs::rename(copy, dir.join("ne"))?;
     trusted_launch::write_private_atomic(
-        &dir.join("manifest.json"),
+        &staged.path().join("manifest.json"),
         &serde_json::to_string(&Manifest {
             revision: REVISION,
             hash,
         })?,
     )?;
+    // Publish the pair in one rename. Never replace an older running binary.
+    fs::rename(staged.path(), &dir)?;
     installed(home, host)
-        .filter(|c| c.revision == REVISION)
+        .filter(|c| c.active.revision == REVISION)
         .ok_or_else(signing_error)
 }
 
@@ -187,30 +220,271 @@ impl Endpoint {
     }
 }
 
-#[test]
-fn gui_upgrade_pins_both_pairs_but_only_current_can_forward_cli_evidence() {
-    let legacy = PathBuf::from("/test/data/desktop-connector/ne");
-    let current = PathBuf::from("/test/data/desktop-connector/v3/ne");
-    let old = Connector {
-        executable: legacy.clone(),
-        hash: [2; 20],
-        revision: 2,
-        legacy_gui: None,
+const SERVICE_DESKTOP: &str = "service-desktop.json";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceDesktop {
+    connector_dir: PathBuf,
+    executable: PathBuf,
+    hash: CodeHash,
+    debug: bool,
+    device: u64,
+    inode: u64,
+    owner: u32,
+}
+
+fn unavailable() -> CliError {
+    CliError::new(
+        "desktop_missing",
+        "无法核验此工作区登记的 NoEnding 主程序，请先手动启动对应版本的 NoEnding。",
+    )
+}
+
+fn program_metadata(path: &Path) -> Option<fs::Metadata> {
+    let meta = path.symlink_metadata().ok()?;
+    (path.is_absolute()
+        && path.file_name()?.to_str()? == "noending"
+        && meta.is_file()
+        && meta.mode() & 0o022 == 0
+        && meta.mode() & 0o111 != 0
+        && (meta.uid() == unsafe { libc::geteuid() } || meta.uid() == 0)
+        && path.canonicalize().ok()?.as_os_str() == path.as_os_str())
+    .then_some(meta)
+}
+
+impl ServiceDesktop {
+    fn verified(self) -> CliResult<PathBuf> {
+        let same_file = || {
+            program_metadata(&self.executable).is_some_and(|m| {
+                self.device == m.dev() && self.inode == m.ino() && self.owner == m.uid()
+            })
+        };
+        if !same_file() {
+            return Err(unavailable());
+        }
+        let valid = if self.debug {
+            // Cargo development binaries have a code signature but normally
+            // lack hardened runtime. Require the exact live CodeDirectory hash
+            // recorded by the debug desktop, even from a release-built ne.
+            let hash: String = self.hash.iter().map(|byte| format!("{byte:02x}")).collect();
+            self.executable.ends_with("debug/noending")
+                && ProcessCommand::new("/usr/bin/codesign")
+                    .args(["--verify", "--strict", "-R"])
+                    .arg(format!("=cdhash H\"{hash}\""))
+                    .arg(&self.executable)
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+        } else {
+            hardened_file(&self.executable) == Some(self.hash)
+        };
+        if !valid || !same_file() {
+            return Err(unavailable());
+        }
+        Ok(self.executable)
+    }
+}
+
+/// Only the desktop that finished starting may publish this pointer. The
+/// connector and command arguments supply neither the path nor the signature.
+pub(crate) fn remember_service_desktop(home: &NoEndingHome) -> CliResult<()> {
+    let identity = ProcessIdentity::for_pid(std::process::id()).ok_or_else(unavailable)?;
+    let executable = process_path(&identity).ok_or_else(unavailable)?;
+    let m = program_metadata(&executable).ok_or_else(unavailable)?;
+    let debug = cfg!(debug_assertions) && executable.ends_with("debug/noending");
+    let hash = desktop_hash(&identity, debug).ok_or_else(unavailable)?;
+    let base = store(home, true)?;
+    let program = ServiceDesktop {
+        connector_dir: base.clone(),
+        executable,
+        hash,
+        debug,
+        device: m.dev(),
+        inode: m.ino(),
+        owner: m.uid(),
     };
-    assert!(old.accepts(&legacy, [2; 20], false));
-    assert!(!old.accepts(&legacy, [2; 20], true));
-    let upgraded = Connector {
-        executable: current.clone(),
-        hash: [3; 20],
-        revision: REVISION,
-        legacy_gui: Some((legacy.clone(), [2; 20])),
-    };
-    assert!(upgraded.accepts(&legacy, [2; 20], false));
-    assert!(!upgraded.accepts(&legacy, [2; 20], true));
-    for cli in [false, true] {
-        assert!(upgraded.accepts(&current, [3; 20], cli));
-        assert!(!upgraded.accepts(&current, [2; 20], cli));
-        assert!(!upgraded.accepts(&legacy, [3; 20], cli));
-        assert!(!upgraded.accepts(Path::new("/other/ne"), [3; 20], cli));
+    let text = serde_json::to_string(&program)?;
+    program.verified()?;
+    let path = base.join(SERVICE_DESKTOP);
+    if path.is_symlink() || (path.try_exists()? && !owned(&path, false)) {
+        return Err(unavailable());
+    }
+    trusted_launch::write_private_atomic(&path, &text)
+}
+
+/// A managed ne never searches its sibling directory, PATH, or another Home.
+pub(crate) fn service_desktop(home: &NoEndingHome) -> CliResult<PathBuf> {
+    let base = store(home, false).map_err(|_| unavailable())?;
+    let current = read(&base.join(CURRENT), &[REVISION]).ok_or_else(unavailable)?;
+    let identity = ProcessIdentity::for_pid(std::process::id()).ok_or_else(unavailable)?;
+    if process_path(&identity).as_ref() != Some(&current.executable)
+        || hardened_process(&identity) != Some(current.hash)
+    {
+        return Err(unavailable());
+    }
+    read_program(&base)
+}
+
+fn read_program(base: &Path) -> CliResult<PathBuf> {
+    let path = base.join(SERVICE_DESKTOP);
+    if !owned(&path, false) {
+        return Err(unavailable());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| unavailable())?;
+    let program: ServiceDesktop =
+        serde_json::from_reader(file.take(16 * 1024)).map_err(|_| unavailable())?;
+    if program.connector_dir.as_os_str() != base.as_os_str() {
+        return Err(unavailable());
+    }
+    program.verified()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_preserves_each_wire_and_never_combines_another_path_and_signature() {
+        let image = |name: &str, revision: u32| Image {
+            executable: Path::new("/test/data/desktop-connector").join(name),
+            hash: [revision as u8; 20],
+            revision,
+        };
+        let connector = Connector {
+            active: image("v4/ne", 4),
+            previous: vec![image("ne", 2), image("v3/ne", 3)],
+        };
+        for candidate in std::iter::once(&connector.active).chain(&connector.previous) {
+            for cli in [false, true] {
+                assert_eq!(
+                    connector.accepts(&candidate.executable, candidate.hash, cli),
+                    !cli || candidate.revision >= 3
+                );
+                for hash in [[2; 20], [3; 20], [4; 20]] {
+                    if hash != candidate.hash {
+                        assert!(!connector.accepts(&candidate.executable, hash, cli));
+                    }
+                }
+                assert!(!connector.accepts(Path::new("/other/ne"), candidate.hash, cli));
+            }
+        }
+    }
+
+    #[test]
+    fn v4_install_is_shared_by_all_hosts_and_preserves_live_legacy_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let base = store(&home, true).unwrap();
+        let current = install(&home, ExternalHost::Codex).unwrap();
+        let executable = base.join("v4/ne");
+        assert_eq!(current.executable(), executable);
+        let inode = executable.metadata().unwrap().ino();
+        let hash = current.active.hash;
+        let seed = |dir: &Path, revision| {
+            fs::create_dir_all(dir).unwrap();
+            let path = dir.join("ne");
+            fs::copy(&executable, &path).unwrap();
+            trusted_launch::write_private_atomic(
+                &dir.join("manifest.json"),
+                &serde_json::to_string(&Manifest { revision, hash }).unwrap(),
+            )
+            .unwrap();
+            File::open(path).unwrap()
+        };
+        let old = seed(&base, 2);
+        let newer = seed(&base.join("v3"), 3);
+        for host in ExternalHost::NATIVE {
+            let upgraded = install(&home, host).unwrap();
+            assert_eq!(upgraded.executable().metadata().unwrap().ino(), inode);
+            assert!(upgraded.accepts(&base.join("ne"), hash, false));
+            assert!(!upgraded.accepts(&base.join("ne"), hash, true));
+            if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
+                assert!(upgraded.accepts(&base.join("v3/ne"), hash, true));
+            }
+        }
+        for (file, name) in [(old, "ne"), (newer, "v3/ne")] {
+            assert_eq!(
+                file.metadata().unwrap().ino(),
+                base.join(name).metadata().unwrap().ino()
+            );
+        }
+        // The other historical deployment has a v3 base, without a v2 file.
+        trusted_launch::write_private_atomic(
+            &base.join("manifest.json"),
+            &serde_json::to_string(&Manifest { revision: 3, hash }).unwrap(),
+        )
+        .unwrap();
+        assert!(installed(&home, ExternalHost::Codex).unwrap().accepts(
+            &base.join("ne"),
+            hash,
+            true
+        ));
+        fs::write(base.join("v4/manifest.json"), "{}").unwrap();
+        assert!(install(&home, ExternalHost::WorkBuddy).is_err());
+        assert_eq!(executable.metadata().unwrap().ino(), inode);
+        assert!(installed(&home, ExternalHost::Codex).unwrap().accepts(
+            &base.join("ne"),
+            hash,
+            true
+        ));
+    }
+
+    #[test]
+    fn desktop_registration_rejects_mutation_path_alias_and_replaced_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let dir = base.join("debug");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("noending");
+        fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+        let m = program_metadata(&path).unwrap();
+        let hash = desktop_hash(&ProcessIdentity::current().unwrap(), true).unwrap();
+        let mut program = ServiceDesktop {
+            connector_dir: base.clone(),
+            executable: path.clone(),
+            hash,
+            debug: true,
+            device: m.dev(),
+            inode: m.ino(),
+            owner: m.uid(),
+        };
+        let file = base.join(SERVICE_DESKTOP);
+        let register = |p: &ServiceDesktop| {
+            trusted_launch::write_private_atomic(&file, &serde_json::to_string(p).unwrap()).unwrap()
+        };
+        register(&program);
+        assert_eq!(read_program(&base).unwrap(), path);
+        let other = base.join("other-connector");
+        fs::create_dir(&other).unwrap();
+        fs::copy(&file, other.join(SERVICE_DESKTOP)).unwrap();
+        assert!(read_program(&other).is_err());
+        program.hash[0] ^= 1;
+        register(&program);
+        assert!(read_program(&base).is_err());
+        program.hash = hash;
+        program.owner = program.owner.wrapping_add(1);
+        register(&program);
+        assert!(read_program(&base).is_err());
+        program.owner = m.uid();
+        register(&program);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read_program(&base).is_err());
+        register(&program);
+        let alias = base.join("original");
+        fs::rename(&path, &alias).unwrap();
+        std::os::unix::fs::symlink(&alias, &path).unwrap();
+        assert!(read_program(&base).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::copy(&alias, &path).unwrap();
+        assert!(read_program(&base).is_err());
     }
 }

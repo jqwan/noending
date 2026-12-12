@@ -29,9 +29,28 @@ struct Server {
     tools: Vec<tools::Spec>,
 }
 
+struct Local {
+    home: crate::workspace::home::NoEndingHome,
+    service: std::sync::Mutex<Option<Arc<Service>>>,
+}
+
+impl Local {
+    // Listing tools or checking the background service must not prepare a Home.
+    fn open(&self) -> CliResult<Arc<Service>> {
+        let mut value = self.service.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(service) = &*value {
+            return Ok(service.clone());
+        }
+        self.home.ensure_dirs()?;
+        let service = Service::open_with_instance(self.home.clone(), crate::storage::new_id())?;
+        *value = Some(service.clone());
+        Ok(service)
+    }
+}
+
 #[derive(Clone)]
 enum Backend {
-    Local(Arc<Service>),
+    Local(Arc<Local>),
     // External stdio is a transport. Only the current desktop opens the database.
     Desktop {
         home: Arc<crate::workspace::home::NoEndingHome>,
@@ -64,17 +83,20 @@ impl Backend {
             return Ok(Self::Terminal(client));
         }
         let connector = external_connector()?;
-        let home = crate::cli::resolve_home(home)?;
+        let home = crate::background::service::resolve(home)?;
+        if home.root.try_exists()? && !home.root.is_dir() {
+            return Err(CliError::new("invalid_home", "NoEnding 数据目录无效"));
+        }
         if let Some(connector) = connector {
             return Ok(Self::Desktop {
                 home: Arc::new(home),
                 connector,
             });
         }
-        Ok(Self::Local(Service::open_with_instance(
+        Ok(Self::Local(Arc::new(Local {
             home,
-            crate::storage::new_id(),
-        )?))
+            service: Default::default(),
+        })))
     }
 }
 
@@ -248,6 +270,24 @@ impl ServerHandler for Server {
             Err(error) => return Ok(result(Err(error), None).into()),
         };
         let backend = self.backend.clone();
+        // The local service endpoint has no access to workspace objects. It
+        // must be callable even when the identity verifier is itself stopped.
+        if let Command::SessionControl {
+            command: crate::session_control::ControlCommand::Service { operation, .. },
+        } = &command
+        {
+            let op = *operation;
+            let response = tokio::task::spawn_blocking(move || match backend {
+                Backend::Terminal(client) => client.call(command),
+                Backend::Desktop { home, .. } => {
+                    crate::background::service::execute(&home, true, op)
+                }
+                Backend::Local(local) => crate::background::service::execute(&local.home, true, op),
+            })
+            .await
+            .unwrap_or_else(|error| Err(CliError::new("internal_error", error)));
+            return Ok(result(response, None).into());
+        }
         let external = if let Some(connector) = backend.connector() {
             match native_id(connector, &context) {
                 Ok(id) => Some(id),
@@ -279,7 +319,7 @@ impl ServerHandler for Server {
                         command,
                         id,
                     ),
-                    Backend::Local(service) => service.dispatch(local_command(command)),
+                    Backend::Local(local) => local.open()?.dispatch(local_command(command)),
                     Backend::Terminal(client) => client.call(local_command(command)),
                 }
             })
@@ -356,6 +396,10 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
                     )
                 });
             }
+            tools.extend(tools::service_tools(
+                matches!(backend, Backend::Terminal(_))
+                    || crate::background::service::in_terminal(),
+            ));
             if backend.has_verified_identity() {
                 tools.push(tools::verified_identity());
             }

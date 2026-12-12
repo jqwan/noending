@@ -5,6 +5,7 @@ use super::mcp_config::{config_conflict, managed_server_matches, relocated_serve
 pub(super) use apps::managed_profile;
 pub(crate) mod external_cli;
 mod installation;
+pub(crate) use installation::{remember_service_desktop, service_desktop};
 
 use super::{trusted_launch, ExternalHost};
 use crate::{
@@ -115,7 +116,7 @@ fn sealed_identity_resources(app: &Path, resources: &[&str]) -> bool {
     })
 }
 
-fn process_path(identity: &ProcessIdentity) -> Option<PathBuf> {
+pub(crate) fn process_path(identity: &ProcessIdentity) -> Option<PathBuf> {
     let mut bytes = [0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let length = unsafe {
         libc::proc_pidpath(
@@ -366,11 +367,11 @@ impl Desktop {
         if !cli_enabled && !available(host) {
             return Err(host.access_required());
         }
-        let connector = installation::install(home, host, cli_enabled)?;
+        let connector = installation::install(home, host)?;
         // Keep existing trusted application commands stable across the vault
         // move. Verification above still compares the physical executable.
         let command =
-            crate::workspace::vault::logical(&home.root.canonicalize()?, &connector.executable);
+            crate::workspace::vault::logical(&home.root.canonicalize()?, connector.executable());
         apps::prepare_config(host, home, &command)?;
         self.publish(home, host, connector)
     }

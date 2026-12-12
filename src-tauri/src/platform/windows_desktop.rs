@@ -157,6 +157,10 @@ impl Process {
     }
 }
 
+pub(crate) fn process_image(pid: u32) -> Option<PathBuf> {
+    Process::open(pid)?.image()
+}
+
 pub(super) fn creation_time(pid: u32) -> Option<u64> {
     Some(Process::open(pid)?.created)
 }

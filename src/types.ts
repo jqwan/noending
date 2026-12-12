@@ -197,6 +197,10 @@ export interface BackgroundStatus {
   development: boolean;
   version: string;
   pid: number;
+  build_id: string;
+  ready: boolean;
+  terminals: number;
+  busy_reason: string | null;
 }
 
 /** Workspace settings surface (backend: get_workspace_settings). */

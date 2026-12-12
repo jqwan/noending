@@ -193,7 +193,7 @@ function renderRoute(
     case "package":
       return <PackageDetailView key={route.packageId} packageId={route.packageId} initialTitle={route.initialTitle} agent={route.agent} navigate={navigate} />;
     case "settings":
-      return <SettingsView />;
+      return <SettingsView backgroundRequest={route.action === "background" ? actionSeq : undefined} />;
     default:
       return <div className="main">Unknown view</div>;
   }

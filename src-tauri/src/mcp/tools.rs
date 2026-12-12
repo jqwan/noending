@@ -447,6 +447,27 @@ pub(super) fn verified_identity() -> Spec {
     )
 }
 
+// Lifecycle requests use the local owner lease, not a data mutation receipt.
+// Avoid advertising a durable request_id for a process transition.
+pub(super) fn service_tools(read_only: bool) -> Vec<Spec> {
+    use crate::session_control::{ControlCommand, ServiceOperation as Op};
+    [
+        (Op::Status,"service_status","Check this Home's background process without starting NoEnding or opening its database."),
+        (Op::Start,"service_start","Explicitly start this Home's NoEnding background process without opening a window. Only on user instruction. Does not grant a session identity."),
+        (Op::Stop,"service_stop","Stop this Home's NoEnding process and close its window. Refused while an embedded terminal is active. Only on user instruction."),
+        (Op::Restart,"service_restart","Restart the running NoEnding process for this Home. Refused if stopped or if any embedded terminal is active. Only on user instruction."),
+    ].into_iter().filter(|(op,_,_)| !read_only || *op==Op::Status)
+    .map(|(operation,name,description)|{
+        let mut spec=Spec::new(name,description,false,false,move |_:Empty| Command::SessionControl {
+            command:ControlCommand::Service {operation,instance_id:None,offer_settings:false}
+        });
+        spec.tool.annotations=Some(ToolAnnotations::new().read_only(operation==Op::Status)
+            .destructive(matches!(operation,Op::Stop|Op::Restart))
+            .open_world(false));
+        spec
+    }).collect()
+}
+
 pub(super) fn catalog() -> Vec<Spec> {
     vec![
         Spec::new("status", "Read NoEnding Home, version and capabilities. Does not start the desktop app or synchronize.", false, false, |_: Empty| Command::Status),

@@ -32,8 +32,8 @@ export default function ProjectPermissions({ projectId, agent, value = defaults,
       setBusy(false);
     }
   };
-  return <DetailSection sectionId="file-permissions" label="终端文件权限"
-    title={<><Icon name="shield" /><span>终端文件权限</span></>}>
+  return <DetailSection sectionId="file-permissions" label="权限配置"
+    title={<><Icon name="shield" /><span>权限配置</span></>}>
     <label className="row small">
       <input type="checkbox" disabled={busy} checked={draft.vault}
         onChange={e => setDraft({ vault: e.target.checked })} />

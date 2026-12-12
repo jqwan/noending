@@ -1,6 +1,6 @@
 # NoEnding MCP
 
-NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的[后台服务](background.md)核验调用会话，再按所属项目和现任职位处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。MCP 不通过 shell 调用 ne，也不启动网络监听或系统常驻服务。
+NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的[后台服务](background.md)核验调用会话，再按所属项目和现任职位处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。启动 stdio MCP 不会启动桌面后台。
 
 ## 启动与接入
 
@@ -21,7 +21,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 
 Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.exe`；Home 例如 `C:\\Users\\name\\.noending`。JSON 路径中的反斜线需要写为 `\\`。路径和参数分别填写，不拼接为一条 shell 命令，也不依赖 `.cmd` 包装器。
 
-不提供 `--home` 时，依次使用 `NOENDING_HOME`、引导配置中的当前 Home、用户默认目录，与独立 CLI 一致。服务在连接期间固定使用该 Home；结束连接后退出。客户端重新启动服务后才会重新解析 Home。连接持有目录访问锁，需先断开 MCP 才能迁移这个 Home。
+不提供 `--home` 时，依次使用 `NOENDING_HOME`、引导配置中的当前 Home、用户默认目录，与独立 CLI 一致。服务在连接期间固定使用该 Home；结束连接后退出。客户端重新启动服务后才会重新解析 Home。本地连接首次打开工作区数据后会持有访问锁，迁移前请断开连接。
 
 可在终端运行 `ne mcp serve --home /absolute/path`，但它会等待 MCP 协议输入，不是交互式命令提示符。`ne mcp --help` 查看启动用法。标准输出仅包含协议消息，启动错误及日志写到标准错误。
 
@@ -33,18 +33,21 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 范围 | 工具 |
 | --- | --- |
+| 本机后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
 | 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self` |
 | 工作区团队与任免 | `team_show`、`team_appoint`、`team_dismiss`、`team_transfer` |
 | 会话信箱 | `mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
-| 会话控制（需桌面运行） | `session_terminals`、`session_start`、`session_resume` |
+| 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
 | 历史与证据 | `session_search`、`session_messages` |
 | 事项摘要 | `summary_search`、`summary_get`、`summary_context`、`summary_input`、`summary_submit` |
 | 任务 | `task_create`、`task_update`、`task_projects_set`、`task_items`、`task_item_create`、`task_item_update`、`task_item_note` |
 | 项目 | `project_rename` |
 | 写请求状态 | `request_get` |
+
+四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。仅在用户要求时执行启动、停止或重启。正在运行或启动内嵌终端时，停止和重启会返回 `service_busy`。停止后需要明确调用 `service_start`，也可打开应用或使用 CLI。详见[后台运行](background.md)。
 
 不提供任意原始终端按键、页面跳转、技能管理、永久删除或直接执行 SQL 的工具。内部摘要提取使用的 `extraction inputs/read/search/submit` 仍是受限的 CLI 通道，不通过这个通用 MCP 暴露。
 
@@ -145,7 +148,7 @@ macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。N
 
 Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版。从 NoEnding 会话选择「在桌面应用中继续」，再在应用中选定目标会话。如果确认当前只有一个未授权的应用实例，可以选择「直接打开」「重启并授权」或「取消」。ChatGPT 通过已注册的应用入口启动并沿用当前用户的登录配置。Store 更新后，NoEnding 按应用包族识别实际启动的版本，并使用该版本随附的后端核验连接。Qoder 每次冷启动会校验发布者签名的更新清单和运行文件，调用时核对应用实例及两个宿主会话标识。
 
-macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。使用同一数据目录的正式版和开发版会复用已运行的后台。切换后台版本前，请先完全退出 NoEnding。后台停止期间，需要身份核验的请求会失败。重新启动后再次调用即可。写入结果不确定时先查回执，重试时复用原请求编号。
+macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接看不到新增的后台工具，请重新加载 MCP。后台停止期间，需要身份核验的请求会失败。重新启动后再次调用即可。写入结果不确定时先查回执，重试时复用原请求编号。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
 - `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的 NoEnding 会话 ID，发件人由 NoEnding 根据已核验会话填写。

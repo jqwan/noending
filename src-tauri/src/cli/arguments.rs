@@ -6,6 +6,11 @@ use std::path::PathBuf;
 
 pub(super) enum Invocation {
     Help(Value),
+    Service {
+        home: Option<PathBuf>,
+        operation: crate::session_control::ServiceOperation,
+        watch: bool,
+    },
     Mcp {
         home: Option<PathBuf>,
     },
@@ -116,7 +121,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             {
                 return Err(invalid(format!("重复 --{key}")));
             }
-            if key == "assigned" {
+            if matches!(key, "assigned" | "watch" | "json") {
                 options.0.insert(key.into(), Vec::new());
                 i += 1;
                 continue;
@@ -144,6 +149,34 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         .map(String::as_str)
         .ok_or_else(|| invalid("缺少命令"))?;
     let action = words.get(1).map(String::as_str).unwrap_or("");
+    if resource == "service" {
+        use crate::session_control::ServiceOperation;
+        if words.len() != 2 || connection.is_some() {
+            return Err(invalid(
+                "使用 ne service start/stop/restart/status，不接受 --connection",
+            ));
+        }
+        let operation = match action {
+            "status" => ServiceOperation::Status,
+            "start" => ServiceOperation::Start,
+            "stop" => ServiceOperation::Stop,
+            "restart" => ServiceOperation::Restart,
+            _ => return Err(invalid("使用 ne service start/stop/restart/status")),
+        };
+        let watch = if operation == ServiceOperation::Status {
+            // The CLI envelope is already JSON.
+            options.0.remove("json");
+            options.0.remove("watch").is_some()
+        } else {
+            false
+        };
+        options.finish()?;
+        return Ok(Invocation::Service {
+            home,
+            operation,
+            watch,
+        });
+    }
     if resource == "mcp" && action == "serve" && words.len() == 2 {
         if connection.is_some() {
             return Err(invalid("MCP 使用 --home，不接受 --connection"));
@@ -682,7 +715,7 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(resource: Option<&str>) -> CliResult<Value> {
     let usage = match resource {
-        None => vec!["ne status", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
+        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
         Some("team") => vec!["ne team show", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
@@ -700,6 +733,7 @@ fn help_for(resource: Option<&str>) -> CliResult<Value> {
         Some("path")=>vec!["ne path register --path ABSOLUTE_EXISTING_DIRECTORY"],
         Some("freshness")=>vec!["ne freshness [--session ID | --task ID | --project ID]"],
         Some("status")=>vec!["ne status"],
+        Some("service")=>vec!["ne service status [--watch] [--json]", "ne service start","ne service stop","ne service restart"],
         Some("cli")=>vec!["ne cli install --dir <PATH目录>", "ne cli status --dir <PATH目录>", "ne cli update --dir <PATH目录>", "ne cli uninstall --dir <PATH目录>"],
         Some("extraction")=>vec!["ne --connection FILE extraction inputs", "ne --connection FILE extraction read --input NAME [--cursor 0] [--limit 8]", "ne --connection FILE extraction search --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne --connection FILE extraction submit --file FILE"],
         _=>return Err(invalid("未知命令")),

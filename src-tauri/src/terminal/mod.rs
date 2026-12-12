@@ -319,6 +319,18 @@ impl TerminalRegistry {
             .unwrap_or(false)
     }
 
+    /// Lifecycle operations must fail closed if the live set cannot be read.
+    pub(crate) fn live_count(&self) -> Result<usize> {
+        let unavailable = || other("无法确认内嵌终端状态，已保留当前后台。");
+        let records = self.records.lock().map_err(|_| unavailable())?;
+        let mut count = 0;
+        for record in records.values() {
+            let terminal = record.lock().map_err(|_| unavailable())?;
+            count += usize::from(terminal.summary.live);
+        }
+        Ok(count)
+    }
+
     /// Every retained terminal, newest first. Exited terminals stay visible
     /// until the user removes or reconnects them.
     pub fn list(&self) -> Vec<TerminalSummary> {
@@ -1472,6 +1484,7 @@ fn spawn_embedded_with_management(
     managed_on_start: bool,
     #[cfg(windows)] isolated: Option<windows_acl::Prepared>,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
+    let _permit = crate::background::begin_terminal(target.registry.app.as_ref())?;
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
     #[cfg(windows)]

@@ -98,9 +98,11 @@ export const api = {
   cleanMissingProjectPaths: (projectId: string) =>
     invoke<number>("clean_missing_project_paths", { projectId }),
 
+  takeBackgroundSettingsRequest: () => invoke<boolean>("take_background_settings_request"),
   backgroundStatus: () => invoke<import("./types").BackgroundStatus>("background_status"),
   backgroundSetKeepRunning: (enabled: boolean) => invoke<void>("background_set_keep_running", { enabled }),
   backgroundSetStartOnLogin: (enabled: boolean) => invoke<void>("background_set_start_on_login", { enabled }),
+  backgroundRestart: () => invoke<void>("background_restart"),
   backgroundQuit: () => invoke<void>("background_quit"),
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */

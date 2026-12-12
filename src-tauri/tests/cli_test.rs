@@ -1090,6 +1090,8 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }
         }
         ControlCommand::Resume { .. }
+        | ControlCommand::Handoff { .. }
+        | ControlCommand::Service { .. }
         | ControlCommand::VerifyAgentProfile { .. }
         | ControlCommand::VerifyTerminalIdentity { .. }
         | ControlCommand::RegisterCodexLaunch { .. }
@@ -1447,6 +1449,16 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let home = f.home.root.to_str().unwrap();
+    assert_eq!(
+        run(&["service", "status"], "chief")["data"]["state"],
+        "running"
+    );
+    for action in ["start", "stop", "restart"] {
+        assert_eq!(
+            run(&["service", action], "chief")["error"]["code"],
+            "permission_denied"
+        );
+    }
     let created = run(
         &["--home", home, "task", "create", "--title", "受限终端任务"],
         "chief",
@@ -2286,4 +2298,46 @@ fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
     );
     assert_eq!(started["data"]["tool"], "pi");
     assert_eq!(started["data"]["runtime"]["model"], "one-time-model");
+}
+
+#[test]
+fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().join("absent home");
+    for exe in [env!("CARGO_BIN_EXE_ne"), env!("CARGO_BIN_EXE_noending")] {
+        let service = |args: &[&str], ok: bool| {
+            let output = Command::new(exe)
+                .env_remove("NOENDING_TERMINAL_ID")
+                .env_remove("NOENDING_SESSION_ACCESS")
+                .env_remove("NOENDING_TERMINAL_RPC_SOCKET")
+                .arg("--home")
+                .arg(&home)
+                .arg("service")
+                .args(args)
+                .output()
+                .unwrap();
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.success(), ok, "{response}");
+            response
+        };
+        assert_eq!(
+            service(&["status", "--json"], true)["data"]["state"],
+            "stopped"
+        );
+        assert_eq!(service(&["stop"], true)["data"]["state"], "stopped");
+        assert_eq!(
+            service(&["restart"], false)["error"]["code"],
+            "service_stopped"
+        );
+        for args in [
+            &["switch", "dev"][..],
+            &["restart", "--use", "installed"],
+            &["stop", "--force"],
+            &["start", "--watch"],
+            &["status", "--connection", "foreign"],
+        ] {
+            assert_eq!(service(args, false)["error"]["code"], "invalid_arguments");
+        }
+        assert!(!home.exists());
+    }
 }

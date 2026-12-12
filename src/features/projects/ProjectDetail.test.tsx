@@ -262,8 +262,9 @@ describe("ProjectDetail", () => {
       detail.file_permissions = value;
     });
     render(<ProjectDetail projectId="p1" entry={isAgent ? "agent" : undefined} navigate={navigate} />);
-    const panel = () => within(screen.getByRole("region", { name: "终端文件权限" }));
-    await screen.findByRole("region", { name: "终端文件权限" });
+    const panel = () => within(screen.getByRole("region", { name: "权限配置" }));
+    await screen.findByRole("region", { name: "权限配置" });
+    expect(panel().getByRole("button", { name: "权限配置" }).getAttribute("aria-expanded")).toBe("true");
     const grant = () => panel().getByRole("checkbox", { name: "NoEnding 档案权限" });
     expect(panel().getAllByRole("checkbox")).toHaveLength(1);
     expect(grant()).toHaveProperty("checked", false);

@@ -6,6 +6,7 @@ import { viewState } from "../../hooks/useViewState";
 import { clearReadResources } from "../../hooks/readResource";
 import SettingsView from "./SettingsView";
 import { api } from "../../api";
+import { EVT_TERMINALS } from "../../app/routes";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn().mockResolvedValue("/custom/storage/dir"),
@@ -14,6 +15,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 vi.mock("../../api", () => ({
   api: {
     backgroundStatus: vi.fn(),
+    backgroundRestart: vi.fn().mockResolvedValue(undefined),
     backgroundSetKeepRunning: vi.fn().mockResolvedValue(undefined),
     backgroundSetStartOnLogin: vi.fn().mockResolvedValue(undefined),
     backgroundQuit: vi.fn().mockResolvedValue(undefined),
@@ -97,10 +99,12 @@ beforeEach(() => {
   vi.mocked(api.backgroundStatus).mockReset().mockResolvedValue({
     keep_running: true, start_on_login: false, login_configurable: true,
     development: false, version: "0.1.0", pid: 123,
+    build_id: "abcdef123456", ready: true, terminals: 0, busy_reason: null,
   });
   vi.mocked(api.backgroundSetKeepRunning).mockClear();
   vi.mocked(api.backgroundSetStartOnLogin).mockClear();
   vi.mocked(api.backgroundQuit).mockClear();
+  vi.mocked(api.backgroundRestart).mockClear();
   clearReadResources();
   viewState.clear(); localStorage.clear(); clearRuntimeCatalog();
   vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "codex", runtime: { model: null, provider: null, effort: null } });
@@ -173,10 +177,50 @@ it("controls window close and OS login separately, and confirms the full shutdow
   expect(api.backgroundQuit).toHaveBeenCalledTimes(1);
 });
 
+it("blocks restart while terminals are live and retains the separate confirmed quit action", async () => {
+  vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
+    keep_running: true, start_on_login: false, login_configurable: true,
+    development: false, version: "0.1.0", pid: 123, build_id: "abcdef123456",
+    ready: true, terminals: 1, busy_reason: "请先结束正在运行的终端。",
+  });
+  render(<SettingsView />);
+  await screen.findByText("请先结束正在运行的终端。");
+  const restart = screen.getByRole("button", { name: "重启后台" }) as HTMLButtonElement;
+  expect(restart.disabled).toBe(true);
+  expect(screen.getByText(/运行中 · PID 123/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
+  expect(screen.getByText(/正在运行的内嵌终端将结束/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(api.backgroundQuit).not.toHaveBeenCalled();
+  fireEvent(window, new Event(EVT_TERMINALS));
+  await waitFor(() => expect(restart.disabled).toBe(false));
+  fireEvent.click(restart);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(api.backgroundRestart).not.toHaveBeenCalled();
+  fireEvent.click(restart);
+  fireEvent.click(screen.getByRole("button", { name: "确认重启" }));
+  expect(api.backgroundRestart).toHaveBeenCalledTimes(1);
+  expect(api.backgroundQuit).not.toHaveBeenCalled();
+});
+
+it("keeps an unsuccessful restart visible and lets the user retry safely", async () => {
+  vi.mocked(api.backgroundRestart).mockRejectedValueOnce("后台已在交接");
+  render(<SettingsView />);
+  await screen.findByText(/当前后台由正式版/);
+  fireEvent.click(screen.getByRole("button", { name: "重启后台" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认重启" }));
+  await screen.findByText("后台已在交接");
+  expect(screen.queryByRole("button", { name: "确认重启" })).toBeNull();
+  expect(api.backgroundQuit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "重启后台" }));
+  expect(screen.getByRole("button", { name: "确认重启" })).toBeTruthy();
+});
+
 it("shows the resident build, preserves login registration and leaves a failed change unchecked", async () => {
   vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
     keep_running: false, start_on_login: true, login_configurable: false,
     development: true, version: "0.1.0", pid: 321,
+    build_id: "test-development", ready: true, terminals: 0, busy_reason: null,
   });
   vi.mocked(api.backgroundSetKeepRunning).mockRejectedValueOnce("无法保存后台设置");
   render(<SettingsView />);
