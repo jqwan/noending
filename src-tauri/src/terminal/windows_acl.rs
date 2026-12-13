@@ -1,5 +1,6 @@
 //! Per-scope deny entries on pinned NTFS objects. No change to the host token.
-//! New children receive one level of protection at creation, before publication.
+//! Strict tokens need one level of inheritance. Older Windows needs a
+//! recursive policy for native Codex, which requires traverse bypass.
 use super::isolation::windows::Layout;
 use super::windows_token::Marker;
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     workspace::home::NoEndingHome,
 };
 use std::{path::PathBuf, sync::Arc};
+mod compat;
 mod native;
 mod pi;
 use std::{
@@ -66,7 +68,7 @@ pub(super) struct Boundary {
     root: PathBuf,
     previous: Vec<PathBuf>,
     lease: Lease,
-    policies: std::sync::Mutex<std::collections::BTreeMap<Layout, Lease>>,
+    policies: std::sync::Mutex<std::collections::BTreeMap<Policy, Lease>>,
     _owner: File,
     _vault: Vec<File>,
 }
@@ -226,6 +228,12 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+enum Policy {
+    Owner(uuid::Uuid),
+    Codex(Option<uuid::Uuid>),
+}
+
 impl Boundary {
     fn marker(home: uuid::Uuid, identity: &[u8]) -> uuid::Uuid {
         use sha2::{Digest, Sha256};
@@ -239,7 +247,7 @@ impl Boundary {
         root.join(".access/terminal-policies.json")
     }
 
-    fn record(root: &Path, layouts: &[Layout]) -> io::Result<()> {
+    fn record(root: &Path, layouts: &[Policy]) -> io::Result<()> {
         crate::cli::transport::publish_private(
             &Self::journal(root),
             &serde_json::to_string(layouts)?,
@@ -260,6 +268,7 @@ impl Boundary {
         enum JournalEntry {
             Owner(uuid::Uuid),
             Granted,
+            Codex(Option<uuid::Uuid>),
         }
         let layouts: Vec<JournalEntry> = serde_json::from_slice(&data)?;
         if layouts.is_empty() {
@@ -267,6 +276,11 @@ impl Boundary {
         }
         for layout in layouts {
             let id = match layout {
+                JournalEntry::Codex(owner) => {
+                    let scope = compat::Scope::new(root, previous, owner);
+                    scope.remove(&Marker::from_id(scope.id(seed))?)?;
+                    continue;
+                }
                 JournalEntry::Owner(agent) => Self::marker(seed, agent.as_bytes()),
                 JournalEntry::Granted => Self::marker(seed, b"vault"),
             };
@@ -304,12 +318,15 @@ impl Boundary {
         Ok(())
     }
 
-    fn policy(&self, layout: Layout) -> Result<(uuid::Uuid, String)> {
+    fn policy(&self, layout: Layout, compat: bool) -> Result<(uuid::Uuid, String)> {
         use std::collections::btree_map::Entry;
         let describe =
             |lease: &Lease| -> Result<_> { Ok((lease.id, serde_json::to_string(&lease.checks)?)) };
-        let Layout::Owner(agent) = layout else {
-            return describe(&self.lease);
+        let layout = match (layout, compat) {
+            (Layout::Private, false) => return describe(&self.lease),
+            (Layout::Owner(agent), false) => Policy::Owner(agent),
+            (Layout::Private, true) => Policy::Codex(None),
+            (Layout::Owner(agent), true) => Policy::Codex(Some(agent)),
         };
         let mut active = self
             .policies
@@ -321,16 +338,28 @@ impl Boundary {
             Self::record(&self.root, &layouts)?;
         }
         let lease = match active.entry(layout) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let own = self.root.join("agents").join(agent.to_string());
-                let mut lease = Lease::with_id(Self::marker(self.lease.id, agent.as_bytes()))?;
-                super::isolation::windows::apply(&mut lease, &self.root, Some(&own))?;
-                for old in &self.previous {
-                    lease.protect_object(old, FILE_ALL_ACCESS)?;
+            Entry::Occupied(entry) => {
+                let lease = entry.into_mut();
+                if let Some(scope) = &lease.compat {
+                    scope.refresh(&lease.marker)?;
                 }
-                entry.insert(lease)
+                lease
             }
+            Entry::Vacant(entry) => match layout {
+                Policy::Codex(owner) => {
+                    let scope = compat::Scope::new(&self.root, &self.previous, owner);
+                    entry.insert(scope.install(self.lease.id)?)
+                }
+                Policy::Owner(agent) => {
+                    let own = self.root.join("agents").join(agent.to_string());
+                    let mut lease = Lease::with_id(Self::marker(self.lease.id, agent.as_bytes()))?;
+                    super::isolation::windows::apply(&mut lease, &self.root, Some(&own))?;
+                    for old in &self.previous {
+                        lease.protect_object(old, FILE_ALL_ACCESS)?;
+                    }
+                    entry.insert(lease)
+                }
+            },
         };
         describe(lease)
     }
@@ -657,9 +686,17 @@ fn prepare(
         // Fixed-identity worker probes run only under HomeFence with no app.
         tool
     };
-    let (marker, checks) = boundary.policy(layout)?;
     let container =
         target.agent == AgentTool::Codex && super::windows_token::container::supported();
+    let compat = target.agent == AgentTool::Codex && !container && binding.native.is_some();
+    if compat
+        && !binding
+            .scope
+            .covered_by_codex_acl(&boundary.root, &boundary.previous)
+    {
+        return Err(other("当前工作区包含无法通过 Windows 文件权限保护的档案。"));
+    }
+    let (marker, checks) = boundary.policy(layout, compat)?;
     let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, container)?;
     if let Some(root) = sandbox {
         cmd.env_clear();
@@ -770,24 +807,13 @@ fn prepare(
             &readable,
         )?;
         cmd.arg(base64::engine::general_purpose::STANDARD.encode(policy));
+    } else if compat {
+        cmd.arg(super::windows_token::CODEX_ACL);
     }
     // The Windows hook script or Antigravity target is generated by this
     // launch, never inherited from a shell or a previously active terminal.
     for (key, value) in environment {
-        if !container
-            && key == "CODEX_HOME"
-            && super::windows_native::codex_uses_profile(
-                Path::new(&value),
-                crate::platform::paths::resolve_home().as_deref(),
-                sandbox.is_some(),
-            )
-        {
-            // The host already checked and pinned this exact default store.
-            // Keep explicit custom and test stores, even on access failure.
-            cmd.env_remove(key);
-        } else {
-            cmd.env(key, value);
-        }
+        cmd.env(key, value);
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
@@ -846,6 +872,7 @@ impl Drop for Boundary {
         for lease in active.values_mut() {
             lease.files.clear();
             lease.tracked.clear();
+            lease.compat = None;
         }
         self.lease.files.clear();
     }
@@ -1005,6 +1032,7 @@ fn edit(file: &File, marker: &Marker, rights: u32, flags: u32) -> io::Result<()>
 }
 
 pub(super) struct Lease {
+    compat: Option<compat::Scope>,
     pub marker: Marker,
     pub id: uuid::Uuid,
     files: Vec<(File, u32)>,
@@ -1028,6 +1056,7 @@ impl Lease {
         Ok(Self {
             id,
             marker: Marker::from_id(id)?,
+            compat: None,
             files: vec![],
             tracked: vec![],
             checks: vec![],
@@ -1045,6 +1074,15 @@ impl Lease {
         Ok(())
     }
     fn apply(&mut self, path: &Path, rights: u32, flags: u32) -> io::Result<()> {
+        let file = Self::open(path)?;
+        edit(&file, &self.marker, rights, flags)?;
+        if file.metadata()?.is_dir() && rights != 0 {
+            self.files.push((file, flags));
+        }
+        Ok(())
+    }
+
+    fn open(path: &Path) -> io::Result<File> {
         if path.canonicalize()? != path {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -1064,7 +1102,10 @@ impl Lease {
             .open(path)?;
         let meta = file.metadata()?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.is_file() != is_file {
-            return Err(io::Error::other("object changed or redirected"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "object changed or redirected",
+            ));
         }
         if is_file {
             use cap_fs_ext::MetadataExt;
@@ -1073,17 +1114,21 @@ impl Lease {
                 .nlink()
                 != 1
             {
-                return Err(io::Error::other("multiple names for protected file"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "multiple names for protected file",
+                ));
             }
         }
-        edit(&file, &self.marker, rights, flags)?;
-        if meta.is_dir() && rights != 0 {
-            self.files.push((file, flags));
-        }
-        Ok(())
+        Ok(file)
     }
 
     pub fn release(&mut self) -> io::Result<()> {
+        if let Some(scope) = self.compat.take() {
+            let result = scope.remove(&self.marker);
+            self.files.clear();
+            return result;
+        }
         // Stop inheritance before sweeping immediate children while all
         // original directories are still pinned against replacement.
         for (file, flags) in &self.files {
@@ -1132,7 +1177,7 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     let boundary = acquire().unwrap();
     let agent = uuid::Uuid::new_v4();
     std::fs::create_dir_all(home.root.join("agents").join(agent.to_string())).unwrap();
-    let (id, _) = boundary.policy(Layout::Owner(agent)).unwrap();
+    let (id, _) = boundary.policy(Layout::Owner(agent), false).unwrap();
     let marker = Marker::from_id(id).unwrap();
     assert!(std::fs::rename(home.root.join("agents"), home.root.join("elsewhere")).is_err());
     let path = home.data_dir.join("codex-windows-desktop-mailbox.json");

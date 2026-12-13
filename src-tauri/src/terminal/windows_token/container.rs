@@ -1,6 +1,5 @@
 //! Codex uses normalized Windows handle paths even when resuming a single
-//! transcript. These require traverse bypass. Only retain it together with
-//! kernel subtree denials, including for children with independent DACLs.
+//! transcript. PSEC protects even descendants with independent DACLs.
 //! ABI and v1.0 schema: microsoft/mxc, external/windows-sdk/ProcessSecurityEnvironment.fbs.
 use super::{check, wide};
 use flatbuffers::FlatBufferBuilder;

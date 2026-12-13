@@ -18,7 +18,44 @@ pub(in crate::terminal) enum Layout {
     Owner(uuid::Uuid),
 }
 
-const PROTECT_NAMES: u32 = FILE_ADD_FILE
+// Traverse bypass means a deny on Home alone cannot protect an arbitrary
+// archive registered outside these subtrees.
+pub(in crate::terminal) const CODEX_TREES: &[&str] = &[
+    "vault",
+    "data",
+    "runtime",
+    ".access",
+    "logs",
+    "terminal-state",
+    "mailbox-images",
+    "remote",
+    "teams",
+    "role-templates",
+    ".noending-v1",
+    ".terminal-workers",
+    "agents",
+];
+
+impl super::FileScope {
+    pub(in crate::terminal) fn covered_by_codex_acl(
+        &self,
+        home: &Path,
+        previous: &[std::path::PathBuf],
+    ) -> bool {
+        self.excluded.iter().all(|path| {
+            std::iter::once(home)
+                .chain(previous.iter().map(|p| p.as_path()))
+                .any(|root| {
+                    CODEX_TREES
+                        .iter()
+                        .any(|tree| path.starts_with(root.join(tree)))
+                        && self.own_archives.iter().all(|own| !path.starts_with(own))
+                })
+        })
+    }
+}
+
+pub(in crate::terminal) const PROTECT_NAMES: u32 = FILE_ADD_FILE
     | FILE_ADD_SUBDIRECTORY
     | FILE_DELETE_CHILD
     | DELETE

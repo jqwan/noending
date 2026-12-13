@@ -32,13 +32,6 @@ pub(super) fn same_path(left: &Path, right: &Path) -> bool {
         .is_some_and(|(a, b)| same_directory(a, b))
 }
 
-// Codex canonicalizes an explicit CODEX_HOME but resolves its built-in
-// default through the Windows profile. Preserve that distinction. A test
-// process must never fall back to the interactive user's known folders.
-pub(super) fn codex_uses_profile(root: &Path, profile: Option<&Path>, disposable: bool) -> bool {
-    !disposable && profile.is_some_and(|home| same_path(root, &home.join(".codex")))
-}
-
 // A prompt can itself contain a selector. Inspect only the arguments that
 // precede the adapter's prompt delimiter, and never parse any prompt text.
 fn selects(agent: AgentTool, args: &[String], id: Option<&str>, resume: bool) -> bool {
@@ -239,26 +232,6 @@ mod tests {
             id,
             source,
         )
-    }
-
-    #[test]
-    fn only_the_users_own_default_codex_store_can_use_profile_resolution() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join(".codex");
-        let profile = Some(home.path());
-        assert!(codex_uses_profile(&root, profile, false));
-        assert!(!codex_uses_profile(&root, profile, true));
-        assert!(!codex_uses_profile(&root, None, false));
-        assert!(!codex_uses_profile(
-            &home.path().join("custom"),
-            profile,
-            false
-        ));
-        assert!(!codex_uses_profile(
-            &home.path().join("other/.codex"),
-            profile,
-            false
-        ));
     }
 
     #[test]

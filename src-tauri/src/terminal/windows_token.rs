@@ -40,6 +40,8 @@ pub fn run_worker_if_requested() -> Option<i32> {
     })
 }
 
+pub(super) const CODEX_ACL: &str = "codex-acl-v1";
+
 fn worker() -> io::Result<u32> {
     let mut args = std::env::args_os().skip(2);
     let mut next = || {
@@ -50,15 +52,7 @@ fn worker() -> io::Result<u32> {
     let id = uuid::Uuid::parse_str(&next()?).map_err(io::Error::other)?;
     let parent: ProcessIdentity = serde_json::from_str(&next()?)?;
     let script = next()?;
-    let policy = args
-        .next()
-        .map(|arg| {
-            let value = arg.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-            base64::engine::general_purpose::STANDARD
-                .decode(value)
-                .map_err(io::Error::other)
-        })
-        .transpose()?;
+    let policy = args.next();
     if args.next().is_some()
         || script.is_empty()
         || !script
@@ -84,12 +78,23 @@ fn worker() -> io::Result<u32> {
     let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?)
         .join("System32");
     let shell = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let launch = match policy.as_deref() {
+        None => Launch::Console(None),
+        Some(arg) if arg == OsStr::new(CODEX_ACL) && !container::supported() => Launch::CodexAcl,
+        Some(arg) => {
+            let value = arg.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(value)
+                .map_err(io::Error::other)?;
+            Launch::Console(Some(Container::create(&bytes)?))
+        }
+    };
     let job = Job::launch(
         &Marker::from_id(id)?,
         &shell,
         &format!("-NoProfile -ExecutionPolicy Bypass -EncodedCommand {script}"),
         &system,
-        Launch::Console(policy.as_deref().map(Container::create).transpose()?),
+        launch,
     )?;
     let handles = [host.as_raw_handle(), job.process.as_raw_handle()];
     let mut code = 1;
@@ -199,7 +204,7 @@ fn information(handle: HANDLE, kind: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<
     }
 }
 
-fn restricted(marker: &Marker, container: Option<&Container>) -> io::Result<OwnedHandle> {
+fn restricted(marker: &Marker, retain_traverse: bool) -> io::Result<OwnedHandle> {
     // SAFETY: Handles are adopted exactly once on success. All SID buffers
     // remain live through CreateRestrictedToken, which copies the entries.
     unsafe {
@@ -256,9 +261,9 @@ fn restricted(marker: &Marker, container: Option<&Container>) -> io::Result<Owne
             &mut child,
         ))?;
         let child = OwnedHandle::from_raw_handle(child);
-        // A PSEC deny covers the subtree even across independent ACLs.
-        // Without it, removing traverse bypass is mandatory.
-        if container.is_some() {
+        // Codex normalizes paths by handle. It needs traverse bypass even for
+        // ordinary files. Its two policies protect descendants independently.
+        if retain_traverse {
             return Ok(child);
         }
         let mut removal = TOKEN_PRIVILEGES {
@@ -296,8 +301,9 @@ pub(super) struct Job {
 
 enum Launch {
     Console(Option<Container>),
+    CodexAcl,
     #[cfg(test)]
-    Detached(Vec<u16>),
+    Detached(Vec<u16>, bool),
 }
 
 // Check actual access with the child token, before the first instruction.
@@ -441,12 +447,29 @@ fn wide(s: &OsStr) -> Vec<u16> {
 impl Job {
     #[cfg(test)]
     pub fn start(marker: &Marker, exe: &Path, args: &str, cwd: &Path) -> io::Result<Self> {
+        Self::probe(marker, exe, args, cwd, false)
+    }
+
+    #[cfg(test)]
+    pub fn probe(
+        marker: &Marker,
+        exe: &Path,
+        args: &str,
+        cwd: &Path,
+        retain_traverse: bool,
+    ) -> io::Result<Self> {
         let mut environment = wide(OsStr::new(&format!(
             "SystemRoot={}",
             std::env::var("SystemRoot").map_err(io::Error::other)?
         )));
         environment.push(0);
-        Self::launch(marker, exe, args, cwd, Launch::Detached(environment))
+        Self::launch(
+            marker,
+            exe,
+            args,
+            cwd,
+            Launch::Detached(environment, retain_traverse),
+        )
     }
 
     fn launch(
@@ -456,8 +479,8 @@ impl Job {
         cwd: &Path,
         launch: Launch,
     ) -> io::Result<Self> {
-        let console = matches!(&launch, Launch::Console(_));
-        let (container, block, extra_flags) = match launch {
+        let console = matches!(&launch, Launch::Console(_) | Launch::CodexAcl);
+        let (container, block, extra_flags, retain_traverse) = match launch {
             Launch::Console(container) => {
                 // CreateProcessAsUserW with a security environment does not
                 // inherit a null environment. Forward the worker's already
@@ -475,12 +498,14 @@ impl Job {
                     block.push(0);
                     block
                 });
-                (container, block, 0)
+                let retain = container.is_some();
+                (container, block, 0, retain)
             }
+            Launch::CodexAcl => (None, None, 0, true),
             #[cfg(test)]
-            Launch::Detached(env) => (None, Some(env), CREATE_NO_WINDOW),
+            Launch::Detached(env, retain) => (None, Some(env), CREATE_NO_WINDOW, retain),
         };
-        let token = restricted(marker, container.as_ref())?;
+        let token = restricted(marker, retain_traverse)?;
         let home = console.then(|| verify_boundary(&token)).transpose()?;
         let environment = block.as_ref().map_or(null(), |v| v.as_ptr().cast());
         let mut command = wide(OsStr::new(&format!("\"{}\" {args}", exe.display())));
@@ -629,8 +654,8 @@ fn owner_cannot_rewrite_the_boundary_and_peer_leases_survive_release() {
     };
     let mut first = Lease::new().unwrap();
     let mut second = Lease::new().unwrap();
-    let a = restricted(&first.marker, None).unwrap();
-    let b = restricted(&second.marker, None).unwrap();
+    let a = restricted(&first.marker, false).unwrap();
+    let b = restricted(&second.marker, false).unwrap();
     assert!(check_dacl(&a, &open(&dir), WRITE_DAC).is_err());
     for lease in [&mut first, &mut second] {
         lease
