@@ -14,7 +14,6 @@ import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection from "../agents/ProjectAgentSection";
 import AgentPublicCard from "../agents/AgentPublicCard";
-import ProjectPermissions from "./ProjectPermissions";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -449,17 +448,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailList>
           </DetailSection>
         )}
-        {project.id === projectId && <ProjectPermissions
-          key={JSON.stringify([projectId, detail.file_permissions])}
-          projectId={projectId} agent={Boolean(agent)} value={detail.file_permissions} onRefresh={refresh}
-          onSaved={permissions => {
-            if (removedTargets.projects.has(projectId)) return;
-            projectDetailCache.delete(projectId);
-            if (currentProjectId.current !== projectId) return;
-            ++seqRef.current;
-            setData(current => current?.project.id === projectId ? { ...current, file_permissions: permissions } : current);
-            notifyDataChanged(["projects"]);
-          }} />}
           {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
             archived={project.visibility === "archived"} sessions={displayedSessions} />}
           <SkillScopeConfig projectId={projectId} navigate={navigate}

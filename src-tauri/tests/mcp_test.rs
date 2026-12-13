@@ -483,10 +483,13 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
             [
                 "agent_create",
                 "agent_get",
+                "agent_health",
                 "agent_list",
                 "agent_publish",
                 "agent_self",
                 "agent_session_start",
+                "agent_session_status",
+                "agent_templates",
             ]
         );
         let member_start = tools
@@ -1159,7 +1162,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
         ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
         ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
-        |ControlCommand::StartAgent(_)|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        |ControlCommand::AgentSessionStatus{..}|ControlCommand::StartAgent(_)|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
         ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
@@ -2660,7 +2663,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     }
     let _cleanup = Cleanup(isolated(&cli));
     assert_eq!(service("start")["window_open"], false);
-    let connector = home.join("data/desktop-connector/v8/ne");
+    let connector = home.join("data/desktop-connector/v9/ne");
     let ready = home.join("runtime/codex-native-desktop.json");
     let end = Instant::now() + Duration::from_secs(15);
     while !connector.is_file() || !ready.is_file() {
@@ -2682,7 +2685,17 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     let c = &mut clients[0];
     let listing = c.request("tools/list", json!({}));
     let tools = listing["result"]["tools"].as_array().unwrap();
-    for name in ["mailbox_peers", "agent_session_start", "team_add_member"] {
+    for name in [
+        "mailbox_peers",
+        "agent_session_start",
+        "team_add_member",
+        "team_update",
+        "team_update_position",
+        "agent_templates",
+        "agent_health",
+        "agent_session_status",
+        "session_permissions",
+    ] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing {name}");
     }
     assert_eq!(c.ok("service_status", json!({}))["state"], "stopped");
@@ -4049,6 +4062,26 @@ fn external_membership_catalog_requires_a_verified_origin() {
     assert!(catalog
         .iter()
         .any(|tool| tool["name"] == "agent_session_start"));
+    for (tool, args) in [
+        (
+            "team_update",
+            json!({"revision":team["teams"][0]["revision"],"name":"rejected"}),
+        ),
+        (
+            "team_update_position",
+            json!({"revision":team["teams"][0]["revision"],"position_id":team["teams"][0]["positions"][0]["id"],"description":"rejected"}),
+        ),
+        ("agent_health", json!({"id":member})),
+        ("agent_templates", json!({})),
+        ("agent_session_status", json!({"id":"other"})),
+        ("session_permissions", json!({})),
+    ] {
+        let reply = client.call_with_meta(tool, args, Some(json!({"threadId":"manager"})));
+        assert_eq!(
+            reply["error"]["code"], "desktop_unavailable",
+            "{tool}: {reply}"
+        );
+    }
     let spoofed = client.call_with_meta(
         "agent_session_start",
         json!({"agent_id":member,"tool":"codex","message":"未验证外部来源"}),
@@ -4113,12 +4146,17 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
     // A terminal handle is deliberately different from its verified session identity.
     let identity = json!({"session_id":caller,"identity_revision":0,"agent_id":chief});
     let (tx, rx) = mpsc::channel();
+    let binding = std::sync::Arc::new(std::sync::Mutex::new(json!([])));
+    let current = binding.clone();
     let _host = DesktopHost::start(&f.home, move |command, terminal| match command {
         ControlCommand::VerifyAgentSession { access }
             if terminal.as_deref() == Some("dispatch-terminal")
                 && access == "test-access-dispatch-terminal" =>
         {
             Ok(identity.clone())
+        }
+        ControlCommand::List { session: None } => {
+            Ok(json!({"items":current.lock().unwrap().clone()}))
         }
         ControlCommand::Start(options) => {
             let id = new_id();
@@ -4138,6 +4176,28 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
         start,
         json!({"launch":{"terminal_id":id},"session_id":null,"binding":"pending"})
     );
+    let status = json!({"id":"dispatch-once"});
+    for (live, sid, expected) in [
+        (true, None, "pending"),
+        (true, Some(&caller), "failed"),
+        (true, Some(&previous), "bound"),
+        (false, Some(&previous), "ended"),
+    ] {
+        *binding.lock().unwrap() = json!([{"terminal_id":"other","live":true,"session_id":caller},{"terminal_id":id,"live":live,"session_id":sid,"cwd":archive}]);
+        assert_eq!(
+            client.ok("agent_session_status", status.clone()),
+            json!({"binding":expected})
+        );
+    }
+    *binding.lock().unwrap() = json!([]);
+    assert_eq!(
+        client.ok("agent_session_status", status.clone()),
+        json!({"binding":"unavailable"})
+    );
+    assert_eq!(
+        client.call("agent_session_status", json!({"id":"not-my-launch"}))["error"]["code"],
+        "not_found"
+    );
     assert_eq!(options.tool, "codex");
     assert!(options.runtime.is_none());
     assert_eq!(PathBuf::from(options.cwd), archive);
@@ -4148,6 +4208,18 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
     );
     assert!(!prompt.contains("dispatch-terminal"));
 
+    let status_output = support::command_as(env!("CARGO_BIN_EXE_ne"), "dispatch-terminal")
+        .arg("--home")
+        .arg(&f.home.root)
+        .args(["agent", "session-status", "dispatch-once"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&status_output.stdout).unwrap();
+    assert_eq!(
+        response["data"],
+        json!({"binding":"unavailable"}),
+        "{response}"
+    );
     let file = f.root.join("调度 内容.txt");
     std::fs::write(&file, message).unwrap();
     for (flag, value) in [("--message", message), ("--file", file.to_str().unwrap())] {
@@ -4231,6 +4303,10 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
         "team_remove_member",
         json!({"agent_id":member,"revision":team["revision"]}),
     );
+    assert_eq!(
+        client.call("agent_session_status", status)["error"]["code"],
+        "permission_denied"
+    );
     for request in ["dispatch-once", "after-removal"] {
         let mut removed = args.clone();
         removed["request_id"] = json!(request);
@@ -4245,3 +4321,6 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
     );
     client.finish();
 }
+
+#[path = "support/team_preflight.rs"]
+mod team_preflight;

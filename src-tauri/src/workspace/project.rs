@@ -1255,7 +1255,6 @@ pub struct ProjectWorkstream {
 /// The frozen Project detail shape.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectDetail {
-    pub file_permissions: super::file_permissions::ProjectFilePermissions,
     pub project: Project,
     pub kind: ProjectKind,
     pub purpose: Option<ProjectPurpose>,
@@ -1332,7 +1331,6 @@ pub fn project_detail(
         .map(|(id, _)| id)
         .collect();
     Ok(Some(ProjectDetail {
-        file_permissions: super::file_permissions::load(home, &project)?,
         cleanable_missing_path_ids,
         agent_workstreams,
         purpose,

@@ -464,6 +464,8 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
             &b.home,
             &b.id,
             crate::mailbox::Send {
+                task_id: None,
+                item_id: None,
                 session: address.clone(),
                 message: "request receipt".into(),
             },

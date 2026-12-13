@@ -4,10 +4,7 @@ use super::*;
 use crate::{
     agent::{self, TeamEdit, TeamPositionKind},
     storage::workspace::insert_workspace_path_conn,
-    workspace::{
-        file_permissions::{save, ProjectFilePermissions as Grant},
-        wiring::WorkspaceLayer,
-    },
+    workspace::wiring::WorkspaceLayer,
 };
 use uuid::Uuid;
 
@@ -49,6 +46,7 @@ impl Workspace {
                 &layer,
                 &tools,
                 agent::AgentProfileInput {
+                    template: None,
                     name: name.into(),
                     soul_md: None,
                     intro: None,
@@ -75,7 +73,6 @@ impl Workspace {
         let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
         let seat = |kind| {
             let position = team.positions.iter().find(|p| p.kind == kind).unwrap();
-            assert!(!position.file_permissions.vault);
             assert!(position.members.is_empty());
             position.role.version.id.parse().unwrap()
         };
@@ -129,22 +126,6 @@ impl Workspace {
             position_id,
         });
     }
-    fn set(&self, position_id: Uuid, vault: bool) {
-        self.edit(TeamEdit::SetPositionPermissions {
-            position_id,
-            file_permissions: Grant { vault },
-        });
-    }
-    fn project_grant(&self, enabled: bool) {
-        save(
-            &self.db,
-            &self.home,
-            &self.project,
-            Grant { vault: !enabled },
-            Grant { vault: enabled },
-        )
-        .unwrap();
-    }
     fn scope(&self) -> FileScope {
         FileScope::resolve(
             &self.db,
@@ -177,57 +158,9 @@ impl Workspace {
             scope
                 .windows_layout(&self.home.root.canonicalize().unwrap(), &[])
                 .unwrap(),
-            if allowed {
-                windows::Layout::Granted
-            } else {
-                windows::Layout::Owner(self.actor)
-            }
+            windows::Layout::Owner(self.actor)
         );
     }
-}
-
-#[test]
-fn only_live_appointments_grant_and_the_last_revocation_invalidates_the_scope() {
-    let w = Workspace::new();
-    // Neither the public specialty nor the project name grants archive access.
-    w.appoint(w.project_lead);
-    assert!(agent::board_profiles(&w.db, &w.home)
-        .unwrap()
-        .iter()
-        .any(|p| p.id == w.actor && p.specialty == "档案管理员"));
-    w.set(w.task_lead, true);
-    w.verify(false);
-    let limited = w.scope();
-    let stamp_before = stamp(&limited, &w.db, &w.home).unwrap();
-    w.appoint(w.task_lead);
-    assert_ne!(stamp_before, stamp(&limited, &w.db, &w.home).unwrap());
-    w.verify(true);
-    let full = w.scope();
-    assert!(limited.retains(&full));
-    assert!(!full.retains(&limited));
-    // Resolution must not acquire the agent lock or persist implicit project grants.
-    {
-        let _lock = agent::lock(&w.home).unwrap();
-        assert_eq!(w.scope(), full);
-        let project = w.db.get_project(&w.project).unwrap().unwrap();
-        assert!(
-            !crate::workspace::file_permissions::load(&w.home, &project)
-                .unwrap()
-                .vault
-        );
-    }
-    w.set(w.project_lead, true);
-    w.dismiss(w.task_lead);
-    assert!(full.retains(&w.scope()));
-    w.set(w.project_lead, false);
-    assert!(!full.retains(&w.scope()));
-    w.verify(false);
-    w.set(w.project_lead, true);
-    w.project_grant(true);
-    w.dismiss(w.project_lead);
-    assert!(full.retains(&w.scope()));
-    w.project_grant(false);
-    assert!(!full.retains(&w.scope()));
 }
 
 #[test]
@@ -244,8 +177,7 @@ fn dispatch_uses_only_the_recipients_scope_and_cannot_replay_after_removal() {
         .parse()
         .unwrap();
     w.appoint(w.chief);
-    w.set(w.chief, true);
-    assert!(!w.scope().denies(&w.home.db_path));
+    assert!(w.scope().denies(&w.home.db_path));
     let spec = StartAgentSession {
         agent_id: target.to_string(),
         tool: "codex".into(),
@@ -327,7 +259,7 @@ fn dispatch_uses_only_the_recipients_scope_and_cannot_replay_after_removal() {
 }
 
 #[test]
-fn transfers_recompute_the_grant_for_each_position_kind() {
+fn changing_positions_never_expands_archive_access() {
     let w = Workspace::new();
     let mut previous = None;
     for id in [w.chief, w.project_lead, w.task_lead] {
@@ -341,8 +273,7 @@ fn transfers_recompute_the_grant_for_each_position_kind() {
             w.appoint(id)
         }
         assert!(w.scope().denies(&w.home.db_path), "{id}");
-        w.set(id, true);
-        assert!(!w.scope().denies(&w.home.db_path), "{id}");
+        w.verify(false);
         previous = Some(id);
     }
 }
@@ -350,10 +281,9 @@ fn transfers_recompute_the_grant_for_each_position_kind() {
 #[test]
 fn attached_paths_overlaps_and_archived_identities_never_borrow_positions() {
     let w = Workspace::new();
-    w.set(w.chief, true);
     w.appoint(w.chief);
     let full = w.scope();
-    assert!(!full.denies(&w.home.db_path));
+    assert!(full.denies(&w.home.db_path));
     let sibling = w.home.root.join("attached");
     std::fs::create_dir(&sibling).unwrap();
     for path in [&sibling, &w.home.root] {
@@ -422,14 +352,13 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_positions() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
+fn role_changes_keep_the_pty_but_archiving_its_identity_stops_it() {
     use crate::{
         adapters::AgentToolCommand,
         terminal::{spawn::PtyPair, Scrollback, TerminalRegistry, TerminalSummary},
     };
     use std::time::{Duration, Instant};
     let w = Workspace::new();
-    w.set(w.chief, true);
     w.appoint(w.chief);
     let scope = w.scope();
     let id = crate::storage::new_id();
@@ -442,14 +371,14 @@ fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
         args: vec![
             "-c".into(),
             r#"
-            : 3<>"$1" || exit 3
+            if ( : 3<>"$1" ) 2>/dev/null; then exit 3; fi
             printf ready > "$2/ready" || exit 4
             exec /bin/sleep 10
         "#
             .into(),
             "fixture".into(),
             w.home.db_path.to_string_lossy().into(),
-            w.other.to_string_lossy().into(),
+            w.archive.to_string_lossy().into(),
         ],
         cwd: Some(w.archive.clone()),
     };
@@ -499,7 +428,7 @@ fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
         }
         condition()
     };
-    assert!(wait(&|| w.other.join("ready").exists()));
+    assert!(wait(&|| w.archive.join("ready").exists()));
     std::thread::scope(|threads| {
         let watcher = threads.spawn(|| {
             scope.watch(
@@ -511,14 +440,17 @@ fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
                 Some(w.session.clone()),
             )
         });
-        w.project_grant(true);
         w.dismiss(w.chief);
         std::thread::sleep(Duration::from_millis(700));
         assert!(registry.for_session(&w.session).is_some());
         w.appoint(w.chief);
-        w.project_grant(false);
         assert!(scope.retains(&w.scope()));
-        w.dismiss(w.chief);
+        w.db.write()
+            .execute(
+                "UPDATE sessions SET archived_at='now' WHERE id=?",
+                [&w.session],
+            )
+            .unwrap();
         let stopped = wait(&|| registry.attach(&id).is_err());
         if !stopped {
             registry.close(&id);
@@ -530,5 +462,4 @@ fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
         libc::kill(pid as i32, 0) == -1
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }));
-    w.verify(false);
 }

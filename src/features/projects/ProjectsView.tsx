@@ -89,7 +89,7 @@ function AgentsBoard(props: BoardProps) {
       for (const position of team.positions) {
         for (const member of position.members) {
           const names = positions.get(member);
-          if (names) names.push(positionLabel(position));
+          if (names) names.push(positionLabel(position, team));
         }
       }
       for (const [member, names] of positions) {

@@ -1635,7 +1635,6 @@ fn project_detail_has_the_frozen_shape() {
         vec![
             "agent",
             "cleanable_missing_path_ids",
-            "file_permissions",
             "kind",
             "project",
             "purpose",
@@ -1645,10 +1644,7 @@ fn project_detail_has_the_frozen_shape() {
             "workstreams"
         ]
     );
-    assert_eq!(
-        value["file_permissions"],
-        serde_json::json!({"vault": false})
-    );
+    assert!(value.get("file_permissions").is_none());
     // This project's only path is still referenced by a Session, regardless
     // of its physical availability, so none of its registrations is removable.
     assert_eq!(value["cleanable_missing_path_ids"], serde_json::json!([]));

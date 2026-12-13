@@ -12,8 +12,8 @@ const KIND_LABEL: Record<CollaborationMessage["kind"], string | null> = {
   stop: "停止协作",
 };
 
-function senderName(message: CollaborationMessage): string {
-  if (!message.sender_session_id) return "你";
+function senderName(message: CollaborationMessage, userLabel?: string): string {
+  if (!message.sender_session_id) return userLabel ?? "用户";
   return message.sender_title || `会话 ${message.sender_session_id.slice(0, 8)}`;
 }
 
@@ -25,6 +25,7 @@ function senderName(message: CollaborationMessage): string {
  */
 export default function RoomMessages({
   messages,
+  userLabel,
   sending,
   draft,
   onDraftChange,
@@ -36,6 +37,7 @@ export default function RoomMessages({
   loading = false,
 }: {
   messages: CollaborationMessage[];
+  userLabel?: string;
   sending: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -98,13 +100,13 @@ export default function RoomMessages({
                         role: message.sender_session_id ? "assistant" : "user",
                         content: message.body,
                         ts: message.created_at,
-                        who: senderName(message),
+                        who: senderName(message, userLabel),
                         turnFinal: true,
                       }}
                     />
                   ) : (
                     <p className="small muted collab-notice" title={message.body}>
-                      {KIND_LABEL[message.kind]} · {senderName(message)}
+                      {KIND_LABEL[message.kind]} · {senderName(message, userLabel)}
                       {" · "}{formatDateTime(message.created_at)}
                     </p>
                   )}

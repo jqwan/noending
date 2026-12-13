@@ -167,6 +167,17 @@ impl Db {
         sender: Option<&str>,
         body: &str,
     ) -> Result<MailboxMessage> {
+        self.mailbox_send_scoped(session, sender, body, None, None)
+    }
+
+    pub(crate) fn mailbox_send_scoped(
+        &self,
+        session: &str,
+        sender: Option<&str>,
+        body: &str,
+        task: Option<&str>,
+        item: Option<&str>,
+    ) -> Result<MailboxMessage> {
         if sender == Some(session) {
             return Err(other("不能给自己发送信箱消息"));
         }
@@ -179,7 +190,19 @@ impl Db {
         if let Some(sender) = sender {
             require_session(&tx, sender)?;
         }
-        let id = new_id();
+        let id = match (sender, task, item) {
+            (_, None, None) => new_id(),
+            (Some(actor), Some(task), item)
+                if crate::mailbox::valid_reference(&tx, actor, task, item)? =>
+            {
+                format!(
+                    "assignment:{}:{task}:{}",
+                    new_id(),
+                    item.unwrap_or_default()
+                )
+            }
+            _ => return Err(other("请指定有效任务，事项须属于该任务")),
+        };
         insert_message(&tx, &id, session, sender, body)?;
         let result = message(&tx, session, &id)?;
         tx.commit()?;

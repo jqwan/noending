@@ -3,7 +3,7 @@ use super::{files, lock, profiles::project_archive_by_id, roles::*};
 use crate::{
     error::{other, Result},
     storage::{workspace::project_merge_targets_conn, Db},
-    workspace::{file_permissions::ProjectFilePermissions, home::NoEndingHome},
+    workspace::home::NoEndingHome,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,10 +29,105 @@ pub struct TeamInput {
     pub description: String,
     #[serde(default)]
     pub guidelines: String,
+    #[serde(default)]
+    pub labels: TeamLabels,
+}
+
+/// Presentation only. Membership, permissions and target IDs never depend on text.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[serde(default)]
+pub struct TeamLabels {
+    pub user: String,
+    pub chief: String,
+    pub member: String,
+    pub project_lead: String,
+    pub task_lead: String,
+}
+
+impl Default for TeamLabels {
+    fn default() -> Self {
+        Self {
+            user: "用户".into(),
+            chief: "总负责人".into(),
+            member: "成员".into(),
+            project_lead: "项目负责人".into(),
+            task_lead: "任务负责人".into(),
+        }
+    }
+}
+impl TeamLabels {
+    fn normalize(&mut self) -> Result<()> {
+        let mut seen = HashSet::new();
+        for label in [
+            &mut self.user,
+            &mut self.chief,
+            &mut self.member,
+            &mut self.project_lead,
+            &mut self.task_lead,
+        ] {
+            *label = label.trim().to_owned();
+            if label.is_empty()
+                || label.chars().count() > 24
+                || label
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(other("团队称呼需为 1 至 24 个字的单行文字。"));
+            }
+            if !seen.insert(label.to_lowercase()) {
+                return Err(other("团队称呼不能重复。"));
+            }
+        }
+        Ok(())
+    }
+    // Substitute in one pass so a user label containing another role's
+    // default name is never expanded a second time.
+    fn render(&self, mut text: &str) -> String {
+        let defaults = Self::default();
+        if *self == defaults {
+            return text.to_owned();
+        }
+        let names = [
+            (&defaults.user, &self.user),
+            (&defaults.member, &self.member),
+            (&defaults.chief, &self.chief),
+            (&defaults.project_lead, &self.project_lead),
+            (&defaults.task_lead, &self.task_lead),
+        ];
+        let mut display = String::with_capacity(text.len());
+        while let Some((index, from, to)) = names
+            .iter()
+            .filter_map(|(from, to)| text.find(from.as_str()).map(|i| (i, *from, *to)))
+            .min_by_key(|(i, _, _)| *i)
+        {
+            display.push_str(&text[..index]);
+            display.push_str(to);
+            text = &text[index + from.len()..];
+        }
+        display.push_str(text);
+        display
+    }
+
+    fn preserve_default(&self, original: &str, preset: &str, submitted: &mut String) {
+        if original == preset && *submitted == self.render(preset) {
+            original.clone_into(submitted);
+        }
+    }
+
+    pub(crate) fn position(&self, kind: TeamPositionKind) -> &str {
+        match kind {
+            TeamPositionKind::Chief => &self.chief,
+            TeamPositionKind::ProjectLead => &self.project_lead,
+            TeamPositionKind::TaskLead => &self.task_lead,
+            _ => &self.member,
+        }
+    }
 }
 
 impl TeamInput {
     fn normalize(mut self) -> Result<Self> {
+        self.labels.normalize()?;
         self.name = name(&self.name, "团队名称")?;
         self.description = self.description.trim().into();
         Ok(self)
@@ -72,7 +167,6 @@ pub(crate) struct TeamPosition {
     pub(crate) kind: TeamPositionKind,
     pub(crate) target_id: Option<String>,
     pub(crate) members: Vec<Uuid>,
-    pub(crate) file_permissions: ProjectFilePermissions,
 }
 
 #[derive(Serialize)]
@@ -96,10 +190,6 @@ pub enum TeamEdit {
     UpdatePosition {
         position_id: Uuid,
         input: RoleContent,
-    },
-    SetPositionPermissions {
-        position_id: Uuid,
-        file_permissions: ProjectFilePermissions,
     },
     Appoint {
         agent_id: Uuid,
@@ -148,8 +238,6 @@ struct StoredPosition {
     target_id: Option<String>,
     #[serde(default)]
     members: Vec<Uuid>,
-    #[serde(default)]
-    file_permissions: ProjectFilePermissions,
     role: StoredRole,
 }
 
@@ -164,7 +252,6 @@ impl StoredPosition {
             kind,
             target_id,
             members: Vec::new(),
-            file_permissions: ProjectFilePermissions::default(),
             role: StoredRole::new(id, content),
         }
     }
@@ -192,7 +279,6 @@ impl StoredPosition {
             kind: self.kind,
             target_id: self.target_id,
             members: self.members,
-            file_permissions: self.file_permissions,
         }
     }
 }
@@ -232,20 +318,14 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
     let Some((text, revision)) = files::read_document(root, WORKSPACE_FILE)? else {
         return Ok(None);
     };
-    let stored: StoredTeam = parse(WORKSPACE_FILE, &text)?;
+    let mut stored: StoredTeam = parse(WORKSPACE_FILE, &text)?;
+    stored.team.labels.normalize()?;
     let mut ids = HashSet::new();
     // Only v5 can specify independent members. Legacy positions are parsed
     // solely so their occupants can be retained when upgrading.
     let members: HashSet<_> = stored.member_ids.iter().copied().collect();
     let valid_version = match stored.schema_version {
-        3 => {
-            stored.preset.is_none()
-                && !stored
-                    .positions
-                    .iter()
-                    .chain(&stored.previous_project_positions)
-                    .any(|p| p.file_permissions.vault)
-        }
+        3 => stored.preset.is_none(),
         4 => stored
             .preset
             .as_ref()
@@ -445,6 +525,7 @@ fn resolve_mora(db: &Db, home: &NoEndingHome) -> Result<Option<Uuid>> {
 }
 
 struct TeamTargets {
+    preset: WorkspaceStewardPreset,
     positions: Vec<StoredPosition>,
     merged_projects: HashMap<String, String>,
     agents: HashSet<Uuid>,
@@ -469,12 +550,12 @@ impl TeamTargets {
                 "SELECT id, name FROM projects p
                  WHERE NOT EXISTS (SELECT 1 FROM project_agents a WHERE a.project_id=p.id)
                  ORDER BY name, id",
-                preset.project_lead,
+                &preset.project_lead,
             ),
             (
                 TeamPositionKind::TaskLead,
                 "SELECT id, title FROM workstreams ORDER BY title, id",
-                preset.task_lead,
+                &preset.task_lead,
             ),
         ] {
             let mut query = read.prepare(sql)?;
@@ -511,6 +592,7 @@ impl TeamTargets {
         };
         let merged_projects = project_merge_targets_conn(read)?;
         Ok(Self {
+            preset,
             positions,
             merged_projects,
             agents,
@@ -549,14 +631,7 @@ impl TeamTargets {
         let mut content = position.role.content();
         let mut descriptions = Vec::new();
         let mut prompts = Vec::new();
-        let mut direct = None;
-        let mut merged = false;
         for source in sources {
-            if source.role.id == target.role.id {
-                direct = Some(source);
-            } else {
-                merged = true;
-            }
             let previous = source.role.content();
             keep_distinct_text(&mut descriptions, previous.description);
             keep_distinct_text(&mut prompts, previous.prompt);
@@ -581,13 +656,6 @@ impl TeamTargets {
         position.role.update(content);
         if members.len() == 1 {
             position.members.extend(members);
-        }
-        // Never carry permissions across project IDs or implicitly authorize
-        // a different member when predecessor appointments are combined.
-        if let Some(source) = direct {
-            if !merged || source.members == position.members {
-                position.file_permissions = source.file_permissions;
-            }
         }
         position
     }
@@ -631,11 +699,38 @@ impl TeamDocument {
             .collect()
     }
 
-    fn project(self, targets: &TeamTargets) -> Team {
+    fn project(mut self, targets: &TeamTargets) -> Team {
+        // Only stock text follows display labels. Existing user prose is literal.
+        let labels = &self.stored.team.labels;
+        let preset = &targets.preset;
+        let mut rendered = HashMap::new();
+        if labels != &TeamLabels::default() {
+            if self.stored.team.guidelines == preset.team.guidelines {
+                self.stored.team.guidelines = labels.render(&preset.team.guidelines);
+            }
+            for role in [&preset.chief, &preset.project_lead, &preset.task_lead] {
+                for field in [&role.description, &role.prompt] {
+                    rendered.insert(field.as_str(), labels.render(field));
+                }
+            }
+        }
         let positions = self
             .effective_positions(targets)
             .into_iter()
             .map(StoredPosition::project)
+            .map(|mut p| {
+                if p.kind == TeamPositionKind::Chief {
+                    p.role.content.name = labels.chief.clone();
+                }
+                if !rendered.is_empty() {
+                    for field in [&mut p.role.content.description, &mut p.role.content.prompt] {
+                        if let Some(text) = rendered.get(field.as_str()) {
+                            field.clone_from(text)
+                        }
+                    }
+                }
+                p
+            })
             .collect();
         Team {
             version: RoleVersion {
@@ -704,7 +799,7 @@ impl TeamDocument {
 
     // After checking live appointments, retire latent claims too. Materialize
     // merged vacancies before deleting a claimant: otherwise the other former
-    // lead could silently gain the seat and its file permissions.
+    // lead could silently gain the seat unintentionally.
     fn retire_target_memberships(&mut self, targets: &TeamTargets, agent: Uuid) -> Result<()> {
         let affected: HashSet<_> = self
             .stored
@@ -754,7 +849,7 @@ pub(crate) fn member_launch_target(
     home: &NoEndingHome,
     session: &str,
     target: Uuid,
-) -> Result<Option<(Uuid, String)>> {
+) -> Result<Option<(Uuid, String, TeamLabels)>> {
     let _guard = lock(home)?;
     let Some(actor) = super::session_agent_id(db, session)? else {
         return Ok(None);
@@ -787,51 +882,11 @@ pub(crate) fn member_launch_target(
     let Ok(root) = super::profiles::validate_directory(home, &path) else {
         return Ok(None);
     };
-    Ok(root.to_str().map(|cwd| (actor, cwd.to_owned())))
+    Ok(root
+        .to_str()
+        .map(|cwd| (actor, cwd.to_owned(), team.team.labels)))
 }
 
-/// File-scope resolution already holds a SQLite snapshot and has verified
-/// the session's agent. Do not acquire the team lock, seed defaults, write
-/// files, or open another connection here (including during lease renewal).
-pub(crate) fn position_file_permissions_conn(
-    conn: &rusqlite::Connection,
-    home: &NoEndingHome,
-    agent_id: Uuid,
-) -> Result<ProjectFilePermissions> {
-    let Some(document) = load(&directory(home))? else {
-        return Ok(ProjectFilePermissions::default());
-    };
-    let is_chief = document
-        .stored
-        .positions
-        .iter()
-        .any(|p| p.kind == TeamPositionKind::Chief && p.members.contains(&agent_id));
-    let grants = |p: &StoredPosition| {
-        !p.kind.is_custom()
-            && (!is_chief || p.kind == TeamPositionKind::Chief)
-            && p.file_permissions.vault
-            && p.members.contains(&agent_id)
-    };
-    if !document.stored.positions.iter().any(grants) || !active_agent(conn, agent_id)? {
-        return Ok(ProjectFilePermissions::default());
-    }
-    if document
-        .stored
-        .positions
-        .iter()
-        .any(|p| p.target_id.is_none() && grants(p))
-    {
-        return Ok(ProjectFilePermissions { vault: true });
-    }
-    // Only project/task grants need live-target resolution. Use precisely the
-    // projection used in the editor so a deleted or merged seat cannot grant.
-    let targets = TeamTargets::load_conn(conn)?;
-    Ok(ProjectFilePermissions {
-        vault: document.effective_positions(&targets).iter().any(grants),
-    })
-}
-
-/// Archiving a session or its agent suspends the authority it can exercise.
 pub(crate) fn position_authority_active(
     db: &Db,
     session: &crate::domain::Session,
@@ -858,18 +913,31 @@ pub(crate) fn session_positions(
     session: &crate::domain::Session,
     agent_id: Option<Uuid>,
 ) -> Result<Vec<TeamPosition>> {
+    Ok(session_appointments(db, home, session, agent_id)?.1)
+}
+pub(crate) fn session_appointments(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &crate::domain::Session,
+    agent_id: Option<Uuid>,
+) -> Result<(TeamLabels, Vec<TeamPosition>)> {
     let Some(agent_id) = agent_id else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     if !position_authority_active(db, session, agent_id)? {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
-    Ok(list_teams(db, home)?
+    let team = list_teams(db, home)?
         .teams
-        .into_iter()
-        .flat_map(|team| team.positions)
-        .filter(|seat| seat.members.contains(&agent_id))
-        .collect())
+        .pop()
+        .ok_or_else(|| other("工作区团队不存在"))?;
+    Ok((
+        team.content.labels,
+        team.positions
+            .into_iter()
+            .filter(|seat| seat.members.contains(&agent_id))
+            .collect(),
+    ))
 }
 
 /// Project and task leads share a responsibility projection across the dashboard and heartbeat.
@@ -982,6 +1050,16 @@ pub fn change_team(
     version: RoleVersion,
     edit: TeamEdit,
 ) -> Result<Team> {
+    change_team_inner(db, home, version, edit, None)
+}
+
+pub(crate) fn change_team_inner(
+    db: &Db,
+    home: &NoEndingHome,
+    version: RoleVersion,
+    edit: TeamEdit,
+    editor: Option<&str>,
+) -> Result<Team> {
     let _lock = lock(home)?;
     let mut document = workspace_document(db, home)?;
     if team_id(&version.id)? != WORKSPACE_TEAM || document.revision != version.revision {
@@ -989,38 +1067,67 @@ pub fn change_team(
     }
     // Reserve the SQLite writer while authorized changes read object relationships
     // and publish their single file compare-and-swap.
-    let mut writer = matches!(
-        &edit,
-        TeamEdit::AddMember { .. }
-            | TeamEdit::RemoveMember { .. }
-            | TeamEdit::Appoint { .. }
-            | TeamEdit::Dismiss { .. }
-            | TeamEdit::Transfer { .. }
-            | TeamEdit::SetPositionPermissions { .. }
-    )
+    let mut writer = (editor.is_some()
+        || matches!(
+            &edit,
+            TeamEdit::AddMember { .. }
+                | TeamEdit::RemoveMember { .. }
+                | TeamEdit::Appoint { .. }
+                | TeamEdit::Dismiss { .. }
+                | TeamEdit::Transfer { .. }
+        ))
     .then(|| db.write());
     let _reserved = writer
         .as_mut()
         .map(|writer| writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))
         .transpose()?;
     let targets = TeamTargets::load(db)?;
+    if let Some(session) = editor {
+        if !matches!(
+            &edit,
+            TeamEdit::Update { .. } | TeamEdit::UpdatePosition { .. }
+        ) || !AppointmentAuthority::load(
+            db,
+            session,
+            &targets,
+            &document.effective_positions(&targets),
+        )?
+        .chief
+        {
+            return Err(other("只有现任总负责人能修改团队和职位文字。"));
+        }
+    }
     match edit {
-        TeamEdit::Update { input } => document.stored.team = input.normalize()?,
+        TeamEdit::Update { mut input } => {
+            let old = &document.stored.team;
+            old.labels.preserve_default(
+                &old.guidelines,
+                &targets.preset.team.guidelines,
+                &mut input.guidelines,
+            );
+            document.stored.team = input.normalize()?;
+        }
         TeamEdit::UpdatePosition {
             position_id,
             mut input,
         } => {
+            let labels = document.stored.team.labels.clone();
             let position = document.edit_position(position_id, &targets)?;
-            input.name = position.role.content().name;
+            let preset = match position.kind {
+                TeamPositionKind::Chief => &targets.preset.chief,
+                TeamPositionKind::ProjectLead => &targets.preset.project_lead,
+                TeamPositionKind::TaskLead => &targets.preset.task_lead,
+                _ => return Err(other("无法修改此职位。")),
+            };
+            let old = position.role.content();
+            labels.preserve_default(
+                &old.description,
+                &preset.description,
+                &mut input.description,
+            );
+            labels.preserve_default(&old.prompt, &preset.prompt, &mut input.prompt);
+            input.name = old.name;
             position.role.update(input.normalize()?);
-        }
-        TeamEdit::SetPositionPermissions {
-            position_id,
-            file_permissions,
-        } => {
-            document
-                .edit_position(position_id, &targets)?
-                .file_permissions = file_permissions;
         }
         change @ (TeamEdit::AddMember { .. }
         | TeamEdit::RemoveMember { .. }

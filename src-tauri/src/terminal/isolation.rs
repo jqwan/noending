@@ -25,7 +25,7 @@ use std::{
 };
 
 const DATA_CONTROLS: &[&str] = &[
-    crate::workspace::file_permissions::DIRECTORY,
+    "project-permissions",
     "desktop-connector",
     "zcode-mailbox-plugin",
     "codex-desktop-mailbox.json",
@@ -103,8 +103,9 @@ impl FileScope {
         if registration.is_some_and(|agent| agent.archived) {
             return Err(other("智能体档案已归档，无法隔离启动。"));
         }
-        // Use the same SQLite snapshot for the session, project, archive and
-        // current appointments. No second reader or agent lock inside it.
+        // Use the same SQLite snapshot for the session, project and archive.
+        crate::storage::workspace::get_project_conn(&read, project)?
+            .ok_or_else(|| other("无法确认当前工作目录所属项目。"))?;
         let mut recorded_cwd = None;
         let agent = match session_id {
             Some(id) => {
@@ -134,7 +135,7 @@ impl FileScope {
         {
             return Err(other("智能体档案根已重定向，无法安全启动。"));
         }
-        // Only the registered archive itself can carry a position grant.
+        // Only a session in its own registered archive may access that archive.
         // A sibling path of the same project, a nested registration or a
         // redirected alias must never inherit an agent's identity.
         if let Some(id) = agent {
@@ -161,10 +162,6 @@ impl FileScope {
                 return Err(other("当前会话没有此智能体档案的终端启动权限。"));
             }
         }
-        let owner = crate::storage::workspace::get_project_conn(&read, project)?
-            .ok_or_else(|| other("无法确认当前工作目录所属项目。"))?;
-        let permissions =
-            crate::workspace::file_permissions::for_terminal(&read, home, &owner, agent)?;
         read.commit()?;
         drop(connection);
         let mut excluded = BTreeSet::new();
@@ -187,7 +184,7 @@ impl FileScope {
                 }
             }
         }
-        if !permissions.vault {
+        {
             // During an interrupted migration both legacy and vault paths
             // may be live. Protect both until every exchange is complete.
             for part in ["vault", "teams", "role-templates", "runtime/remote"] {
@@ -209,22 +206,20 @@ impl FileScope {
             }
         }
         let mut own_archives = BTreeSet::new();
-        if !permissions.vault {
-            for profile in &agents {
-                let raw = Path::new(&profile.path);
-                let path = protected_path(raw)?;
-                if Some(profile.id) == agent {
-                    if physical
-                        .iter()
-                        .any(|(row, p)| row.project_id == project && p == &path)
-                        && path.starts_with(&archives)
-                        && path != archives
-                    {
-                        own_archives.insert(path);
-                    }
-                } else {
-                    excluded.insert(path);
+        for profile in &agents {
+            let raw = Path::new(&profile.path);
+            let path = protected_path(raw)?;
+            if Some(profile.id) == agent {
+                if physical
+                    .iter()
+                    .any(|(row, p)| row.project_id == project && p == &path)
+                    && path.starts_with(&archives)
+                    && path != archives
+                {
+                    own_archives.insert(path);
                 }
+            } else {
+                excluded.insert(path);
             }
         }
         let result = Self {
@@ -232,12 +227,12 @@ impl FileScope {
             agent,
             cwd,
             excluded,
-            archive_root: (!permissions.vault).then_some(archives),
+            archive_root: Some(archives),
             own_archives,
         };
         if result.denies(&result.cwd) {
             return Err(other(
-                "工作目录位于受保护的 NoEnding 档案中，请核对所属项目的「NoEnding 档案权限」。",
+                "此目录受 NoEnding 保护。请选择普通工作目录，或从智能体本人的档案目录启动。",
             ));
         }
         Ok(result)
@@ -278,7 +273,7 @@ impl FileScope {
         if self.retains(&current) {
             Ok(())
         } else {
-            Err(other("终端身份或档案权限已变更，请重新启动。"))
+            Err(other("终端身份或受保护目录已变更，请重新启动。"))
         }
     }
 
@@ -313,7 +308,7 @@ impl FileScope {
                 registry.close(id);
                 break;
             }
-            if let Ok(current) = stamp(self, db, home) {
+            if let Ok(current) = stamp(db) {
                 if bound == session
                     && previous.as_ref() == Some(&current)
                     && checked_at.elapsed() < Duration::from_secs(3)
@@ -339,9 +334,8 @@ impl FileScope {
         self.project == current.project
             && self.agent == current.agent
             && self.cwd == current.cwd
-            && (current.archive_root.is_none()
-                || (self.archive_root == current.archive_root
-                    && self.own_archives.is_subset(&current.own_archives)))
+            && self.archive_root == current.archive_root
+            && self.own_archives.is_subset(&current.own_archives)
             && current.excluded.iter().all(|path| {
                 self.excluded.iter().any(|old| path.starts_with(old))
                     || (self.denies(path)
@@ -372,9 +366,6 @@ impl FileScope {
         {
             return Err(other("终端权限涉及未受保护的目录。"));
         }
-        if self.archive_root.is_none() {
-            return Ok(windows::Layout::Granted);
-        }
         if self.agent.is_none() && !covered(&self.cwd) {
             return Ok(windows::Layout::Private);
         }
@@ -401,41 +392,11 @@ fn protected_path(path: &Path) -> Result<PathBuf> {
     Err(other("无法解析智能体档案路径。"))
 }
 
-type FileStamp = (std::time::SystemTime, u64);
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct ScopeStamp {
-    database: i64,
-    project: Option<FileStamp>,
-    team: Option<FileStamp>,
-}
-
-pub(super) fn stamp(scope: &FileScope, db: &Db, home: &NoEndingHome) -> Result<ScopeStamp> {
-    fn revision(path: PathBuf) -> Result<Option<FileStamp>> {
-        match std::fs::symlink_metadata(path) {
-            Ok(file) => Ok(Some((file.modified()?, file.len()))),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err.into()),
-        }
-    }
-    let database = db
+// Role and team edits cannot change an embedded process's file access.
+pub(super) fn stamp(db: &Db) -> Result<i64> {
+    Ok(db
         .read()
-        .pragma_query_value(None, "data_version", |r| r.get(0))?;
-    let grant = home
-        .data_dir
-        .join(crate::workspace::file_permissions::DIRECTORY)
-        .join(crate::workspace::file_permissions::filename(&scope.project));
-    let project = revision(grant)?;
-    let team = if scope.agent.is_some() {
-        revision(crate::agent::workspace_team_path(home))?
-    } else {
-        None
-    };
-    Ok(ScopeStamp {
-        database,
-        project,
-        team,
-    })
+        .pragma_query_value(None, "data_version", |r| r.get(0))?)
 }
 
 #[cfg(target_os = "macos")]
@@ -455,7 +416,7 @@ mod tests {
     use crate::{domain::Project, storage::workspace};
 
     #[test]
-    fn project_file_grants_are_independent_and_revocation_closes_only_affected_terminals() {
+    fn terminal_isolation_ignores_retired_grants_on_launch_resume_and_merge() {
         let fixture = tempfile::tempdir().unwrap();
         let parent = fixture.path().canonicalize().unwrap();
         let home = NoEndingHome::new(parent.join("home").to_str().unwrap(), None).unwrap();
@@ -526,7 +487,7 @@ mod tests {
         }
         drop(conn);
         // A long-running stdio MCP keeps the old layout in use. Exercise
-        // the exact same sandbox and grant checks before the next cold start.
+        // the exact same sandbox checks before the next cold start.
         #[cfg(target_os = "macos")]
         {
             let _mcp = home.acquire_access().unwrap();
@@ -540,10 +501,6 @@ mod tests {
             };
             check_legacy(&linked, false);
             check_legacy(&archive, false);
-            let grant = Grants { vault: true };
-            save(&db, &home, "linked", Grants::default(), grant).unwrap();
-            check_legacy(&linked, true);
-            save(&db, &home, "linked", grant, Grants::default()).unwrap();
         }
         drop(db);
         #[cfg(target_os = "macos")]
@@ -609,10 +566,6 @@ mod tests {
             .unwrap();
         assert!(resolve(&archive).denies(&other_archive.canonicalize().unwrap()));
         assert!(FileScope::resolve(&db, &home, &other_archive, None, true).is_err());
-        use crate::workspace::file_permissions::{save, ProjectFilePermissions as Grants};
-        let none = Grants::default();
-        let both = Grants { vault: true };
-        let set = |id, current, next| save(&db, &home, id, current, next);
         let registered_id = crate::workspace::path_identity(linked.to_str().unwrap());
         let (session, _) = db
             .upsert_logical_session_unchecked(
@@ -627,79 +580,36 @@ mod tests {
             )
             .unwrap();
         let resume = |cwd: &Path| FileScope::resolve(&db, &home, cwd, Some(&session), false);
-        let legacy_file = home
-            .data_dir
-            .join(crate::workspace::file_permissions::DIRECTORY)
-            .join(crate::workspace::file_permissions::filename("linked"));
-        std::fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
-        for (database, agent_archives, allowed) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, false),
-            (true, true, true),
-        ] {
-            let json = serde_json::json!({"project_id":"linked","created_at":"2026-01-01","permissions":{"database":database,"agent_archives":agent_archives}});
-            std::fs::write(&legacy_file, json.to_string()).unwrap();
-            check(&resolve(&linked), allowed, allowed);
-        }
-        set("linked", both, none).unwrap();
-        let before = stamp(&normal, &db, &home).unwrap();
-        set("linked", none, both).unwrap();
-        assert_ne!(before, stamp(&normal, &db, &home).unwrap());
-        assert!(set("linked", none, both).is_err());
-        assert!(set("missing", none, both).is_err());
-        let granted = resolve(&linked);
+        // An existing project grant must have no effect, even on resume.
+        let legacy = home.data_dir.join("project-permissions");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let name = crate::agent::document_hash(b"linked");
+        std::fs::write(
+            legacy.join(format!("{name}.json")),
+            r#"{"project_id":"linked","created_at":"2026-01-01","permissions":{"vault":true}}"#,
+        )
+        .unwrap();
+        check(&resolve(&linked), false, false);
         #[cfg(windows)]
-        windows::check_access(
-            &fixture,
-            &db,
-            &home,
-            &normal,
-            &member_scope,
-            &granted,
-            &other_archive,
-        );
-        assert_eq!(resume(&linked).unwrap(), granted);
+        windows::check_access(&fixture, &home, &normal, &member_scope, &other_archive);
+        assert_eq!(resume(&linked).unwrap(), normal);
         assert!(resume(&archive).is_err());
-        assert!(normal.retains(&granted));
-        assert!(!granted.retains(&normal));
-        check(&granted, true, true);
         assert_eq!(resolve(&archive), member_scope);
         check(&resolve(&home.root), false, false);
-        set("member", none, both).unwrap();
-        check(&resolve(&archive), true, true);
-        check(&resolve(&attached), true, true);
-        assert_eq!(resolve(&attached).agent, None);
-        set("home", none, both).unwrap();
-        check(&resolve(&home.data_dir), true, true);
-        set("home", both, none).unwrap();
+        check(&resolve(&attached), false, false);
         assert!(FileScope::resolve(&db, &home, &home.data_dir, None, false).is_err());
         check(&resolve(&home.root.join("agents")), false, false);
         assert_eq!(
             resolve(&home.root).excluded,
             resolve(&home.root.join("agents")).excluded
         );
-        set("linked", both, none).unwrap();
         assert_eq!(resume(&linked).unwrap(), normal);
         assert_eq!(resolve(&linked), normal);
-        set("member", both, none).unwrap();
         assert_eq!(resolve(&archive), member_scope);
 
-        // An automatically absorbed project may not export its permissions.
-        set("linked", none, both).unwrap();
         let merged = crate::workspace::project::merge_projects(&db, "linked", "archived").unwrap();
         assert_eq!(merged.loser, "linked");
         check(&resolve(&linked), false, false);
-        assert!(!granted.retains(&resolve(&linked)));
-
-        // Corrupt settings fail closed for this project without taking down
-        // unrelated projects. Read from disk afresh, never a cached grant.
-        let record = home
-            .data_dir
-            .join(crate::workspace::file_permissions::DIRECTORY)
-            .join(crate::workspace::file_permissions::filename("home"));
-        std::fs::write(record, "{").unwrap();
-        assert!(FileScope::resolve(&db, &home, &home.root, None, true).is_err());
-        assert_eq!(resolve(&archive), member_scope);
+        assert!(!normal.retains(&resolve(&linked)));
     }
 }

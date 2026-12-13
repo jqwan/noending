@@ -193,6 +193,88 @@ pub(crate) fn public_card(
     )?))
 }
 
+/// Only operational hints for an active team member. No paths, personal
+/// content, hidden session identifiers or schedule details leave the host.
+pub(crate) fn health(
+    db: &Db,
+    home: &NoEndingHome,
+    access: &crate::cli::access::Access,
+    raw: &str,
+) -> crate::cli::CliResult<serde_json::Value> {
+    use crate::cli::access::denied;
+    use serde_json::json;
+    let id = uuid::Uuid::parse_str(raw).map_err(|_| denied())?;
+    if access.agent_id != Some(id)
+        && !(access.is_chief()
+            && super::list_teams(db, home)?
+                .teams
+                .iter()
+                .any(|t| t.member_ids.contains(&id)))
+    {
+        return Err(denied());
+    }
+    let (project, path) = project_archive_by_id(db, home, id)?
+        .filter(|(p, _)| p.visibility == "normal")
+        .ok_or_else(denied)?;
+    let Ok(root) = validate_directory(home, &path) else {
+        return Ok(json!({"id":id,"archive":"unavailable"}));
+    };
+    let missing = [
+        "AGENTS.md",
+        "IDENTITY.md",
+        "SOUL.md",
+        "CLAUDE.md",
+        "HEARTBEAT.md",
+    ]
+    .into_iter()
+    .filter(|name| {
+        !root
+            .join(name)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    })
+    .collect::<Vec<_>>();
+    let skill = root.join(".agents/skills/noending/SKILL.md");
+    let skill_ready = skill.canonicalize().ok().is_some_and(|file| {
+        file.is_file()
+            && crate::skills::load_skill_registry(db).is_ok_and(|r| {
+                r.sources
+                    .iter()
+                    .any(|s| s.name == "noending" && Path::new(&s.path) == file)
+            })
+    });
+    let contacts = public_card(db, home, id, access)
+        .ok()
+        .flatten()
+        .map(|card| card.contacts);
+    let contact = match contacts
+        .as_ref()
+        .and_then(|list| list.iter().find(|c| c.is_default))
+    {
+        Some(c) => {
+            let ready = db.get_session(&c.session_id)?.is_some_and(|s| {
+                !s.is_archived()
+                    && s.project_id.as_deref() == Some(&project.id)
+                    && s.cwd
+                        .as_deref()
+                        .and_then(|cwd| Path::new(cwd).canonicalize().ok())
+                        .is_some_and(|cwd| Some(cwd) == root.canonicalize().ok())
+            });
+            if ready {
+                "ready"
+            } else {
+                "check_directory"
+            }
+        }
+        None if contacts.is_none() => "unavailable",
+        None => "missing",
+    };
+    Ok(
+        json!({"id":id,"archive":"registered","missing":missing,"skill_ready":skill_ready,"default_contact":contact,
+              "heartbeat":crate::schedules::heartbeat_status(db,id).unwrap_or("unavailable")}),
+    )
+}
+
 pub(super) fn project_archive_by_id(
     db: &Db,
     home: &NoEndingHome,
@@ -381,20 +463,37 @@ pub(crate) fn create_user_profile(
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    create_profile_locked(
-        db,
-        home,
-        layer,
-        roots,
-        &input.name,
-        AgentTemplateDocuments {
-            soul: input.soul_md,
-            intro: input.intro,
-            specialty: input.specialty,
-            ..Default::default()
-        },
-        None,
-    )
+    let mut documents = AgentTemplateDocuments::default();
+    if let Some(template) = input.template {
+        let selected = uuid::Uuid::parse_str(&template.id)
+            .ok()
+            .and_then(|id| {
+                templates::load_current(
+                    home,
+                    &AgentTemplateVersion {
+                        id,
+                        revision: template.revision,
+                    },
+                )
+                .ok()
+            })
+            .filter(|t| t.input.allow_team_create)
+            .ok_or_else(|| other("模板未开放、已变更或不可用，请重新查询可用模板。"))?;
+        let approved = selected.input.documents;
+        documents.soul = approved.soul;
+        documents.intro = approved.intro;
+        documents.specialty = approved.specialty;
+    }
+    if input.soul_md.is_some() {
+        documents.soul = input.soul_md;
+    }
+    if input.intro.is_some() {
+        documents.intro = input.intro;
+    }
+    if input.specialty.is_some() {
+        documents.specialty = input.specialty;
+    }
+    create_profile_locked(db, home, layer, roots, &input.name, documents, None)
 }
 
 /// Install each starter once. Saved IDs survive name changes, removal from

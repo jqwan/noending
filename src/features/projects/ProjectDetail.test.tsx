@@ -18,7 +18,6 @@ vi.mock("../../api", () => ({
     getSessionTerminalStates: vi.fn(),
     getProjectDetail: vi.fn(),
     mailboxSend: vi.fn(),
-    setProjectFilePermissions: vi.fn(),
     listProjectFiles: vi.fn(),
     readProjectFile: vi.fn(),
     refreshProjectPaths: vi.fn(),
@@ -156,15 +155,7 @@ it("edits project lead duties, assigns one agent and clears the same seat", asyn
   expect(list.getByText("空缺")).toBeTruthy();
   expect(list.queryByText("其他项目")).toBeNull();
 
-  const projectGrant = within(screen.getByRole("region", { name: "权限配置" })).getByRole("checkbox");
-  fireEvent.click(list.getByRole("button", { name: "配置 Test Project 的档案权限（未开启）" }));
-  const permissions = within(screen.getByRole("dialog", { name: "权限配置" }));
-  expect(permissions.getByText("项目负责人 · Test Project")).toBeTruthy();
-  fireEvent.click(permissions.getByRole("checkbox", { name: "NoEnding 档案权限" }));
-  expect(projectGrant).toHaveProperty("checked", false);
-  fireEvent.click(permissions.getByRole("button", { name: "取消" }));
-  expect(api.changeTeam).not.toHaveBeenCalled();
-  expect(api.setProjectFilePermissions).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "权限配置" })).toBeNull();
 
   fireEvent.click(list.getByRole("button", { name: "编辑职位 Test Project" }));
   const editor = within(screen.getByRole("dialog", { name: "编辑职位" }));
@@ -265,43 +256,6 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
 }
 
 describe("ProjectDetail", () => {
-  it.each([false, true])("edits the current project's single vault grant (agent %s)", async isAgent => {
-    const detail = isAgent ? agentProject() : mockDetail();
-    const initial = { vault: false };
-    detail.file_permissions = initial;
-    vi.mocked(api.getProjectDetail).mockImplementation(async () => ({ ...detail }));
-    const save = vi.mocked(api.setProjectFilePermissions).mockReset().mockImplementation(async (_, __, value) => {
-      detail.file_permissions = value;
-    });
-    render(<ProjectDetail projectId="p1" entry={isAgent ? "agent" : undefined} navigate={navigate} />);
-    const panel = () => within(screen.getByRole("region", { name: "权限配置" }));
-    await screen.findByRole("region", { name: "权限配置" });
-    expect(panel().getByRole("button", { name: "权限配置" }).getAttribute("aria-expanded")).toBe("true");
-    const grant = () => panel().getByRole("checkbox", { name: "NoEnding 档案权限" });
-    expect(panel().getAllByRole("checkbox")).toHaveLength(1);
-    expect(Boolean(panel().queryByText(/任一现职授权即可访问/))).toBe(isAgent);
-    expect(grant()).toHaveProperty("checked", false);
-    fireEvent.click(grant());
-    expect(panel().getByText(/使用 CLI 或 MCP 无需/)).toBeTruthy();
-    expect(panel().getByText("未保存")).toBeTruthy();
-    fireEvent.click(panel().getByText("取消"));
-    expect(panel().queryByText("未保存")).toBeNull();
-    expect(save).not.toHaveBeenCalled();
-    fireEvent.click(grant());
-    fireEvent.click(panel().getByText("保存权限"));
-    const one = { vault: true };
-    await waitFor(() => expect(panel().queryByText("保存权限")).toBeNull());
-    expect(save).toHaveBeenCalledWith("p1", initial, one);
-    expect(grant()).toHaveProperty("checked", true);
-    fireEvent.click(grant());
-    expect(panel().getByText(/关闭权限被收回的终端/)).toBeTruthy();
-    save.mockRejectedValueOnce("授权记录写入失败");
-    fireEvent.click(panel().getByText("保存权限"));
-    await screen.findByText("授权记录写入失败");
-    expect(save).toHaveBeenLastCalledWith("p1", one, initial);
-    expect(detail.file_permissions).toEqual(one);
-  });
-
   it("shows the agent's assigned tasks separately from the archive project's linked tasks", async () => {
     const detail = agentProject();
     const assigned = { id: "assigned", title: "按分工负责的任务", description: "", visibility: "normal" as const, created_at: "", updated_at: "" };

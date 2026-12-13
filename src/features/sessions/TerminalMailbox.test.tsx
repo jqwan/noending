@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, cal
   const set = handlers.get(name) ?? new Set(); set.add(callback); handlers.set(name, set); return () => set.delete(callback);
 }) }));
 vi.mock("../../api", () => ({ api: {
-  mailboxList: vi.fn(), mailboxSend: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
+  listTeams: vi.fn(), mailboxList: vi.fn(), mailboxSend: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
   terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(), workspaceSend: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
@@ -28,6 +28,7 @@ const queued = { message_id: "sent-id", session: contact.address, status: "queue
 const remote = { ...message, id: "peer:user:pair:1:from-user", sender_session_id: contact.address, body: "远程来信正文" };
 function mount(n = notification) { return render(<TerminalMailbox navigate={navigate} terminalId="t" sessionId={n.session_id} notification={n} error="" refresh={vi.fn().mockResolvedValue(undefined)} />); }
 beforeEach(() => {
+  vi.mocked(api.listTeams).mockResolvedValue({teams:[],unreadable_teams:[]});
   clearReadResources();
   vi.resetAllMocks(); handlers.clear(); viewState.clear();
   vi.mocked(copyToClipboard).mockResolvedValue(true);
@@ -368,4 +369,17 @@ it("keeps a failed draft available for retry and clears it when switching recipi
   fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "新会话消息" } });
   fireEvent.click(screen.getByRole("button", { name: "发信" }));
   await waitFor(() => expect(api.mailboxSend).toHaveBeenLastCalledWith("other", "新会话消息"));
+});
+
+it("renders only local user letters with the custom user label", async () => {
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
+    id:"team", revision:"revision", name:"工作室", member_ids:[], positions:[], description:"", guidelines:"",
+    labels:{user:"发起人",chief:"主管",member:"伙伴",project_lead:"项目主理",task_lead:"任务主理"},
+  }], unreadable_teams:[] });
+  const local = { ...message, sender_session_id:null, sender:undefined };
+  vi.mocked(api.mailboxList).mockResolvedValue({ items:[local,{...local,id:"collaboration-invite:desktop:notice"},remote],total:3,unread:3,next_cursor:null });
+  mount();
+  expect(await screen.findByText("发起人")).toBeTruthy();
+  expect(screen.getByText("协作室")).toBeTruthy();
+  expect(screen.getByText("远程用户")).toBeTruthy();
 });

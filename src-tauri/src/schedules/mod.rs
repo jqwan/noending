@@ -299,6 +299,26 @@ pub(crate) fn list_agent_heartbeats(
     agent_heartbeats(&state.db, agent_id)
 }
 
+pub(crate) fn heartbeat_status(db: &Db, id: Uuid) -> Result<&'static str> {
+    let schedules = agent_heartbeats(db, id)?;
+    for entry in &schedules {
+        if !entry.schedule.finished
+            && entry.schedule.next_at.is_some()
+            && db
+                .get_session(&entry.session_id)?
+                .is_some_and(|s| !s.is_archived())
+            && crate::agent::session_agent_id(db, &entry.session_id)? == Some(id)
+        {
+            return Ok("scheduled");
+        }
+    }
+    Ok(if schedules.is_empty() {
+        "unconfigured"
+    } else {
+        "inactive"
+    })
+}
+
 fn agent_heartbeats(db: &Db, agent_id: Uuid) -> Result<Vec<AgentHeartbeat>> {
     let conn = db.read();
     let mut st = conn.prepare(

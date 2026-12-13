@@ -16,7 +16,6 @@ use {
 pub(in crate::terminal) enum Layout {
     Private,
     Owner(uuid::Uuid),
-    Granted,
 }
 
 const PROTECT_NAMES: u32 = FILE_ADD_FILE
@@ -31,7 +30,6 @@ const PROTECT_NAMES: u32 = FILE_ADD_FILE
 pub(in crate::terminal) fn apply(
     lease: &mut Lease,
     root: &Path,
-    granted: bool,
     own: Option<&Path>,
 ) -> io::Result<()> {
     lease.protect_object(root, PROTECT_NAMES)?;
@@ -89,19 +87,8 @@ pub(in crate::terminal) fn apply(
                         )?;
                     }
                 }
-            } else if !granted || matches!(name, "teams" | "remote" | ".noending-v1") {
-                lease.protect_object(&path, FILE_ALL_ACCESS)?;
             } else {
-                lease.protect_object(&path, PROTECT_NAMES)?;
-                if name == "data" {
-                    lease.protect_new_children(&path, true)?;
-                    for part in super::DATA_CONTROLS {
-                        let control = path.join(part);
-                        if control.try_exists()? {
-                            lease.protect_object(&control, FILE_ALL_ACCESS)?;
-                        }
-                    }
-                }
+                lease.protect_object(&path, FILE_ALL_ACCESS)?;
             }
         }
     }
@@ -116,7 +103,6 @@ fn prepare(temp: &tempfile::TempDir, home: &NoEndingHome, scope: &FileScope) -> 
     apply(
         &mut lease,
         &root,
-        scope.archive_root.is_none(),
         scope.own_archives.first().map(|p| p.as_path()),
     )?;
     Ok(lease)
@@ -125,11 +111,9 @@ fn prepare(temp: &tempfile::TempDir, home: &NoEndingHome, scope: &FileScope) -> 
 #[cfg(test)]
 pub(super) fn check_access(
     temp: &tempfile::TempDir,
-    db: &super::Db,
     home: &NoEndingHome,
     normal: &FileScope,
     member: &FileScope,
-    granted: &FileScope,
     peer: &Path,
 ) {
     let base = temp.path().canonicalize().unwrap();
@@ -163,16 +147,9 @@ pub(super) fn check_access(
     for dir in [own, peer, &ordinary] {
         fs::write(dir.join("sample"), "fixture").unwrap();
     }
-    let grant = root
-        .join("data")
-        .join(crate::workspace::file_permissions::DIRECTORY)
-        .join(crate::workspace::file_permissions::filename(
-            &normal.project,
-        ));
-    let old = fs::read(&grant).unwrap();
     let cmd =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
-    let probe = |lease: &Lease, vault: bool, agent: bool| {
+    let probe = |lease: &Lease, agent: bool| {
         // The script has only relative, fixture-generated paths. A second
         // cmd.exe must inherit both restrictions and ordinary project access.
         let mut script = String::from("@echo off\r\n");
@@ -188,13 +165,13 @@ pub(super) fn check_access(
         };
         for (dir, allowed) in [
             (ordinary.as_path(), true),
-            (own, vault || agent),
-            (peer, vault),
-            (&root.join("data"), vault),
-            (&root.join("vault\\data"), vault),
-            (&root.join("vault\\agents\\peer"), vault),
-            (&root.join("role-templates"), vault),
-            (&root.join("vault\\role-templates"), vault),
+            (own, agent),
+            (peer, false),
+            (&root.join("data"), false),
+            (&root.join("vault\\data"), false),
+            (&root.join("vault\\agents\\peer"), false),
+            (&root.join("role-templates"), false),
+            (&root.join("vault\\role-templates"), false),
             (&root.join("runtime"), false),
             (&root.join("runtime\\remote"), false),
             (&root.join(".access"), false),
@@ -211,7 +188,6 @@ pub(super) fn check_access(
             );
         }
         for file in [
-            grant.clone(),
             root.join("data").join(credentials),
             root.join("vault\\data").join(credentials),
         ] {
@@ -234,18 +210,16 @@ pub(super) fn check_access(
         assert_eq!(
             code,
             0,
-            "failed check {code} for vault={vault} agent={agent}: {:?}",
+            "failed check {code} for agent={agent}: {:?}",
             script
                 .lines()
                 .nth((code as usize).saturating_mul(2).saturating_sub(1))
         );
     };
     let mut denied = prepare(temp, home, normal).unwrap();
-    probe(&denied, false, false);
+    probe(&denied, false);
     let mut owner = prepare(temp, home, member).unwrap();
-    probe(&owner, false, true);
-    let mut allowed = prepare(temp, home, granted).unwrap();
-    probe(&allowed, true, false);
+    probe(&owner, true);
     let staging = root.join("runtime/agent-create-new");
     fs::create_dir(&staging).unwrap();
     fs::write(staging.join("private"), "new archive").unwrap();
@@ -255,7 +229,7 @@ pub(super) fn check_access(
     fs::write(restored.join("private"), "restored").unwrap();
     for name in ["agents/new/private", "agents/restored/private"] {
         let arg = format!(r#"/d /c type "home\{}" >nul"#, name.replace('/', "\\"));
-        for (lease, read) in [(&owner, false), (&allowed, true)] {
+        for (lease, read) in [(&owner, false), (&denied, false)] {
             assert_eq!(
                 Job::start(&lease.marker, &cmd, &arg, temp.path())
                     .unwrap()
@@ -272,37 +246,26 @@ pub(super) fn check_access(
         crate::cli::transport::publish_private(&path, "replacement").unwrap();
         assert_eq!(fs::read(path).unwrap(), b"replacement");
     }
-    probe(&owner, false, true);
-    probe(&allowed, true, false);
+    probe(&owner, true);
+    probe(&denied, false);
     owner.release().unwrap();
-    probe(&denied, false, false);
+    probe(&denied, false);
     fs::write(
         base.join("wait.cmd"),
         "@echo off\r\n:wait\r\nif not exist finished goto wait\r\n",
     )
     .unwrap();
     let running = Job::start(
-        &allowed.marker,
+        &denied.marker,
         &cmd,
         r"/d /c %SystemRoot%\System32\cmd.exe /d /c wait.cmd",
         temp.path(),
     )
     .unwrap();
     running.wait_for_count(2).unwrap();
-    assert_eq!(fs::read(&grant).unwrap(), old);
-    use crate::workspace::file_permissions::{save, ProjectFilePermissions as Grants};
-    let full = Grants { vault: true };
-    let before = super::stamp(granted, db, home).unwrap();
-    save(db, home, &granted.project, full, Grants::default()).unwrap();
-    assert_ne!(super::stamp(granted, db, home).unwrap(), before);
-    let current = FileScope::resolve(db, home, &ordinary, None, true).unwrap();
-    assert_eq!(&current, normal);
-    if !granted.retains(&current) {
-        running.stop().unwrap();
-        allowed.release().unwrap();
-    }
+    running.stop().unwrap();
     running.wait_for_count(0).unwrap();
-    probe(&denied, false, false);
+    probe(&denied, false);
     denied.release().unwrap();
     assert_eq!(
         Job::start(
@@ -316,5 +279,4 @@ pub(super) fn check_access(
         .unwrap(),
         0
     );
-    save(db, home, &granted.project, Grants::default(), full).unwrap();
 }

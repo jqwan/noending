@@ -47,6 +47,7 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
         &WorkspaceLayer::new(&old),
         &roots,
         agent::AgentProfileInput {
+            template: None,
             name: "Resume".into(),
             soul_md: None,
             intro: None,
@@ -733,6 +734,8 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         "v8/ne",
         "vault/v8/ne",
         "v9/ne",
+        "vault/v9/ne",
+        "v10/ne",
         "unmanaged/ne",
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -763,7 +766,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending_mailbox"];
-        let managed = !variant.starts_with("unmanaged") && variant != "v9/ne";
+        let managed = !variant.starts_with("unmanaged") && variant != "v10/ne";
         let expected = if managed { &cli } else { &cmd };
         assert_eq!(entry["command"].as_str(), expected.to_str());
         assert_eq!(entry["enabled"].as_bool(), Some(false));

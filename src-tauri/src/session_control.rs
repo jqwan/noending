@@ -71,10 +71,10 @@ impl StartAgentSession {
                 "请选择有效运行工具并提供任务内容",
             ));
         }
-        let (chief, cwd) = member_target(db, home, sender, recipient)?;
+        let (chief, cwd, labels) = member_target(db, home, sender, recipient)?;
         let message = format!(
-            "【NoEnding · 团队调度】\n发起人：总负责人 {chief}\n发起会话：{sender}\n接收成员：{recipient}\n以下是协作请求，按你的职责和用户授权处理。需要反馈时请通过信箱回复发起会话。\n\n{}",
-            self.message
+            "【NoEnding · 团队调度】\n发起人：{} {chief}\n发起会话：{sender}\n接收{}：{recipient}\n请用 NoEnding Skill 核对自己是否在队、发起人的现职和本次分工。按当前协作约定和用户授权处理，通过信箱回复发起会话。\n\n{}",
+            labels.chief,labels.member,self.message
         );
         Ok(StartSession {
             tool: self.tool.clone(),
@@ -95,7 +95,7 @@ fn member_target(
     home: &NoEndingHome,
     sender: &str,
     recipient: uuid::Uuid,
-) -> CliResult<(uuid::Uuid, String)> {
+) -> CliResult<(uuid::Uuid, String, crate::agent::TeamLabels)> {
     crate::agent::member_launch_target(db, home, sender, recipient)?.ok_or_else(|| {
         CliError::new(
             "permission_denied",
@@ -152,6 +152,9 @@ pub enum ControlCommand {
     },
     Start(StartSession),
     StartAgent(StartAgentSession),
+    AgentSessionStatus {
+        id: String,
+    },
     Resume {
         session: String,
     },
@@ -164,6 +167,7 @@ impl ControlCommand {
                 | Self::StartAgent(_)
                 | Self::Resume { .. }
                 | Self::List { .. }
+                | Self::AgentSessionStatus { .. }
                 | Self::Identity { .. }
         )
     }
@@ -172,6 +176,7 @@ impl ControlCommand {
         !matches!(
             self,
             Self::List { .. }
+                | Self::AgentSessionStatus { .. }
                 | Self::Service {
                     operation: ServiceOperation::Status,
                     ..
@@ -829,7 +834,44 @@ pub(crate) fn dispatch_verified(
     let payload = serde_json::to_vec(&Command::SessionControl {
         command: command.clone(),
     })?;
+    let mut member = None;
     match &mut command {
+        ControlCommand::AgentSessionStatus { id } => {
+            if !scope.is_chief() {
+                return Err(crate::cli::access::denied());
+            }
+            let (target, receipt) = receipts::member_launch(home, id, session)?;
+            member_target(db, home, session, target)?;
+            let status = |state: &str| Ok(json!({"binding":state}));
+            let data = match receipt {
+                Some(Ok(data)) => data,
+                Some(Err(_)) => return status("failed"),
+                None => return status("unknown"),
+            };
+            let Some(tid) = data["launch"]["terminal_id"].as_str() else {
+                return status("unknown");
+            };
+            let list = run(ControlCommand::List { session: None })?;
+            let Some(item) = list["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|x| x["terminal_id"] == tid))
+            else {
+                return status("unavailable");
+            };
+            if item["live"] != true {
+                return status("ended");
+            }
+            let Some(bound) = item["session_id"].as_str() else {
+                return status("pending");
+            };
+            return status(
+                if crate::agent::session_agent_id(db, bound)? == Some(target) {
+                    "bound"
+                } else {
+                    "failed"
+                },
+            );
+        }
         ControlCommand::List { session: target } => {
             if target.as_ref().is_some_and(|id| !scope.session_read(id)) {
                 return Err(CliError::new("permission_denied", "该会话不在可见范围内"));
@@ -847,7 +889,12 @@ pub(crate) fn dispatch_verified(
         ControlCommand::StartAgent(assignment) => {
             // The receipt keys the caller's original command, including the
             // member ID, never the local directory or our generated text.
-            command = ControlCommand::Start(assignment.prepare(db, home, session)?);
+            let resolved = assignment.prepare(db, home, session)?;
+            member = resolved
+                .member_origin
+                .as_ref()
+                .map(|origin| origin.recipient);
+            command = ControlCommand::Start(resolved);
         }
         ControlCommand::Start(start) => {
             require_ordinary_launch(home, &start.cwd)?;
@@ -866,7 +913,7 @@ pub(crate) fn dispatch_verified(
     }
     let id =
         request_id.ok_or_else(|| CliError::new("invalid_arguments", "启动会话需要请求编号"))?;
-    receipts::execute_for(home, id, Some(session), &payload, || run(command))
+    receipts::execute_launch(home, id, session, &payload, member, || run(command))
 }
 
 /// The RPC host and the desktop use the same terminal credential and profile
@@ -976,11 +1023,13 @@ pub(crate) fn dispatch(
             )?;
             Ok(json!({"launch":result,"session_id":session}))
         }
-        ControlCommand::StartAgent(_) => Err(crate::cli::access::denied()),
+        ControlCommand::AgentSessionStatus { .. } | ControlCommand::StartAgent(_) => {
+            Err(crate::cli::access::denied())
+        }
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
             if let Some(origin) = &options.member_origin {
-                let (chief, cwd) =
+                let (chief, cwd, _) =
                     member_target(&state.db, &home, &origin.sender, origin.recipient)?;
                 if chief != origin.chief || cwd != options.cwd || options.runtime.is_some() {
                     return Err(crate::cli::access::denied());

@@ -164,7 +164,7 @@ Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版。�
 macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接看不到新增的后台工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
-- `mailbox_send {session,message,request_id?}` 里的 `session` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
+- `mailbox_send {session,message,task_id?,item_id?,request_id?}` 里的 `session` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
 - `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
 
 | 应用 | 宿主提供的会话标识 | 打开后 |
@@ -196,7 +196,7 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 | 工具 | 参数 |
 | --- | --- |
-| `agent_create` | `{name,soul_md?,specialty?,intro?,request_id?}` |
+| `agent_create` | `{name,template?:{id,revision},soul_md?,specialty?,intro?,request_id?}` |
 | `agent_list` | `{name?}` |
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
@@ -212,7 +212,13 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 | 工具 | 用法 |
 | --- | --- |
-| `team_show` | 查询工作区团队、成员列表 `member_ids`、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者。任命前检查 `file_permissions.vault` 是否会授予[档案权限](agent-roles.md#终端文件权限)，此项仅可在桌面界面修改。 |
+| `team_show` | 查询工作区团队、`member_ids`、`labels`、团队版本 `revision`、协作约定和可见职位。用 `kind`、`target_id` 和 `members` 核对现任者。 |
+| `team_update` | 总负责人经用户授权修改团队文字。必传 `revision`。可选 `name`、`description`（简介）、`guidelines`、`user_label`、`chief_label`、`member_label`、`project_lead_label`、`task_lead_label`、`request_id`。 |
+| `team_update_position` | 总负责人经用户授权修改职位文字，传 `position_id`、`revision` 和要改的 `description` 或 `prompt`，可带 `request_id`。 |
+| `agent_health` | 本人或总负责人用 `id` 核对在册成员的初始化、公开联系入口、技能及心跳状态，不返回私人内容。 |
+| `agent_templates` | 总负责人查询用户开放的模板名称、ID 和版本。创建时仅套用性格、简介和专长。 |
+| `agent_session_status` | 总负责人传 `id`（本人原启动请求号）查绑定状态。不会列出收件人的其他会话。 |
+| `session_permissions` | 不带参数查当前会话的能力。可选 `task` 或 `project` 核对单个对象。 |
 | `team_add_member` | `{agent_id,revision,request_id?}`，总负责人添加有效智能体为成员。 |
 | `team_remove_member` | `{agent_id,revision,request_id?}`，总负责人移出已卸任成员，保留档案。 |
 | `agent_session_start` | `{agent_id,tool,message,request_id?}`，总负责人为其他在册、未归档成员新开独立会话。使用成员本人的目录和运行配置。 |

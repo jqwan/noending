@@ -176,13 +176,18 @@ fn active(conn: &Connection, id: Uuid, contacts: &mut Vec<CardContact>) -> Resul
 fn titles(teams: &[Team], id: Uuid, visible: impl Fn(&TeamPosition) -> bool) -> Vec<String> {
     teams
         .iter()
-        .flat_map(|team| team.positions.iter())
-        .filter(|p| p.members.contains(&id) && visible(p))
-        .map(|p| {
+        .flat_map(|team| {
+            team.positions
+                .iter()
+                .map(move |p| (&team.content.labels, p))
+        })
+        .filter(|(_, p)| p.members.contains(&id) && visible(p))
+        .map(|(labels, p)| {
             let name = &p.role.content.name;
             match p.kind {
-                super::TeamPositionKind::ProjectLead => format!("项目负责人 · {name}"),
-                super::TeamPositionKind::TaskLead => format!("任务负责人 · {name}"),
+                super::TeamPositionKind::ProjectLead | super::TeamPositionKind::TaskLead => {
+                    format!("{} · {name}", labels.position(p.kind))
+                }
                 _ => name.clone(),
             }
         })

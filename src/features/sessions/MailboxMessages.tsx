@@ -13,6 +13,8 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
+import { teamCatalogResource } from "../teams/teamResources";
+import { useResourceRead } from "../../hooks/useResourceRead";
 import { remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, recipientOptions, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
@@ -46,6 +48,11 @@ export function useMailboxMessages(session: string | null, filter: "all" | "unre
   }, [refresh]);
   return { page, error, refresh, more };
 }
+function LocalUserLabel() {
+  const { value } = useResourceRead(teamCatalogResource, "catalog");
+  return <bdi className="mailbox-sender-name">{value?.teams[0]?.labels?.user ?? "用户"}</bdi>;
+}
+
 function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
   const senderId = message.sender_session_id;
   const origin = remoteOrigin(message);
@@ -61,7 +68,7 @@ function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navig
       {origin ? <>
         <span className="badge">{origin}</span>
         {contact && <bdi className="mailbox-sender-name" title={`${contactLabel(contact)}\n${contact.address}`}>{contact.workspace} · {sessionDisplayTitle(contact.title)}</bdi>}
-      </> : !senderId ? <span>用户</span> : <>
+      </> : !senderId ? (message.id.startsWith("collaboration-invite:") ? <span>协作室</span> : <LocalUserLabel />) : <>
         {sender ? <button type="button" className="link mailbox-sender-name" title={`${title}\nNoEnding ID：${senderId}`}
           aria-label={`打开发件会话：${title}`} onClick={() => navigate({ view: "session", sessionId: senderId, initialTitle: title, initialTool: sender.agent })}>{title}</button>
           : <span className="mailbox-sender-name" title={`NoEnding ID：${senderId}`}>{title}</span>}

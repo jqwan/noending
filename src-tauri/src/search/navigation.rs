@@ -186,7 +186,13 @@ pub fn lookup_with_context(
                     // into its search terms.
                     let members =
                         crate::storage::agent_profiles::registered_agents(&db.read(), false)?;
-                    let mut extra = vec![team.content.description.as_str()];
+                    let labels = &team.content.labels;
+                    let mut extra = vec![
+                        team.content.description.as_str(),
+                        labels.member.as_str(),
+                        labels.project_lead.as_str(),
+                        labels.task_lead.as_str(),
+                    ];
                     extra.extend(
                         members
                             .iter()

@@ -85,7 +85,7 @@ export default function CollaborationRoomView({
   const [setupOpen, setSetupOpen] = useState(false);
   const [setupError, setSetupError] = useState("");
   const { value: teamCatalog, error: teamsError, retry: retryTeams } =
-    useResourceRead(teamCatalogResource, "catalog", setupOpen);
+    useResourceRead(teamCatalogResource, "catalog", setupOpen || showChat);
   const roster = useResourceRead(teamAgentsResource, "agents", setupOpen);
   const retrySources = () => { retryTeams(); roster.retry(); };
   useRefreshSignal(() => { if (setupOpen) retrySources(); });
@@ -330,6 +330,7 @@ export default function CollaborationRoomView({
         {detailsPanel}</>}>{showChat ? <section className="collab-chat" aria-label="协作室聊天">
         {feedback}
         <RoomMessages
+          userLabel={teamCatalog?.teams[0]?.labels?.user}
           key={taskId}
           messages={messages}
           sending={busy}

@@ -30,6 +30,7 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
+pub(crate) const TOOL_REVISION: u32 = 9;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1280,6 +1281,8 @@ mod tests {
         );
         let send = || {
             Command::MailboxSend(mailbox::Send {
+                task_id: None,
+                item_id: None,
                 session: other.clone(),
                 message: "desktop delivery".into(),
             })

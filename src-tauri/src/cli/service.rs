@@ -65,6 +65,13 @@ pub(crate) enum Command {
         id: String,
     },
     AgentSelf,
+    AgentHealth {
+        id: String,
+    },
+    AgentTemplates,
+    SessionPermissions(super::authority::Permissions),
+    TeamUpdate(super::team::TeamUpdate),
+    TeamUpdatePosition(super::team::PositionUpdate),
     TeamShow,
     TeamAddMember(super::team::Membership),
     TeamRemoveMember(super::team::Membership),
@@ -254,6 +261,11 @@ impl Command {
                 | RuntimeList
                 | AgentList { .. }
                 | AgentGet { .. }
+                | AgentHealth { .. }
+                | AgentTemplates
+                | SessionPermissions(_)
+                | TeamUpdate(_)
+                | TeamUpdatePosition(_)
                 | AgentCreate(_)
                 | AgentPublish(_)
                 | TeamAddMember(_)
@@ -298,6 +310,8 @@ impl Command {
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
                 | Self::AgentPublish(_)
+                | Self::TeamUpdate(_)
+                | Self::TeamUpdatePosition(_)
                 | Self::TeamAddMember(_)
                 | Self::TeamRemoveMember(_)
                 | Self::TeamAppoint(_)
@@ -581,10 +595,24 @@ impl Service {
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }
+            Command::AgentTemplates => {
+                let items=crate::agent::list_agent_templates(&self.home)?.templates.into_iter()
+                  .filter(|t|t.input.allow_team_create)
+                  .map(|t| json!({"id":t.version.id,"revision":t.version.revision,"name":t.input.name})).collect::<Vec<_>>();
+                Ok(json!({"items":items}))
+            }
+            Command::AgentHealth { id } => {
+                crate::agent::health(&self.db, &self.home, &self.access()?, &id)
+            }
+            Command::SessionPermissions(p) => {
+                super::authority::permissions(&self.db, &self.access()?, p)
+            }
             Command::TeamShow => {
                 super::team::show(&self.db, &self.home, &self.verified_session(None)?)
             }
-            Command::TeamAddMember(_)
+            Command::TeamUpdate(_)
+            | Command::TeamUpdatePosition(_)
+            | Command::TeamAddMember(_)
             | Command::TeamRemoveMember(_)
             | Command::TeamAppoint(_)
             | Command::TeamDismiss(_)
@@ -760,7 +788,7 @@ impl Service {
                 Ok(json!({"listening":false,"exit":code}))
             }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","room"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","room"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -1225,7 +1253,9 @@ impl Service {
                 let session = self.verified_session(None)?;
                 return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
             }
-            command @ (Command::TeamAddMember(_)
+            command @ (Command::TeamUpdate(_)
+            | Command::TeamUpdatePosition(_)
+            | Command::TeamAddMember(_)
             | Command::TeamRemoveMember(_)
             | Command::TeamAppoint(_)
             | Command::TeamDismiss(_)

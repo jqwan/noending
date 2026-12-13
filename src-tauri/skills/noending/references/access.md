@@ -20,7 +20,7 @@ CLI 使用 [access.json](access.json) 中绑定 NoEnding Home 的绝对入口。
 - `running` 时即使 `window_open=false`，后台也在工作。查看 `terminals` 和 `busy_reason` 判断能否重启。核对实际构建用 `development`、`version`、`build_id`，核对是否换了进程用 `instance_id`。
 - `stopped` 表示后台已停止。独立 CLI 的普通业务请求不会唤起后台，已接入的外部会话可通过受管连接器唤醒。遇到 `starting`、`stopping` 或 `unresponsive` 时稍后复查。需要持续观察时，CLI 可用 `ne service status --watch`，按 Ctrl+C 结束。
 
-仅在用户明确要求时，从外部终端或外部应用执行以下操作。内嵌终端管理后台时只可通过 CLI 或 MCP 查状态。管理后台无需项目授权，也不会获得会话身份或档案权限。
+仅在用户明确要求时，从外部终端或外部应用执行以下操作。内嵌终端管理后台时只可通过 CLI 或 MCP 查状态。管理后台无需项目授权，也不会获得会话身份或档案文件访问权。
 
 | 用户要求 | CLI | MCP | 行为 |
 | --- | --- | --- | --- |

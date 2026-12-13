@@ -120,7 +120,7 @@ mod tests {
         agent,
         cli::access::Access,
         domain::AgentTool,
-        workspace::{file_permissions, wiring::WorkspaceLayer},
+        workspace::wiring::WorkspaceLayer,
     };
 
     #[test]
@@ -192,7 +192,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(project.visibility, "normal");
-        assert!(!file_permissions::load(&home, &project).unwrap().vault);
         let archived = db.get_session(&archived).unwrap().unwrap();
         assert_eq!(archived.project_id, before.project_id);
         assert!(archived.archived_at.is_some());

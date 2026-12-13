@@ -4,6 +4,7 @@ import { DetailList, DetailLoading, DetailSection } from "../../components/Detai
 import Icon from "../../components/Icon";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { TargetTeamPositionKind } from "../../types";
+import { teamLabels } from "./positionRules";
 import { usePositionDialog } from "./PositionDialogs";
 import TeamPositionItem from "./TeamPositionItem";
 import { teamAgentsResource, useWorkspaceTeam } from "./teamResources";
@@ -17,7 +18,7 @@ export default function TargetAppointmentSection({ kind, targetId, navigate }: {
   const editor = usePositionDialog();
   const position = team?.positions.find(candidate => candidate.kind === kind && candidate.target_id === targetId);
   const agents = useResourceRead(teamAgentsResource, "agents", Boolean(position?.members.length));
-  const title = kind === "project_lead" ? "项目负责人" : "任务负责人";
+  const title = teamLabels(team)[kind];
   return <>
     <DetailSection sectionId={kind} label={title} title={<><Icon name="team" />{title}</>}>
       {error && <ReadFailure message={`读取团队失败。${error}`} retry={retry} />}

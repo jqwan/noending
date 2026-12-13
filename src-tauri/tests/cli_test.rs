@@ -714,6 +714,7 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
         serde_json::from_value(catalog["teams"][0].clone()).unwrap(),
         noending::agent::TeamEdit::Update {
             input: noending::agent::TeamInput {
+                labels: Default::default(),
                 name: "Renamed workspace team".into(),
                 description: String::new(),
                 guidelines: String::new(),
@@ -1090,6 +1091,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }
         }
         ControlCommand::Resume { .. }
+        | ControlCommand::AgentSessionStatus { .. }
         | ControlCommand::StartAgent(_)
         | ControlCommand::Handoff { .. }
         | ControlCommand::Service { .. }

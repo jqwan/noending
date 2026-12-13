@@ -15,6 +15,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Receipt {
     command_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    member_launch: Option<uuid::Uuid>,
     result: Option<CliResult<Value>>,
 }
 fn path(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<PathBuf> {
@@ -116,6 +118,41 @@ pub(crate) fn execute_at(
     command: &[u8],
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
+    execute_record(path, command, None, run)
+}
+pub(crate) fn execute_launch(
+    home: &NoEndingHome,
+    id: &str,
+    session: &str,
+    command: &[u8],
+    member: Option<uuid::Uuid>,
+    run: impl FnOnce() -> CliResult<Value>,
+) -> CliResult<Value> {
+    execute_record(&path(home, id, Some(session))?, command, member, run)
+}
+
+pub(crate) fn member_launch(
+    home: &NoEndingHome,
+    id: &str,
+    session: &str,
+) -> CliResult<(uuid::Uuid, Option<CliResult<Value>>)> {
+    let missing = || CliError::new("not_found", "没有匹配的成员启动记录");
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path(home, id, Some(session))?)
+        .map_err(|_| missing())?;
+    file_lock::try_lock(&file).map_err(|_| CliError::new("request_running", "启动请求仍在处理"))?;
+    let receipt = read(&mut file)?;
+    Ok((receipt.member_launch.ok_or_else(missing)?, receipt.result))
+}
+
+fn execute_record(
+    path: &std::path::Path,
+    command: &[u8],
+    member_launch: Option<uuid::Uuid>,
+    run: impl FnOnce() -> CliResult<Value>,
+) -> CliResult<Value> {
     transport::private_dir(path.parent().unwrap())?;
     let mut file = file_lock::exclusive(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -141,6 +178,7 @@ pub(crate) fn execute_at(
         });
     }
     let mut receipt = Receipt {
+        member_launch,
         command_hash,
         result: None,
     };

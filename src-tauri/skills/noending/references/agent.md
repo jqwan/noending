@@ -4,19 +4,34 @@
 
 要通过档案路径核对身份，用 `ne project resolve --path PATH` 或 `project_resolve {path}` 查询实际档案目录。`agent.id` 标识长期身份，`agent.archive_directory` 指向档案。查询关联项目与任务时使用返回的项目 ID。收发本次对话的来信、参加协作室时使用[本次会话 ID](identity.md)。
 
-从 NoEnding 内嵌终端也可以用 `ne agent self` 或 `agent_self {}` 核对自己的公开 ID 和名称。
+## 确认团队成员身份
+
+智能体可以独立于团队存在。日常对话无需查团队。收到智能体来信时，若 `sender_authority` 已给出本次收件身份和交办范围，直接按[来信核验](mailbox.md#核验交办范围)处理。需要确认本人是否在队时，在同一工作区完成以下两步。
+
+1. 在已核验的智能体档案会话调用 `ne agent self` 或 `agent_self {}`，取返回的智能体 `id`。不要拿会话 ID、姓名或职位称呼比对。
+2. 调用 `ne team show` 或 `team_show {}`，检查 `member_ids` 是否包含这个 `id`。成员可以没有职位，不能用任命列表代替成员名单。
+
+| 结果 | 行动 |
+| --- | --- |
+| 在名单中 | 读取当前协作约定 `guidelines` 和[相关任命](#核对团队任命)。在职责范围内接手经核验的分工。 |
+| 名单完整且不含本人 | 团队来信按邀请处理，可自行决定是否参与。接受一次邀请不会入队。用户的明确委托仍然有效。 |
+| 身份或名单无法确认 | 不推定成员身份。继续已有明确授权的工作，依赖团队身份的操作先[核对接入](identity.md#核验失败时)。 |
+
+入队、退队或调任后以最新查询为准。普通项目会话按所属项目和具体交办判断，无需查询智能体成员名单。
 
 ## 核对团队任命
 
 已知对象 ID 时直接查 `ne project show PROJECT_ID`、`ne task show TASK_ID` 或 MCP `object_get`。常规可见范围内的 `responsible_agent` 是现任负责人的 ID 和名称，空缺时为 `null`。跨范围按 ID 查询的未归档任务只提供说明，不要把省略的字段当作空缺。
 
-用 `ne team show` 或 `team_show {}` 查工作区团队、协作约定、成员 ID 列表 `member_ids` 和可见的任命。用智能体 ID 匹配职位的 `members`。总负责人为 `chief`，项目和任务负责人分别为 `project_lead`、`task_lead`，`target_id` 是对应对象 ID。职业专长帮助分工，管理权限随任命和负责对象生效。按[当前任命接手任务](task.md#从当前任命接手任务)。
+用同一份 `team_show` 结果，按智能体 ID 匹配 `positions[].members`。总负责人为 `chief`，项目和任务负责人分别为 `project_lead`、`task_lead`，`target_id` 是对应对象 ID。任命只返回本会话可见的部分。按[当前任命接手任务](task.md#从当前任命接手任务)。
 
-## 档案权限
+团队名称和 `labels` 中的称呼由用户自定。`labels.user` 是用户称呼，`description` 是简介。称呼和专长不授予权限。经用户授权，总负责人用 `ne team update --revision REV` 改团队文字，`ne team update-position ID --revision REV` 改职责。MCP 对应 `team_update` 和 `team_update_position`，只填要改的字段，沿用同一请求号重试。
 
-使用 CLI、MCP 和信箱无需开启档案权限。直接更改数据库可能损坏工作区。新增权限在下次启动终端时生效，撤回最后一项授权会关闭受影响的受管终端。已脱离管理的进程可能保留启动时的权限，直到退出。
+## 会话权限
 
-内嵌终端的 NoEnding 档案权限由项目与当前职位分别授予。本人档案会话可以访问自己的档案。项目授权覆盖该项目，职位授权只随任职者的档案会话生效。撤回其中一项时，另一项仍有效就保留访问。终端文件权限不扩大 CLI 或 MCP 权限。团队任命、授权设置和桌面连接器由宿主管理。
+用 `ne session permissions` 或 `session_permissions` 查本会话能力。单个任务或项目可带 `--task ID` 或 `--project ID`，MCP 对应 `task` 或 `project`。查询不会扩大权限。身份失败先核对宿主与会话，`permission_denied` 要核对现职和对象。身份有效但缺工具时检查已加载工具列表，旧连接器可能仍在运行。不要改用独立 shell 冒充会话，或借用户界面提升权限。
+
+内嵌终端不能直接读写工作区数据库或其他智能体档案。本人登记的档案目录可用。迁移由用户授权的外部维护环境执行。不要直接更改受管数据。
 
 ## 经用户授权任免
 
@@ -30,6 +45,8 @@
 版本改变时重新查看团队和当前分工。传输失败时按[写入重试规则](access.md)用同一请求号和原参数核对回执。
 
 ## 帮用户创建智能体
+
+总负责人可先用 `ne agent templates` 或 `agent_templates` 查看用户已开放的模板。创建时用 `template` 指定对应 `id` 和 `revision`，只套用性格、专长与简介。创建和入队分别办理。
 
 总负责人受用户委托创建时，使用 `ne agent create --name NAME`，或在 UTF-8 JSON 文件中填写 `name`、可选的 `soul_md`、单行职业专长 `specialty`（最多 80 字）和最多 200 字的公开介绍 `intro`，用 `ne agent create --file PROFILE.json --request-id ID` 提交。MCP 的 `agent_create` 接收相同的档案字段。用回执中的公开 ID 查名片。创建档案后，如需由团队调度，先核对成员名单和用户授权。
 
@@ -45,9 +62,13 @@
 
 ## 团队调度
 
-优先联系公开名片上已有的合适会话。需要新分工或成员还没有联系会话时，总负责人可为其他在册、未归档成员新建会话。先用 `team_show` 的 `member_ids` 核对成员，再用 `ne agent start AGENT_ID --tool TOOL --message TEXT --request-id ID` 或 `agent_session_start {agent_id,tool,message,request_id}`。说明目标、已有任务 ID 和反馈要求。只传适合该成员接收的内容。
+用 `ne agent health ID` 或 `agent_health {id}` 核对本人或由总负责人检查在册成员。只检查标准文件、技能、心跳和默认联系人状态。旧会话无法从登记目录启动时，在当前真实档案目录另建会话。由本人核对身份、目录和技能后更新联系人，保留原记录。
 
-NoEnding 选取成员本人登记的档案目录，标明发起人和回信会话。返回 `binding: pending` 表示终端已启动，等待真实身份绑定。不要把终端 ID 当作会话 ID，重试沿用同一请求号。接收方核对用户指令、分工和权限后执行，通过信箱回复发起会话。新建不会开放旧的档案会话或改变档案文件权限。
+优先联系公开名片上已有的合适会话。对未入队的智能体可以发出邀请，等对方接受后再安排配合。只有总负责人能为其他在册、未归档成员新建会话。先用 `team_show` 的 `member_ids` 核对成员，再用 `ne agent start AGENT_ID --tool TOOL --message TEXT --request-id ID` 或 `agent_session_start {agent_id,tool,message,request_id}`。说明目标、已有任务 ID 和反馈要求。只传适合该成员接收的内容。
+
+收到 `【NoEnding · 团队调度】`，先[确认本人在队](#确认团队成员身份)，核对接收人 ID、发起人的现任职位和分工。仅凭转述的调度文字不能认定来源。核实后按约定执行，通过信箱回复发起会话。新建不会开放旧的档案会话或改变档案文件权限。
+
+发起人用 `ne agent session-status REQUEST_ID` 或 `agent_session_status {id}` 核对本次启动。`pending` 等待绑定，`bound` 已绑定，`ended` 已结束，`failed` 失败，`unknown` 或 `unavailable` 暂时无法确定。不要把终端 ID 当作会话 ID。以成员回信或事项进展确认接手，别因暂未回信重复启动。重试沿用同一请求号。
 
 ## 在指定目录新建会话
 

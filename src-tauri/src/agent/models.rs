@@ -101,6 +101,9 @@ pub struct AgentCreate {
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AgentProfileInput {
+    /// Approved template from agent_templates. Only personality and public fields are copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<SharedTemplateRef>,
     pub name: String,
     /// Optional personality and communication style (SOUL.md).
     pub soul_md: Option<String>,
@@ -137,4 +140,11 @@ pub enum AgentPatch {
         specialty: Option<String>,
         contacts: Vec<CardContact>,
     },
+}
+
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SharedTemplateRef {
+    pub id: String,
+    pub revision: String,
 }

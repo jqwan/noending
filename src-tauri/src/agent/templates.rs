@@ -48,6 +48,8 @@ pub struct AgentTemplateVersion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTemplateInput {
+    #[serde(default)]
+    pub allow_team_create: bool,
     pub name: String,
     pub documents: AgentTemplateDocuments,
 }
@@ -210,6 +212,7 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
         None if initialized.is_some() => return Ok(()), // Deleted by the user.
         None => (
             AgentTemplateInput {
+                allow_team_create: false,
                 name: member.name.into(),
                 documents: AgentTemplateDocuments::default(),
             },
@@ -292,6 +295,7 @@ mod tests {
         let member = &preset::MORA;
         let receipt = root.join(".mora-initialized");
         let input = AgentTemplateInput {
+            allow_team_create: false,
             name: "已改名".into(),
             documents: AgentTemplateDocuments {
                 agents: None,

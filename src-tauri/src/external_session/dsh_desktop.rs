@@ -245,7 +245,7 @@ mod tests {
             fs::read(path.join("noending-connector.json")).unwrap(),
             original
         );
-        let current = Path::new("/qa/data/desktop-connector/v8/ne");
+        let current = Path::new("/qa/data/desktop-connector/v9/ne");
         ensure_endpoint(path, current, "/qa").unwrap();
         let installed: serde_json::Value =
             serde_json::from_slice(&fs::read(path.join("noending-connector.json")).unwrap())
@@ -263,13 +263,13 @@ mod tests {
         let data = root.join("vault/data");
         fs::create_dir_all(&data).unwrap();
         std::os::unix::fs::symlink("vault/data", root.join("data")).unwrap();
-        let new = data.join("desktop-connector/v8/ne");
+        let new = data.join("desktop-connector/v9/ne");
         for base in [root.join("data"), data.clone()] {
             let profile = tempfile::tempdir().unwrap();
             let old = base.join("desktop-connector/v7/ne");
             ensure_endpoint(profile.path(), &old, home).unwrap();
             assert!(
-                ensure_endpoint(profile.path(), &data.join("desktop-connector/v9/ne"), home)
+                ensure_endpoint(profile.path(), &data.join("desktop-connector/v10/ne"), home)
                     .is_err()
             );
             ensure_endpoint(profile.path(), &new, home).unwrap();

@@ -96,14 +96,14 @@ pub async fn get_session_permissions(
         use serde_json::json;
         let session = db.get_session(&session_id)?.ok_or_else(|| other("会话不存在"))?;
         let agent_id = agent::session_agent_id(&db, &session_id)?;
-        let roles = agent::session_positions(&db, &home, &session, agent_id)?;
+        let (labels,roles) = agent::session_appointments(&db, &home, &session, agent_id)?;
         let has = |kind| roles.iter().any(|role| role.kind == kind);
         let history = if has(TeamPositionKind::TaskLead) || has(TeamPositionKind::ProjectLead) { "assigned" }
             else if session.project_id.is_some() { "project" } else { "self" };
         let positions: Vec<_> = roles.iter().map(|p| json!({"id":p.role.version.id,
             "kind":p.kind,"name":p.role.content.name,"target_id":p.target_id})).collect();
         Ok(json!({"session_id":session_id,"project_id":session.project_id,"agent_id":agent_id,
-            "history_scope":history, "summary_workspace":has(TeamPositionKind::Chief),"positions":positions}))
+            "labels":labels,"history_scope":history, "summary_workspace":has(TeamPositionKind::Chief),"positions":positions}))
     }).await?
 }
 

@@ -152,7 +152,7 @@ impl Binding {
         // Retry overlapping commits, never accept a torn snapshot.
         for _ in 0..3 {
             let bound = self.session.get();
-            let before = stamp(&self.scope, &self.db, &self.home)?;
+            let before = stamp(&self.db)?;
             let current = FileScope::resolve(
                 &self.db,
                 &self.home,
@@ -171,7 +171,7 @@ impl Binding {
                             && s.source_path == bound.source
                     }),
                 };
-            if before == stamp(&self.scope, &self.db, &self.home)? {
+            if before == stamp(&self.db)? {
                 return Ok(matches);
             }
         }
@@ -225,15 +225,11 @@ impl Binding {
 }
 
 impl Boundary {
-    fn marker(home: uuid::Uuid, layout: Layout) -> uuid::Uuid {
+    fn marker(home: uuid::Uuid, identity: &[u8]) -> uuid::Uuid {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(home.as_bytes());
-        match layout {
-            Layout::Owner(id) => hash.update(id.as_bytes()),
-            Layout::Granted => hash.update(b"vault"),
-            Layout::Private => return home,
-        }
+        hash.update(identity);
         uuid::Uuid::from_bytes(hash.finalize()[..16].try_into().unwrap())
     }
 
@@ -256,15 +252,23 @@ impl Boundary {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             other => other?,
         };
-        let layouts: Vec<Layout> = serde_json::from_slice(&data)?;
+        // Old crash journals can contain the removed profile. It is only
+        // accepted here to release its marker, never as a launch policy.
+        #[derive(serde::Deserialize)]
+        enum JournalEntry {
+            Owner(uuid::Uuid),
+            Granted,
+        }
+        let layouts: Vec<JournalEntry> = serde_json::from_slice(&data)?;
         if layouts.is_empty() {
             return Ok(());
         }
         for layout in layouts {
-            if layout == Layout::Private {
-                return Err(other("无效的终端隔离恢复记录。"));
-            }
-            let mut lease = Lease::with_id(Self::marker(seed, layout))?;
+            let id = match layout {
+                JournalEntry::Owner(agent) => Self::marker(seed, agent.as_bytes()),
+                JournalEntry::Granted => Self::marker(seed, b"vault"),
+            };
+            let mut lease = Lease::with_id(id)?;
             for old in previous {
                 lease.apply(old, 0, 0)?;
             }
@@ -302,9 +306,9 @@ impl Boundary {
         use std::collections::btree_map::Entry;
         let describe =
             |lease: &Lease| -> Result<_> { Ok((lease.id, serde_json::to_string(&lease.checks)?)) };
-        if layout == Layout::Private {
+        let Layout::Owner(agent) = layout else {
             return describe(&self.lease);
-        }
+        };
         let mut active = self
             .policies
             .lock()
@@ -317,18 +321,9 @@ impl Boundary {
         let lease = match active.entry(layout) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let own = if let Layout::Owner(id) = layout {
-                    Some(self.root.join("agents").join(id.to_string()))
-                } else {
-                    None
-                };
-                let mut lease = Lease::with_id(Self::marker(self.lease.id, layout))?;
-                super::isolation::windows::apply(
-                    &mut lease,
-                    &self.root,
-                    layout == Layout::Granted,
-                    own.as_deref(),
-                )?;
+                let own = self.root.join("agents").join(agent.to_string());
+                let mut lease = Lease::with_id(Self::marker(self.lease.id, agent.as_bytes()))?;
+                super::isolation::windows::apply(&mut lease, &self.root, Some(&own))?;
                 for old in &self.previous {
                     lease.protect_object(old, FILE_ALL_ACCESS)?;
                 }
@@ -623,7 +618,7 @@ fn prepare(
         launch_agent: target.launch_agent_id,
     };
     if !binding.valid() {
-        return Err(crate::error::other("终端身份或档案权限已变更，无法启动。"));
+        return Err(crate::error::other("终端身份或目录范围已变更，无法启动。"));
     }
     let observed;
     let mut environment = Vec::new();
@@ -726,9 +721,9 @@ fn prepare(
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
-    // Native admission and ACL setup may outlive an appointment.
+    // Native admission and ACL setup may outlive the launch identity.
     if !binding.valid() {
-        return Err(other("终端身份或档案权限已变更，无法启动。"));
+        return Err(other("终端身份或目录范围已变更，无法启动。"));
     }
     Ok(Prepared {
         command: cmd,
@@ -1058,7 +1053,9 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     let _db = crate::storage::Db::open(&home.db_path).unwrap();
     let acquire = || Boundary::acquire(&home, Some(&root));
     let boundary = acquire().unwrap();
-    let (id, _) = boundary.policy(Layout::Granted).unwrap();
+    let agent = uuid::Uuid::new_v4();
+    std::fs::create_dir_all(home.root.join("agents").join(agent.to_string())).unwrap();
+    let (id, _) = boundary.policy(Layout::Owner(agent)).unwrap();
     let marker = Marker::from_id(id).unwrap();
     let path = home.data_dir.join("codex-windows-desktop-mailbox.json");
     crate::cli::transport::publish_private(&path, "fixture").unwrap();

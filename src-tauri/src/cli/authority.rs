@@ -6,6 +6,8 @@ use super::{
     CliError, CliResult,
 };
 use crate::{session_control::ControlCommand, storage::Db, workspace::home::NoEndingHome};
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
 
 fn require(allowed: bool) -> CliResult<()> {
     if allowed {
@@ -157,7 +159,13 @@ impl Service {
         let access = self.access()?;
         access.check_read(&self.db, &self.home, command)?;
         match command {
-            AgentCreate(_) | TeamAddMember(_) | TeamRemoveMember(_) => require(access.is_chief()),
+            AgentHealth { .. } | SessionPermissions(_) => Ok(()),
+            TeamUpdate(_)
+            | TeamUpdatePosition(_)
+            | AgentTemplates
+            | AgentCreate(_)
+            | TeamAddMember(_)
+            | TeamRemoveMember(_) => require(access.is_chief()),
             AgentPublish(_) => require(access.agent_id.is_some()),
             CreateTask { projects, .. } => require(manages_projects(&self.db, &access, projects)?),
             UpdateTask { id, .. }
@@ -194,6 +202,9 @@ impl Service {
             SessionControl {
                 command: ControlCommand::Resume { session },
             } => check_resume(&self.db, &self.home, &access, session),
+            SessionControl {
+                command: ControlCommand::AgentSessionStatus { .. },
+            } => require(access.is_chief()),
             SessionControl {
                 command: ControlCommand::StartAgent(start),
             } => {
@@ -238,4 +249,42 @@ impl Service {
             _ => Err(super::access::denied()),
         }
     }
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Permissions {
+    pub task: Option<String>,
+    pub project: Option<String>,
+}
+
+pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serde_json::Value> {
+    use serde_json::json;
+    let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
+        "team_update":a.is_chief(),"manage_members":a.is_chief(),"agent_create":a.is_chief(),
+        "agent_session_start":a.is_chief(),"agent_publish":a.agent_id.is_some(),
+        "requires_user_authorization":["appointments","team_changes"],
+        "api_revision":crate::external_session::TOOL_REVISION});
+    match (p.task, p.project) {
+        (Some(_), Some(_)) => {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "一次只查询一个任务或项目",
+            ))
+        }
+        (Some(task), None) => {
+            let execute = crate::workspace::task_items::can_execute(&db.read(), &task, &a.session)?;
+            let manage = manages_task(db, a, &task)?;
+            info["task"] = json!({"id":task,"read":a.task_read(&task)||execute,"append_progress":execute,
+              "manage":manage,"task_lead":a.leads_task(&task)});
+        }
+        (None, Some(project)) => {
+            let read = a.project_read(&project);
+            info["project"] = json!({"id":project,"read":read,"project_lead":a.leads_project(&project),
+               "read_history":a.project_raw_read(&project),
+               "manage":read && manages_projects(db,a,std::slice::from_ref(&project))?});
+        }
+        _ => {}
+    }
+    Ok(info)
 }

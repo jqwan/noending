@@ -122,6 +122,7 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     let roots = profile_roots(&f);
     let name = "验收模板";
     let input = agent::AgentTemplateInput {
+        allow_team_create: false,
         name: name.into(),
         documents: agent::AgentTemplateDocuments {
             agents: Some("# 运行指南\n\n只执行已确认的验收工作。\n".into()),
@@ -194,6 +195,7 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     let other = agent::save_agent_template(
         &f.home,
         agent::AgentTemplateInput {
+            allow_team_create: false,
             name: "发布手册模板".into(),
             documents: agent::AgentTemplateDocuments {
                 intro: Some(replacement.into()),
@@ -478,7 +480,7 @@ fn preset_members_keep_their_identity_and_respect_dismissal_and_deletion() {
     assert_eq!(members.len(), 5);
     assert!(members.contains(&serde_json::json!(profile.id)));
     assert!(!members.contains(&serde_json::json!(same_name.id)));
-    assert_eq!(positions[0]["file_permissions"]["vault"], false);
+    assert!(positions[0].get("file_permissions").is_none());
     let team_preset = include_str!("../src/agent/templates/teams/workspace-steward.toml")
         .parse::<toml_edit::Document>()
         .unwrap();
@@ -1635,6 +1637,7 @@ fn team_members_persist_after_dismissal_and_retired_roles_cannot_be_created() {
             &workspace_team(&f),
             Update {
                 input: agent::TeamInput {
+                    labels: Default::default(),
                     name: " 发布组 ".into(),
                     description: "交付前核对".into(),
                     guidelines: "验收后记录证据。".into(),

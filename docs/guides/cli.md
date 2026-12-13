@@ -43,7 +43,7 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 应用更新只维护内置定义、操作参考及访问入口，保留其他支持文件；项目／用户级停用和删除源文件的卸载不会在重启时被恢复。存储位置变更后保留现有技能源和加载链接，更新它们访问的 Home。同名、未经应用管理的目录会保留，不自动覆盖。
 
-macOS 内嵌终端中的 Codex、Claude Code、Pi、Antigravity 及其子进程沿用工具本身的访问设置。NoEnding 按项目控制[NoEnding 档案权限](agent-roles.md#终端文件权限)，普通项目和工具数据目录按本机权限访问。内嵌终端中的 `ne` 和 MCP 通过桌面端的本地连接访问工作区，桌面端逐次核验会话身份和当前操作权限。
+macOS 内嵌终端中的 Codex、Claude Code、Pi、Antigravity 及其子进程沿用工具本身的访问设置。NoEnding 对工作区数据库和智能体档案实行[终端文件隔离](agent-roles.md#终端文件权限)，普通项目和工具数据目录按本机权限访问。内嵌终端中的 `ne` 和 MCP 通过桌面端的本地连接访问工作区，桌面端逐次核验会话身份和当前操作权限。
 
 启动时，NoEnding 只在本次终端的隔离配置里信任已通过权限检查的工作目录，方便来信和定时指令自动唤醒会话。运行工具中明确拒绝信任的设置仍然有效。登录和独立的风险确认仍由用户完成。
 
@@ -249,7 +249,11 @@ ne agent publish --file card.json --request-id publish-card
 
 ## 工作区团队与任免
 
-`ne team show` 返回成员 ID 列表 `member_ids`、团队协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。任命或调任前请核对 `file_permissions.vault`，开启时该席位会授予任职者[档案权限](agent-roles.md#终端文件权限)。仅可在桌面界面修改这一设置。
+`ne team show` 返回 `member_ids`、`labels`、协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。称呼只影响显示。
+
+- 总负责人经用户授权可调用 `ne team update --revision REV`，只传需要改的 `--name`、`--description`（简介）、`--guidelines`、`--user-label`、`--chief-label`、`--member-label`、`--project-lead-label` 和 `--task-lead-label`。修改某席职责用 `ne team update-position POSITION_ID --revision REV --description TEXT --prompt TEXT`。写操作可带 `--request-id ID`。
+- `ne session permissions [--task ID | --project ID]` 核对本人能力。`ne agent health AGENT_ID` 查看本人或总负责人名下成员的初始化、公开联系入口、技能和心跳情况。`ne agent templates` 仅供总负责人列出允许初始化的模板。`ne agent create --file PROFILE.json` 可传 `template: {id, revision}`。
+- `ne agent session-status REQUEST_ID` 供发起人查询成员启动回执的绑定进度。`ne mailbox send --session SESSION_ID --message TEXT --task TASK_ID [--item ITEM_ID]` 可关联本地任务。读信时用 `sender_authority.assignment` 核实最新范围。
 
 ```sh
 ne team show

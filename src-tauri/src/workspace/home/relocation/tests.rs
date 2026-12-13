@@ -3,7 +3,7 @@ use crate::{
     agent::{self, RoleContent, TeamEdit, TeamPositionKind},
     domain::AgentTool,
     storage::Db,
-    workspace::{file_permissions as grants, home::migrate_data_root, wiring::WorkspaceLayer},
+    workspace::{home::migrate_data_root, wiring::WorkspaceLayer},
 };
 
 fn home(path: &Path) -> NoEndingHome {
@@ -86,7 +86,7 @@ fn only_authenticated_stages_can_be_recovered_and_retries_take_a_fresh_copy() {
 }
 
 #[test]
-fn archive_move_preserves_appointments_permissions_and_native_session_after_rescan() {
+fn archive_move_preserves_appointments_and_native_session_after_rescan() {
     for vault in [false, true] {
         let root = tempfile::tempdir().unwrap();
         move_profile(root.path(), vault);
@@ -180,6 +180,7 @@ fn move_profile(destination: &Path, managed: bool) {
         &layer,
         &roots,
         agent::AgentProfileInput {
+            template: None,
             name: "Owner".into(),
             soul_md: None,
             intro: None,
@@ -229,19 +230,8 @@ fn move_profile(destination: &Path, managed: bool) {
         },
     )
     .unwrap();
-    let permissions = grants::ProjectFilePermissions { vault: true };
-    let assigned = agent::change_team(
-        &db,
-        &old,
-        team.version,
-        TeamEdit::SetPositionPermissions {
-            position_id,
-            file_permissions: permissions,
-        },
-    )
-    .unwrap();
+    let assigned = team;
     assert!(assigned.member_ids.contains(&owner));
-    grants::save(&db, &old, &project.id, Default::default(), permissions).unwrap();
     let rel = PathBuf::from("agents").join(owner.to_string());
     let archive = old.root.join(&rel);
     fs::write(archive.join("personal/.note"), "private").unwrap();
@@ -365,12 +355,10 @@ fn move_profile(destination: &Path, managed: bool) {
     assert_eq!(moved_seat.members, [owner]);
     assert_eq!(moved_seat.target_id.as_ref(), Some(&task.id));
     assert_eq!(moved_seat.role.content.prompt, "Check");
-    assert_eq!(moved_seat.file_permissions, permissions);
     assert_eq!(
         std::fs::read_to_string(new.root.join("role-templates/local.toml")).unwrap(),
         "local content"
     );
-    assert_eq!(grants::load(&new, &project).unwrap(), permissions);
     assert_eq!(db.mailbox_unread(&sid).unwrap(), 1);
     let after = db.get_session(&sid).unwrap().unwrap();
     assert_eq!(after.project_id.as_ref(), Some(&project.id));

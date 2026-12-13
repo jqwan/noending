@@ -124,7 +124,7 @@ export default function CollaborationSetupModal({
           </div>}
           {!page && !error && <DetailLoading>正在读取候选会话…</DetailLoading>}
           {page && !page.items.length && !error && !busy && <p className="muted small">
-            {filter ? "没有匹配的会话。" : projectId || agentId ? "所选来源没有会话。" : "暂无候选会话。候选来自任务负责人、关联项目负责人及关联普通项目。"}
+            {filter ? "没有匹配的会话。" : projectId || agentId ? "所选来源没有会话。" : "暂无候选会话。请检查本任务及关联项目的任命和可用会话。"}
           </p>}
           {page && page.items.length > 0 && <ul className="collab-candidate-list collab-setup-scroll" aria-label="候选会话列表" tabIndex={0}>
             {page.items.map(candidate => {

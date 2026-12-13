@@ -265,24 +265,6 @@ pub fn get_project_detail(
     })
 }
 
-/// Only the desktop detail page can change these grants. Never expose a
-/// setter through the terminal broker, CLI or MCP.
-#[tauri::command]
-pub async fn set_project_file_permissions(
-    home: State<'_, NoEndingHome>,
-    state: State<'_, AppState>,
-    project_id: String,
-    expected: crate::workspace::file_permissions::ProjectFilePermissions,
-    permissions: crate::workspace::file_permissions::ProjectFilePermissions,
-) -> Result<()> {
-    let db = state.db.clone();
-    let home = home.inner().clone();
-    run_on_blocking_worker(move || {
-        crate::workspace::file_permissions::save(&db, &home, &project_id, expected, permissions)
-    })
-    .await?
-}
-
 #[tauri::command]
 pub async fn get_project_file_roots(
     state: State<'_, AppState>,

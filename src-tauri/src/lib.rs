@@ -274,7 +274,6 @@ pub fn run() {
             commands::project::list_projects,
             commands::project::list_project_cards,
             commands::project::get_project_detail,
-            commands::project::set_project_file_permissions,
             commands::project::get_project_file_roots,
             commands::project::list_project_files,
             commands::project::read_project_file,

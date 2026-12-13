@@ -125,11 +125,6 @@ fn upgrade_preserves_tet_mora_local_fields_and_exact_original_bytes() {
         relocation_team_revision(&home).unwrap(),
         Some(version.clone())
     );
-    assert!(
-        !position_file_permissions_conn(&db.read(), &home, MORA)
-            .unwrap()
-            .vault
-    );
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     let shipped = workspace_preset().unwrap();
     let view = list_teams(&db, &home).unwrap().teams.pop().unwrap();
@@ -144,11 +139,6 @@ fn upgrade_preserves_tet_mora_local_fields_and_exact_original_bytes() {
         view.positions[0].role.content.description,
         shipped.chief.description
     );
-    assert!(
-        !position_file_permissions_conn(&db.read(), &home, MORA)
-            .unwrap()
-            .vault
-    );
     let backup = directory(&home).join(format!("workspace.v3-{version}.toml"));
     assert_eq!(fs::read_to_string(backup).unwrap(), original);
     assert_eq!(
@@ -162,7 +152,7 @@ fn upgrade_preserves_tet_mora_local_fields_and_exact_original_bytes() {
 }
 
 #[test]
-fn v4_retires_custom_grants_preserves_fixed_grants_and_does_not_fill_vacancies() {
+fn v4_ignores_old_archive_flags_and_keeps_members_and_duties() {
     let (_root, home, db) = fixture();
     add_project(&db, "project");
     let preset = workspace_preset().unwrap();
@@ -175,9 +165,6 @@ fn v4_retires_custom_grants_preserves_fixed_grants_and_does_not_fill_vacancies()
     );
     stored.preset = Some(old);
     stored.positions[0].members.clear();
-    stored.positions[0].file_permissions.vault = true;
-    stored.positions[1].file_permissions.vault = true;
-    stored.positions[2].file_permissions.vault = true;
     let mut role = preset.project_lead.clone();
     role.prompt = "本地项目职责".into();
     role.description.clear();
@@ -188,32 +175,28 @@ fn v4_retires_custom_grants_preserves_fixed_grants_and_does_not_fill_vacancies()
         role,
     );
     seat.members = vec![TET];
-    seat.file_permissions.vault = true;
     stored.positions.push(seat);
     let original = toml_edit::ser::to_string_pretty(&stored)
         .unwrap()
+        .replace(
+            "kind = \"chief\"",
+            "kind = \"chief\"\nfile_permissions = { vault = true }",
+        )
         .replace('\n', "\r\n");
     let path = workspace_team_path(&home);
     fs::write(&path, &original).unwrap();
-    let grants = |agent| {
-        position_file_permissions_conn(&db.read(), &home, agent)
-            .unwrap()
-            .vault
-    };
-    assert!(!grants(MORA));
-    assert!(grants(TET));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     let view = list_teams(&db, &home).unwrap().teams.pop().unwrap();
     assert_eq!(view.member_ids, [MORA, TET]);
     assert_eq!(view.positions.len(), 2);
     assert!(view.positions[0].members.is_empty());
-    assert!(view.positions[0].file_permissions.vault);
+    assert!(serde_json::to_value(&view).unwrap()["positions"][0]
+        .get("file_permissions")
+        .is_none());
     assert_eq!(view.positions[1].members, [TET]);
-    assert!(view.positions[1].file_permissions.vault);
     assert_eq!(view.positions[1].role.content.prompt, "本地项目职责");
     assert_eq!(view.positions[1].role.content.description, "");
     assert_eq!(view.content.guidelines, "本地约定");
-    assert!(!grants(MORA) && grants(TET));
     assert!(change_team(
         &db,
         &home,
@@ -301,92 +284,15 @@ fn unreadable_or_newer_team_is_never_rewritten_or_granted() {
     for text in [
         v3().replace("schema_version = 3", "schema_version = 4"),
         v3().replace("schema_version = 3", "schema_version = 99"),
-        v3().replace(
-            "kind = \"chief\"",
-            "kind = \"chief\"\nfile_permissions = {vault = true}",
-        ),
         v3().replace("kind = \"specialist\"", "kind = \"office\""),
     ] {
         fs::write(workspace_team_path(&home), &text).unwrap();
-        assert!(position_file_permissions_conn(&db.read(), &home, MORA).is_err());
         assert!(list_teams(&db, &home).is_err());
         assert_eq!(
             fs::read_to_string(workspace_team_path(&home)).unwrap(),
             text
         );
     }
-}
-
-#[test]
-fn desktop_grants_are_revisioned_and_follow_current_project_and_task_seats() {
-    use crate::workspace::{project::merge_projects, workstream};
-    let (_root, home, db) = fixture();
-    for id in ["a", "b"] {
-        add_project(&db, id);
-    }
-    let task = workstream::create_workstream(&db, "本次任务", "", &[]).unwrap();
-    let task_id = target_position_id(TeamPositionKind::TaskLead, &task.id);
-    let a = target_position_id(TeamPositionKind::ProjectLead, "a");
-    let b = target_position_id(TeamPositionKind::ProjectLead, "b");
-    let read = || list_teams(&db, &home).unwrap().teams.pop().unwrap();
-    let gui = |edit| change_team(&db, &home, read().version, edit);
-    let set = |id: Uuid, vault: bool| {
-        serde_json::from_value::<TeamEdit>(serde_json::json!({
-            "action": "set_position_permissions",
-            "position_id": id,
-            "file_permissions": { "vault": vault }
-        }))
-        .unwrap()
-    };
-    let allowed = || {
-        position_file_permissions_conn(&db.read(), &home, TET)
-            .unwrap()
-            .vault
-    };
-    let granted = |id: Uuid| {
-        read()
-            .positions
-            .into_iter()
-            .find(|p| p.role.version.id == id.to_string())
-            .unwrap()
-            .file_permissions
-            .vault
-    };
-
-    let stale = read().version;
-    assert!(!granted(a) && !granted(b) && !granted(task_id));
-    gui(set(a, true)).unwrap();
-    gui(set(b, true)).unwrap();
-    assert!(change_team(&db, &home, stale, set(a, false)).is_err());
-    assert!(!allowed());
-    gui(TeamEdit::Appoint {
-        agent_id: TET,
-        position_id: b,
-    })
-    .unwrap();
-    assert!(allowed() && granted(b));
-    // The unoccupied survivor cannot give its grant to an imported member.
-    assert_eq!(merge_projects(&db, "a", "b").unwrap().survivor, "a");
-    assert!(!granted(a) && !allowed());
-    assert!(gui(set(b, true)).is_err());
-    gui(set(a, true)).unwrap();
-    assert!(granted(a) && allowed());
-    gui(TeamEdit::Transfer {
-        agent_id: TET,
-        from_position_ids: vec![a],
-        to_position_id: task_id,
-    })
-    .unwrap();
-    assert!(granted(a) && !allowed());
-    gui(set(task_id, true)).unwrap();
-    assert!(allowed());
-    gui(set(task_id, false)).unwrap();
-    assert!(!allowed());
-    gui(set(task_id, true)).unwrap();
-    workstream::archive_workstream(&db, &task.id).unwrap();
-    workstream::delete_workstream_permanently(&db, &task.id).unwrap();
-    assert!(!allowed());
-    assert!(gui(set(task_id, true)).is_err());
 }
 
 #[test]
@@ -429,10 +335,6 @@ fn promoted_or_removed_members_cannot_reactivate_deleted_or_conflicting_seats() 
             agent_id: MORA,
             position_id: deleted,
         });
-        edit(SetPositionPermissions {
-            position_id: seat("a"),
-            file_permissions: ProjectFilePermissions { vault: true },
-        });
         workstream::archive_workstream(&db, &task.id).unwrap();
         workstream::delete_workstream_permanently(&db, &task.id).unwrap();
         merge_projects(&db, "a", "b").unwrap();
@@ -461,11 +363,6 @@ fn promoted_or_removed_members_cannot_reactivate_deleted_or_conflicting_seats() 
             });
         }
         assert!(vacant());
-        assert!(
-            !position_file_permissions_conn(&db.read(), &home, TET)
-                .unwrap()
-                .vault
-        );
         let stored = load(&directory(&home)).unwrap().unwrap().stored;
         assert_eq!(stored.previous_project_positions.len(), 2);
         assert!(stored.positions.iter().all(|p| p.members.is_empty()));
@@ -493,18 +390,12 @@ fn v4_with_a_deleted_lead_for_the_current_chief_is_still_readable() {
         preset.project_lead,
     );
     previous.members = vec![MORA];
-    previous.file_permissions.vault = true;
     stored.positions.push(previous);
     write_toml(&directory(&home), WORKSPACE_FILE, None, &stored).unwrap();
     let read = || list_teams(&db, &home).unwrap().teams.pop().unwrap();
     assert_eq!(read().positions[0].members, [MORA]);
     add_project(&db, "gone");
     assert!(read().positions[1].members.is_empty());
-    assert!(
-        !position_file_permissions_conn(&db.read(), &home, MORA)
-            .unwrap()
-            .vault
-    );
 }
 
 #[test]
@@ -564,12 +455,10 @@ fn membership_writer_rechecks_active_chief_and_rejects_non_membership_edits() {
     let add = || AddMember { agent_id: TET };
     let remove = || RemoveMember { agent_id: TET };
     apply(add()).unwrap();
-    assert!(apply(SetPositionPermissions {
-        position_id: CHIEF,
-        file_permissions: ProjectFilePermissions { vault: true }
+    assert!(apply(Update {
+        input: read().content
     })
     .is_err());
-    assert!(!read().positions[0].file_permissions.vault);
     assert!(apply(RemoveMember { agent_id: MORA }).is_err());
     let seat = CHIEF;
     let gui = |edit| change_team(&db, &home, read().version, edit).unwrap();
@@ -594,4 +483,69 @@ fn membership_writer_rechecks_active_chief_and_rejects_non_membership_edits() {
     crate::lifecycle::archive_session(&db, &session).unwrap();
     assert!(apply(add()).is_err());
     assert_eq!(read().member_ids, [MORA]);
+}
+
+#[test]
+fn old_default_introduction_clears_without_rewriting_user_text_or_labels() {
+    let mut previous = workspace_preset().unwrap();
+    assert_eq!(previous.team.description, "");
+    previous.team.description = "上个版本的目标".into();
+    let mut stored = new_team(&previous);
+    stored.team.labels.chief = "主理人".into();
+    let mut customized = new_team(&previous);
+    customized.team.description = "个人工作室".into();
+    let now = workspace_preset().unwrap();
+    assert!(refresh(&mut stored, &now).unwrap());
+    assert_eq!(stored.team.description, "");
+    assert_eq!(stored.team.labels.chief, "主理人");
+    assert!(refresh(&mut customized, &now).unwrap());
+    assert_eq!(customized.team.description, "个人工作室");
+}
+
+#[test]
+fn labels_follow_default_rules_across_edits_but_never_rewrite_custom_text() {
+    let (_root, home, db) = fixture();
+    let first = list_teams(&db, &home).unwrap().teams.pop().unwrap();
+    let save = |team: Team, user: &str, chief: &str| {
+        let mut input = team.content;
+        input.labels.user = user.into();
+        input.labels.chief = chief.into();
+        change_team(&db, &home, team.version, TeamEdit::Update { input }).unwrap()
+    };
+    let mut first = save(first, "用户代表", "统筹");
+    assert!(first.content.guidelines.starts_with("用户代表可以直接安排"));
+    assert!(first.positions[0]
+        .role
+        .content
+        .prompt
+        .contains("作为用户代表的日常联系人"));
+    let mut content = first.positions.remove(0).role.content;
+    content.description = "用户本人写的文字，保留总负责人这个词。".into();
+    let second = change_team(
+        &db,
+        &home,
+        first.version,
+        TeamEdit::UpdatePosition {
+            position_id: CHIEF,
+            input: content,
+        },
+    )
+    .unwrap();
+    let mut third = save(second, "委托人", "主理人");
+    assert_eq!(
+        third.positions[0].role.content.description,
+        "用户本人写的文字，保留总负责人这个词。"
+    );
+    assert!(third.positions[0]
+        .role
+        .content
+        .prompt
+        .contains("作为委托人的日常联系人"));
+    assert!(third
+        .content
+        .guidelines
+        .starts_with("委托人可以直接安排任何成员。主理人"));
+    third.content.guidelines = "用户指定的总负责人。".into();
+    let fourth = save(third, "发起人", "统筹");
+    assert_eq!(fourth.content.guidelines, "用户指定的总负责人。");
 }

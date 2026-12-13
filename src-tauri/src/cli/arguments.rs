@@ -349,6 +349,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     serde_json::from_slice(&std::fs::read(file)?)?
                 } else {
                     crate::agent::AgentProfileInput {
+                        template: None,
                         name: options.required("name")?,
                         soul_md: None,
                         intro: None,
@@ -363,6 +364,40 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             "agent" if action == "list" && words.len() == 2 => Command::AgentList {
                 name: options.take("name"),
             },
+            "session" if action == "permissions" && words.len() == 2 => {
+                Command::SessionPermissions(super::authority::Permissions {
+                    task: options.take("task"),
+                    project: options.take("project"),
+                })
+            }
+            "agent" if action == "health" => Command::AgentHealth { id: id(&words)? },
+            "agent" if action == "templates" && words.len() == 2 => Command::AgentTemplates,
+            "agent" if action == "session-status" => Command::SessionControl {
+                command: crate::session_control::ControlCommand::AgentSessionStatus {
+                    id: id(&words)?,
+                },
+            },
+            "team" if action == "update" && words.len() == 2 => {
+                Command::TeamUpdate(super::team::TeamUpdate {
+                    revision: options.required("revision")?,
+                    name: options.take("name"),
+                    description: options.take("description"),
+                    guidelines: options.take("guidelines"),
+                    user_label: options.take("user-label"),
+                    chief_label: options.take("chief-label"),
+                    member_label: options.take("member-label"),
+                    project_lead_label: options.take("project-lead-label"),
+                    task_lead_label: options.take("task-lead-label"),
+                })
+            }
+            "team" if action == "update-position" => {
+                Command::TeamUpdatePosition(super::team::PositionUpdate {
+                    position_id: id(&words)?,
+                    revision: options.required("revision")?,
+                    description: options.take("description"),
+                    prompt: options.take("prompt"),
+                })
+            }
             "agent" if action == "show" => Command::AgentGet { id: id(&words)? },
             "team" if action == "show" && words.len() == 2 => Command::TeamShow,
             "team" if matches!(action, "add-member" | "remove-member") => {
@@ -421,6 +456,8 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             }
             "mailbox" if action == "send" && words.len() == 2 => {
                 Command::MailboxSend(crate::mailbox::Send {
+                    task_id: options.take("task"),
+                    item_id: options.take("item"),
                     session: options.required("session")?,
                     message: options
                         .message()?
@@ -747,10 +784,10 @@ fn help_for(resource: Option<&str>) -> CliResult<Value> {
         None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
-        Some("team") => vec!["ne team show", "ne team add-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team remove-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
-        Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent publish --file CARD.json [--request-id ID]"],
-        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
-        Some("session") => vec!["ne session identity", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session archive ID", "ne session unarchive ID", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
+        Some("team") => vec!["ne team show", "ne team update --revision REV [--name NAME] [--description TEXT] [--guidelines TEXT] [--user-label TEXT] [--chief-label TEXT] [--member-label TEXT] [--project-lead-label TEXT] [--task-lead-label TEXT]", "ne team update-position ID --revision REV [--description TEXT] [--prompt TEXT]", "ne team add-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team remove-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
+        Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent templates", "ne agent health ID", "ne agent session-status REQUEST_ID", "ne agent publish --file CARD.json [--request-id ID]"],
+        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE) [--task ID [--item ID]]", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
+        Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session archive ID", "ne session unarchive ID", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec!["ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task item delete ID --item-id ID --revision N", "ne task list [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project archive ID", "ne project unarchive ID", "ne project rename ID --name TEXT", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],
         Some("summary") => vec!["ne summary context session|task|project ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary config show", "ne summary config set [--tool codex|claude_code|pi|antigravity|none] [--model TEXT] [--provider TEXT] [--effort TEXT]", "ne summary search --query TEXT [--kind session|task|project] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],

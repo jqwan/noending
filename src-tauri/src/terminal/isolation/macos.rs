@@ -1898,6 +1898,7 @@ pub(super) mod tests {
                 &crate::workspace::wiring::WorkspaceLayer::new(&home),
                 &workspace_launch::fixture_roots(&base),
                 crate::agent::AgentProfileInput {
+                    template: None,
                     name: "Owner".into(),
                     soul_md: None,
                     intro: None,

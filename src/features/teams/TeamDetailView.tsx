@@ -16,7 +16,7 @@ import { rememberTeam, teamResource, useTeamAgents } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { usePositionDialog, type PositionAction } from "./PositionDialogs";
 import TeamPositionItem from "./TeamPositionItem";
-import { positionPermissions, positionLabel } from "./positionRules";
+import { positionKinds, permissionDescription, positionLabel, teamLabels } from "./positionRules";
 
 export default function TeamDetailView({ teamId, initialTitle, navigate }: {
   teamId: string; initialTitle?: string; navigate: (route: Route) => void;
@@ -65,35 +65,35 @@ export function TeamOverview({ team, agents, navigate }: {
   const chief = team.positions.find(position => position.kind === "chief");
   const open = (action: PositionAction) => editor.open(team, action);
   const chiefId = chief?.members[0];
+  const labels = teamLabels(team);
   const members = [...team.member_ids].sort((a, b) => Number(b === chiefId) - Number(a === chiefId));
   return <DetailLayout panel={<>
-    <DetailSection sectionId="overview" label="团队目标" title={<><Icon name="info" />团队目标</>}>
-      {team.description ? <DetailContent label="团队目标内容"><p className="detail-description">{team.description}</p></DetailContent>
-        : <p className="detail-empty">尚未填写团队目标。</p>}
-    </DetailSection>
+    {team.description.trim() && <DetailSection sectionId="overview" label="简介" title={<><Icon name="info" />简介</>}>
+      <DetailContent label="简介内容"><p className="detail-description">{team.description}</p></DetailContent>
+    </DetailSection>}
     <DetailSection sectionId="guidelines" label="协作约定" title={<><Icon name="chatLines" />协作约定</>}>
       {team.guidelines.trim() ? <PromptContent label="协作约定内容" text={team.guidelines} />
         : <p className="detail-empty">尚未填写协作约定。</p>}
     </DetailSection>
     <DetailSection sectionId="position-permissions" label="职位权限" title={<><Icon name="shield" />职位权限</>} defaultExpanded={false}>
       <DetailList label="固定职位权限">
-        {Object.values(positionPermissions).map(({ label, description }) => <DetailListRow key={label} title={label} description={description} />)}
+        {positionKinds.map(kind => <DetailListRow key={kind} title={labels[kind]} description={permissionDescription(kind, team)} />)}
       </DetailList>
-      <p className="small muted">成员身份与职业专长不授予管理权限。NoEnding 档案权限单独配置。</p>
+      <p className="small muted">{labels.member}身份与职业专长不授予管理权限。职位不开放数据库或其他{labels.member}的私人档案。</p>
     </DetailSection>
   </>}>
     {chief && <TeamPositionItem team={team} position={chief} agents={agents.value} navigate={navigate} open={open} />}
-    <DetailSection sectionId="members" label="成员" title={<><Icon name="team" />成员（{members.length}）</>}
-      actions={({ expand }) => <button type="button" className="btn ghost icon-button small" aria-label="添加团队成员" title="添加团队成员"
+    <DetailSection sectionId="members" label={labels.member} title={<><Icon name="team" />{labels.member}（{members.length}）</>}
+      actions={({ expand }) => <button type="button" className="btn ghost icon-button small" aria-label={`添加团队${labels.member}`} title={`添加团队${labels.member}`}
         onClick={() => { expand(); open({ mode: "add-member" }); }}><Icon name="userPlus" /></button>}>
       {agents.error && <ReadFailure message={`读取智能体失败。${agents.error}`} retry={agents.retry} />}
       {!members.length ? <p className="detail-empty">添加智能体，或直接任命负责人。</p>
-        : !agents.value && !agents.error ? <DetailLoading>正在读取成员…</DetailLoading> : <DetailList label="团队成员">
+        : !agents.value && !agents.error ? <DetailLoading>正在读取{labels.member}…</DetailLoading> : <DetailList label={`团队${labels.member}`}>
           {members.map(id => {
             const agent = agentsById.get(id);
             const name = agent?.name ?? `不可用的智能体 · ${id.slice(0, 8)}`;
             const current = assignments.get(id) ?? [];
-            const work = current.map(positionLabel).join("、");
+            const work = current.map(p => positionLabel(p, team)).join("、");
             return <DetailListRow key={id} icon={<Icon name="spark" />} titleHint={name}
               title={<span className="team-member-name">
                 <span className="truncate">{name}</span>
@@ -128,7 +128,7 @@ function LeadSection({ kind, team, agents, navigate, open }: {
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase();
   const projects = kind === "project_lead";
-  const title = positionPermissions[kind].label;
+  const title = teamLabels(team)[kind];
   const positions = team.positions.filter(position => position.kind === kind);
   const assigned = positions.filter(position => position.members.length);
   const matchingAgents = term && new Set(agents?.filter(agent => agent.name.toLocaleLowerCase().includes(term)).map(agent => agent.id));

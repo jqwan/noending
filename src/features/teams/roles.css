@@ -4,7 +4,18 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: var(--space-lg);
 }
-.team-edit-guidelines { grid-column: 1 / -1; }
+.team-edit-labels, .team-edit-guidelines { grid-column: 1 / -1; }
+.team-edit-labels { border: 0; min-width: 0; padding: 0; margin: 0; }
+.team-edit-labels legend { padding: 0; margin-bottom: var(--space-sm); }
+.team-edit-label-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+@media (max-width: 720px) {
+  .team-edit-label-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .team-edit-label-grid > :first-child { grid-column: 1 / -1; }
+}
 .team-edit-fields textarea { line-height: var(--line-height-body); }
 .team-edit-guidelines textarea { max-height: 42dvh; }
 @media (max-width: 640px) {
@@ -15,8 +26,6 @@
   display: grid;
   gap: var(--space-sm);
 }
-.position-permissions { overflow-wrap: anywhere; }
-.position-permissions > p { margin: 0; }
 
 .team-role-item { container: team-role / inline-size; }
 .team-role-item + .team-role-item { border-top: 1px solid var(--border-subtle); }

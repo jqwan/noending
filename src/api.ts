@@ -7,7 +7,7 @@ import type {
 
   CwdResolution, IngestTaskStatus, LaunchResult, LocalDeletePreview, PathProbe,
   PermanentDeleteResult,
-  Project, ProjectCardData, ProjectDetailData, ProjectFilePermissions, ProjectContextView, ProjectFileRoots, ProjectFileListing, ProjectFilePreview, ProjectUpdateOutcome,
+  Project, ProjectCardData, ProjectDetailData, ProjectContextView, ProjectFileRoots, ProjectFileListing, ProjectFilePreview, ProjectUpdateOutcome,
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
@@ -68,8 +68,6 @@ export const api = {
   listProjects: () => invoke<Project[]>("list_projects"),
   /** 一次拿完整 Board 数据，替代 1 + N 的 getProjectDetail。 */
   listProjectCards: () => invoke<ProjectCardData[]>("list_project_cards"),
-  setProjectFilePermissions: (projectId: string, expected: ProjectFilePermissions, permissions: ProjectFilePermissions) =>
-    invoke<void>("set_project_file_permissions", { projectId, expected, permissions }),
   getProjectDetail: (projectId: string) =>
     invoke<ProjectDetailData>("get_project_detail", { projectId }),
   getProjectFileRoots: (projectId: string) =>

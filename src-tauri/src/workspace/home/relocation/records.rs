@@ -115,7 +115,7 @@ pub(crate) fn historical_cwd(
 
 fn protection(home: &NoEndingHome) -> PathBuf {
     home.data_dir
-        .join(crate::workspace::file_permissions::DIRECTORY)
+        .join("project-permissions")
         .join("previous-homes.json")
 }
 pub(crate) fn previous_homes(home: &NoEndingHome) -> Result<BTreeSet<PathBuf>> {
@@ -381,18 +381,6 @@ pub(super) fn rebind(
     };
     #[cfg(target_os = "macos")]
     map.admissions(&tx, _snapshot)?;
-    for project in tx
-        .prepare("SELECT id FROM projects")?
-        .query_map([], |r| r.get::<_, String>(0))?
-    {
-        let project = storage::workspace::get_project_conn(&tx, &project?)?
-            .ok_or_else(|| other("项目已变化"))?;
-        if crate::workspace::file_permissions::load(from, &project)?
-            != crate::workspace::file_permissions::load(staged, &project)?
-        {
-            return Err(other("项目授权未能完整复制。"));
-        }
-    }
     map.paths(&tx)?;
     map.sources(&tx)?;
     mailbox(&tx, from, staged, to)?;

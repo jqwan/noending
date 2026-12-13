@@ -35,6 +35,12 @@ pub struct Send {
     /// A local NoEnding session ID, or an exact address from mailbox_peers.
     pub session: String,
     pub message: String,
+    /// Optional local task for checking the sender's current coordination scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// Optional item belonging to task_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -114,7 +120,7 @@ pub(crate) fn read_with_context(
                 message.sender = None;
             }
             access
-                .and_then(|scope| sender_authority(db, home, id, &scope))
+                .and_then(|scope| sender_authority(db, home, id, &scope, &message.id))
                 .unwrap_or_else(|_| json!({"kind":"unavailable", "session_id":id}))
         }
     };
@@ -123,15 +129,112 @@ pub(crate) fn read_with_context(
     Ok(value)
 }
 
+// As with peer: and collaboration-invite:, only the local writer mints these
+// opaque message IDs. No parsing of user-controlled prose or persisted roles.
+fn reference(id: &str) -> Option<(&str, Option<&str>)> {
+    let (_, rest) = id.strip_prefix("assignment:")?.split_once(':')?;
+    let (task, item) = rest.split_once(':')?;
+    Some((task, (!item.is_empty()).then_some(item)))
+}
+
+pub(crate) fn valid_reference(
+    conn: &rusqlite::Connection,
+    actor: &str,
+    task: &str,
+    item: Option<&str>,
+) -> crate::error::Result<bool> {
+    let valid = |s: &str| !s.is_empty() && !s.contains(':');
+    if !valid(task) || !crate::workspace::task_items::can_execute(conn, task, actor)? {
+        return Ok(false);
+    }
+    match item {
+        Some(id) if valid(id) => Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND id=?2)",
+            [task, id],
+            |r| r.get(0),
+        )?),
+        Some(_) => Ok(false),
+        None => Ok(true),
+    }
+}
+
+fn assignment(
+    db: &Db,
+    team: &crate::agent::Team,
+    sender: Option<uuid::Uuid>,
+    recipient: &crate::cli::access::Access,
+    member: bool,
+    task: &str,
+    item: Option<&str>,
+) -> CliResult<serde_json::Value> {
+    use crate::agent::TeamPositionKind::*;
+    use serde_json::json;
+    let mut result = json!({"task_id":task,"item_id":item,"scope":"request"});
+    let Some(agent) = sender else {
+        return Ok(result);
+    };
+    let conn = db.read();
+    let tx = conn.unchecked_transaction()?;
+    if !valid_reference(&tx, &recipient.session, task, item)? {
+        return Ok(result);
+    }
+    let projects = crate::storage::workstream_projects::project_ids_for_workstream(&tx, task)?;
+    let eligible = |id: &String| {
+        member || (recipient.agent_id.is_none() && recipient.own_project.as_ref() == Some(id))
+    };
+    if !member && !projects.iter().any(eligible) {
+        return Ok(result);
+    }
+    let holds = |kind, target: Option<&str>| {
+        team.positions.iter().any(|p| {
+            p.kind == kind && p.target_id.as_deref() == target && p.members.contains(&agent)
+        })
+    };
+    let whole = if holds(Chief, None) {
+        Some("chief")
+    } else if holds(TaskLead, Some(task)) {
+        Some("task_lead")
+    } else {
+        None
+    };
+    if let Some(role) = whole {
+        result["scope"] = json!("task");
+        result["role"] = json!(role);
+        return Ok(result);
+    }
+    let covered: Vec<_> = projects
+        .iter()
+        .filter(|id| eligible(id) && holds(ProjectLead, Some(id)))
+        .collect();
+    if !covered.is_empty() {
+        let has_lead = team.positions.iter().any(|p| {
+            p.kind == TaskLead && p.target_id.as_deref() == Some(task) && !p.members.is_empty()
+        });
+        result["role"] = json!("project_lead");
+        result["scope"] = json!(if !has_lead && covered.len() == projects.len() {
+            "task"
+        } else {
+            "project"
+        });
+        result["project_ids"] = json!(covered);
+    }
+    Ok(result)
+}
+
 fn sender_authority(
     db: &Db,
     home: &NoEndingHome,
     session: &str,
     recipient: &crate::cli::access::Access,
+    message_id: &str,
 ) -> CliResult<serde_json::Value> {
     use serde_json::json;
     let Some(agent) = crate::agent::session_agent_id(db, session)? else {
-        return Ok(json!({"kind":"session","session_id":session,"current_positions":[]}));
+        let mut info = json!({"kind":"session","session_id":session,"current_positions":[]});
+        if let Some((task, item)) = reference(message_id) {
+            info["assignment"] = json!({"task_id":task,"item_id":item,"scope":"request"});
+        }
+        return Ok(info);
     };
     let team = crate::agent::list_teams(db, home)?
         .teams
@@ -158,8 +261,32 @@ fn sender_authority(
             })
         })
         .collect();
-    Ok(json!({"kind":"agent","session_id":session,"agent_id":agent,
-              "current_positions":positions,"team_guidelines":team.content.guidelines}))
+    let member = if let Some(id) = recipient.agent_id {
+        team.member_ids.contains(&id)
+            && crate::agent::position_authority_active(
+                db,
+                &db.get_session(&recipient.session)?
+                    .ok_or_else(crate::cli::access::denied)?,
+                id,
+            )?
+    } else {
+        false
+    };
+    let mut result = json!({"kind":"agent","session_id":session,"agent_id":agent,
+              "current_positions":positions,"labels":team.content.labels,"team_guidelines":team.content.guidelines,
+              "recipient_member":member});
+    if let Some((task, item)) = reference(message_id) {
+        result["assignment"] = assignment(
+            db,
+            &team,
+            active.then_some(agent),
+            recipient,
+            member,
+            task,
+            item,
+        )?;
+    }
+    Ok(result)
 }
 
 pub(crate) fn send_as(
@@ -172,11 +299,23 @@ pub(crate) fn send_as(
 ) -> CliResult<serde_json::Value> {
     let send = || {
         if p.session.starts_with("peer:") {
+            if p.task_id.is_some() || p.item_id.is_some() {
+                return Err(CliError::new(
+                    "invalid_arguments",
+                    "本机任务交办仅适用于本地信箱",
+                ));
+            }
             // Keep the same request receipt as local mail. No local wake or
             // local-ID fallback, even when the link is offline or revoked.
             return crate::remote::peers::enqueue(db, home, sender, &p.session, &p.message, false);
         }
-        let m = db.mailbox_send(&p.session, Some(sender), &p.message)?;
+        let m = db.mailbox_send_scoped(
+            &p.session,
+            Some(sender),
+            &p.message,
+            p.task_id.as_deref(),
+            p.item_id.as_deref(),
+        )?;
         on_sent();
         Ok(
             serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),

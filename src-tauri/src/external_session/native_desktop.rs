@@ -9,7 +9,7 @@ pub(crate) use installation::{remember_service_desktop, service_desktop};
 
 // Bump for a new MCP catalog, wire format or security policy. Compatible
 // builds share a signed file, including when switching debug/release.
-pub(crate) const CONNECTOR_REVISION: u32 = 8; // Team management and session dispatch.
+pub(crate) const CONNECTOR_REVISION: u32 = super::TOOL_REVISION;
 
 // Recognize only our exact paths. This is for config migration, never a
 // substitute for checking the live process, manifest and signature.

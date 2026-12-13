@@ -175,6 +175,11 @@ pub(super) fn seed_personal_space(root: &Path) -> Result<()> {
                 let _ = fs::remove_dir(&personal);
                 return Err(error.into());
             }
+            create_document(
+                &personal,
+                "WORK.md",
+                include_str!("templates/personal/WORK.md"),
+            )?;
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),

@@ -1,5 +1,5 @@
 //! Track the last shipped value of each field in the same CAS as the team.
-//! Appointments, template bindings and file grants are never text defaults.
+//! Membership, appointments and user-defined labels are never text defaults.
 use super::*;
 use crate::agent::preset::{fingerprint, matches};
 use std::collections::BTreeMap;

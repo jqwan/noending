@@ -39,7 +39,6 @@
 //!   never inside schema initialization, and never while holding the DB mutex.
 
 pub(crate) mod archive_paths;
-pub mod file_permissions;
 pub mod files;
 pub mod home;
 pub mod identity;

@@ -8,7 +8,7 @@ import { Field, useRefreshSignal } from "../../components/common";
 import { createReadResource } from "../../hooks/readResource";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { SessionDetail, SessionPermissions } from "../../types";
-import { positionLabel, positionPermissions } from "../teams/positionRules";
+import { positionLabel, permissionDescription } from "../teams/positionRules";
 
 const permissionsResource = createReadResource((id: string) => api.getSessionPermissions(id));
 
@@ -40,8 +40,8 @@ function PermissionDetails({ detail, navigate }: { detail: SessionDetail; naviga
       {value.positions.length > 0 ? <DetailList label="职位权限来源">
         {value.positions.map(position => {
           const route = positionRoute(position);
-          return <DetailListRow key={position.id} icon={<Icon name="file" />} title={positionLabel(position)}
-            description={positionPermissions[position.kind].description} onOpen={() => navigate(route)} />;
+          return <DetailListRow key={position.id} icon={<Icon name="file" />} title={positionLabel(position, value)}
+            description={permissionDescription(position.kind, value)} onOpen={() => navigate(route)} />;
         })}
       </DetailList> : <p className="detail-empty">当前会话没有职位权限来源。</p>}
       <button type="button" className="btn small ghost" onClick={retry}>刷新会话权限</button>

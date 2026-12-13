@@ -9,7 +9,6 @@ import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import type { ScheduleTemplate, Team, TeamPosition } from "../../types";
 import TeamDetailView from "./TeamDetailView";
-import TargetAppointmentSection from "./TargetAppointmentSection";
 
 vi.mock("../../api", () => ({ api: {
   listTeams: vi.fn(), getTeam: vi.fn(), changeTeam: vi.fn(),
@@ -105,6 +104,9 @@ it("manages archive documents including AGENTS.md in the agent templates tab", a
   fireEvent.click(screen.getByRole("button", { name: "新建智能体模板" }));
   const form = within(screen.getByRole("dialog", { name: "新建智能体模板" }));
   fireEvent.change(form.getByRole("textbox", { name: "模板名称" }), { target: { value: "验收模板" } });
+  const share = form.getByRole("checkbox", { name: "允许总负责人使用此模板创建智能体" });
+  expect(share).toHaveProperty("checked", false);
+  fireEvent.click(share);
   const specialty = form.getByRole("textbox", { name: "职业专长" });
   fireEvent.change(specialty, { target: { value: "字".repeat(81) } });
   expect(form.getByRole("button", { name: "保存" })).toHaveProperty("disabled", true);
@@ -121,6 +123,7 @@ it("manages archive documents including AGENTS.md in the agent templates tab", a
 
   fireEvent.click(screen.getByRole("button", { name: "编辑智能体模板" }));
   const edit = within(screen.getByRole("dialog", { name: "编辑智能体模板" }));
+  expect(edit.getByRole("checkbox", { name: "允许总负责人使用此模板创建智能体" })).toHaveProperty("checked", true);
   expect(edit.getByRole("textbox", { name: "职业专长" })).toHaveProperty("value", "质量与回归验证");
   expect(edit.getByRole("textbox", { name: "USER.md" })).toHaveProperty("value", documents["USER.md"]);
   expect(edit.getByRole("textbox", { name: "PEERS.md" })).toHaveProperty("value", documents["PEERS.md"]);
@@ -156,14 +159,15 @@ it("adds a member by specialty, assigns from their profile, retains membership o
 
   render(<Workspace initialRoute={{ view: "team-roles" }} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑团队" }));
+  expect(screen.queryByRole("region", {name:"简介"})).toBeNull();
   expect(screen.getByRole("button", { name: "保存团队" })).toHaveProperty("disabled", true);
   fireEvent.change(screen.getByRole("textbox", { name: "团队名称" }), { target: { value: "发布与验收" } });
-  fireEvent.change(screen.getByRole("textbox", { name: "团队目标" }), { target: { value: "交付前核对变更" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "简介" }), { target: { value: "交付前核对变更" } });
   fireEvent.change(screen.getByRole("textbox", { name: "协作约定" }), { target: { value: "登记交付记录" } });
   fireEvent.click(screen.getByRole("button", { name: "保存团队" }));
   await screen.findByRole("heading", { name: "发布与验收" });
-  const goal = within(screen.getByRole("region", { name: "团队目标" }));
-  expect(goal.getByRole("heading", { name: "团队目标" })).toBeTruthy();
+  const goal = within(screen.getByRole("region", { name: "简介" }));
+  expect(goal.getByRole("heading", { name: "简介" })).toBeTruthy();
   expect(goal.getByText("交付前核对变更")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "协作约定内容" })).getByText("登记交付记录")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "成员（0）" })).toBeTruthy();
@@ -227,9 +231,7 @@ it("opens the singleton team with every type of position and links each lead to 
   expect(screen.queryByRole("region", { name: "项目负责人列表" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "项目负责人" }));
   fireEvent.click(screen.getByRole("button", { name: "任务负责人" }));
-  for (const name of ["总负责人", "NoEnding", "文档"]) {
-    expect(screen.getByRole("button", { name: `配置 ${name} 的档案权限（未开启）` })).toBeTruthy();
-  }
+  expect(screen.queryByRole("button", { name: /档案权限/ })).toBeNull();
   const chief = within(screen.getByRole("region", { name: "总负责人" }));
   expect(chief.getAllByText("总负责人")).toHaveLength(1);
   expect(chief.getByText("空缺")).toBeTruthy();
@@ -256,54 +258,8 @@ it("opens the singleton team with every type of position and links each lead to 
   expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "w1", initialTitle: "文档" });
 });
 
-it("saves one position grant against the displayed team revision and warns before appointing its next holder", async () => {
-  const seat = position("chief", "chief", "总负责人");
-  const team: Team = { id: "team", revision: "r1", name: "工作区", description: "", guidelines: "", member_ids: [], positions: [seat] };
-  vi.mocked(api.getTeam).mockResolvedValue(team);
-  vi.mocked(api.changeTeam).mockResolvedValueOnce({
-    ...team, revision: "r2", positions: [{ ...seat, file_permissions: { vault: true } }],
-  }).mockRejectedValueOnce(new Error("团队已变化"));
-  render(<TeamDetailView teamId={team.id} navigate={vi.fn()} />);
-  const open = await screen.findByRole("button", { name: "配置 总负责人 的档案权限（未开启）" });
-  const grant = () => screen.getByRole("checkbox", { name: "NoEnding 档案权限" });
-  const save = () => screen.getByRole("button", { name: "保存权限" });
-  fireEvent.click(open);
-  expect(screen.getByRole("dialog", { name: "权限配置" }).textContent).toContain("总负责人");
-  expect(grant()).toHaveProperty("checked", false);
-  expect(save()).toHaveProperty("disabled", true);
-  fireEvent.click(grant());
-  expect(screen.getByText(/直接修改数据库/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(api.changeTeam).not.toHaveBeenCalled();
-  fireEvent.click(open);
-  expect(grant()).toHaveProperty("checked", false);
-  fireEvent.click(grant());
-  fireEvent.click(save());
-  await screen.findByRole("button", { name: "配置 总负责人 的档案权限（已开启）" });
-  expect(api.changeTeam).toHaveBeenCalledWith({ id: team.id, revision: "r1" }, {
-    action: "set_position_permissions", position_id: seat.id, file_permissions: { vault: true },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "任命智能体到 总负责人" }));
-  expect(screen.getByText(/NoEnding 档案权限已开启/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  fireEvent.click(screen.getByRole("button", { name: "编辑职位 总负责人" }));
-  fireEvent.click(screen.getByRole("button", { name: "档案权限 · 已开启" }));
-  expect(grant()).toHaveProperty("checked", true);
-  fireEvent.click(grant());
-  expect(screen.getByText(/关闭此项不影响其他授权/)).toBeTruthy();
-  expect(screen.getByText(/关闭权限被收回的终端/)).toBeTruthy();
-  fireEvent.click(save());
-  await screen.findByText(/团队已变化/);
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "r2" }, {
-    action: "set_position_permissions", position_id: seat.id, file_permissions: { vault: false },
-  });
-  expect(grant()).toHaveProperty("checked", false);
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(screen.getByRole("button", { name: "配置 总负责人 的档案权限（已开启）" })).toBeTruthy();
-});
-
-it("edits fixed duties directly without changing assignment, title or archive permission", async () => {
-  const seat = position("project", "project_lead", "档案管理", { target_id: "p1", file_permissions: { vault: true } });
+it("edits fixed duties directly without changing assignment or title", async () => {
+  const seat = position("project", "project_lead", "档案管理", { target_id: "p1" });
   const team: Team = { id: "team", revision: "r1", name: "工作区", description: "", guidelines: "", member_ids: [], positions: [seat] };
   vi.mocked(api.getTeam).mockResolvedValue(team);
   vi.mocked(api.changeTeam).mockResolvedValue({ ...team, revision: "r2" });
@@ -316,50 +272,17 @@ it("edits fixed duties directly without changing assignment, title or archive pe
   expect(title).toHaveProperty("readOnly", true);
   expect(title).toHaveProperty("value", seat.name);
   expect(form.getByRole("button", { name: "保存职位" })).toHaveProperty("disabled", true);
-  expect(form.getByRole("button", { name: "档案权限 · 已开启" })).toHaveProperty("disabled", false);
+  expect(form.queryByRole("button", { name: /档案权限/ })).toBeNull();
   expect(form.queryByRole("button", { name: /模板/ })).toBeNull();
   fireEvent.change(form.getByRole("textbox", { name: "简介（可选）" }), { target: { value: "核对证据" } });
   fireEvent.change(form.getByRole("textbox", { name: "职位提示词（可选）" }), { target: { value: "检查交付记录" } });
   expect(api.changeTeam).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "档案权限 · 已开启" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "保存职位" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(api.changeTeam).toHaveBeenCalledWith({ id: team.id, revision: "r1" }, {
     action: "update_position", position_id: seat.id, input: { name: seat.name, description: "核对证据", prompt: "检查交付记录" },
   });
   expect(api.changeTeam).toHaveBeenCalledTimes(1);
-});
-
-it("revokes a task lead grant in task details and refreshes the same team's position and revision", async () => {
-  const seat = position("task", "task_lead", "发布验收", { target_id: "w1", members: ["one"], file_permissions: { vault: true } });
-  const team: Team = { id: "team", revision: "r1", name: "工作区", description: "", guidelines: "", member_ids: ["one"], positions: [seat] };
-  vi.mocked(api.getTeam).mockResolvedValue(team);
-  vi.mocked(api.listTeams).mockResolvedValue({ teams: [team], unreadable_teams: [] });
-  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "one", name: "小诺", project_id: "p1", archived: false }]);
-  vi.mocked(api.changeTeam).mockResolvedValueOnce({
-    ...team, revision: "r2", positions: [{ ...seat, file_permissions: { vault: false } }],
-  }).mockResolvedValueOnce({ ...team, revision: "r3" });
-  render(<>
-    <TeamDetailView teamId={team.id} navigate={vi.fn()} />
-    <TargetAppointmentSection kind="task_lead" targetId="w1" navigate={vi.fn()} />
-  </>);
-  const task = within(await screen.findByRole("region", { name: "任务负责人席位" }));
-  fireEvent.click(await screen.findByRole("button", { name: "任务负责人", expanded: false }));
-  const overview = within(await screen.findByRole("region", { name: "任务负责人列表" }));
-  fireEvent.click(task.getByRole("button", { name: "配置 发布验收 的档案权限（已开启）" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "NoEnding 档案权限" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存权限" }));
-  const off = { name: "配置 发布验收 的档案权限（未开启）" };
-  expect(await overview.findByRole("button", off)).toBeTruthy();
-  expect(task.getByRole("button", off)).toBeTruthy();
-  expect(overview.getByText("小诺")).toBeTruthy();
-  fireEvent.click(overview.getByRole("button", off));
-  fireEvent.click(screen.getByRole("checkbox", { name: "NoEnding 档案权限" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存权限" }));
-  expect(await task.findByRole("button", { name: "配置 发布验收 的档案权限（已开启）" })).toBeTruthy();
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "r2" }, {
-    action: "set_position_permissions", position_id: seat.id, file_permissions: { vault: true },
-  });
 });
 
 it("requires explicit release of every conflicting seat when transferring a member", async () => {
@@ -497,4 +420,39 @@ it("finds agent templates by professional specialty without counting it as a doc
   fireEvent.change(search, { target: { value: "质量" } });
   expect(screen.getByText("验收模板")).toBeTruthy();
   expect(screen.getByText("1 份文档")).toBeTruthy();
+});
+
+it("renames all five team labels without changing membership, target names or appointment IDs", async () => {
+  const team: Team = {
+    id:"team", revision:"r0", name:"研发", description:"自己的目标", guidelines:"自己的约定",
+    member_ids:["lead"],
+    positions:[position("chief", "chief", "总负责人", { members:["lead"] }),
+      position("project","project_lead","示例项目",{target_id:"p"}), position("task","task_lead","回归任务",{target_id:"t"})],
+  };
+  vi.mocked(api.listTeams).mockResolvedValue({ teams: [team], unreadable_teams: [] });
+  vi.mocked(api.listTeamAgents).mockResolvedValue([{id:"lead",project_id:"agent",name:"小诺",archived:false}]);
+  vi.mocked(api.changeTeam).mockImplementation(async (_, edit) => {
+    if (edit.action !== "update") throw Error("unexpected edit");
+    return { ...team,...edit.input,revision:"r1" };
+  });
+  render(<Workspace initialRoute={{ view: "team-roles" }} />);
+  fireEvent.click(await screen.findByRole("button", {name:"编辑团队"}));
+  const dialog=within(screen.getByRole("dialog",{name:"编辑团队"}));
+  const rename=(name:string,value:string)=>fireEvent.change(dialog.getByRole("textbox",{name}),{target:{value}});
+  rename("成员","总负责人");
+  expect(dialog.getByRole("alert").textContent).toContain("不能重复");
+  expect(dialog.getByRole("button",{name:"保存团队"})).toHaveProperty("disabled",true);
+  rename("用户","创办人");
+  rename("总负责人","主理人");
+  rename("成员","伙伴");
+  rename("项目负责人","项目主理");
+  rename("任务负责人","交付人");
+  fireEvent.click(dialog.getByRole("button",{name:"保存团队"}));
+  for(const name of ["主理人","伙伴（1）","项目主理","交付人"]) expect(await screen.findByRole("heading",{name})).toBeTruthy();
+  expect(api.changeTeam).toHaveBeenCalledWith({id:"team",revision:"r0"}, {action:"update",input:{
+    name:"研发",description:"自己的目标",guidelines:"自己的约定",
+    labels:{user:"创办人",chief:"主理人",member:"伙伴",project_lead:"项目主理",task_lead:"交付人"},
+  }});
+  expect(screen.getByRole("button",{name:"添加团队伙伴"})).toBeTruthy();
+  expect(screen.getByRole("button",{name:"罢免 主理人 的现任智能体"})).toBeTruthy();
 });

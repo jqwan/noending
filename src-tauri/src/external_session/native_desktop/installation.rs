@@ -362,7 +362,7 @@ mod tests {
             revision,
         };
         let connector = Connector {
-            active: image("v8/ne", 8),
+            active: image("v9/ne", 9),
             previous: vec![
                 image("ne", 2),
                 image("v3/ne", 3),
@@ -370,6 +370,7 @@ mod tests {
                 image("v5/ne", 5),
                 image("v6/ne", 6),
                 image("v7/ne", 7),
+                image("v8/ne", 8),
             ],
         };
         for candidate in std::iter::once(&connector.active).chain(&connector.previous) {

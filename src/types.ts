@@ -214,11 +214,8 @@ export interface WorkspaceSettings {
   home_source: string;
 }
 
-export interface ProjectFilePermissions { vault: boolean }
-
 /** Project detail (backend: get_project_detail). */
 export interface ProjectDetailData {
-  file_permissions?: ProjectFilePermissions;
   project: Project;
   kind: ProjectKind;
   purpose?: ProjectPurpose | null;
@@ -552,6 +549,7 @@ export interface SessionDetail {
 }
 
 export interface SessionPermissions {
+  labels?: TeamLabels;
   session_id: string;
   agent_id: string | null;
   project_id: string | null;
@@ -956,7 +954,7 @@ export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, str
   specialty?: string | null;
 };
 export type AgentTemplateVersion = { id: string; revision: string };
-export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };
+export type AgentTemplateInput = { allow_team_create?: boolean; name: string; documents: AgentTemplateDocuments };
 export type AgentTemplate = AgentTemplateVersion & AgentTemplateInput;
 export type AgentTemplateCatalog = { templates: AgentTemplate[]; unreadable_templates: string[] };
 
@@ -981,7 +979,8 @@ export interface RoleContent {
 
 export interface RoleVersion { id: string; revision: string }
 
-export interface TeamInput { name: string; description: string; guidelines: string }
+export type TeamLabels = Record<TeamPositionKind | "user" | "member", string>;
+export interface TeamInput { name: string; description: string; guidelines: string; labels?: TeamLabels }
 export interface AgentBoardProfile {
   id: string;
   project_id: string;
@@ -996,7 +995,6 @@ export interface TeamPosition extends RoleContent, RoleVersion {
   kind: TeamPositionKind;
   target_id: string | null;
   members: string[];
-  file_permissions?: ProjectFilePermissions;
 }
 export interface Team extends TeamInput, RoleVersion { member_ids: string[]; positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
@@ -1004,7 +1002,6 @@ export type TeamEdit =
   | { action: "update"; input: TeamInput }
   | { action: "add_member" | "remove_member"; agent_id: string }
   | { action: "update_position"; position_id: string; input: RoleContent }
-  | { action: "set_position_permissions"; position_id: string; file_permissions: ProjectFilePermissions }
   | { action: "appoint" | "dismiss"; position_id: string; agent_id: string }
   | { action: "transfer"; agent_id: string; from_position_ids: string[]; to_position_id: string };
 
