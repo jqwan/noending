@@ -198,6 +198,94 @@ fn relocation_probe() {
     fs::write("verified", b"ok").unwrap();
 }
 
+/// Exercise the installed CLI's configuration loader without a prompt, login
+/// or a model request. A PTY id or successful version probe alone is insufficient.
+#[test]
+#[ignore = "requires NOENDING_TEST_CODEX pointing to a Windows Codex CLI with features list"]
+fn codex_loads_explicit_home_inside_the_restricted_terminal() {
+    let program = std::path::PathBuf::from(std::env::var_os("NOENDING_TEST_CODEX").unwrap());
+    assert!(program.is_absolute() && program.is_file());
+    let temp = physical_tempdir();
+    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
+    let cwd = temp.path().join("test project");
+    fs::create_dir(&cwd).unwrap();
+    support::register_directory(&db, &home, &cwd);
+    let store = temp.path().join(".codex");
+    fs::create_dir(&store).unwrap();
+    fs::write(
+        store.join("config.toml"),
+        "cli_auth_credentials_store = \"file\"\ncheck_for_update_on_startup = false\n",
+    )
+    .unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
+    let fence = HomeFence::new(&temp).unwrap();
+    let target = EmbeddedTarget {
+        registry: &registry,
+        agent: AgentTool::Codex,
+        session_id: None,
+        root_native_session_id: None,
+        require_cwd: true,
+        launch_agent_id: None,
+        user_initiated: true,
+    };
+    // Fail before invoking the CLI if a future launch falls back to the
+    // interactive profile. Keep native hook overrides in front of the subcommand.
+    fs::write(cwd.join("cli.txt"), program.to_str().unwrap()).unwrap();
+    let probe = cwd.join("probe.ps1");
+    fs::write(
+        &probe,
+        r#"$ErrorActionPreference = 'Stop'
+$expected = Join-Path (Split-Path $PSScriptRoot) '.codex'
+if ($env:CODEX_HOME -ne $expected) { exit 2 }
+$cli = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'cli.txt'))
+& $cli @args features list
+exit $LASTEXITCODE
+"#,
+    )
+    .unwrap();
+    let cmd = AgentToolCommand {
+        program: probe.to_str().unwrap().into(),
+        args: vec![],
+        cwd: Some(cwd),
+    };
+    let id = fence
+        .launch_native(
+            &cmd,
+            Path::new(env!("CARGO_BIN_EXE_ne")),
+            &host,
+            &target,
+            &registry,
+        )
+        .unwrap()
+        .terminal_id
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        let snapshot = registry.attach(&id).unwrap();
+        if !snapshot.summary.live {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(snapshot.scrollback)
+                .unwrap();
+            let output = String::from_utf8_lossy(&bytes);
+            assert_eq!(snapshot.summary.exit_code, Some(0), "{output}");
+            assert!(
+                output
+                    .split_whitespace()
+                    .any(|word| matches!(word, "true" | "false")),
+                "missing feature list: {output}"
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "Codex did not exit"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
 fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
