@@ -100,6 +100,39 @@ fn denied() -> CliError {
     )
 }
 
+fn pending() -> CliError {
+    CliError::new("pending_native_record", "正在等待原生记录")
+}
+
+fn codex_denied(reason: &str, message: &str) -> CliError {
+    let mut error = CliError::new("session_access_required", message);
+    error.details = Some(json!({"reason": reason}));
+    error
+}
+
+pub(super) fn missing_turn(host: ExternalHost) -> CliError {
+    if host != ExternalHost::Codex {
+        return host.access_required();
+    }
+    codex_denied(
+        "codex_turn_metadata_missing",
+        "Codex CLI 的根会话、轮次或调用编号缺失或不一致，未执行操作。请在原生主会话中直接调用 NoEnding MCP 工具，或在 NoEnding 内嵌终端接续原会话。",
+    )
+}
+
+pub(super) fn record_timeout(host: ExternalHost) -> CliError {
+    if host == ExternalHost::Codex {
+        return codex_denied(
+            "codex_native_call_unverified",
+            "未能在当前轮次核对本次 NoEnding MCP 调用，未执行操作。若宿主只记录 functions.exec 脚本，请改用支持直接调用 MCP 工具的宿主，或在 NoEnding 内嵌终端接续原会话。",
+        );
+    }
+    CliError::new(
+        "session_access_required",
+        "原生会话记录未就绪或本次工具调用与记录不匹配，未执行操作。",
+    )
+}
+
 // GUI workers may never fall back to the terminal verifier.
 pub(super) fn standalone(host: ExternalHost, path: &Path) -> bool {
     let name = match host {
@@ -181,9 +214,25 @@ fn recording(worker: &ProcessIdentity, expected: &Path) -> Option<Record> {
     })
 }
 
+enum CodexCall {
+    Direct(PathBuf),
+    Script,
+}
+
+fn live_turn(file: File, thread: &str, proof: &CodexTurn) -> CliResult<PathBuf> {
+    match observed_call(file, thread, proof) {
+        Some(CodexCall::Direct(cwd)) => Ok(cwd),
+        Some(CodexCall::Script) => Err(codex_denied(
+            "codex_script_wrapper",
+            "Codex CLI 的本次记录只有通用脚本调用（如 functions.exec），无法独立核对内部 MCP 工具名和参数，未执行操作。请改用支持直接调用 MCP 工具的宿主，或在 NoEnding 内嵌终端接续原会话。",
+        )),
+        None => Err(pending()),
+    }
+}
+
 // Bound reads even for a very large history. A partial line or a turn whose
 // evidence is outside this window is insufficient, never a reason to guess.
-fn live_turn(mut file: File, thread: &str, proof: &CodexTurn) -> Option<PathBuf> {
+fn observed_call(mut file: File, thread: &str, proof: &CodexTurn) -> Option<CodexCall> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let len = file.metadata().ok()?.len();
     let mut first = Vec::new();
@@ -206,7 +255,7 @@ fn live_turn(mut file: File, thread: &str, proof: &CodexTurn) -> Option<PathBuf>
         return None;
     }
     let mut same_cwd = false;
-    let mut pending = false;
+    let mut call = None;
     let turn = proof.turn.to_string();
     // Walk backwards only to this turn. Older conversations are unrelated.
     for line in bytes.rsplit(|b| *b == b'\n') {
@@ -217,7 +266,11 @@ fn live_turn(mut file: File, thread: &str, proof: &CodexTurn) -> Option<PathBuf>
         let p = &row["payload"];
         match (row["type"].as_str()?, p["type"].as_str()) {
             ("event_msg", Some("task_started")) => {
-                return (p["turn_id"] == turn && same_cwd && pending).then_some(cwd)
+                return if p["turn_id"] == turn && same_cwd {
+                    call
+                } else {
+                    None
+                };
             }
             ("event_msg", Some("task_complete" | "turn_aborted" | "task_aborted")) => return None,
             ("turn_context", _) => {
@@ -229,19 +282,34 @@ fn live_turn(mut file: File, thread: &str, proof: &CodexTurn) -> Option<PathBuf>
                 }
                 same_cwd = true;
             }
-            ("response_item", Some("function_call")) if p["call_id"] == proof.call => {
-                if pending
-                    || same_cwd
-                    || p["name"] != proof.tool
-                    || p["namespace"] != "mcp__noending_mailbox"
-                    || digest(serde_json::from_str(p["arguments"].as_str()?).ok()?)?
-                        != proof.arguments
-                {
+            ("response_item", Some(kind @ ("function_call" | "custom_tool_call")))
+                if p["call_id"] == proof.call =>
+            {
+                if call.is_some() || same_cwd {
                     return None;
                 }
-                pending = true;
+                // A wrapper is useful only for a negative diagnosis. Never parse
+                // its input, infer an inner call ID or accept a tool name in text.
+                if kind == "function_call"
+                    && p["namespace"] == "mcp__noending_mailbox"
+                    && p["name"] == proof.tool
+                    && digest(serde_json::from_str(p["arguments"].as_str()?).ok()?)?
+                        == proof.arguments
+                {
+                    call = Some(CodexCall::Direct(cwd.clone()));
+                } else if (p["name"] == "exec"
+                    && (p["namespace"] == "functions"
+                        || (kind == "custom_tool_call" && p["namespace"].is_null())))
+                    || (p["name"] == "functions.exec" && p["namespace"].is_null())
+                {
+                    call = Some(CodexCall::Script);
+                } else {
+                    return None;
+                }
             }
-            ("response_item", Some("function_call_output")) if p["call_id"] == proof.call => {
+            ("response_item", Some("function_call_output" | "custom_tool_call_output"))
+                if p["call_id"] == proof.call =>
+            {
                 return None
             }
             _ => {}
@@ -322,11 +390,11 @@ impl Turn {
             }
         }
     }
-    fn cwd(&self, record: &Record, id: &str, worker: &ProcessIdentity) -> Option<PathBuf> {
-        let file = record.open()?;
+    fn cwd(&self, record: &Record, id: &str, worker: &ProcessIdentity) -> CliResult<PathBuf> {
+        let file = record.open().ok_or_else(pending)?;
         match self {
             Self::Codex(turn) => live_turn(file, id, turn),
-            Self::Antigravity { .. } => agy_cwd(worker),
+            Self::Antigravity { .. } => agy_cwd(worker).ok_or_else(pending),
         }
     }
 }
@@ -345,7 +413,6 @@ pub(super) fn verify(
     let record = recording(&worker, &path).ok_or_else(denied)?;
     // agy writes conversation_summaries asynchronously, after opening
     // the conversation database. Never infer a root from a missing row.
-    let pending = || CliError::new("pending_native_record", "正在等待原生记录");
     if host == ExternalHost::Antigravity
         && !path
             .parent()
@@ -354,7 +421,7 @@ pub(super) fn verify(
     {
         return Err(pending());
     }
-    let cwd = proof.cwd(&record, thread, &worker).ok_or_else(pending)?;
+    let cwd = proof.cwd(&record, thread, &worker)?;
     Ok(Source {
         worker,
         connector,
@@ -441,7 +508,7 @@ impl Source {
                 now.dev == self.record.dev && now.ino == self.record.ino && now.accepts(home, s)
             })
             || signed_worker(self.proof.host(), &self.connector).as_ref() != Some(&self.worker)
-            || self.proof.cwd(&self.record, id, &self.worker).as_ref() != Some(&self.cwd)
+            || self.proof.cwd(&self.record, id, &self.worker).ok().as_ref() != Some(&self.cwd)
         {
             return Err(denied());
         }
@@ -491,6 +558,18 @@ mod tests {
         };
         assert!(capture("other", &meta, args.clone()).is_none());
         assert!(capture(&id, &Value::Null, args.clone()).is_none());
+        let mut child = meta.clone();
+        child["thread_source"] = json!("subagent");
+        assert!(capture(&id, &child, args.clone()).is_none());
+        assert!(Turn::capture(
+            &id,
+            &json!(id),
+            &meta,
+            &Value::Null,
+            "mailbox_list",
+            args.clone()
+        )
+        .is_none());
         let Some(Turn::Codex(mut proof)) = capture(&id, &meta, args.clone()) else {
             panic!()
         };
@@ -507,23 +586,58 @@ mod tests {
             .join("\n");
         let check = |p: &CodexTurn| live_turn(File::open(&file).unwrap(), &id, p);
         fs::write(&file, format!("{body}\n")).unwrap();
-        assert_eq!(check(&proof), Some(dir.clone()));
+        assert_eq!(check(&proof).unwrap(), dir);
         // Some clients record only a script runner. A script naming the
         // correct function is not evidence of a particular MCP invocation.
-        let mut wrapped = rows.clone();
-        wrapped[3] = json!({"type":"response_item","payload":{
+        let first = body.rsplit_once('\n').unwrap().0;
+        let mut wrapper = json!({"type":"response_item","payload":{
             "type":"custom_tool_call","name":"exec","call_id":"a",
             "input":format!("await tools.mcp__noending_mailbox__mailbox_list({args})")
         }});
-        let mut transcript = Vec::new();
-        for row in wrapped {
-            transcript.extend_from_slice(format!("{row}\n").as_bytes());
+        for row in [
+            &wrapper,
+            &json!({"type":"response_item","payload":{"type":"function_call","namespace":"functions","name":"exec","call_id":"a"}}),
+            &json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"functions.exec","call_id":"a"}}),
+        ] {
+            fs::write(&file, format!("{first}\n{row}\n")).unwrap();
+            let refusal = check(&proof).unwrap_err();
+            assert_eq!(refusal.code, "session_access_required");
+            assert_eq!(
+                refusal.details,
+                Some(json!({"reason":"codex_script_wrapper"}))
+            );
+            assert!(refusal.message.contains("functions.exec"));
+            assert!(!refusal.message.contains("mailbox_list"));
+            assert!(!refusal.message.contains(dir.to_str().unwrap()));
         }
-        fs::write(&file, &transcript).unwrap();
-        assert!(check(&proof).is_none());
+        let mut impostor = rows[3].clone();
+        impostor["payload"]["type"] = json!("custom_tool_call");
+        fs::write(&file, format!("{first}\n{impostor}\n")).unwrap();
+        assert_eq!(check(&proof).unwrap_err().code, "pending_native_record");
+        // A script elsewhere in the turn cannot explain a different pending call.
+        wrapper["payload"]["call_id"] = json!("other");
+        fs::write(&file, format!("{first}\n{wrapper}\n")).unwrap();
+        assert_eq!(check(&proof).unwrap_err().code, "pending_native_record");
+        // A direct call may arrive after the first probe. Keep its full checks.
+        fs::write(&file, format!("{first}\n{wrapper}\n{}\n", rows[3])).unwrap();
+        assert_eq!(check(&proof).unwrap(), dir);
+        fs::write(&file, format!("{body}\n{wrapper}\n")).unwrap();
+        assert_eq!(check(&proof).unwrap(), dir);
+        // Never resolve two conflicting records for the same call ID.
+        wrapper["payload"]["call_id"] = json!("a");
+        fs::write(&file, format!("{body}\n{wrapper}\n")).unwrap();
+        assert_eq!(check(&proof).unwrap_err().code, "pending_native_record");
+        for extra in [
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a"}}),
+            json!({"type":"event_msg","payload":{"type":"turn_aborted"}}),
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":Uuid::new_v4()}}),
+        ] {
+            fs::write(&file, format!("{first}\n{wrapper}\n{extra}\n")).unwrap();
+            assert_eq!(check(&proof).unwrap_err().code, "pending_native_record");
+        }
         fs::write(&file, format!("{body}\n")).unwrap();
         proof.arguments = digest(json!({"session":"peer"})).unwrap();
-        assert!(check(&proof).is_none());
+        assert!(check(&proof).is_err());
         proof.arguments = digest(args).unwrap();
         for extra in [
             json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"a"}}),
@@ -531,8 +645,55 @@ mod tests {
             json!({"type":"event_msg","payload":{"type":"task_complete"}}),
         ] {
             fs::write(&file, format!("{body}\n{extra}\n")).unwrap();
-            assert!(check(&proof).is_none());
+            assert!(check(&proof).is_err());
         }
+    }
+
+    #[test]
+    fn direct_codex_call_keeps_original_agents_cwd_after_archive_restoration() {
+        use crate::workspace::vault;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        vault::mac::migrate(&home).unwrap();
+        let agents = root.join("agents");
+        let retired = root.join("vault/agents");
+        let cwd = agents.join(Uuid::new_v4().to_string());
+        fs::create_dir(&cwd).unwrap();
+        fs::rename(&agents, &retired).unwrap();
+        std::os::unix::fs::symlink("vault/agents", &agents).unwrap();
+        let previous = cwd.canonicalize().unwrap();
+        let thread = Uuid::new_v4().to_string();
+        let proof = CodexTurn {
+            turn: Uuid::new_v4(),
+            call: "original".into(),
+            tool: "session_identity".into(),
+            arguments: digest(json!({})).unwrap(),
+        };
+        let file = root.join("record.jsonl");
+        let verify = |context: &Path| {
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":thread,"cwd":cwd}}),
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":proof.turn}}),
+                json!({"type":"turn_context","payload":{"turn_id":proof.turn,"cwd":context}}),
+                json!({"type":"response_item","payload":{"type":"function_call","namespace":"mcp__noending_mailbox","name":"session_identity","arguments":"{}","call_id":"original"}}),
+            ];
+            let mut data = String::new();
+            for row in rows {
+                data.push_str(&format!("{row}\n"));
+            }
+            fs::write(&file, data).unwrap();
+            live_turn(File::open(&file).unwrap(), &thread, &proof)
+        };
+        assert_eq!(verify(&previous).unwrap(), cwd);
+        vault::mac::migrate(&home).unwrap();
+        assert_eq!(cwd.canonicalize().unwrap(), cwd);
+        assert_eq!(verify(&cwd).unwrap(), cwd);
+        assert!(verify(&previous).is_err());
+        let other = agents.join(Uuid::new_v4().to_string());
+        fs::create_dir(&other).unwrap();
+        assert!(verify(&other).is_err());
     }
 
     #[test]

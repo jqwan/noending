@@ -478,7 +478,10 @@ impl Desktop {
                     host,
                     identity,
                     &request.native_id,
-                    request.turn.take().ok_or_else(denied)?,
+                    request
+                        .turn
+                        .take()
+                        .ok_or_else(|| external_cli::missing_turn(host))?,
                 )?)
             } else {
                 if !listener.verify_origin(host, &identity) {
@@ -592,10 +595,7 @@ pub(super) fn call(
                 break response;
             }
             if started.elapsed() >= Duration::from_secs(2) {
-                return Err(CliError::new(
-                    "session_access_required",
-                    "原生会话记录未就绪或本次工具调用与记录不匹配，未执行操作。",
-                ));
+                return Err(external_cli::record_timeout(host));
             }
             std::thread::sleep(Duration::from_millis(120));
         };
@@ -759,6 +759,37 @@ fn read_config(path: &Path) -> CliResult<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_diagnostics_distinguish_incomplete_metadata_and_unverified_native_calls() {
+        for (failure, reason) in [
+            (
+                external_cli::missing_turn(ExternalHost::Codex),
+                "codex_turn_metadata_missing",
+            ),
+            (
+                external_cli::record_timeout(ExternalHost::Codex),
+                "codex_native_call_unverified",
+            ),
+        ] {
+            let response = cli::envelope(Err(failure));
+            assert_eq!(response["error"]["code"], "session_access_required");
+            assert_eq!(response["error"]["details"], json!({"reason":reason}));
+            assert!(response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("内嵌终端"));
+            assert!(response.get("pending_native_record").is_none());
+        }
+        for other in [
+            external_cli::missing_turn(ExternalHost::Antigravity),
+            external_cli::record_timeout(ExternalHost::Antigravity),
+        ] {
+            assert_eq!(other.code, "session_access_required");
+            assert!(!other.message.contains("Codex"));
+            assert!(other.details.is_none());
+        }
+    }
 
     #[test]
     fn identity_resources_must_be_required_files_in_the_vendor_seal() {
