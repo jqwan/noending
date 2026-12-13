@@ -3,10 +3,11 @@
 use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-// Bump when the MCP catalog, wire format, or connector security policy changes.
-// Never use a build timestamp here: compatible builds share the same signed file.
-const REVISION: u32 = 7; // Publish public agent cards from verified sessions.
-const CURRENT: &str = "v7";
+use super::CONNECTOR_REVISION as REVISION;
+
+fn current_dir_name() -> String {
+    format!("v{REVISION}")
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,17 +119,10 @@ pub(super) fn installed(home: &NoEndingHome, host: ExternalHost) -> Option<Conne
             images.push(old);
         }
     }
-    if let Some(old) = read(&base.join("v4"), &[4]) {
-        images.push(old);
-    }
-    if let Some(old) = read(&base.join("v5"), &[5]) {
-        images.push(old);
-    }
-    if let Some(old) = read(&base.join("v6"), &[6]) {
-        images.push(old);
-    }
-    if let Some(current) = read(&base.join(CURRENT), &[REVISION]) {
-        images.push(current);
+    for revision in 4..=REVISION {
+        if let Some(image) = read(&base.join(format!("v{revision}")), &[revision]) {
+            images.push(image);
+        }
     }
     Some(Connector {
         active: images.pop()?,
@@ -138,7 +132,7 @@ pub(super) fn installed(home: &NoEndingHome, host: ExternalHost) -> Option<Conne
 
 pub(super) fn install(home: &NoEndingHome, host: ExternalHost) -> CliResult<Connector> {
     let base = store(home, true)?;
-    let dir = base.join(CURRENT);
+    let dir = base.join(current_dir_name());
     if let Some(current) = installed(home, host).filter(|c| c.active.revision == REVISION) {
         return Ok(current);
     }
@@ -328,7 +322,7 @@ pub(crate) fn remember_service_desktop(home: &NoEndingHome) -> CliResult<()> {
 /// A managed ne never searches its sibling directory, PATH, or another Home.
 pub(crate) fn service_desktop(home: &NoEndingHome) -> CliResult<PathBuf> {
     let base = store(home, false).map_err(|_| unavailable())?;
-    let current = read(&base.join(CURRENT), &[REVISION]).ok_or_else(unavailable)?;
+    let current = read(&base.join(current_dir_name()), &[REVISION]).ok_or_else(unavailable)?;
     let identity = ProcessIdentity::for_pid(std::process::id()).ok_or_else(unavailable)?;
     if process_path(&identity).as_ref() != Some(&current.executable)
         || hardened_process(&identity) != Some(current.hash)
@@ -368,13 +362,14 @@ mod tests {
             revision,
         };
         let connector = Connector {
-            active: image("v7/ne", 7),
+            active: image("v8/ne", 8),
             previous: vec![
                 image("ne", 2),
                 image("v3/ne", 3),
                 image("v4/ne", 4),
                 image("v5/ne", 5),
                 image("v6/ne", 6),
+                image("v7/ne", 7),
             ],
         };
         for candidate in std::iter::once(&connector.active).chain(&connector.previous) {
@@ -383,7 +378,7 @@ mod tests {
                     connector.accepts(&candidate.executable, candidate.hash, cli),
                     !cli || candidate.revision >= 3
                 );
-                for hash in [[2; 20], [3; 20], [4; 20], [5; 20]] {
+                for hash in (2..=REVISION).map(|n| [n as u8; 20]) {
                     if hash != candidate.hash {
                         assert!(!connector.accepts(&candidate.executable, hash, cli));
                     }
@@ -400,7 +395,7 @@ mod tests {
         home.ensure_dirs().unwrap();
         let base = store(&home, true).unwrap();
         let current = install(&home, ExternalHost::Codex).unwrap();
-        let executable = base.join(CURRENT).join("ne");
+        let executable = base.join(current_dir_name()).join("ne");
         assert_eq!(current.executable(), executable);
         let inode = executable.metadata().unwrap().ino();
         let hash = current.active.hash;
@@ -420,6 +415,7 @@ mod tests {
         let v4 = seed(&base.join("v4"), 4);
         let v5 = seed(&base.join("v5"), 5);
         let v6 = seed(&base.join("v6"), 6);
+        let v7 = seed(&base.join("v7"), 7);
         for host in ExternalHost::NATIVE {
             let upgraded = install(&home, host).unwrap();
             assert_eq!(upgraded.executable().metadata().unwrap().ino(), inode);
@@ -427,6 +423,7 @@ mod tests {
             assert!(upgraded.accepts(&base.join("v4/ne"), hash, true));
             assert!(upgraded.accepts(&base.join("v5/ne"), hash, true));
             assert!(upgraded.accepts(&base.join("v6/ne"), hash, true));
+            assert!(upgraded.accepts(&base.join("v7/ne"), hash, true));
             assert!(!upgraded.accepts(&base.join("ne"), hash, true));
             if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
                 assert!(upgraded.accepts(&base.join("v3/ne"), hash, true));
@@ -438,6 +435,7 @@ mod tests {
             (v4, "v4/ne"),
             (v5, "v5/ne"),
             (v6, "v6/ne"),
+            (v7, "v7/ne"),
         ] {
             assert_eq!(
                 file.metadata().unwrap().ino(),
@@ -455,7 +453,7 @@ mod tests {
             hash,
             true
         ));
-        fs::write(base.join(CURRENT).join("manifest.json"), "{}").unwrap();
+        fs::write(base.join(current_dir_name()).join("manifest.json"), "{}").unwrap();
         assert!(install(&home, ExternalHost::WorkBuddy).is_err());
         assert_eq!(executable.metadata().unwrap().ino(), inode);
         assert!(installed(&home, ExternalHost::Codex).unwrap().accepts(

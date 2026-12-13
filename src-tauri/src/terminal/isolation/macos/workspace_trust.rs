@@ -45,10 +45,16 @@ fn managed(home: &NoEndingHome, command: &str) -> bool {
     let Ok(root) = home.root.canonicalize() else {
         return false;
     };
-    let base = root.join("data/desktop-connector");
-    ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne", "v7/ne"]
-        .iter()
-        .any(|name| base.join(name) == Path::new(command))
+    let relative = Path::new("data/desktop-connector");
+    [
+        root.join(relative),
+        crate::workspace::vault::physical(&root, relative),
+    ]
+    .iter()
+    .any(|base| {
+        crate::external_session::native_desktop::connector_revision(base, Path::new(command))
+            .is_some()
+    })
 }
 
 pub(super) fn agy_mcp(

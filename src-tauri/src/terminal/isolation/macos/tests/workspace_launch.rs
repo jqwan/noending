@@ -730,6 +730,9 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         "v5/ne",
         "v6/ne",
         "v7/ne",
+        "v8/ne",
+        "vault/v8/ne",
+        "v9/ne",
         "unmanaged/ne",
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -738,7 +741,12 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         home.ensure_dirs().unwrap();
         let host = fixture_roots(&root);
         let cli = crate::cli::executable().unwrap();
-        let cmd = home.root.join("data/desktop-connector").join(variant);
+        let cmd = if let Some(path) = variant.strip_prefix("vault/") {
+            crate::workspace::vault::physical(&home.root, Path::new("data/desktop-connector"))
+                .join(path)
+        } else {
+            home.root.join("data/desktop-connector").join(variant)
+        };
         let original = format!("[mcp_servers.noending_mailbox]\nenabled=false\ncommand='{}'\nargs=['mcp','serve','--home','{}']\n[mcp_servers.noending_mailbox.env]\nNOENDING_EXTERNAL_HOST='codex'\n",cmd.display(),home.root_str());
         let src = host.codex.join("config.toml");
         fs::write(&src, &original).unwrap();
@@ -755,7 +763,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending_mailbox"];
-        let managed = !variant.starts_with("unmanaged");
+        let managed = !variant.starts_with("unmanaged") && variant != "v9/ne";
         let expected = if managed { &cli } else { &cmd };
         assert_eq!(entry["command"].as_str(), expected.to_str());
         assert_eq!(entry["enabled"].as_bool(), Some(false));

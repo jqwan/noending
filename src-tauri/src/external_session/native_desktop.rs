@@ -7,6 +7,19 @@ pub(crate) mod external_cli;
 mod installation;
 pub(crate) use installation::{remember_service_desktop, service_desktop};
 
+// Bump for a new MCP catalog, wire format or security policy. Compatible
+// builds share a signed file, including when switching debug/release.
+pub(crate) const CONNECTOR_REVISION: u32 = 8; // Team management and session dispatch.
+
+// Recognize only our exact paths. This is for config migration, never a
+// substitute for checking the live process, manifest and signature.
+pub(crate) fn connector_revision(base: &Path, executable: &Path) -> Option<u32> {
+    if executable == base.join("ne") {
+        return Some(2); // historical unversioned v2/v3
+    }
+    (3..=CONNECTOR_REVISION).find(|v| executable == base.join(format!("v{v}/ne")))
+}
+
 use super::{trusted_launch, ExternalHost};
 use crate::{
     cli::{self, service::Command, CliError, CliResult},

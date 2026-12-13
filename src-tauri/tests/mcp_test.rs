@@ -2660,7 +2660,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     }
     let _cleanup = Cleanup(isolated(&cli));
     assert_eq!(service("start")["window_open"], false);
-    let connector = home.join("data/desktop-connector/v7/ne");
+    let connector = home.join("data/desktop-connector/v8/ne");
     let ready = home.join("runtime/codex-native-desktop.json");
     let end = Instant::now() + Duration::from_secs(15);
     while !connector.is_file() || !ready.is_file() {
@@ -2680,11 +2680,11 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
         .collect();
     let meta = json!({"threadId":noending_lib::storage::new_id()});
     let c = &mut clients[0];
-    assert!(c.request("tools/list", json!({}))["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t["name"] == "mailbox_peers"));
+    let listing = c.request("tools/list", json!({}));
+    let tools = listing["result"]["tools"].as_array().unwrap();
+    for name in ["mailbox_peers", "agent_session_start", "team_add_member"] {
+        assert!(tools.iter().any(|t| t["name"] == name), "missing {name}");
+    }
     assert_eq!(c.ok("service_status", json!({}))["state"], "stopped");
     assert_eq!(
         c.call("session_identity", json!({}))["error"]["code"],

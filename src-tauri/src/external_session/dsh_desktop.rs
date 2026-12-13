@@ -35,20 +35,17 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
         let root = Path::new(home);
         let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
         let relative = Path::new("data/desktop-connector");
-        let base = canonical.join(relative);
-        if executable == base.join("v7/ne")
-            && [
-                base,
-                root.join(relative),
-                crate::workspace::vault::physical(&canonical, relative),
-            ]
-            .iter()
-            .any(|dir| {
-                ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne"]
-                    .iter()
-                    .any(|name| {
-                        *entry == serde_json::json!({"home":home,"executable":dir.join(name)})
-                    })
+        use super::native_desktop::{connector_revision, CONNECTOR_REVISION};
+        let dirs = [
+            canonical.join(relative),
+            root.join(relative),
+            crate::workspace::vault::physical(&canonical, relative),
+        ];
+        let revision = |path: &Path| dirs.iter().find_map(|dir| connector_revision(dir, path));
+        if revision(executable) == Some(CONNECTOR_REVISION)
+            && entry["executable"].as_str().is_some_and(|old| {
+                revision(Path::new(old)).is_some_and(|v| v < CONNECTOR_REVISION)
+                    && *entry == serde_json::json!({"home":home,"executable":old})
             })
         {
             return true;
@@ -248,7 +245,7 @@ mod tests {
             fs::read(path.join("noending-connector.json")).unwrap(),
             original
         );
-        let current = Path::new("/qa/data/desktop-connector/v7/ne");
+        let current = Path::new("/qa/data/desktop-connector/v8/ne");
         ensure_endpoint(path, current, "/qa").unwrap();
         let installed: serde_json::Value =
             serde_json::from_slice(&fs::read(path.join("noending-connector.json")).unwrap())
@@ -256,6 +253,28 @@ mod tests {
         assert_eq!(installed["executable"], serde_json::json!(current));
         assert!(ensure_endpoint(path, executable, "/qa").is_err());
         assert!(!SOURCE.contains("LAUNCH_KEY"));
+    }
+
+    #[test]
+    fn upgrades_only_the_previous_managed_endpoint_in_the_same_vault() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.to_str().unwrap();
+        let data = root.join("vault/data");
+        fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink("vault/data", root.join("data")).unwrap();
+        let new = data.join("desktop-connector/v8/ne");
+        for base in [root.join("data"), data.clone()] {
+            let profile = tempfile::tempdir().unwrap();
+            let old = base.join("desktop-connector/v7/ne");
+            ensure_endpoint(profile.path(), &old, home).unwrap();
+            assert!(
+                ensure_endpoint(profile.path(), &data.join("desktop-connector/v9/ne"), home)
+                    .is_err()
+            );
+            ensure_endpoint(profile.path(), &new, home).unwrap();
+            assert!(ensure_endpoint(profile.path(), &old, home).is_err());
+        }
     }
 
     fn tempfile_home() -> PathBuf {
