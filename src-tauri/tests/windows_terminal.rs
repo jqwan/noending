@@ -279,7 +279,9 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
             drop(owner.take());
             fs::create_dir_all(&archive).unwrap();
             fs::write(archive.join("private"), "archive").unwrap();
-            let staged = credential.with_extension("tmp");
+            // A same-volume rename from outside Home preserves the source
+            // DACL. Parent-only inheritance must not expose this replacement.
+            let staged = temp.path().join("external.tmp");
             fs::write(&staged, "updated").unwrap();
             fs::rename(&staged, &credential).unwrap();
             registry.resize(&id, 103, 31).unwrap();

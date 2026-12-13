@@ -19,6 +19,9 @@ use windows_sys::Win32::{
     System::{JobObjects::*, SystemServices::SE_GROUP_ENABLED, Threading::*},
 };
 
+pub(super) mod container;
+use container::Container;
+
 const WORKER: &str = "--noending-terminal-worker";
 pub(super) const ACCESS_CHECKS: &str = "NOENDING_TERMINAL_ACCESS_CHECKS";
 
@@ -47,6 +50,15 @@ fn worker() -> io::Result<u32> {
     let id = uuid::Uuid::parse_str(&next()?).map_err(io::Error::other)?;
     let parent: ProcessIdentity = serde_json::from_str(&next()?)?;
     let script = next()?;
+    let policy = args
+        .next()
+        .map(|arg| {
+            let value = arg.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+            base64::engine::general_purpose::STANDARD
+                .decode(value)
+                .map_err(io::Error::other)
+        })
+        .transpose()?;
     if args.next().is_some()
         || script.is_empty()
         || !script
@@ -77,7 +89,7 @@ fn worker() -> io::Result<u32> {
         &shell,
         &format!("-NoProfile -ExecutionPolicy Bypass -EncodedCommand {script}"),
         &system,
-        Launch::Console,
+        Launch::Console(policy.as_deref().map(Container::create).transpose()?),
     )?;
     let handles = [host.as_raw_handle(), job.process.as_raw_handle()];
     let mut code = 1;
@@ -187,7 +199,7 @@ fn information(handle: HANDLE, kind: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<
     }
 }
 
-fn restricted(marker: &Marker) -> io::Result<OwnedHandle> {
+fn restricted(marker: &Marker, container: Option<&Container>) -> io::Result<OwnedHandle> {
     // SAFETY: Handles are adopted exactly once on success. All SID buffers
     // remain live through CreateRestrictedToken, which copies the entries.
     unsafe {
@@ -244,8 +256,11 @@ fn restricted(marker: &Marker) -> io::Result<OwnedHandle> {
             &mut child,
         ))?;
         let child = OwnedHandle::from_raw_handle(child);
-        // DISABLE_MAX_PRIVILEGE leaves traverse bypass enabled. Remove it
-        // even for children with independent (non-inheriting) file ACLs.
+        // A PSEC deny covers the subtree even across independent ACLs.
+        // Without it, removing traverse bypass is mandatory.
+        if container.is_some() {
+            return Ok(child);
+        }
         let mut removal = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
             ..Default::default()
@@ -276,10 +291,11 @@ pub(super) struct Job {
     job: OwnedHandle,
     process: OwnedHandle,
     _home: Option<Vec<std::fs::File>>,
+    _container: Option<Container>,
 }
 
 enum Launch {
-    Console,
+    Console(Option<Container>),
     #[cfg(test)]
     Detached(Vec<u16>),
 }
@@ -439,12 +455,33 @@ impl Job {
         cwd: &Path,
         launch: Launch,
     ) -> io::Result<Self> {
-        let token = restricted(marker)?;
-        let (home, environment, extra_flags) = match &launch {
-            Launch::Console => (Some(verify_boundary(&token)?), null(), 0),
+        let console = matches!(&launch, Launch::Console(_));
+        let (container, block, extra_flags) = match launch {
+            Launch::Console(container) => {
+                // CreateProcessAsUserW with a security environment does not
+                // inherit a null environment. Forward the worker's already
+                // filtered terminal variables in Windows block order.
+                let block = container.as_ref().map(|_| {
+                    let mut vars = std::env::vars_os().collect::<Vec<_>>();
+                    vars.sort_by_key(|(key, _)| key.to_ascii_uppercase());
+                    let mut block = Vec::new();
+                    for (key, value) in vars {
+                        block.extend(key.encode_wide());
+                        block.push(b'=' as u16);
+                        block.extend(value.encode_wide());
+                        block.push(0);
+                    }
+                    block.push(0);
+                    block
+                });
+                (container, block, 0)
+            }
             #[cfg(test)]
-            Launch::Detached(env) => (None, env.as_ptr().cast(), CREATE_NO_WINDOW),
+            Launch::Detached(env) => (None, Some(env), CREATE_NO_WINDOW),
         };
+        let token = restricted(marker, container.as_ref())?;
+        let home = console.then(|| verify_boundary(&token)).transpose()?;
+        let environment = block.as_ref().map_or(null(), |v| v.as_ptr().cast());
         let mut command = wide(OsStr::new(&format!("\"{}\" {args}", exe.display())));
         let exe = wide(exe.as_os_str());
         let cwd = wide(cwd.as_os_str());
@@ -477,13 +514,16 @@ impl Job {
             // the process. A worker crash cannot strand a suspended child.
             let job_handle = job.as_raw_handle();
             let mut bytes = 0;
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+            let count = 1 + u32::from(container.is_some());
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
             if bytes == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
             let attrs = storage.as_mut_ptr().cast();
-            check(InitializeProcThreadAttributeList(attrs, 1, 0, &mut bytes))?;
+            check(InitializeProcThreadAttributeList(
+                attrs, count, 0, &mut bytes,
+            ))?;
             let startup = STARTUPINFOEXW {
                 StartupInfo: startup,
                 lpAttributeList: attrs,
@@ -498,6 +538,7 @@ impl Job {
                 null_mut(),
                 null(),
             ))
+            .and_then(|_| container.as_ref().map_or(Ok(()), |c| c.attach(attrs)))
             .and_then(|_| {
                 check(CreateProcessAsUserW(
                     token.as_raw_handle(),
@@ -521,6 +562,7 @@ impl Job {
                 job,
                 process,
                 _home: home,
+                _container: container,
             })
         }
     }
@@ -586,8 +628,8 @@ fn owner_cannot_rewrite_the_boundary_and_peer_leases_survive_release() {
     };
     let mut first = Lease::new().unwrap();
     let mut second = Lease::new().unwrap();
-    let a = restricted(&first.marker).unwrap();
-    let b = restricted(&second.marker).unwrap();
+    let a = restricted(&first.marker, None).unwrap();
+    let b = restricted(&second.marker, None).unwrap();
     assert!(check_dacl(&a, &open(&dir), WRITE_DAC).is_err());
     for lease in [&mut first, &mut second] {
         lease

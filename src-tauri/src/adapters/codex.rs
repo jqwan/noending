@@ -66,7 +66,24 @@ pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBu
     let roots = [root.join("sessions"), root.join("archived_sessions")];
     let mut active = history::active_paths(&roots);
     if let Some(path) = active.remove(id) {
-        if !roots.iter().any(|root| path.starts_with(root)) {
+        // On Windows Codex can rewrite the index with a verbatim drive
+        // prefix during resume. Compare components without following links.
+        let inside = roots.iter().any(|root| {
+            #[cfg(windows)]
+            {
+                path.is_absolute()
+                    && !path
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir)
+                    && path
+                        .to_str()
+                        .zip(root.to_str())
+                        .is_some_and(|(p, r)| crate::workspace::is_within(p, r))
+            }
+            #[cfg(not(windows))]
+            path.starts_with(root)
+        });
+        if !inside {
             return Err(crate::error::other("Codex 的活动转录在本机工具目录之外。"));
         }
         return Ok(Some(path));

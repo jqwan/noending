@@ -391,4 +391,14 @@ fn codex_resume_checks_the_current_page_and_recorded_cwd() {
         .unwrap();
     assert!(allowed(&first, &[]));
     assert!(!allowed(&head, &[old.to_str().unwrap().to_owned()]));
+    // Codex can switch to an extended-length path in its SQLite index
+    // between the resume request and the first real hook.
+    index
+        .execute(
+            "UPDATE threads SET rollout_path=?1",
+            [first.canonicalize().unwrap().to_str().unwrap()],
+        )
+        .unwrap();
+    assert!(allowed(&first, &[]));
+    assert!(!allowed(&head, &[old.to_str().unwrap().to_owned()]));
 }
