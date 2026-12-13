@@ -703,6 +703,15 @@ fn publish(db: &Db, home: &NoEndingHome, scope: Scope) -> CliResult<Value> {
     Ok(description)
 }
 
+// A CLI may be paging immediately after another reader has saved its cursor.
+// Retry only the OS lock, before loading state or applying a submission.
+fn lock_snapshot(path: &Path) -> std::io::Result<fs::File> {
+    crate::platform::file_lock::exclusive_wait(
+        &path.join("lock"),
+        std::time::Duration::from_millis(200),
+    )
+}
+
 pub(crate) fn read(
     db: &Db,
     home: &NoEndingHome,
@@ -713,7 +722,7 @@ pub(crate) fn read(
     search: Option<&str>,
 ) -> CliResult<Value> {
     let path = directory(home, id)?;
-    let _lock = crate::platform::file_lock::exclusive(&path.join("lock"))?;
+    let _lock = lock_snapshot(&path)?;
     let mut scope = load(&path)?;
     let mut page = scope.read(db, input, cursor, limit, search)?;
     // A task exposes linked ordinary projects. Agent profile references are
@@ -759,7 +768,7 @@ pub(crate) fn submit_with_delegation(
     mail: Option<&str>,
 ) -> CliResult<Value> {
     let path = directory(home, id)?;
-    let _lock = crate::platform::file_lock::exclusive(&path.join("lock"))?;
+    let _lock = lock_snapshot(&path)?;
     let mut scope = load(&path)?;
     // Keep the project lock for the membership guard, but only acquire the
     // session lock for the checkpoint being saved.
@@ -815,6 +824,22 @@ pub(crate) fn submit_with_delegation(
 mod tests {
     use super::*;
     use crate::context::tests::{append, seed, ServiceFixture};
+    #[test]
+    fn snapshot_serializes_short_contention_and_refuses_a_busy_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = lock_snapshot(dir.path()).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            drop(guard);
+        });
+        let _writer = lock_snapshot(dir.path()).unwrap();
+        release.join().unwrap();
+        assert_eq!(
+            lock_snapshot(dir.path()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
     fn read_input(f: &ServiceFixture, c: &Value, input: &str) {
         let mut cursor = 0;
         loop {
