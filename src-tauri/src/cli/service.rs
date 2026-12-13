@@ -1582,33 +1582,10 @@ fn spawn_room_listener(
 fn apply_detached_flags(command: &mut std::process::Command) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::{io::AsRawHandle, process::CommandExt};
-        use windows_sys::Win32::{
-            Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE},
-            Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
-        };
-        // CREATE_NO_WINDOW: a detached listener must not own a console.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        crate::platform::exec_runner::prevent_stdio_pipe_inheritance()?;
         command.creation_flags(CREATE_NO_WINDOW);
-
-        // Redirecting the listener's stdio to NUL does not stop Windows from
-        // inheriting other inheritable handles. Keep the caller's pipes from
-        // staying open after this one-shot CLI process exits.
-        for handle in [
-            std::io::stdin().as_raw_handle(),
-            std::io::stdout().as_raw_handle(),
-            std::io::stderr().as_raw_handle(),
-        ] {
-            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                continue;
-            }
-            // SAFETY: each handle is borrowed from this process's stdio.
-            if unsafe { GetFileType(handle) == FILE_TYPE_PIPE }
-                && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
     }
     #[cfg(unix)]
     {

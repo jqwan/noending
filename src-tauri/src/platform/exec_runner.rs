@@ -23,6 +23,34 @@ use crate::error::{other, Result};
 
 pub const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 120;
 
+/// Redirecting a child to NUL does not prevent Windows from also passing
+/// inheritable handles. A resident child must not keep the caller's CLI or
+/// MCP pipes open after the launcher exits.
+#[cfg(windows)]
+pub(crate) fn prevent_stdio_pipe_inheritance() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
+    };
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: each handle is borrowed from this process's stdio.
+        if unsafe { GetFileType(handle) == FILE_TYPE_PIPE }
+            && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct HeadlessOutput {
     pub stdout: String,

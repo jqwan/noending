@@ -13,6 +13,8 @@ use tauri::{Emitter, Manager};
 
 #[derive(Default)]
 pub(super) struct NotificationState {
+    #[cfg(windows)]
+    pub(super) agy_paste_prefix: Option<usize>,
     pub managed: bool,
     pub writing: bool,
     // A successful PTY write precedes the native start event. An earlier
@@ -35,6 +37,30 @@ impl NotificationState {
         self.manual_input = true;
         self.awaiting_input_hook = awaiting_input_hook;
     }
+
+    // ConPTY accepts writes before agy starts reading. Wait for its first
+    // bracketed-paste enable, which can straddle two PTY reads. This is only
+    // an input readiness signal, never proof of the session's identity.
+    #[cfg(windows)]
+    pub(super) fn startup_releases_mail(&mut self, bytes: &[u8]) -> bool {
+        const ENABLE: &[u8] = b"\x1b[?2004h";
+        let Some(prefix) = &mut self.agy_paste_prefix else {
+            return false;
+        };
+        for &byte in bytes {
+            if byte == ENABLE[*prefix] {
+                *prefix += 1;
+                if *prefix == ENABLE.len() {
+                    self.agy_paste_prefix = None;
+                    return !self.pending.is_empty();
+                }
+            } else {
+                *prefix = usize::from(byte == ENABLE[0]);
+            }
+        }
+        false
+    }
+
     pub(super) fn can_stop(&self) -> bool {
         !self.writing
             && !self.manual_input
@@ -605,6 +631,11 @@ impl TerminalRegistry {
         let native_root: Option<std::path::PathBuf> = None;
         let (summary, writer, input_revision, batch) = {
             let r = record.lock().unwrap();
+            #[cfg(windows)]
+            if kind == ReminderKind::Automatic && r.notification.agy_paste_prefix.is_some() {
+                // Keep this batch pending for the next mailbox pass.
+                return Ok(None);
+            }
             if !r.summary.live
                 || (mailbox && r.session_access.is_empty())
                 || !kind.eligible(r.summary.activity.state)

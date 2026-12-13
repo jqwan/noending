@@ -183,18 +183,6 @@
   color: var(--text-primary);
   word-break: break-all;
 }
-.settings-callout-title {
-  color: var(--warning);
-  font-weight: var(--weight-semibold);
-  font-size: var(--font-size-base);
-}
-.settings-callout-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-  color: var(--text-secondary);
-}
-
 /* ---------- Agents ---------- */
 
 .ui-section .settings-section-header { margin-bottom: 0; }

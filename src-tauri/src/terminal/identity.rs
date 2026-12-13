@@ -37,7 +37,7 @@ const IO_TIMEOUT: Duration = Duration::from_millis(400);
 const POWERSHELL_HOOK_INPUT: &str = "$neHookInput = [System.IO.StreamReader]::new(\
      [Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false)).ReadToEnd();";
 #[cfg(any(windows, test))]
-const WINDOWS_HOOK_ENV: &str = "NOENDING_TERMINAL_HOOK";
+pub(super) const WINDOWS_HOOK_ENV: &str = "NOENDING_TERMINAL_HOOK";
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const CLAUDE_RECORD_SETTLE_STEPS: usize = 16;
 const CLAUDE_RECORD_SETTLE_INTERVAL: Duration = Duration::from_millis(25);

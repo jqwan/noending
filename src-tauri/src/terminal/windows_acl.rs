@@ -1,5 +1,6 @@
 //! Per-scope deny entries on pinned NTFS objects. No change to the host token.
-//! New children receive one level of protection at creation, before publication.
+//! Strict tokens need one level of inheritance. Older Windows needs a
+//! recursive policy for native Codex, which requires traverse bypass.
 use super::isolation::windows::Layout;
 use super::windows_token::Marker;
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     workspace::home::NoEndingHome,
 };
 use std::{path::PathBuf, sync::Arc};
+mod compat;
 mod native;
 mod pi;
 use std::{
@@ -66,8 +68,9 @@ pub(super) struct Boundary {
     root: PathBuf,
     previous: Vec<PathBuf>,
     lease: Lease,
-    policies: std::sync::Mutex<std::collections::BTreeMap<Layout, Lease>>,
+    policies: std::sync::Mutex<std::collections::BTreeMap<Policy, Lease>>,
     _owner: File,
+    _vault: Vec<File>,
 }
 pub(super) struct Prepared {
     pub command: portable_pty::CommandBuilder,
@@ -90,6 +93,7 @@ pub(super) struct Binding {
     revoked: AtomicBool,
     pi: Option<pi::Admission>,
     native: Option<native::Admission>,
+    _scratch: Option<tempfile::TempDir>,
     _boundary: Arc<Boundary>,
     launch_agent: Option<uuid::Uuid>,
 }
@@ -224,6 +228,12 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+enum Policy {
+    Owner(uuid::Uuid),
+    Codex(Option<uuid::Uuid>),
+}
+
 impl Boundary {
     fn marker(home: uuid::Uuid, identity: &[u8]) -> uuid::Uuid {
         use sha2::{Digest, Sha256};
@@ -237,7 +247,7 @@ impl Boundary {
         root.join(".access/terminal-policies.json")
     }
 
-    fn record(root: &Path, layouts: &[Layout]) -> io::Result<()> {
+    fn record(root: &Path, layouts: &[Policy]) -> io::Result<()> {
         crate::cli::transport::publish_private(
             &Self::journal(root),
             &serde_json::to_string(layouts)?,
@@ -258,6 +268,7 @@ impl Boundary {
         enum JournalEntry {
             Owner(uuid::Uuid),
             Granted,
+            Codex(Option<uuid::Uuid>),
         }
         let layouts: Vec<JournalEntry> = serde_json::from_slice(&data)?;
         if layouts.is_empty() {
@@ -265,6 +276,11 @@ impl Boundary {
         }
         for layout in layouts {
             let id = match layout {
+                JournalEntry::Codex(owner) => {
+                    let scope = compat::Scope::new(root, previous, owner);
+                    scope.remove(&Marker::from_id(scope.id(seed))?)?;
+                    continue;
+                }
                 JournalEntry::Owner(agent) => Self::marker(seed, agent.as_bytes()),
                 JournalEntry::Granted => Self::marker(seed, b"vault"),
             };
@@ -281,7 +297,7 @@ impl Boundary {
                 "vault/agents",
                 "vault/data",
             ] {
-                let path = root.join(sub);
+                let path = crate::workspace::vault::physical(root, Path::new(sub));
                 if !path.try_exists()? {
                     continue;
                 }
@@ -302,12 +318,15 @@ impl Boundary {
         Ok(())
     }
 
-    fn policy(&self, layout: Layout) -> Result<(uuid::Uuid, String)> {
+    fn policy(&self, layout: Layout, compat: bool) -> Result<(uuid::Uuid, String)> {
         use std::collections::btree_map::Entry;
         let describe =
             |lease: &Lease| -> Result<_> { Ok((lease.id, serde_json::to_string(&lease.checks)?)) };
-        let Layout::Owner(agent) = layout else {
-            return describe(&self.lease);
+        let layout = match (layout, compat) {
+            (Layout::Private, false) => return describe(&self.lease),
+            (Layout::Owner(agent), false) => Policy::Owner(agent),
+            (Layout::Private, true) => Policy::Codex(None),
+            (Layout::Owner(agent), true) => Policy::Codex(Some(agent)),
         };
         let mut active = self
             .policies
@@ -319,16 +338,28 @@ impl Boundary {
             Self::record(&self.root, &layouts)?;
         }
         let lease = match active.entry(layout) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let own = self.root.join("agents").join(agent.to_string());
-                let mut lease = Lease::with_id(Self::marker(self.lease.id, agent.as_bytes()))?;
-                super::isolation::windows::apply(&mut lease, &self.root, Some(&own))?;
-                for old in &self.previous {
-                    lease.protect_object(old, FILE_ALL_ACCESS)?;
+            Entry::Occupied(entry) => {
+                let lease = entry.into_mut();
+                if let Some(scope) = &lease.compat {
+                    scope.refresh(&lease.marker)?;
                 }
-                entry.insert(lease)
+                lease
             }
+            Entry::Vacant(entry) => match layout {
+                Policy::Codex(owner) => {
+                    let scope = compat::Scope::new(&self.root, &self.previous, owner);
+                    entry.insert(scope.install(self.lease.id)?)
+                }
+                Policy::Owner(agent) => {
+                    let own = self.root.join("agents").join(agent.to_string());
+                    let mut lease = Lease::with_id(Self::marker(self.lease.id, agent.as_bytes()))?;
+                    super::isolation::windows::apply(&mut lease, &self.root, Some(&own))?;
+                    for old in &self.previous {
+                        lease.protect_object(old, FILE_ALL_ACCESS)?;
+                    }
+                    entry.insert(lease)
+                }
+            },
         };
         describe(lease)
     }
@@ -347,7 +378,8 @@ impl Boundary {
                 return Err(other("存储目录不是可以安全隔离的本地物理路径。"));
             }
             for part in [".access", ".access/lock", "data", "data/noending.db"] {
-                let meta = path.join(part).symlink_metadata()?;
+                let meta =
+                    crate::workspace::vault::physical(&path, Path::new(part)).symlink_metadata()?;
                 if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
                     || meta.is_dir() != matches!(part, ".access" | "data")
                 {
@@ -356,6 +388,7 @@ impl Boundary {
             }
             Ok(path)
         };
+        let vault = crate::workspace::vault::windows::validate(&active.root)?;
         let home = physical(&active.root)?;
         let mut previous = Vec::new();
         for old in crate::workspace::home::relocation::protected_homes(active)? {
@@ -403,6 +436,7 @@ impl Boundary {
             lease,
             policies: Default::default(),
             _owner: owner,
+            _vault: vault,
         })
     }
 }
@@ -614,6 +648,7 @@ fn prepare(
         revoked: AtomicBool::new(false),
         pi: None,
         native: None,
+        _scratch: None,
         _boundary: boundary.clone(),
         launch_agent: target.launch_agent_id,
     };
@@ -651,8 +686,18 @@ fn prepare(
         // Fixed-identity worker probes run only under HomeFence with no app.
         tool
     };
-    let (marker, checks) = boundary.policy(layout)?;
-    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker)?;
+    let container =
+        target.agent == AgentTool::Codex && super::windows_token::container::supported();
+    let compat = target.agent == AgentTool::Codex && !container && binding.native.is_some();
+    if compat
+        && !binding
+            .scope
+            .covered_by_codex_acl(&boundary.root, &boundary.previous)
+    {
+        return Err(other("当前工作区包含无法通过 Windows 文件权限保护的档案。"));
+    }
+    let (marker, checks) = boundary.policy(layout, compat)?;
+    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, container)?;
     if let Some(root) = sandbox {
         cmd.env_clear();
         // Pi resolves Git Bash from ProgramFiles before searching PATH,
@@ -702,22 +747,73 @@ fn prepare(
         )
         .map_err(crate::error::other)?,
     );
+    if container {
+        use base64::Engine;
+        let scratch = if let Some(root) = sandbox.filter(|_| binding.native.is_none()) {
+            root
+        } else {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("ne-codex-");
+            let dir = binding._scratch.insert(match sandbox {
+                Some(root) => builder.tempdir_in(root)?,
+                None => builder.tempdir()?,
+            });
+            cmd.env("TEMP", dir.path());
+            cmd.env("TMP", dir.path());
+            // BaseContainer redirects TEMP into LOCALAPPDATA/Packages.
+            // Keep that hierarchy writable without granting the host profile.
+            cmd.env("LOCALAPPDATA", dir.path());
+            dir.path()
+        };
+        let own = match layout {
+            Layout::Owner(id) => Some(boundary.root.join("agents").join(id.to_string())),
+            Layout::Private => None,
+        };
+        let mut writable = vec![binding.cwd.as_path(), scratch];
+        if let Some(native) = &binding.native {
+            writable.push(native.root());
+        }
+        let mut readable = vec![worker_dir];
+        if let Some(parent) = Path::new(&runtime.program)
+            .parent()
+            .filter(|p| p.is_absolute())
+        {
+            readable.push(parent);
+        }
+        if let Some((_, hook)) = environment
+            .iter()
+            .find(|(k, _)| k == super::identity::WINDOWS_HOOK_ENV)
+        {
+            readable.push(
+                Path::new(hook)
+                    .parent()
+                    .ok_or_else(|| other("无法定位终端身份脚本。"))?,
+            );
+        }
+        // npm shims can delegate to Node in a separate installation.
+        let dirs = std::env::split_paths(&path)
+            .filter(|p| p.is_absolute())
+            .collect::<Vec<_>>();
+        for name in ["node.exe", "codex.cmd", "git.exe"] {
+            if let Some(dir) = dirs.iter().find(|dir| dir.join(name).is_file()) {
+                readable.push(dir);
+            }
+        }
+        let policy = super::windows_token::container::policy(
+            &boundary.root,
+            &boundary.previous,
+            own.as_deref(),
+            &writable,
+            &readable,
+        )?;
+        cmd.arg(base64::engine::general_purpose::STANDARD.encode(policy));
+    } else if compat {
+        cmd.arg(super::windows_token::CODEX_ACL);
+    }
     // The Windows hook script or Antigravity target is generated by this
     // launch, never inherited from a shell or a previously active terminal.
     for (key, value) in environment {
-        if key == "CODEX_HOME"
-            && super::windows_native::codex_uses_profile(
-                Path::new(&value),
-                crate::platform::paths::resolve_home().as_deref(),
-                sandbox.is_some(),
-            )
-        {
-            // The host already checked and pinned this exact default store.
-            // Keep explicit custom and test stores, even on access failure.
-            cmd.env_remove(key);
-        } else {
-            cmd.env(key, value);
-        }
+        cmd.env(key, value);
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
@@ -776,6 +872,7 @@ impl Drop for Boundary {
         for lease in active.values_mut() {
             lease.files.clear();
             lease.tracked.clear();
+            lease.compat = None;
         }
         self.lease.files.clear();
     }
@@ -935,6 +1032,7 @@ fn edit(file: &File, marker: &Marker, rights: u32, flags: u32) -> io::Result<()>
 }
 
 pub(super) struct Lease {
+    compat: Option<compat::Scope>,
     pub marker: Marker,
     pub id: uuid::Uuid,
     files: Vec<(File, u32)>,
@@ -958,6 +1056,7 @@ impl Lease {
         Ok(Self {
             id,
             marker: Marker::from_id(id)?,
+            compat: None,
             files: vec![],
             tracked: vec![],
             checks: vec![],
@@ -975,31 +1074,7 @@ impl Lease {
         Ok(())
     }
     fn apply(&mut self, path: &Path, rights: u32, flags: u32) -> io::Result<()> {
-        if path.canonicalize()? != path {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let file = File::options()
-            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
-            .share_mode(
-                FILE_SHARE_READ
-                    | FILE_SHARE_WRITE
-                    | if path.is_file() { FILE_SHARE_DELETE } else { 0 },
-            )
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::other("reparse point"));
-        }
-        if file.metadata()?.is_file() {
-            use cap_fs_ext::MetadataExt;
-            if cap_std::fs::File::from_std(file.try_clone()?)
-                .metadata()?
-                .nlink()
-                != 1
-            {
-                return Err(io::Error::other("multiple names for protected file"));
-            }
-        }
+        let file = Self::open(path)?;
         edit(&file, &self.marker, rights, flags)?;
         if file.metadata()?.is_dir() && rights != 0 {
             self.files.push((file, flags));
@@ -1007,7 +1082,53 @@ impl Lease {
         Ok(())
     }
 
+    fn open(path: &Path) -> io::Result<File> {
+        if path.canonicalize()? != path {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // Attribute-only handles do not prevent a directory rename on Windows.
+        let is_file = path.is_file();
+        let file = File::options()
+            .access_mode(
+                READ_CONTROL
+                    | WRITE_DAC
+                    | FILE_READ_ATTRIBUTES
+                    | if is_file { 0 } else { FILE_LIST_DIRECTORY },
+            )
+            .share_mode(
+                FILE_SHARE_READ | FILE_SHARE_WRITE | if is_file { FILE_SHARE_DELETE } else { 0 },
+            )
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.is_file() != is_file {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "object changed or redirected",
+            ));
+        }
+        if is_file {
+            use cap_fs_ext::MetadataExt;
+            if cap_std::fs::File::from_std(file.try_clone()?)
+                .metadata()?
+                .nlink()
+                != 1
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "multiple names for protected file",
+                ));
+            }
+        }
+        Ok(file)
+    }
+
     pub fn release(&mut self) -> io::Result<()> {
+        if let Some(scope) = self.compat.take() {
+            let result = scope.remove(&self.marker);
+            self.files.clear();
+            return result;
+        }
         // Stop inheritance before sweeping immediate children while all
         // original directories are still pinned against replacement.
         for (file, flags) in &self.files {
@@ -1049,14 +1170,16 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     // disposable Home from the same physical root as the sandbox guard.
     let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
+    crate::workspace::vault::windows::prepare(&home).unwrap();
     let _access = home.acquire_access().unwrap();
     let _db = crate::storage::Db::open(&home.db_path).unwrap();
     let acquire = || Boundary::acquire(&home, Some(&root));
     let boundary = acquire().unwrap();
     let agent = uuid::Uuid::new_v4();
     std::fs::create_dir_all(home.root.join("agents").join(agent.to_string())).unwrap();
-    let (id, _) = boundary.policy(Layout::Owner(agent)).unwrap();
+    let (id, _) = boundary.policy(Layout::Owner(agent), false).unwrap();
     let marker = Marker::from_id(id).unwrap();
+    assert!(std::fs::rename(home.root.join("agents"), home.root.join("elsewhere")).is_err());
     let path = home.data_dir.join("codex-windows-desktop-mailbox.json");
     crate::cli::transport::publish_private(&path, "fixture").unwrap();
     let executable =
@@ -1076,6 +1199,29 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     drop(boundary);
     assert!(acquire().is_err());
     assert_ne!(read(), 0);
+    for path in [
+        r"home\vault\data\codex-windows-desktop-mailbox.json",
+        r"home\vault\unknown\secret",
+        r"home\teams\secret",
+        r"home\runtime\remote\secret",
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "test").unwrap();
+        assert_ne!(
+            super::windows_token::Job::start(
+                &marker,
+                &executable,
+                &format!(r"/d /c type {path} >nul"),
+                temp.path()
+            )
+            .unwrap()
+            .wait()
+            .unwrap(),
+            0,
+            "{path}"
+        );
+    }
     drop(active);
     let recovered = acquire().unwrap();
     assert_eq!(read(), 0);

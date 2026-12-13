@@ -8,10 +8,6 @@ import SettingsView from "./SettingsView";
 import { api } from "../../api";
 import { EVT_TERMINALS } from "../../app/routes";
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: vi.fn().mockResolvedValue("/custom/storage/dir"),
-}));
-
 vi.mock("../../api", () => ({
   api: {
     backgroundStatus: vi.fn(),
@@ -21,17 +17,8 @@ vi.mock("../../api", () => ({
     backgroundQuit: vi.fn().mockResolvedValue(undefined),
     getWorkspaceSettings: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
-      pending_home: null,
-      restart_required: false,
       db_path: "/tmp/noending/data/noending.db",
       home_source: "default_home",
-    }),
-    setNoendingHome: vi.fn().mockResolvedValue({
-      noending_home: "/tmp/noending",
-      pending_home: "/custom/storage/dir",
-      restart_required: true,
-      db_path: "/tmp/noending/data/noending.db",
-      home_source: "bootstrap",
     }),
     openPath: vi.fn().mockResolvedValue(true),
     listSkills: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
@@ -62,37 +49,13 @@ it("applies and persists themes, then restores system appearance", async () => {
   expect(document.documentElement.dataset.theme).toBeUndefined();
 });
 
-it("opens modal to change data storage directory and can submit new path", async () => {
+it("shows the active storage location without offering to move it", async () => {
   render(<SettingsView />);
   await screen.findByText("/tmp/noending/data/noending.db");
-
-  fireEvent.click(screen.getByRole("button", { name: "更改位置…" }));
-  expect(screen.getByText("更改数据存储目录")).toBeTruthy();
-  expect(screen.getByText(/智能体档案、团队任命/)).toBeTruthy();
-  expect(screen.getByText(/与记录相同的磁盘卷/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "浏览…" })).toBeTruthy();
-
-  fireEvent.change(screen.getByPlaceholderText("/tmp/noending"), {
-    target: { value: "/custom/storage/dir" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "登记并在下次启动迁移" }));
-
-  await screen.findByText("待重启生效");
-  expect(api.setNoendingHome).toHaveBeenCalledWith("/custom/storage/dir");
-});
-
-it("shows the last relocation error beside the active and pending directories", async () => {
-  vi.mocked(api.getWorkspaceSettings).mockResolvedValueOnce({
-    noending_home: "/tmp/original", db_path: "/tmp/original/data/noending.db",
-    pending_home: "/tmp/occupied", restart_required: true, home_source: "bootstrap",
-    relocation_error: "目标存储目录已有内容，请选择空目录。",
-  });
-  render(<SettingsView />);
-  await screen.findByText("上次迁移未完成，仍使用原目录");
-  expect(screen.getByText("目标存储目录已有内容，请选择空目录。")).toBeTruthy();
-  expect(screen.getByText("/tmp/original/data/noending.db")).toBeTruthy();
-  expect(screen.getByText("/tmp/occupied")).toBeTruthy();
-  expect(screen.queryByText("待重启生效")).toBeNull();
+  expect(screen.getByRole("button", { name: "复制存储根目录路径" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /更改位置/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "/tmp/noending" }));
+  await waitFor(() => expect(api.openPath).toHaveBeenCalledWith("/tmp/noending"));
 });
 
 beforeEach(() => {

@@ -1,7 +1,5 @@
-//! A Home change is a snapshot, not a set of independent directory moves.
-//! Both leases span the snapshot, publication and pointer commit. An interrupted
-//! publication is withdrawn before taking a fresh snapshot (the source may have
-//! been used again). Never infer ownership from a target directory's name.
+//! Compatibility for historical locations and interrupted snapshots.
+//! Only test fixtures can construct and publish a legacy move.
 pub(crate) mod connectors;
 mod files;
 mod records;
@@ -9,23 +7,25 @@ mod records;
 mod tests;
 
 pub(crate) use records::historical_cwd;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use records::previous_session_cwds;
 
-use super::{
-    apply_relocation, BootstrapPointer, DirOutcome, MigrationReport, NoEndingHome,
-    PendingMigration, MIGRATABLE_DIRS,
-};
+#[cfg(test)]
+use super::{apply_relocation, DirOutcome, MigrationReport, PendingMigration, MIGRATABLE_DIRS};
+use super::{BootstrapPointer, NoEndingHome};
+use crate::error::{other, Result};
+#[cfg(test)]
 use crate::{
-    error::{other, Result},
     platform::file_lock,
     workspace::{identity, vault},
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::io::Write;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -55,6 +55,7 @@ fn real(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn private_dir(path: &Path) -> io::Result<()> {
     let options = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -67,6 +68,7 @@ fn private_dir(path: &Path) -> io::Result<()> {
     options.create(path)
 }
 
+#[cfg(test)]
 fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
@@ -76,6 +78,7 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 }
 
 // rename() may silently replace even an unrelated empty directory on Unix.
+#[cfg(test)]
 fn publish(from: &Path, to: &Path) -> Result<()> {
     if exists(to)? {
         return Err(other(format!("目标已存在，未覆盖：{}", to.display())));
@@ -129,6 +132,7 @@ struct Journal {
     entries: BTreeMap<String, String>,
 }
 
+#[cfg(test)]
 impl Journal {
     fn stage(&self) -> PathBuf {
         self.target
@@ -157,6 +161,7 @@ impl Journal {
     }
 }
 
+#[cfg(test)]
 fn recover(journal: &Path, target: &Path) -> Result<()> {
     if !exists(journal)? {
         return Ok(());
@@ -207,6 +212,7 @@ fn recover(journal: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn check_pointer(plan: &PendingMigration) -> Result<()> {
     let (pointer, error) = BootstrapPointer::load(&plan.pointer_path);
     if error.is_some()
@@ -222,6 +228,7 @@ fn check_pointer(plan: &PendingMigration) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn overlap(a: &Path, b: &Path) -> bool {
     let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
     identity::is_within(&a, &b) || identity::is_within(&b, &a)
@@ -229,6 +236,7 @@ fn overlap(a: &Path, b: &Path) -> bool {
 
 // Windows canonicalize may add a verbatim prefix. Keep the workspace's
 // normal spelling when comparing paths or persisting them for a future scan.
+#[cfg(test)]
 fn resolved(path: &Path) -> Result<PathBuf> {
     let physical = path.canonicalize()?;
     #[cfg(windows)]
@@ -243,6 +251,7 @@ fn resolved(path: &Path) -> Result<PathBuf> {
     Ok(physical)
 }
 
+#[cfg(test)]
 fn check_locks(home: &NoEndingHome) -> Result<()> {
     for rel in [".access", ".access/lock", ".access/background.lock"] {
         let path = home.root.join(rel);
@@ -289,6 +298,7 @@ pub(crate) fn protected_homes(home: &NoEndingHome) -> Result<std::collections::B
     Ok(roots)
 }
 
+#[cfg(test)]
 pub(super) fn run(
     plan: &PendingMigration,
     from: &NoEndingHome,

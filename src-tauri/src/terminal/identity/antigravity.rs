@@ -83,9 +83,13 @@ pub(super) fn hook_event(
     // CLI and IDE hooks have the same shape. Require this CLI's explicit
     // transcript location and native root relation before changing identity.
     let transcript = Path::new(value.get("transcriptPath")?.as_str()?);
-    // Embedded launches may point a private config home at the native
-    // store. The CLI reports either spelling, SQLite needs the physical one.
+    // macOS can link a private config home to the native store. On Windows
+    // the host has already pinned and checked the physical store before
+    // launch. The restricted hook cannot canonicalize it (access denied).
+    #[cfg(not(windows))]
     let physical = store_root.canonicalize().ok()?;
+    #[cfg(windows)]
+    let physical = store_root.to_path_buf();
     let valid_transcript = [store_root, &physical].iter().any(|root| {
         let logs = root
             .join("brain")
@@ -310,6 +314,33 @@ mod tests {
             "invocationNum":0,"initialNumSteps":3,
             "lastAssistantMessage":"private response"
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restricted_hook_recognizes_only_the_pinned_cli_root() {
+        use crate::terminal::windows_token::{Job, Marker};
+        let store = Store::new();
+        let child = Job::start(
+            &Marker::from_id(uuid::Uuid::new_v4()).unwrap(),
+            &std::env::current_exe().unwrap(),
+            "--exact terminal::identity::antigravity::tests::restricted_hook_probe --ignored",
+            &store.0,
+        )
+        .unwrap();
+        assert_eq!(child.wait().unwrap(), 0);
+        assert_eq!(std::fs::read(store.0.join("verified")).unwrap(), b"ok");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "launched under the terminal token by restricted_hook_recognizes_only_the_pinned_cli_root"]
+    fn restricted_hook_probe() {
+        let store = std::env::current_dir().unwrap();
+        assert!(hook_event(input(&store, ROOT_A), "Stop", &store).is_some());
+        assert!(hook_event(input(&store, CHILD), "Stop", &store).is_none());
+        assert!(hook_event(input(&store.join("ide"), ROOT_A), "Stop", &store).is_none());
+        std::fs::write(store.join("verified"), b"ok").unwrap();
     }
 
     #[cfg(target_os = "macos")]

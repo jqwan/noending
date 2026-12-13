@@ -209,6 +209,15 @@ pub(crate) fn wrapped_command(
     cmd: &AgentToolCommand,
     require_cwd: bool,
 ) -> portable_pty::CommandBuilder {
+    windows_command(cmd, require_cwd, false)
+}
+
+#[cfg(windows)]
+fn windows_command(
+    cmd: &AgentToolCommand,
+    require_cwd: bool,
+    isolated_root: bool,
+) -> portable_pty::CommandBuilder {
     use crate::platform::launcher::ps_quote;
 
     let mut script = String::from(
@@ -216,7 +225,14 @@ pub(crate) fn wrapped_command(
     );
     if let Some(cwd) = &cmd.cwd {
         let dir = ps_quote(&cwd.to_string_lossy());
-        if require_cwd {
+        if isolated_root {
+            // Set-Location on an absolute path walks its parents. Root a
+            // process-local PS drive at the allowed directory instead. The
+            // native process still receives the physical working directory.
+            script.push_str(&format!(
+                "try {{ New-PSDrive -Name NeCwd -PSProvider FileSystem -Root {dir} -ErrorAction Stop | Out-Null; Set-Location -LiteralPath NeCwd:\\ -ErrorAction Stop }} catch {{ Write-Host ('NoEnding: 工作目录不可用: ' + {dir}); exit 1 }}\n",
+            ));
+        } else if require_cwd {
             script.push_str(&format!(
                 "try {{ Set-Location -LiteralPath {dir} -ErrorAction Stop }} catch {{ Write-Host ('NoEnding: 工作目录不可用: ' + {dir}); exit 1 }}\n",
             ));
@@ -250,8 +266,9 @@ pub(super) fn windows_worker_command(
     cmd: &AgentToolCommand,
     worker: &std::path::Path,
     marker: uuid::Uuid,
+    isolated_root: bool,
 ) -> Result<portable_pty::CommandBuilder> {
-    let mut wrapped = wrapped_command(cmd, true);
+    let mut wrapped = windows_command(cmd, true, isolated_root);
     super::windows_token::wrap(&mut wrapped, worker, marker)?;
     Ok(wrapped)
 }

@@ -287,7 +287,6 @@ pub fn run() {
             commands::project::restore_project,
             commands::project::delete_project_permanently,
             commands::workspace::get_workspace_settings,
-            commands::workspace::set_noending_home,
             commands::workstream::create_workstream,
             commands::workstream::probe_workspace_path,
             commands::workstream::list_recent_workspace_paths,

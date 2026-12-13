@@ -17,8 +17,7 @@ struct Committed {
     relocated_from: Vec<Origin>,
 }
 
-// A caller of prepare_home_with can supply its own bootstrap. Only a successful
-// publication may register that trusted path, never CLI --home or connector args.
+// Legacy migration tests use a disposable pointer. Production only reads the desktop bootstrap.
 static PUBLISHED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
 
 fn read(path: &Path, current: &str) -> Vec<Origin> {
@@ -30,6 +29,7 @@ fn read(path: &Path, current: &str) -> Vec<Origin> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub(in crate::workspace::home) fn save(
     pointer: &BootstrapPointer,
     path: &Path,

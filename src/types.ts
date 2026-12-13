@@ -205,10 +205,7 @@ export interface BackgroundStatus {
 
 /** Workspace settings surface (backend: get_workspace_settings). */
 export interface WorkspaceSettings {
-  relocation_error?: string | null;
   noending_home: string;
-  pending_home: string | null;
-  restart_required: boolean;
   db_path: string;
   /** "explicit_env" | "bootstrap" | "default_home" — why it is there. */
   home_source: string;

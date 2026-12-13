@@ -118,13 +118,18 @@ pub(crate) fn locate_home(
         }
         pointer
     });
-    // CLI follows the current Home; only desktop startup applies a pending relocation.
+    // CLI and desktop both ignore legacy relocation requests.
     let home = NoEndingHome::resolve(&HomeRequest {
         explicit: explicit.or(inputs.explicit.as_deref()),
         bootstrap: pointer.as_ref().and_then(|p| p.current_home.as_deref()),
         user_home: inputs.user_home.as_deref(),
         style: None,
     })?;
+    if explicit.is_none() && inputs.explicit.is_none() {
+        if let Some(pointer) = pointer {
+            pointer.check_current(&home)?;
+        }
+    }
     Ok(home)
 }
 pub fn run(args: Vec<String>) -> i32 {

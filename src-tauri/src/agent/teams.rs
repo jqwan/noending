@@ -306,6 +306,7 @@ pub(crate) fn workspace_team_path(home: &NoEndingHome) -> PathBuf {
 }
 
 /// Snapshot validation never initializes a missing team or consumes a pending appointment.
+#[cfg(test)]
 pub(crate) fn relocation_team_revision(home: &NoEndingHome) -> Result<Option<String>> {
     Ok(load(&directory(home))?.map(|doc| doc.revision))
 }

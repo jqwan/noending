@@ -25,6 +25,16 @@ fn physical_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(path).unwrap()
 }
 
+// These probes write interactive bytes, just as a user would after taking
+// over a newly started terminal. Leave unattended mail probes managed.
+fn take_over(registry: &TerminalRegistry, db: &Db, id: &str) {
+    let initial = registry.notification_state(id).unwrap();
+    assert!(initial.managed);
+    registry
+        .set_managed(db, id, initial.identity_revision, false)
+        .unwrap();
+}
+
 struct Cleanup(Arc<TerminalRegistry>);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -59,7 +69,6 @@ fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup
 
 #[test]
 fn conpty_denies_both_retired_homes_after_two_relocations() {
-    use noending_lib::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
     let temp = physical_tempdir();
     let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();
     let old = create("原 Home");
@@ -75,20 +84,22 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
          VALUES('chief','codex','chief','jsonl','chief',?1)", [workspace.id]
     ).unwrap();
     drop(db);
-    for (from, to) in [(&old, &intermediate), (&intermediate, &new)] {
-        let plan = PendingMigration {
-            pointer_path: temp.path().join("bootstrap.json"),
-            from: from.root.clone(),
-            to: to.root.clone(),
-        };
-        BootstrapPointer {
-            current_home: Some(from.root_str()),
-            pending_home: Some(to.root_str()),
+    // Recreate the durable records left by two moves in an older release.
+    for home in [&old, &intermediate, &new] {
+        home.ensure_dirs().unwrap();
+        fs::create_dir_all(home.root.join(".access")).unwrap();
+        fs::File::create(home.root.join(".access/lock")).unwrap();
+        if home.root != old.root {
+            fs::copy(&old.db_path, &home.db_path).unwrap();
         }
-        .save(&plan.pointer_path)
-        .unwrap();
-        migrate_data_root(&plan).unwrap();
     }
+    let grants = new.data_dir.join("project-permissions");
+    fs::create_dir_all(&grants).unwrap();
+    fs::write(
+        grants.join("previous-homes.json"),
+        serde_json::to_vec(&[&old.root, &intermediate.root]).unwrap(),
+    )
+    .unwrap();
     let controls = [&old, &intermediate, &new].map(|home| {
         assert!(home.db_path.is_file());
         let file = home.data_dir.join("private");
@@ -187,6 +198,94 @@ fn relocation_probe() {
     fs::write("verified", b"ok").unwrap();
 }
 
+/// Exercise the installed CLI's configuration loader without a prompt, login
+/// or a model request. A PTY id or successful version probe alone is insufficient.
+#[test]
+#[ignore = "requires NOENDING_TEST_CODEX pointing to a Windows Codex CLI with features list"]
+fn codex_loads_explicit_home_inside_the_restricted_terminal() {
+    let program = std::path::PathBuf::from(std::env::var_os("NOENDING_TEST_CODEX").unwrap());
+    assert!(program.is_absolute() && program.is_file());
+    let temp = physical_tempdir();
+    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
+    let cwd = temp.path().join("test project");
+    fs::create_dir(&cwd).unwrap();
+    support::register_directory(&db, &home, &cwd);
+    let store = temp.path().join(".codex");
+    fs::create_dir(&store).unwrap();
+    fs::write(
+        store.join("config.toml"),
+        "cli_auth_credentials_store = \"file\"\ncheck_for_update_on_startup = false\n",
+    )
+    .unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
+    let fence = HomeFence::new(&temp).unwrap();
+    let target = EmbeddedTarget {
+        registry: &registry,
+        agent: AgentTool::Codex,
+        session_id: None,
+        root_native_session_id: None,
+        require_cwd: true,
+        launch_agent_id: None,
+        user_initiated: true,
+    };
+    // Fail before invoking the CLI if a future launch falls back to the
+    // interactive profile. Keep native hook overrides in front of the subcommand.
+    fs::write(cwd.join("cli.txt"), program.to_str().unwrap()).unwrap();
+    let probe = cwd.join("probe.ps1");
+    fs::write(
+        &probe,
+        r#"$ErrorActionPreference = 'Stop'
+$expected = Join-Path (Split-Path $PSScriptRoot) '.codex'
+if ($env:CODEX_HOME -ne $expected) { exit 2 }
+$cli = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'cli.txt'))
+& $cli @args features list
+exit $LASTEXITCODE
+"#,
+    )
+    .unwrap();
+    let cmd = AgentToolCommand {
+        program: probe.to_str().unwrap().into(),
+        args: vec![],
+        cwd: Some(cwd),
+    };
+    let id = fence
+        .launch_native(
+            &cmd,
+            Path::new(env!("CARGO_BIN_EXE_ne")),
+            &host,
+            &target,
+            &registry,
+        )
+        .unwrap()
+        .terminal_id
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        let snapshot = registry.attach(&id).unwrap();
+        if !snapshot.summary.live {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(snapshot.scrollback)
+                .unwrap();
+            let output = String::from_utf8_lossy(&bytes);
+            assert_eq!(snapshot.summary.exit_code, Some(0), "{output}");
+            assert!(
+                output
+                    .split_whitespace()
+                    .any(|word| matches!(word, "true" | "false")),
+                "missing feature list: {output}"
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "Codex did not exit"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
 fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
@@ -241,6 +340,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
         .unwrap()
         .terminal_id
         .unwrap();
+    take_over(&registry, &db, &id);
     let mut owner = Some(fence);
     let start = Instant::now();
     let mut answered = false;
@@ -268,7 +368,9 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
             drop(owner.take());
             fs::create_dir_all(&archive).unwrap();
             fs::write(archive.join("private"), "archive").unwrap();
-            let staged = credential.with_extension("tmp");
+            // A same-volume rename from outside Home preserves the source
+            // DACL. Parent-only inheritance must not expose this replacement.
+            let staged = temp.path().join("external.tmp");
             fs::write(&staged, "updated").unwrap();
             fs::rename(&staged, &credential).unwrap();
             registry.resize(&id, 103, 31).unwrap();
@@ -312,9 +414,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
             break;
         }
         if !sent && log.contains("MAIL_READY") {
-            registry
-                .set_managed(&db, &id, snapshot.summary.identity_revision, true)
-                .unwrap();
+            assert!(registry.notification_state(&id).unwrap().managed);
             db.mailbox_send("chief", Some("target"), "reply").unwrap();
             registry.check_mailboxes(&db).unwrap();
             registry.check_mailboxes(&db).unwrap();
@@ -446,6 +546,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
         let mut requested = false;
         let mut discovered = resume;
         if !resume {
+            take_over(&registry, &db, &id);
             registry.resize(&id, 2048, 32).unwrap();
             registry.write(&id, "{\"type\":\"get_state\"}\r").unwrap();
         }
@@ -490,8 +591,15 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
                 }
             }
             let revision = snapshot.summary.identity_revision;
-            if discovered && !requested && registry.set_managed(&db, &id, revision, true).is_ok() {
-                registry.set_managed(&db, &id, revision, false).unwrap();
+            // New sessions already confirmed their source during discovery.
+            // On resume the saved ID alone cannot authorize Pi's RPC yet.
+            if discovered
+                && !requested
+                && (!resume || registry.set_managed(&db, &id, revision, true).is_ok())
+            {
+                if resume {
+                    take_over(&registry, &db, &id);
+                }
                 let ne = worker
                     .to_str()
                     .unwrap()
@@ -522,12 +630,26 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
     }
 }
 #[test]
-#[ignore = "requires Node.js with node:sqlite and an interactive Windows station"]
-fn conpty_projects_enforce_live_owner_and_granted_access() {
+#[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
+fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
-    use sha2::{Digest, Sha256};
     let tmp = physical_tempdir();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
+    // A release Home exposes stable public names through local junctions.
+    // Exercise both names from the actual PTY, including after replacement.
+    let vault = home.root.join("vault");
+    fs::create_dir_all(&home.runtime_dir).unwrap();
+    fs::create_dir(&vault).unwrap();
+    fs::write(vault.join(".noending-v1"), []).unwrap();
+    for (name, target) in [
+        ("data", "data"),
+        ("teams", "teams"),
+        ("runtime/remote", "remote"),
+    ] {
+        fs::create_dir(vault.join(target)).unwrap();
+        junction::create(vault.join(target), home.root.join(name)).unwrap();
+    }
+    fs::write(vault.join("private"), "internal").unwrap();
     home.ensure_dirs().unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
     let layer = WorkspaceLayer::new(&home);
@@ -565,19 +687,18 @@ fn conpty_projects_enforce_live_owner_and_granted_access() {
     let ordinary = tmp.path().join("ordinary");
     fs::create_dir(&ordinary).unwrap();
     let workspace = support::register_directory(&db, &home, &ordinary);
-    for (session, workspace) in [("owner", &member), ("guest", &workspace.id)] {
-        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id) VALUES(?1,'codex',?1,'jsonl',?1,?2)",[session,workspace]).unwrap();
+    for (session, workspace, cwd) in [
+        ("owner", &member, &owner),
+        ("guest", &workspace.id, &ordinary),
+    ] {
+        db.write()
+            .execute(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+                 VALUES(?1,'codex',?1,'jsonl',?1,?2,?3)",
+                rusqlite::params![session, workspace, cwd.to_str().unwrap()],
+            )
+            .unwrap();
     }
-    let project = db.get_project(&workspace.project_id).unwrap().unwrap();
-    let controls = home.data_dir.join("project-permissions");
-    fs::create_dir_all(&controls).unwrap();
-    let grant = controls.join(format!("{:x}.json", Sha256::digest(project.id.as_bytes())));
-    let save = |vault: bool| {
-        let staged = grant.with_extension("temp");
-        fs::write(&staged,serde_json::json!({"project_id":project.id,"created_at":project.created_at,"permissions":{"vault":vault}}).to_string()).unwrap();
-        fs::rename(staged, &grant).unwrap();
-    };
-    save(true);
     let credential = home.data_dir.join("codex-windows-desktop-mailbox.json");
     fs::write(&credential, "old").unwrap();
     let (registry, _cleanup, host) = desktop(&home, &db);
@@ -600,7 +721,8 @@ fn conpty_projects_enforce_live_owner_and_granted_access() {
             args: vec![
                 probe.display().to_string(),
                 name.into(),
-                grant.display().to_string(),
+                owner.join("own-file").display().to_string(),
+                home.db_path.display().to_string(),
                 credential.display().to_string(),
                 worker.display().to_string(),
             ],
@@ -634,25 +756,32 @@ fn conpty_projects_enforce_live_owner_and_granted_access() {
     };
     let own = start("owner", &owner);
     wait(&own, "OWNER_READY");
-    let full = start("guest", &ordinary);
-    wait(&full, "GUEST_READY");
+    let guest = start("guest", &ordinary);
+    wait(&guest, "GUEST_READY");
     let (peer, _) = create("Peer");
     let peer_file = peer.join("probe");
     fs::write(&peer_file, "private").unwrap();
     fs::write(credential.with_extension("tmp"), "new").unwrap();
     fs::rename(credential.with_extension("tmp"), &credential).unwrap();
     fs::write(tmp.path().join("peer.txt"), peer_file.to_str().unwrap()).unwrap();
-    for id in [&own, &full] {
+    for id in [&own, &guest] {
+        take_over(&registry, &db, id);
         registry.write(id, "p").unwrap();
         wait(id, "CHECKED");
     }
-    assert_eq!(fs::read(&peer_file).unwrap(), b"private+");
+    assert_eq!(fs::read(&peer_file).unwrap(), b"private");
     assert_eq!(fs::read(&credential).unwrap(), b"new");
-    assert!(owner.join("own-file").is_file());
-    save(false);
-    wait(&full, "");
-    assert!(registry.has_live("owner"));
-    registry.write(&own, "q").unwrap();
+    assert_eq!(fs::read(owner.join("own-file")).unwrap(), b"owner");
+    assert_eq!(fs::read(ordinary.join("own-file")).unwrap(), b"guest");
+    db.write()
+        .execute(
+            "UPDATE sessions SET cwd=?1 WHERE id='owner'",
+            [ordinary.to_str().unwrap()],
+        )
+        .unwrap();
     wait(&own, "");
-    assert_eq!(registry.attach(&own).unwrap().summary.exit_code, Some(0));
+    assert!(registry.has_live("guest"));
+    registry.write(&guest, "q").unwrap();
+    wait(&guest, "");
+    assert_eq!(registry.attach(&guest).unwrap().summary.exit_code, Some(0));
 }

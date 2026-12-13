@@ -39,11 +39,22 @@ async function verifyMcp() {
     (await rpc(id, "tools/call", {name, arguments: args})).structuredContent
   assert.equal((await call(2, "session_identity", {})).data.session_id, "chief")
   assert.equal((await call(3, "mailbox_list", {session:"target"})).error.code, "identity_mismatch")
+  const { tools } = await rpc(4, "tools/list", {})
+  assert.deepEqual(tools.map(tool => tool.name).filter(name => name.startsWith("service_")), ["service_status"])
+  assert.deepEqual((await call(5, "workspace_tools", {})).data.tools, [])
+  assert.equal((await call(6, "workspace_read", {name: "team_show"})).error.code, "direct_tool_required")
+  assert.equal((await call(7, "workspace_write", {name: "service_stop"})).error.code, "tool_unavailable")
   child.stdin.end()
 }
 
 assert.equal(process.argv[2], "终端")
 assert.ok(process.stdin.isTTY && process.stdout.isTTY)
+assert.equal(process.env.TERM, "xterm-256color")
+assert.equal(process.env.COLORTERM, "truecolor")
+for (const key of ["NO_COLOR", "NODE_DISABLE_COLORS", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE"]) {
+  assert.equal(process.env[key], undefined, key)
+}
+assert.ok(process.stdout.hasColors(2 ** 24))
 const credential = "data/codex-windows-desktop-mailbox.json"
 denied(credential)
 process.stdin.setRawMode(true)

@@ -81,8 +81,27 @@ impl Admission {
         }
         let proof = OnceLock::new();
         if let Some((id, source)) = selection.resume() {
-            let selected =
-                verify(&selection, id, source)?.ok_or_else(|| other("续接记录尚未写入。"))?;
+            let bound = binding
+                .session
+                .get()
+                .ok_or_else(|| other("缺少续接会话。"))?;
+            let session = binding
+                .db
+                .get_session(&bound.id)?
+                .filter(|s| {
+                    s.agent == agent
+                        && s.root_native_session_id == id
+                        && s.workspace_path_id == bound.workspace
+                        && s.source_path == bound.source
+                        && !s.is_archived()
+                })
+                .ok_or_else(|| other("续接会话的登记信息已变化。"))?;
+            // A move leaves the old cwd in the transcript. Only this session's
+            // relocation receipts count. Live hooks still need the current cwd.
+            let previous =
+                crate::workspace::home::relocation::previous_session_cwds(&binding.db, &session)?;
+            let selected = verify(&selection, id, source, &previous)?
+                .ok_or_else(|| other("续接记录尚未写入。"))?;
             proof.get_or_init(|| selected);
         }
         let prepared =
@@ -197,9 +216,21 @@ impl Admission {
             return;
         };
 
+        if !self.confirmed()
+            && self.selection.agent == AgentTool::Codex
+            && self.verified_resume()
+            && !current_head(
+                &self.selection,
+                &candidate.event.native_id,
+                &candidate.source,
+            )
+        {
+            binding.revoked.store(true, Ordering::Release);
+            return;
+        }
         if self.proof.get().is_none() {
             let id = &candidate.event.native_id;
-            match verify(&self.selection, id, &candidate.source) {
+            match verify(&self.selection, id, &candidate.source, &[]) {
                 Ok(Some(proof)) => {
                     // Discovery may have raced the first hook. Only the very same
                     // newly created file and project are admissible in that case.
@@ -249,9 +280,19 @@ impl Admission {
     }
 }
 
+fn current_head(selection: &Selection, id: &str, path: &Path) -> bool {
+    crate::adapters::codex::native_handoff_head(&selection.root, id)
+        .is_ok_and(|head| head.is_some_and(|head| same_path(&head, path)))
+}
+
 // Walk from a host-chosen, pinned store. Each handle refuses reparse points
 // and denies delete sharing, so a child cannot replace an ancestor mid-walk.
-fn verify(selection: &Selection, id: &str, path: &Path) -> Result<Option<Proof>> {
+fn verify(
+    selection: &Selection,
+    id: &str,
+    path: &Path,
+    previous: &[String],
+) -> Result<Option<Proof>> {
     let invalid = || other("终端记录与当前会话不符，无法确认原生身份。");
     let relative = path.strip_prefix(&selection.root).map_err(|_| invalid())?;
     let mut files = Vec::new();
@@ -283,11 +324,81 @@ fn verify(selection: &Selection, id: &str, path: &Path) -> Result<Option<Proof>>
             return Err(invalid());
         }
     } else {
-        check_header(file, selection.agent, id, selection.cwd.to_str(), &[])?;
+        check_header(file, selection.agent, id, selection.cwd.to_str(), previous)?;
+        if selection.agent == AgentTool::Codex && !current_head(selection, id, path) {
+            return Err(other("Codex 当前转录与登记记录不一致，请刷新会话后再试。"));
+        }
     }
     Ok(Some(Proof {
         id: id.into(),
         source: path.into(),
         _files: files,
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn codex_resume_checks_the_current_page_and_recorded_cwd() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join(".codex");
+    let pages = store.join("sessions/2026/01/02");
+    std::fs::create_dir_all(&pages).unwrap();
+    let cwd = dir.path().join("new");
+    let old = dir.path().join("old");
+    let id = crate::storage::new_id();
+    let version = crate::storage::new_id();
+    let first = pages.join(format!("rollout-2026-01-02T03-04-01-{id}.jsonl"));
+    let head = pages.join(format!("rollout-2026-01-02T03-04-02-{id}_{version}.jsonl"));
+    let write = |path: &Path, cwd: &Path, base: serde_json::Value| {
+        let row = json!({"type":"session_meta","timestamp":"2026-01-02T03:04:05Z",
+            "payload":{"id":id,"cwd":cwd,"originator":"codex_cli_rs","cli_version":"0.177.3",
+            "source":"cli","model_provider":"offline_fixture","history_mode":"paginated","history_base":base}});
+        std::fs::write(path, format!("{row}\n")).unwrap();
+    };
+    write(&first, &cwd, json!(null));
+    let base = json!({"thread_id":id,"end_ordinal_exclusive":1,"end_byte_offset":first.metadata().unwrap().len()});
+    write(&head, &cwd, base.clone());
+    let allowed = |path: &Path, previous: &[String]| {
+        let selection = Selection::new(
+            AgentTool::Codex,
+            store.clone(),
+            cwd.clone(),
+            &["resume".into(), id.clone()],
+            Some(&id),
+            path.to_str(),
+        )
+        .unwrap();
+        verify(&selection, &id, path, previous).is_ok_and(|proof| proof.is_some())
+    };
+    assert!(allowed(&head, &[]));
+    assert!(
+        !allowed(&first, &[]),
+        "a prefix is not the active transcript"
+    );
+    write(&head, &old, base);
+    assert!(!allowed(&head, &[]));
+    assert!(allowed(&head, &[old.to_str().unwrap().to_owned()]));
+    let index = rusqlite::Connection::open(store.join("state_5.sqlite")).unwrap();
+    index
+        .execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT)")
+        .unwrap();
+    index
+        .execute(
+            "INSERT INTO threads VALUES(?1,?2)",
+            rusqlite::params![id, first.to_str().unwrap()],
+        )
+        .unwrap();
+    assert!(allowed(&first, &[]));
+    assert!(!allowed(&head, &[old.to_str().unwrap().to_owned()]));
+    // Codex can switch to an extended-length path in its SQLite index
+    // between the resume request and the first real hook.
+    index
+        .execute(
+            "UPDATE threads SET rollout_path=?1",
+            [first.canonicalize().unwrap().to_str().unwrap()],
+        )
+        .unwrap();
+    assert!(allowed(&first, &[]));
+    assert!(!allowed(&head, &[old.to_str().unwrap().to_owned()]));
 }

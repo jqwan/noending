@@ -174,14 +174,24 @@ fn spawn(home: &NoEndingHome, pinned: bool) -> CliResult<mpsc::Receiver<io::Resu
     let mut command = Command::new(desktop_program(home)?);
     command
         .arg(crate::platform::login::ARG)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .env_remove("NOENDING_EXTERNAL_HOST")
         .env_remove("NOENDING_RESTART_PARENT_V1");
     if pinned {
         command.env("NOENDING_HOME", &home.root);
     }
+    // An MCP host can outlive many desktop instances. Reap the child even
+    // after the caller has already received its successful start response.
+    let mut child = spawn_detached(command)?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("background-child".into())
+        .spawn(move || {
+            let _ = tx.send(child.wait());
+        })?;
+    Ok(rx)
+}
+
+fn spawn_detached(mut command: Command) -> io::Result<std::process::Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -191,18 +201,14 @@ fn spawn(home: &NoEndingHome, pinned: bool) -> CliResult<mpsc::Receiver<io::Resu
     {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        crate::platform::exec_runner::prevent_stdio_pipe_inheritance()?;
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
-    // An MCP host can outlive many desktop instances. Reap the child even
-    // after the caller has already received its successful start response.
-    let mut child = command.spawn()?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("background-child".into())
-        .spawn(move || {
-            let _ = tx.send(child.wait());
-        })?;
-    Ok(rx)
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 /// A request with host metadata can need the identity verifier even immediately
@@ -585,6 +591,53 @@ pub(crate) fn on_handoff(
 mod tests {
     use super::*;
     use crate::{cli::transport, platform::file_lock};
+
+    #[cfg(windows)]
+    #[test]
+    fn launcher_pipes_reach_eof_while_the_background_is_alive() {
+        // Run the launcher in a separate process so only its pipes are changed.
+        const ROLE: &str = "NOENDING_TEST_PIPE_ROLE";
+        let fixture = |role| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.arg("--exact")
+                .arg("background::service::tests::launcher_pipes_reach_eof_while_the_background_is_alive")
+                .env(ROLE, role);
+            cmd
+        };
+        let wait_for = |path: &Path| {
+            let start = Instant::now();
+            while !path.exists() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "missing {path:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        match std::env::var(ROLE).as_deref() {
+            Ok("background") => {
+                std::fs::write("ready", []).unwrap();
+                wait_for(Path::new("eof"));
+                std::fs::write("ack", []).unwrap();
+            }
+            Ok("launcher") => {
+                let mut child = spawn_detached(fixture("background")).unwrap();
+                wait_for(Path::new("ready"));
+                assert!(child.try_wait().unwrap().is_none());
+            }
+            _ => {
+                let dir = tempfile::tempdir().unwrap();
+                // output() waits for EOF on both pipes, even after process exit.
+                let output = fixture("launcher")
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                std::fs::write(dir.path().join("eof"), []).unwrap();
+                wait_for(&dir.path().join("ack"));
+            }
+        }
+    }
 
     #[test]
     fn status_requires_a_live_lease_and_a_response_from_the_requested_home() {

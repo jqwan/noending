@@ -91,11 +91,15 @@ pub(super) fn connector_directory(home: &NoEndingHome, host: ExternalHost) -> Pa
 impl LaunchAuthorization {
     pub(super) fn path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
         #[cfg(windows)]
+        let data = crate::workspace::vault::physical(&home.root, std::path::Path::new("data"));
+        #[cfg(not(windows))]
+        let data = &home.data_dir;
+        #[cfg(windows)]
         if host.is_codex() {
             // Process approvals belong to the OS that issued them, including in a moved Home.
-            return home.data_dir.join("codex-windows-desktop-mailbox.json");
+            return data.join("codex-windows-desktop-mailbox.json");
         }
-        home.data_dir.join(format!("{}.json", host.storage_name()))
+        data.join(format!("{}.json", host.storage_name()))
     }
 
     pub(super) fn load(home: &NoEndingHome, host: ExternalHost) -> CliResult<Self> {
@@ -396,6 +400,7 @@ impl LaunchAuthorization {
 
 /// Keep user revocations without writing old launch tickets or process
 /// approvals to the target, even if staging is interrupted.
+#[cfg(test)]
 pub(crate) fn relocated_authorization(
     home: &NoEndingHome,
     rel: &std::path::Path,
@@ -685,6 +690,8 @@ mod tests {
         };
         legacy.new_ticket();
         legacy.save(&home).unwrap();
+        #[cfg(windows)]
+        crate::workspace::vault::windows::prepare(&home).unwrap();
 
         let current = LaunchAuthorization::load(&home, legacy.host).unwrap();
         assert!(current.enabled);

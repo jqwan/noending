@@ -3,19 +3,26 @@
 use super::HANDSHAKE_TIMEOUT;
 use std::{
     io::{self, Read, Write},
-    os::windows::io::AsRawHandle,
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, IntoRawHandle},
+    },
     path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions},
+    net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions},
     runtime::{Builder, Runtime},
     time::timeout,
 };
 use uuid::Uuid;
-use windows_sys::Win32::{Foundation::ERROR_PIPE_BUSY, System::Pipes::GetNamedPipeServerProcessId};
+use windows_sys::Win32::{
+    Foundation::ERROR_PIPE_BUSY,
+    Storage::FileSystem::{FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE},
+    System::Pipes::GetNamedPipeServerProcessId,
+};
 
 const PREFIX: &str = r"\\.\pipe\noending-terminal-";
 
@@ -25,6 +32,60 @@ pub(super) fn endpoint() -> PathBuf {
 
 pub(super) type ServerStream = NamedPipeServer;
 
+// ProcessContainer clients need an explicit package ACE. Do not grant
+// GENERIC_WRITE: on a named pipe that includes FILE_CREATE_PIPE_INSTANCE.
+// The random endpoint, local-only transport, server PID check and per-request
+// terminal credential are still mandatory.
+const CLIENT_ACCESS: u32 = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+fn create_pipe(path: &Path, first: bool) -> io::Result<ServerStream> {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SECURITY_ATTRIBUTES,
+        },
+    };
+    let sddl: Vec<_> = format!("D:P(A;;GA;;;OW)(A;;{CLIENT_ACCESS:#x};;;AC)\0")
+        .encode_utf16()
+        .collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: the descriptor remains live through CreateNamedPipeW, which
+    // copies it. The handle itself is not inheritable.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as _,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let pipe = ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(path, (&raw mut attrs).cast());
+        LocalFree(descriptor);
+        pipe
+    }
+}
+fn open_pipe(path: &Path) -> io::Result<NamedPipeClient> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, SECURITY_ANONYMOUS};
+    let pipe = std::fs::File::options()
+        .access_mode(CLIENT_ACCESS)
+        .custom_flags(FILE_FLAG_OVERLAPPED)
+        .security_qos_flags(SECURITY_ANONYMOUS)
+        .open(path)?;
+    // SAFETY: owned overlapped pipe, transferred exactly once under DRIVER.
+    unsafe { NamedPipeClient::from_raw_handle(pipe.into_raw_handle()) }
+}
+
 pub(super) struct Listener {
     path: PathBuf,
     next: ServerStream,
@@ -32,10 +93,7 @@ pub(super) struct Listener {
 
 impl Listener {
     pub(super) fn bind(path: &Path) -> io::Result<Self> {
-        let next = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(path)?;
+        let next = create_pipe(path, true)?;
         Ok(Self {
             path: path.into(),
             next,
@@ -45,9 +103,7 @@ impl Listener {
     pub(super) async fn accept(&mut self) -> io::Result<(ServerStream, ())> {
         self.next.connect().await?;
         // Keep the name occupied even when the previous client disconnects.
-        let next = ServerOptions::new()
-            .reject_remote_clients(true)
-            .create(&self.path)?;
+        let next = create_pipe(&self.path, false)?;
         Ok((std::mem::replace(&mut self.next, next), ()))
     }
 }
@@ -75,7 +131,7 @@ impl ClientStream {
         let _entered = driver.enter();
         let start = Instant::now();
         let pipe = loop {
-            match ClientOptions::new().open(path) {
+            match open_pipe(path) {
                 Ok(pipe) => break pipe,
                 Err(err)
                     if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
