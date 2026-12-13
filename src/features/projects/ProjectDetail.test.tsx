@@ -282,7 +282,9 @@ describe("ProjectDetail", () => {
     expect(grant()).toHaveProperty("checked", false);
     fireEvent.click(grant());
     expect(panel().getByText(/使用 CLI 或 MCP 无需/)).toBeTruthy();
+    expect(panel().getByText("未保存")).toBeTruthy();
     fireEvent.click(panel().getByText("取消"));
+    expect(panel().queryByText("未保存")).toBeNull();
     expect(save).not.toHaveBeenCalled();
     fireEvent.click(grant());
     fireEvent.click(panel().getByText("保存权限"));

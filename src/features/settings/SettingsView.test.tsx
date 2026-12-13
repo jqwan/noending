@@ -157,7 +157,7 @@ it("saves extraction settings immediately on selection and handles disable extra
 
 it("controls window close and OS login separately, and confirms the full shutdown", async () => {
   render(<SettingsView />);
-  await screen.findByText(/当前后台由正式版/);
+  await screen.findByText("正式版 0.1.0");
   const keep = screen.getByRole("checkbox", { name: "关闭窗口后继续运行" }) as HTMLInputElement;
   const login = screen.getByRole("checkbox", { name: "登录系统时启动后台" }) as HTMLInputElement;
   expect(keep.checked).toBe(true);
@@ -187,13 +187,18 @@ it("blocks restart while terminals are live and retains the separate confirmed q
   await screen.findByText("请先结束正在运行的终端。");
   const restart = screen.getByRole("button", { name: "重启后台" }) as HTMLButtonElement;
   expect(restart.disabled).toBe(true);
-  expect(screen.getByText(/运行中 · PID 123/)).toBeTruthy();
+  expect(screen.getByText("运行中")).toBeTruthy();
+  expect(screen.getByText("PID 123")).toBeTruthy();
+  expect(screen.getByTitle("abcdef123456").textContent).toContain("abcdef12");
+  expect(document.getElementById(restart.getAttribute("aria-describedby")!)?.textContent).toContain("请先结束正在运行的终端。");
   fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
   expect(screen.getByText(/正在运行的内嵌终端将结束/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(api.backgroundQuit).not.toHaveBeenCalled();
   fireEvent(window, new Event(EVT_TERMINALS));
   await waitFor(() => expect(restart.disabled).toBe(false));
+  expect(restart.hasAttribute("aria-describedby")).toBe(false);
+  expect(screen.queryByText("请先结束正在运行的终端。")).toBeNull();
   fireEvent.click(restart);
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(api.backgroundRestart).not.toHaveBeenCalled();
@@ -203,10 +208,31 @@ it("blocks restart while terminals are live and retains the separate confirmed q
   expect(api.backgroundQuit).not.toHaveBeenCalled();
 });
 
+it("keeps a newly reported terminal visible while a preference is being saved", async () => {
+  let finish!: () => void;
+  vi.mocked(api.backgroundSetKeepRunning).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  render(<SettingsView />);
+  const keep = await screen.findByRole("checkbox", { name: "关闭窗口后继续运行" }) as HTMLInputElement;
+  fireEvent.click(keep);
+  expect(keep.disabled).toBe(true);
+  vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
+    keep_running: true, start_on_login: false, login_configurable: true,
+    development: false, version: "0.1.0", pid: 123, build_id: "abcdef123456",
+    ready: true, terminals: 1, busy_reason: null,
+  });
+  fireEvent(window, new Event(EVT_TERMINALS));
+  await screen.findByText(/请先结束正在运行的 1 个内嵌终端/);
+  finish();
+  await waitFor(() => expect(keep.disabled).toBe(false));
+  expect(keep.checked).toBe(false);
+  expect(screen.getByRole("button", { name: "重启后台" })).toHaveProperty("disabled", true);
+  expect(screen.getByText("1 个运行中的内嵌终端")).toBeTruthy();
+});
+
 it("keeps an unsuccessful restart visible and lets the user retry safely", async () => {
   vi.mocked(api.backgroundRestart).mockRejectedValueOnce("后台已在交接");
   render(<SettingsView />);
-  await screen.findByText(/当前后台由正式版/);
+  await screen.findByText("正式版 0.1.0");
   fireEvent.click(screen.getByRole("button", { name: "重启后台" }));
   fireEvent.click(screen.getByRole("button", { name: "确认重启" }));
   await screen.findByText("后台已在交接");
@@ -224,7 +250,7 @@ it("shows the resident build, preserves login registration and leaves a failed c
   });
   vi.mocked(api.backgroundSetKeepRunning).mockRejectedValueOnce("无法保存后台设置");
   render(<SettingsView />);
-  await screen.findByText(/当前后台由开发版/);
+  await screen.findByText("开发版 0.1.0");
   const login = screen.getByRole("checkbox", { name: "登录系统时启动后台" }) as HTMLInputElement;
   expect(login.checked).toBe(true);
   expect(login.disabled).toBe(true);

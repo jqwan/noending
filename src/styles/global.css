@@ -124,6 +124,36 @@ textarea:where(:not(.terminal-host .xterm-helper-textarea)):focus, select:focus 
 textarea:where(:not(.terminal-host .xterm-helper-textarea)) { resize: vertical; min-height: 64px; }
 input:disabled, textarea:disabled, select:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+/* 即时生效的设置使用滑动开关。高对比度模式保留系统复选框。 */
+@media (forced-colors: none) {
+  input.setting-switch[type="checkbox"] {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    width: var(--control-height);
+    height: var(--space-xl);
+    margin: 0;
+    padding: var(--space-2xs);
+    border-radius: var(--radius-pill);
+    background: var(--text-muted);
+    cursor: pointer;
+  }
+  input.setting-switch::before {
+    content: "";
+    width: var(--space-lg);
+    height: var(--space-lg);
+    border-radius: 50%;
+    background: var(--on-solid);
+  }
+  input.setting-switch[type="checkbox"]:checked { background: var(--accent); }
+  input.setting-switch:checked::before { transform: translateX(var(--space-md)); }
+  input.setting-switch[type="checkbox"]:disabled { cursor: not-allowed; }
+  input.setting-switch:enabled:hover { box-shadow: 0 0 0 var(--space-2xs) var(--bg-hover); }
+  input.setting-switch:enabled:active { box-shadow: 0 0 0 var(--space-2xs) var(--bg-active); }
+  @media (prefers-reduced-motion: no-preference) {
+    input.setting-switch::before { transition: transform var(--duration-fast) ease; }
+  }
+}
 label.field { display: block; margin-bottom: 14px; }
 label.field span { display: block; font-size: var(--font-size-sm); color: var(--text-muted); margin-bottom: 4px; }
 .ui-form { display: flex; flex-direction: column; gap: var(--space-lg); }

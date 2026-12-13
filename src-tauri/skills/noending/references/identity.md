@@ -1,11 +1,25 @@
 # 确认你在哪个项目、哪段对话
 
-当前项目使用调用方实际绝对工作目录，通过 `ne project resolve --path PATH` / `project_resolve {path}` 定位；不要使用 MCP 服务自身的启动目录，不按项目名称猜测。未登记时保留未登记事实，不为查询自动注册。
+用调用方实际工作目录的绝对路径执行 `ne project resolve --path PATH` / `project_resolve {path}`。不要用 MCP 服务的启动目录或同名项目代替。未登记时保留未登记事实，不为查询自动注册。
 
 ## 本次对话的身份
 
-先核对访问入口的 Home，需要自身身份时按以下顺序获取：
+先按[接入规则](access.md)核对 Home。查询当前身份时，从响应的 `data.session_id` 取得 NoEnding 会话 ID。
 
-1. 内嵌终端运行 `ne session identity`，从 `data.session_id` 取得本会话的 NoEnding ID。桌面会话和 macOS 系统终端中已接入的 Codex 或 agy 根会话通过受管 MCP 的 `session_identity {}` 核验身份。独立 shell 中的 `ne` 无法继承该身份。受管连接器可按需唤醒同一 Home 的后台，核验失败时检查后台状态和连接器版本。
-2. 已有受信身份时，可用 `ne session resolve --tool TOOL --native-id NATIVE_ID` 或 `session_resolve {tool,native_id}` 把可见记录的原生 ID 转为 NoEnding ID。用户提供的 NoEnding ID 也可指定查询目标或收件人。调用者始终由 NoEnding 核验。
-3. `sender_unbound` 表示等待内嵌终端绑定，`service_stopped` 表示后台未运行，`desktop_unavailable` 表示当前无法联系核验服务，`sender_unavailable` 表示来源终端已失效。外部会话缺少连接时检查对应运行工具的桌面授权和数据目录。macOS 确认应用已加载受管连接器，Windows 从 NoEnding 的「在桌面应用中继续」打开。只需要产品帮助时仍可用 `ne --help`、`ne status`、`ne runtime list`。
+| 当前入口 | 如何核验 |
+| --- | --- |
+| NoEnding 内嵌终端 | 使用 `ne session identity` 或内嵌 MCP 的 `session_identity {}`。终端使用自身凭证，无需另开桌面应用。 |
+| 已接入的桌面应用 | 在目标会话内使用受管连接器的 `session_identity {}`。DeepSeek Harness 使用 `noending_session_identity {}`，直接读取 `session_id`。 |
+| macOS 系统终端中的 Codex 或 Antigravity CLI | 已接入后照常运行 `codex` 或 `agy`，在根会话内通过受管 MCP 调用 `session_identity {}`。外部 Claude Code 和 Pi 需要会话权限时，改用 NoEnding 内嵌终端。 |
+
+同一 Home 中，同一工具的同一条可核验原生会话跨入口沿用同一个 NoEnding ID。切换会话后重新核验。独立 shell 中的 `ne` 无法继承宿主会话身份。工作目录、环境变量、用户提供的 ID 都不能证明调用者身份。
+
+已核验身份后，可用 `ne session resolve --tool TOOL --native-id NATIVE_ID` 或 `session_resolve {tool,native_id}` 把可见记录的原生 ID 转为 NoEnding ID。返回的 `data.id` 可用作查询目标或收件人。
+
+## 核验失败时
+
+受管连接器核验身份时会尝试唤醒后台。旧宿主缺少新增工具时，先检查工具列表和后台版本。外部 Codex 只有通用脚本调用记录、无法核对本次函数与参数时，会拒绝核验。可用内嵌终端或支持原生函数调用的宿主。
+
+- `sender_unbound` 表示内嵌终端仍待绑定，`sender_unavailable` 表示来源终端已失效。`desktop_unavailable` 时先查[后台状态](access.md#后台管理)。
+- 「运行工具 → 桌面会话授权」的「已支持」只表示具备接入能力，「已连接」表示已核验应用，仍须逐次核验会话。Windows 桌面会话从 NoEnding 的「在桌面应用中继续」打开。macOS 检查对应工具的数据目录及受管连接器加载状态。
+- 遇到身份不符或已撤权，停止涉及该身份的操作。不要借用其他会话、换用较弱的凭证或扩大文件权限。

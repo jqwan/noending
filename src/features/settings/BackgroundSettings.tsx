@@ -39,7 +39,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
     try {
       if (field === "keep_running") await api.backgroundSetKeepRunning(enabled);
       else await api.backgroundSetStartOnLogin(enabled);
-      resource.set("settings", { ...status, [field]: enabled });
+      resource.set("settings", { ...(resource.get("settings") ?? status), [field]: enabled });
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -48,7 +48,10 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
   }
 
   const restarting = confirming === "restart";
-  const blocked = !status?.ready || !!status.busy_reason || status.terminals > 0;
+  const restartHint = status && (status.busy_reason
+    || (status.terminals > 0 && `请先结束正在运行的 ${status.terminals} 个内嵌终端，再重启后台。`)
+    || (!status.ready && "后台正在切换，请稍后再试。"));
+  const blocked = !status || !!restartHint;
   function confirm() {
     if (busy || !confirming || (restarting && blocked)) return;
     setBusy(true);
@@ -63,65 +66,66 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
 
   return <section ref={card} tabIndex={-1} className="ui-section background-settings" aria-labelledby="background-title">
     <header className="settings-section-header">
-      <div>
+      <div className="background-heading">
         <h3 id="background-title"><Icon name="pulse" />后台运行</h3>
-        {status && <>
-          <p className="settings-row-hint">当前后台由{status.development ? "开发版" : "正式版"} {status.version} 启动。</p>
-          <p className="settings-row-hint" role="status">
-            {status.ready ? "运行中" : "正在切换"} · PID {status.pid}
-            {status.build_id && <span title={status.build_id}> · 构建 {status.build_id.slice(0, 8)}</span>}
-            {" · "}{status.terminals} 个运行中的内嵌终端
-          </p>
-        </>}
-      </div>
-      <div className="background-actions">
+        {status && <span role="status" className={status.ready ? "badge success" : "badge warn"}>
+          {status.ready ? "运行中" : "正在切换"}
+        </span>}
         <button type="button" className="btn ghost small icon-button" aria-label="刷新后台状态" title="刷新后台状态"
           disabled={busy} onClick={load}><Icon name="refresh" /></button>
+      </div>
+      <div className="background-actions">
         <button type="button" className="btn small" disabled={busy || blocked}
-          aria-describedby={status?.busy_reason ? "background-busy" : undefined}
+          aria-describedby={restartHint ? "background-busy" : undefined}
           onClick={() => setConfirming("restart")}>重启后台</button>
-        <button type="button" className="btn small" disabled={busy} onClick={() => setConfirming("quit")}>
+        <button type="button" className="btn ghost danger small" disabled={busy} onClick={() => setConfirming("quit")}>
           <Icon name="power" />完全退出
         </button>
       </div>
     </header>
-    {status?.busy_reason && <p id="background-busy" className="settings-row-hint">{status.busy_reason}</p>}
+    {status && <div className="background-meta">
+      <span>{status.development ? "开发版" : "正式版"} {status.version}</span>
+      <span>PID {status.pid}</span>
+      {status.build_id && <span title={status.build_id}>构建 <span className="mono">{status.build_id.slice(0, 8)}</span></span>}
+      <span><Icon name="terminal" />{status.terminals} 个运行中的内嵌终端</span>
+    </div>}
+    {restartHint && <Notice id="background-busy" tone="warning" role="status">{restartHint}</Notice>}
     {error && <Notice>{error} <button type="button" className="btn small" onClick={load}>重试</button></Notice>}
     {!status && !error && <DetailLoading>正在读取后台设置…</DetailLoading>}
-    {status && <>
-      <label className="settings-start-option">
+    {status && <div className="background-options">
+      <label className="background-option">
         <span className="detail-list-icon"><Icon name="desktop" /></span>
         <span>关闭窗口后继续运行
           <span className="settings-row-hint" id="background-close-note">{status.keep_running
-            ? "保留终端、会话授权、来信唤醒、定时指令、心跳和已开启的远程联机。"
+            ? "保留终端和会话授权。来信唤醒、定时指令、心跳和已开启的远程联机继续运行。"
             : "关闭窗口将结束内嵌终端，停止后台和远程联机。"}</span>
         </span>
-        <input type="checkbox" aria-label="关闭窗口后继续运行" aria-describedby="background-close-note"
+        <input className="setting-switch" type="checkbox" aria-label="关闭窗口后继续运行" aria-describedby="background-close-note"
           checked={status.keep_running} disabled={busy}
           onChange={event => void update("keep_running", event.currentTarget.checked)} />
       </label>
-      <label className="settings-start-option">
+      <label className="background-option">
         <span className="detail-list-icon"><Icon name="bolt" /></span>
         <span>登录系统时启动后台
-          {!status.login_configurable && <span className="settings-row-hint" id="background-login-note">
-            请在使用常规数据目录的正式版中设置。
-          </span>}
+          <span className="settings-row-hint" id="background-login-note">{status.login_configurable
+            ? "自动启动后台，不打开主窗口。"
+            : status.development ? "请在正式版中设置登录启动。" : "请在未指定 NOENDING_HOME 的正式版中设置。"}</span>
         </span>
-        <input type="checkbox" aria-label="登录系统时启动后台"
-          aria-describedby={status.login_configurable ? undefined : "background-login-note"}
+        <input className="setting-switch" type="checkbox" aria-label="登录系统时启动后台"
+          aria-describedby="background-login-note"
           checked={status.start_on_login} disabled={busy || !status.login_configurable}
           onChange={event => void update("start_on_login", event.currentTarget.checked)} />
       </label>
-    </>}
+    </div>}
     {confirming && <Modal title={restarting ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
       {restarting
-        ? <p>{status?.busy_reason || "重启期间，来信唤醒、定时指令、心跳和远程联机会暂停。后台就绪后将重新打开主窗口。"}</p>
+        ? <p>{restartHint || "重启期间，来信唤醒、定时指令、心跳和远程联机会暂停。后台就绪后将重新打开主窗口。"}</p>
         : <p>正在运行的内嵌终端将结束，定时指令、心跳和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
       <DialogActions>
         <button className="btn" disabled={busy} onClick={() => setConfirming(null)}>取消</button>
         <button className={restarting ? "btn primary" : "btn danger"}
           disabled={busy || (restarting && blocked)} onClick={confirm}>
-          {restarting ? (busy ? "正在重启…" : "确认重启") : "确认退出"}
+          {restarting ? (busy ? "正在重启…" : "确认重启") : (busy ? "正在退出…" : "确认退出")}
         </button>
       </DialogActions>
     </Modal>}

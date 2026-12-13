@@ -206,10 +206,6 @@
 .remote-devices-heading, .remote-ticket, .remote-code-actions, .remote-address-link {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm);
 }
-.background-settings h3 { display: flex; align-items: center; gap: var(--space-sm); }
-.background-settings p { margin: var(--space-2xs) 0 0; }
-.background-settings .settings-section-header { flex-wrap: wrap; }
-.background-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .settings-start-option .settings-row-hint { display: block; }
 .settings-start-option {
   display: grid; grid-template-columns: auto 1fr var(--control-height-sm); align-items: center;
@@ -217,6 +213,50 @@
   font-size: var(--font-size-base); color: var(--text-primary);
 }
 .settings-start-option input { justify-self: center; margin: 0; accent-color: var(--accent); }
+
+/* 后台运行 */
+.background-settings .settings-section-header,
+.background-heading, .background-actions, .background-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.background-heading .badge { gap: var(--space-icon); }
+.background-heading .badge.success { background: var(--success-wash); }
+.background-heading .badge::before {
+  content: "";
+  width: var(--space-icon);
+  height: var(--space-icon);
+  border-radius: 50%;
+  background: currentColor;
+}
+.background-meta {
+  margin-top: calc(-1 * var(--space-icon));
+  gap: var(--space-xs) var(--space-md);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.background-meta > span { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.background-meta .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); }
+.background-options { border-top: 1px solid var(--border-subtle); }
+.background-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-md);
+  padding-block: var(--space-md);
+  cursor: pointer;
+  font-size: var(--font-size-base);
+}
+.background-option + .background-option { border-top: 1px solid var(--border-subtle); }
+.background-option:last-child { padding-bottom: 0; }
+.background-option:has(:disabled) { cursor: not-allowed; }
+.background-option .settings-row-hint { display: block; color: var(--text-secondary); }
+.background-option .detail-list-icon { align-self: start; margin-top: var(--space-2xs); }
+
 .remote-devices-heading, .remote-ticket {
   border-top: 1px solid var(--border-subtle); margin-top: var(--space-md); padding-top: var(--space-md);
 }
