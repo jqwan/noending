@@ -1314,6 +1314,13 @@ impl TerminalRegistry {
         let mut notification = notifications::NotificationState::default();
         notification.managed = true;
         #[cfg(windows)]
+        if binding.is_some()
+            && summary.agent == AgentTool::Antigravity
+            && summary.session_id.is_some()
+        {
+            notification.agy_paste_prefix = Some(0);
+        }
+        #[cfg(windows)]
         let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
             summary: summary.clone(),
@@ -1416,11 +1423,17 @@ impl TerminalRegistry {
                         if data.is_empty() {
                             continue;
                         }
+                        #[cfg(windows)]
+                        let retry_mail;
                         let encoded = {
                             let Ok(mut record) = reader_record.lock() else {
                                 break;
                             };
                             let offset = record.scrollback.output_offset;
+                            #[cfg(windows)]
+                            {
+                                retry_mail = record.notification.startup_releases_mail(&data);
+                            }
                             record.scrollback.push(&data);
                             #[cfg(windows)]
                             output_flow.produced(record.scrollback.output_offset);
@@ -1430,6 +1443,11 @@ impl TerminalRegistry {
                             }
                         };
                         if let Some(app) = &reader_app {
+                            #[cfg(windows)]
+                            if retry_mail {
+                                app.state::<TerminalRegistry>()
+                                    .kick_notifications(&reader_id);
+                            }
                             let _ = app.emit(&format!("{EVENT_OUTPUT_PREFIX}{reader_id}"), encoded);
                         }
                     }
@@ -3698,6 +3716,40 @@ mod tests {
                 "{wake_method}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agy_resume_keeps_early_mail_until_bracketed_paste_is_ready() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Antigravity);
+        let revision = registry.attach(&id).unwrap().summary.identity_revision;
+        registry.set_managed(&db, &id, revision, true).unwrap();
+        let record = registry.records.lock().unwrap()[&id].clone();
+        record.lock().unwrap().notification.agy_paste_prefix = Some(0);
+        let letter = db.mailbox_send(&session, None, "private body").unwrap();
+        for chunk in [b"".as_slice(), b"\x1b[?9001h\x1b[?2004l", b"\x1b[?20"] {
+            assert!(!record
+                .lock()
+                .unwrap()
+                .notification
+                .startup_releases_mail(chunk));
+            registry.check_mailboxes(&db).unwrap();
+            assert!(bytes.lock().unwrap().is_empty());
+        }
+        let release = |chunk: &[u8]| {
+            record
+                .lock()
+                .unwrap()
+                .notification
+                .startup_releases_mail(chunk)
+        };
+        assert!(release(b"04h\x1b[?25h"));
+        assert!(!release(b"\x1b[?2004h"));
+        // Mail read elsewhere before the retry must not start a new turn.
+        db.mailbox_mark(&session, &letter.id, letter.revision, true)
+            .unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(bytes.lock().unwrap().is_empty());
     }
 
     #[test]

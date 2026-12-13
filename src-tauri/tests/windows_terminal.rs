@@ -25,6 +25,16 @@ fn physical_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(path).unwrap()
 }
 
+// These probes write interactive bytes, just as a user would after taking
+// over a newly started terminal. Leave unattended mail probes managed.
+fn take_over(registry: &TerminalRegistry, db: &Db, id: &str) {
+    let initial = registry.notification_state(id).unwrap();
+    assert!(initial.managed);
+    registry
+        .set_managed(db, id, initial.identity_revision, false)
+        .unwrap();
+}
+
 struct Cleanup(Arc<TerminalRegistry>);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -241,6 +251,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
         .unwrap()
         .terminal_id
         .unwrap();
+    take_over(&registry, &db, &id);
     let mut owner = Some(fence);
     let start = Instant::now();
     let mut answered = false;
@@ -312,9 +323,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
             break;
         }
         if !sent && log.contains("MAIL_READY") {
-            registry
-                .set_managed(&db, &id, snapshot.summary.identity_revision, true)
-                .unwrap();
+            assert!(registry.notification_state(&id).unwrap().managed);
             db.mailbox_send("chief", Some("target"), "reply").unwrap();
             registry.check_mailboxes(&db).unwrap();
             registry.check_mailboxes(&db).unwrap();
@@ -446,6 +455,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
         let mut requested = false;
         let mut discovered = resume;
         if !resume {
+            take_over(&registry, &db, &id);
             registry.resize(&id, 2048, 32).unwrap();
             registry.write(&id, "{\"type\":\"get_state\"}\r").unwrap();
         }
@@ -490,8 +500,15 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
                 }
             }
             let revision = snapshot.summary.identity_revision;
-            if discovered && !requested && registry.set_managed(&db, &id, revision, true).is_ok() {
-                registry.set_managed(&db, &id, revision, false).unwrap();
+            // New sessions already confirmed their source during discovery.
+            // On resume the saved ID alone cannot authorize Pi's RPC yet.
+            if discovered
+                && !requested
+                && (!resume || registry.set_managed(&db, &id, revision, true).is_ok())
+            {
+                if resume {
+                    take_over(&registry, &db, &id);
+                }
                 let ne = worker
                     .to_str()
                     .unwrap()
@@ -642,6 +659,7 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     fs::rename(credential.with_extension("tmp"), &credential).unwrap();
     fs::write(tmp.path().join("peer.txt"), peer_file.to_str().unwrap()).unwrap();
     for id in [&own, &guest] {
+        take_over(&registry, &db, id);
         registry.write(id, "p").unwrap();
         wait(id, "CHECKED");
     }

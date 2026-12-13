@@ -9,7 +9,7 @@ mod records;
 mod tests;
 
 pub(crate) use records::historical_cwd;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use records::previous_session_cwds;
 
 use super::{
