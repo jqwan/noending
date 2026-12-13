@@ -11,28 +11,49 @@ export function sessionFilesProjectId(detail: SessionDetail | null | undefined) 
 
 /** The registered project's complete root list also covers sessions started in a subdirectory. */
 export function useSessionFiles(sessionId: string | null, projectId: string | null, cwd: string | null | undefined) {
+  const boundProject = sessionId ? projectId : null;
   const [project, setProject] = useState<ProjectFileRoots | null>(
-    () => projectId ? projectDetailCache.get(projectId) ?? null : null,
+    () => boundProject ? projectDetailCache.get(boundProject) ?? null : null,
   );
   useEffect(() => {
-    if (!projectId || !sessionId) return;
-    let current = 0;
+    if (!boundProject) {
+      setProject(null);
+      return;
+    }
+    // Adjacent session views can share the same roots. Keep the pane mounted
+    // during sync, but never publish a superseded set of directories.
+    let active = true;
+    let reading = false;
+    let pending = false;
     const refresh = async () => {
-      const revision = ++current;
-      try {
-        const detail = await api.getProjectFileRoots(projectId);
-        if (revision === current) setProject(removedTargets.projects.has(projectId) ? null : detail);
-      } catch {
-        if (revision === current) setProject(null);
+      if (removedTargets.projects.has(boundProject)) {
+        setProject(null);
+        return;
       }
+      if (reading) {
+        pending = true;
+        return;
+      }
+      reading = true;
+      do {
+        pending = false;
+        let detail: ProjectFileRoots | null;
+        try {
+          detail = await api.getProjectFileRoots(boundProject);
+        } catch {
+          detail = null;
+        }
+        if (active && !pending) setProject(removedTargets.projects.has(boundProject) ? null : detail);
+      } while (active && pending);
+      reading = false;
     };
     const onSync = (event: Event) => { if (affectsSidebar(event, "projects")) void refresh(); };
-    setProject(projectDetailCache.get(projectId) ?? null);
+    setProject(projectDetailCache.get(boundProject) ?? null);
     void refresh();
     window.addEventListener(EVT_SYNCED, onSync);
-    return () => { current++; window.removeEventListener(EVT_SYNCED, onSync); };
-  }, [projectId, sessionId]);
-  return useMemo(() => project && project.project.id === projectId && sessionId
+    return () => { active = false; window.removeEventListener(EVT_SYNCED, onSync); };
+  }, [boundProject]);
+  return useMemo(() => project && project.project.id === boundProject && sessionId && !removedTargets.projects.has(boundProject)
     ? { project, scopeKey: `session:${sessionId}`, cwd: cwd ?? null }
-    : null, [project, projectId, sessionId, cwd]);
+    : null, [project, boundProject, sessionId, cwd]);
 }

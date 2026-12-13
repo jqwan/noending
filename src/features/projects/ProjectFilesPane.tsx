@@ -3,11 +3,14 @@ import { createPortal } from "react-dom";
 import { api } from "../../api";
 import CompactPath from "../../components/CompactPath";
 import { submitsOnEnter } from "../../components/common";
-import { useViewState } from "../../hooks/useViewState";
+import { useLoadingDelay } from "../../hooks/useLoadingDelay";
+import { useViewState, viewState } from "../../hooks/useViewState";
 import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import type { ProjectFileListing, ProjectFileRoots, WorkspacePath } from "../../types";
+import ProjectFileName from "./ProjectFileName";
+import { focusFileRow, navigateFileTree } from "./projectFileTree";
 import ProjectFileReader, { formatFilePath, type FileLocation, type FileJump } from "./ProjectFileReader";
 import { resolveProjectFileLocation } from "./projectFileLocations";
 import "./projectFiles.css";
@@ -16,6 +19,7 @@ type FileAddress = { rootId: string; path: string[] };
 type TreeContext = {
   projectId: string;
   selected: string | undefined;
+  route: Map<string, string>;
   expanded: Record<string, boolean>;
   defaultExpanded: Set<string>;
   onToggle: (key: string, expanded: boolean) => void;
@@ -26,14 +30,18 @@ function fileKey({ rootId, path }: FileAddress) {
   return JSON.stringify([rootId, ...path]);
 }
 
+function fileRoute({ rootId, path }: FileAddress) {
+  return new Map(path.map((name, depth) => [fileKey({ rootId, path: path.slice(0, depth) }), name]));
+}
+
 function indentation(depth: number): CSSProperties {
   return { "--file-depth": Math.min(depth, 8) } as CSSProperties;
 }
 
-function ReadFailure({ error, retry }: { error: string; retry: () => void }) {
+function ReadFailure({ error, retry }: { error: string; retry: (button: HTMLButtonElement) => void }) {
   return <div className="project-files-error">
     <Notice>{error}</Notice>
-    <button className="btn small" type="button" onClick={retry}>重试</button>
+    <button className="btn small" type="button" tabIndex={-1} onClick={event => retry(event.currentTarget)}>重试</button>
   </div>;
 }
 
@@ -42,6 +50,11 @@ function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeCont
   const [request, setRequest] = useState({ cursor: null as string | null });
   const [listing, setListing] = useState<ProjectFileListing | null>(null);
   const [status, setStatus] = useState<{ loading: boolean; error: string | null }>({ loading: true, error: null });
+
+  const loading = useLoadingDelay(status.loading);
+  const listRef = useRef<HTMLUListElement>(null);
+  const focusAfterPage = useRef<number | null>(null);
+  const target = tree.route.get(fileKey({ rootId, path }));
 
   useEffect(() => {
     let active = true;
@@ -60,30 +73,55 @@ function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeCont
     return () => { active = false; };
   }, [projectId, rootId, path, request]);
 
-  function load(cursor: string | null) {
+  // A resolved location can sit past the first page. Only follow its own ancestors.
+  useEffect(() => {
+    if (target && !status.loading && !status.error && listing?.next_cursor && listing.next_cursor !== request.cursor
+      && !listing.entries.some(entry => entry.name === target) && !listRef.current?.closest("[hidden]")) {
+      load(listing.next_cursor);
+    }
+  }, [target, listing, request.cursor, status, tree.expanded]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || status.loading || focusAfterPage.current === null) return;
+    const start = focusAfterPage.current;
+    focusAfterPage.current = null;
+    if (document.activeElement !== document.body || list.closest("[hidden]")) return;
+    const rows = list.querySelectorAll<HTMLButtonElement>(":scope > li > button, :scope > li > .project-files-error > button");
+    const target = rows[start] ?? rows[rows.length - 1] ?? list.parentElement?.previousElementSibling;
+    if (target instanceof HTMLButtonElement) target.focus();
+  }, [status]);
+
+  function load(cursor: string | null, button?: HTMLButtonElement) {
+    // A retry or page button disappears while loading. Keep keyboard navigation
+    // at the start of the new page unless the user already moved elsewhere.
+    focusAfterPage.current = button && document.activeElement === button
+      ? listing?.entries.filter(entry => entry.kind !== "unavailable").length ?? 0 : null;
     setStatus({ loading: true, error: null });
     setRequest({ cursor });
   }
 
-  return <ul aria-label={path[path.length - 1] ?? "根目录内容"}>
+  return <ul ref={listRef} aria-busy={status.loading} aria-label={path[path.length - 1] ?? "根目录内容"}>
     {listing?.entries.map(entry => {
       if (entry.kind === "directory") return <DirectoryBranch key={entry.name}
         tree={tree} rootId={rootId} parentPath={path} name={entry.name} title={entry.name} />;
       const address = { rootId, path: [...path, entry.name] };
       const rowStyle = indentation(address.path.length);
+      const current = selected === fileKey(address);
       return <li key={entry.name}>
         {entry.kind === "unavailable" ? (
-          <div className="project-files-row project-files-leaf project-files-unavailable" style={rowStyle} title={entry.name}>
+          <div className="project-files-row project-files-leaf project-files-unavailable" style={rowStyle} title={`${entry.name} · 不可打开`}>
             <Icon name="lock" />
-            <bdi dir="ltr" className="project-files-name">{entry.name}</bdi>
+            <ProjectFileName name={entry.name} />
             <span className="small muted">不可打开</span>
           </div>
         ) : (
           <button type="button" className="btn ghost small project-files-row project-files-leaf" title={entry.name}
-            style={rowStyle} aria-current={selected === fileKey(address) ? "true" : undefined}
+            tabIndex={-1} aria-label={entry.name} style={rowStyle} aria-current={current ? "true" : undefined}
+            ref={current ? revealSelection : undefined}
             onClick={() => onSelect(address)}>
             <Icon name="file" />
-            <bdi dir="ltr" className="project-files-name">{entry.name}</bdi>
+            <ProjectFileName name={entry.name} />
           </button>
         )}
       </li>;
@@ -91,18 +129,22 @@ function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeCont
     {listing?.entries.length === 0 && listing.next_cursor === null && (
       <li className="project-files-directory-status small muted" style={indentation(path.length + 1)}>空目录</li>
     )}
-    {status.loading && <li className="project-files-directory-status small muted" style={indentation(path.length + 1)}>
+    {status.loading && loading && <li className="project-files-directory-status small muted" style={indentation(path.length + 1)}>
       <span role="status">正在读取目录…</span>
     </li>}
     {status.error && <li className="project-files-directory-status" style={indentation(path.length + 1)}>
-      <ReadFailure error={status.error} retry={() => load(request.cursor)} />
+      <ReadFailure error={status.error} retry={button => load(request.cursor, button)} />
     </li>}
     {!status.loading && !status.error && listing?.next_cursor != null && (
       <li className="project-files-directory-status" style={indentation(path.length + 1)}>
-        <button type="button" className="btn ghost small" onClick={() => load(listing.next_cursor)}>加载更多</button>
+        <button type="button" tabIndex={-1} className="btn ghost small" onClick={event => load(listing.next_cursor, event.currentTarget)}>加载更多</button>
       </li>
     )}
   </ul>;
+}
+
+function revealSelection(row: HTMLButtonElement | null) {
+  if (row && !row.closest("[hidden]")) row.scrollIntoView?.({ block: "nearest" });
 }
 
 function DirectoryBranch({ tree, rootId, parentPath, name, title, rootLabel, missing = false }: {
@@ -124,8 +166,8 @@ function DirectoryBranch({ tree, rootId, parentPath, name, title, rootLabel, mis
   }, [expanded]);
   const listingId = useId();
 
-  return <li>
-    <button type="button" className="btn ghost small project-files-row" style={indentation(path.length)}
+  return <li className={name === undefined ? "project-files-root" : undefined}>
+    <button type="button" tabIndex={-1} className="btn ghost small project-files-row" style={indentation(path.length)}
       aria-expanded={expanded} aria-controls={listingId} title={title}
       onClick={() => tree.onToggle(key, !expanded)}>
       <Icon name={expanded ? "chevronDown" : "chevronRight"} className="project-files-chevron" />
@@ -133,7 +175,7 @@ function DirectoryBranch({ tree, rootId, parentPath, name, title, rootLabel, mis
       <span className="project-files-name">{rootLabel ?? <bdi dir="ltr">{name}</bdi>}</span>
       {missing && <span className="badge warn">上次检查缺失</span>}
     </button>
-    <div id={listingId} hidden={!expanded}>
+    <div id={listingId} className="project-files-branch" style={indentation(path.length)} hidden={!expanded}>
       {(expanded || visited) && <DirectoryListing tree={tree} rootId={rootId} path={path} />}
     </div>
   </li>;
@@ -155,7 +197,7 @@ interface ProjectFilesPaneProps {
   pathActions?: HTMLElement | null;
 }
 
-type ReadingState = { current: FileLocation | null; previous: FileLocation[]; showReader: boolean };
+type ReadingState = { current: FileLocation | null; previous: FileJump[]; showReader: boolean };
 type LocationLookup = { text: string; cwd?: string | null; sequence?: number };
 type LookupState = { error: string } | { candidates: FileLocation[] };
 
@@ -196,15 +238,20 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
   const roots = useMemo(() => [...project.workspace_paths].sort((a, b) =>
     Number(b.git_kind === "main") - Number(a.git_kind === "main")
     || a.canonical_path.localeCompare(b.canonical_path)), [project.workspace_paths]);
+  const rootIds = JSON.stringify(roots.map(root => root.id));
   const readingKey = `project.files.reading.${JSON.stringify([projectId, scopeKey])}`;
   const [reading, setReading] = useViewState(readingKey, emptyReading);
   const [expanded, setExpanded] = useViewState<Record<string, boolean>>(`project.files.tree.${projectId}`, {});
+  const [treeHidden, setTreeHidden] = useViewState(`${readingKey}.treeHidden`, false);
+  const [treeFocused, setTreeFocused] = useState(false);
+  const treeId = useId();
   const [pathOpen, setPathOpen] = useState(false);
   const pathFormId = useId();
   const pathButton = useRef<HTMLButtonElement>(null);
   const pathField = useRef<HTMLInputElement>(null);
   const [pathInput, setPathInput] = useState("");
   const [lookup, setLookup] = useState<LocationLookup | null>(null);
+  const locating = useLoadingDelay(lookup !== null);
   const [lookupResult, setLookupResult] = useState<LookupState | null>(null);
   const [handledRequest, setHandledRequest] = useViewState<number | null>(`${readingKey}.request`, null);
   const [jump, setJump] = useState<FileJump | null>(null);
@@ -215,6 +262,8 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
 
   const current = reading.current;
   const selected = current ? fileKey(current) : undefined;
+  const route = useMemo(() => current ? fileRoute(current) : new Map<string, string>(), [current?.rootId, current?.path]);
+  const scrollKey = `${readingKey}.scroll.${selected}`;
   const selectedRoot = current && roots.find(root => root.id === current.rootId);
   const initialRoot = roots.find(root => root.exists) ?? roots[0];
   const showReader = Boolean(reading.showReader && selectedRoot);
@@ -237,7 +286,21 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
     setLookupResult(null);
   }
 
+  function expandTo(location: FileLocation) {
+    const parents = [...fileRoute(location).keys()];
+    setExpanded(old => {
+      if (!parents.some(key => old[key] === false)) return old;
+      const next = { ...old };
+      for (const key of parents) delete next[key];
+      return next;
+    });
+  }
+
   function openFile(location: FileLocation, explicitPosition: boolean) {
+    if (explicitPosition) expandTo(location);
+    const content = previewRef.current?.querySelector<HTMLElement>(".project-files-content");
+    const scroll = content?.getClientRects().length ? { top: content.scrollTop, left: content.scrollLeft }
+      : viewState.get(scrollKey) as FileJump["scroll"];
     dismissLookup();
     setPathOpen(false);
     nextFocus.current = explicitPosition ? "location" : "reader";
@@ -250,23 +313,30 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
       }
       return {
         current: location,
-        previous: previous.current ? [...previous.previous.slice(-49), previous.current] : previous.previous,
+        previous: previous.current ? [...previous.previous.slice(-49), { location: previous.current, scroll }] : previous.previous,
         showReader: true,
       };
     });
   }
 
   function showTree() {
+    if (current) expandTo(current);
+    setTreeHidden(false);
     nextFocus.current = "tree";
     setReading(previous => ({ ...previous, showReader: false }));
   }
 
+  const history = reading.previous.filter(entry => roots.some(root => root.id === entry.location.rootId));
+
   function back() {
-    const location = reading.previous[reading.previous.length - 1];
-    if (!location) return;
+    const entry = history[history.length - 1];
+    if (!entry) return;
     dismissLookup();
-    setJump({ location });
-    setReading({ current: location, previous: reading.previous.slice(0, -1), showReader: true });
+    setPathOpen(false);
+    expandTo(entry.location);
+    nextFocus.current = "location";
+    setJump(entry);
+    setReading({ current: entry.location, previous: history.slice(0, -1), showReader: true });
   }
 
   function startLookup(value: LocationLookup) {
@@ -293,6 +363,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
     let active = true;
     resolveProjectFileLocation(project, lookup.text, lookup.cwd).then(candidates => {
       if (!active) return;
+      candidates = candidates.filter(candidate => roots.some(root => root.id === candidate.rootId));
       if (candidates.length === 1) {
         openFile(candidates[0], true);
       } else {
@@ -310,7 +381,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
     });
     return () => { active = false; };
     // Only inputs to resolution should restart a request. Reader state uses functional updates.
-  }, [lookup, project]);
+  }, [lookup, projectId, rootIds]);
 
   useLayoutEffect(() => {
     const action = nextFocus.current;
@@ -321,8 +392,9 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
       const target = preview?.querySelector<HTMLElement>(".project-files-content")
         ?? preview?.querySelector<HTMLElement>(".project-files-reader") ?? preview;
       target?.focus({ preventScroll: true });
-    } else if (action === "tree" && !showReader) {
-      (tree?.querySelector<HTMLElement>('[aria-current="true"]') ?? tree)?.focus({ preventScroll: true });
+      revealSelection(tree?.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? null);
+    } else if (action === "tree" && tree) {
+      focusFileRow(tree);
     }
   });
 
@@ -340,7 +412,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
   }
 
   const tree: TreeContext = {
-    projectId, selected, expanded, defaultExpanded,
+    projectId, selected, route, expanded, defaultExpanded,
     onToggle: (key, state) => setExpanded(old => ({ ...old, [key]: state })),
     onSelect: address => openFile({ ...address, line: 1, column: 1 }, false),
   };
@@ -365,11 +437,10 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
         if (pathInput.trim()) startLookup({ text: pathInput, cwd });
       }}>
         <input ref={pathField} aria-label="项目文件位置" type="text" placeholder="粘贴文件路径，可带行号" value={pathInput}
-          onChange={event => setPathInput(event.target.value)}
+          onChange={event => { dismissLookup(); setPathInput(event.target.value); }}
           onKeyDown={event => { if (event.key === "Enter" && !submitsOnEnter(event)) event.preventDefault(); }} />
-        <button type="submit" className="btn small" disabled={!pathInput.trim()}>打开</button>
+        <button type="submit" className="btn small" disabled={!pathInput.trim() || Boolean(lookup)}>打开</button>
       </form>
-      {lookup && <p role="status" className="small muted">正在定位文件…</p>}
       {lookupResult && "error" in lookupResult && <Notice>{lookupResult.error}</Notice>}
       {lookupResult && "candidates" in lookupResult && <div className="project-files-candidates">
         <p className="small muted">多个工作目录包含此文件，请选择：</p>
@@ -385,8 +456,18 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
         })}</ul>
       </div>}
     </div>
-    <div className="project-files" data-reading={showReader}>
-      <div className="project-files-tree" role="region" aria-label="文件目录" tabIndex={0} ref={treeRef}>
+    {lookup && locating && <div role="status" className="project-files-locating small">
+      正在定位文件…
+      <button type="button" className="btn small ghost" onClick={closePath}>取消</button>
+    </div>}
+    <div className="project-files" data-reading={showReader} data-tree-hidden={Boolean(treeHidden && selectedRoot)}>
+      <div className="project-files-tree" id={treeId} role="region" aria-label="文件目录"
+        tabIndex={treeFocused ? -1 : 0} ref={treeRef} onKeyDown={navigateFileTree}
+        onFocus={event => {
+          setTreeFocused(true);
+          if (event.target === event.currentTarget) focusFileRow(event.currentTarget);
+        }}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setTreeFocused(false); }}>
         <ul aria-label="工作目录">
           {roots.map(root => <DirectoryBranch key={root.id} rootId={root.id} parentPath={ROOT_PATH}
             tree={tree} title={root.canonical_path} rootLabel={<CompactPath path={root.canonical_path} />}
@@ -395,13 +476,14 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
       </div>
       <section className="project-files-preview" aria-label="文件预览" ref={previewRef} tabIndex={-1}>
         {current && selectedRoot ? <ProjectFileReader key={selected} projectId={projectId} root={selectedRoot} file={current}
-          jump={jump} scrollKey={`${readingKey}.scroll.${selected}`} multipleRoots={roots.length > 1} onShowTree={showTree}
-          onBack={reading.previous.length ? back : undefined}
+          jump={jump} scrollKey={scrollKey} multipleRoots={roots.length > 1} onShowTree={showTree}
+          treeId={treeId} treeHidden={treeHidden} onToggleTree={() => treeHidden ? showTree() : setTreeHidden(true)}
+          onBack={history.length ? back : undefined}
           onPosition={(line, column, scroll) => {
             const location = { ...current, line, column };
             if (scroll) setJump({ location });
             setReading(previous => ({ ...previous, current: location }));
-          }} /> : <EmptyState title="选择文件以预览" />}
+          }} /> : <EmptyState title="选择文件以预览" hint="用 ↑ ↓ 选择，按 Enter 打开" />}
       </section>
     </div>
   </div>;

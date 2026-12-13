@@ -1,4 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLoadingDelay } from "../../hooks/useLoadingDelay";
+import PanelToggle from "../../components/PanelToggle";
+import { fileSyntax, type FileToken } from "./projectFileSyntax";
+import ProjectFileName from "./ProjectFileName";
 import { useProjectFilePreview } from "./useProjectFilePreview";
 import { copyToClipboard, submitsOnEnter } from "../../components/common";
 import EmptyState from "../../components/EmptyState";
@@ -15,7 +19,7 @@ export interface FileLocation {
   column: number;
 }
 
-export type FileJump = { location: FileLocation };
+export type FileJump = { location: FileLocation; scroll?: SavedScroll };
 
 export function formatFilePath(root: string, path: string[]) {
   const separator = /^(?:[a-z]:|\\\\)/i.test(root) ? "\\" : "/";
@@ -55,7 +59,8 @@ function findOffsets(text: string, query: string, limit = Infinity): number[] {
   return results;
 }
 
-function TextLine({ text, start, activeMatch, matches, matchLength, column }: {
+function TextLine({ text, start, activeMatch, matches, matchLength, column, tokens }: {
+  tokens?: FileToken[];
   text: string;
   start: number;
   activeMatch: number | undefined;
@@ -76,31 +81,52 @@ function TextLine({ text, start, activeMatch, matches, matchLength, column }: {
     offsets.push(activeMatch - start);
   }
 
-  if (!offsets.length && column === null) return <>{text || " "}</>;
-  const parts = [];
+  if (!offsets.length && column === null && !tokens?.length) return <>{text}</>;
+  const parts: React.ReactNode[] = [];
   let cursor = 0;
+  let tokenIndex = 0;
+  // The marked ranges own their text, even when a match covers several tokens.
+  // Emit syntax spans only in the gaps, advancing each token at most once.
+  function appendUntil(end: number) {
+    while (tokens && tokenIndex < tokens.length && tokens[tokenIndex].from < end) {
+      const token = tokens[tokenIndex];
+      if (token.from > cursor) parts.push(text.slice(cursor, token.from));
+      const left = Math.max(cursor, token.from);
+      const right = Math.min(end, token.to);
+      if (right > left) {
+        parts.push(<span key={`token-${left}`} data-syntax={token.kind}>{text.slice(left, right)}</span>);
+        cursor = right;
+      }
+      if (token.to > end) break;
+      tokenIndex++;
+    }
+    if (end > cursor) parts.push(text.slice(cursor, end));
+    cursor = end;
+  }
   let caret = column === null ? null : Math.min(text.length, column - 1);
   if (caret && (text.codePointAt(caret - 1) ?? 0) > 0xffff) caret--;
   const caretLength = caret !== null && (text.codePointAt(caret) ?? 0) > 0xffff ? 2 : 1;
   const character = caret === null ? null : <span className="project-files-character" data-file-column
-    key={`column-${caret}`}>{text.slice(caret, caret + caretLength) || " "}</span>;
+    key={`column-${caret}`}>{text.slice(caret, caret + caretLength)}</span>;
   for (const offset of offsets) {
     if (caret !== null && caret >= cursor && caret < offset) {
-      parts.push(text.slice(cursor, caret), character);
+      appendUntil(caret);
+      parts.push(character);
       cursor = caret + caretLength;
     }
     const active = start + offset === activeMatch;
     const containsCaret = caret !== null && caret >= offset && caret < offset + matchLength;
-    parts.push(text.slice(cursor, offset),
-      <mark key={offset} data-file-column={active || containsCaret ? true : undefined}
+    appendUntil(offset);
+    parts.push(<mark key={offset} data-file-column={active || containsCaret ? true : undefined}
         className={active ? "project-files-match-current" : undefined}>{text.slice(offset, offset + matchLength)}</mark>);
     cursor = offset + matchLength;
   }
   if (caret !== null && caret >= cursor) {
-    parts.push(text.slice(cursor, caret), character);
+    appendUntil(caret);
+    parts.push(character);
     cursor = caret + caretLength;
   }
-  parts.push(text.slice(cursor));
+  appendUntil(text.length);
   return <>{parts}</>;
 }
 
@@ -140,19 +166,19 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
     const container = scrollRef.current;
     if (!jump || appliedJump.current === jump || !container) return;
     const { location } = jump;
-    if (location.rootId !== file.rootId || location.line > lines.length
+    if (location.rootId !== file.rootId || (!jump.scroll && location.line > lines.length)
       || location.path.length !== file.path.length || location.path.some((segment, index) => segment !== file.path[index])) return;
     appliedJump.current = jump;
     const height = container.clientHeight || 260;
-    container.scrollTop = Math.max(0, (location.line - 1) * lineHeight - Math.floor(height / 3));
-    container.scrollLeft = 0;
+    container.scrollTop = jump.scroll?.top ?? Math.max(0, (location.line - 1) * lineHeight - Math.floor(height / 3 / lineHeight) * lineHeight);
+    container.scrollLeft = jump.scroll?.left ?? 0;
     setViewport({ top: container.scrollTop, height });
     viewState.set(scrollKey, { top: container.scrollTop, left: container.scrollLeft });
   }, [jump, file.rootId, file.path, lines.length, scrollKey]);
 
   useLayoutEffect(() => {
     const container = scrollRef.current;
-    if (!jump || appliedJump.current !== jump || columnJump.current === jump || !container) return;
+    if (!jump || jump.scroll || appliedJump.current !== jump || columnJump.current === jump || !container) return;
     const column = container.querySelector<HTMLElement>(".project-files-line[data-current] [data-file-column]");
     if (!column) return;
     columnJump.current = jump;
@@ -166,6 +192,8 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
 
   const start = Math.min(lines.length - 1, Math.max(0, Math.floor(viewport.top / lineHeight) - overscan));
   const end = Math.min(lines.length, Math.ceil((viewport.top + viewport.height) / lineHeight) + overscan);
+  const name = file.path[file.path.length - 1];
+  const syntax = useMemo(() => fileSyntax(name, lines, start, end), [name, lines, start, end]);
   return <div className="project-files-content" role="region" aria-label="预览内容" tabIndex={0} dir="ltr" ref={scrollRef}
     onScroll={event => {
       const container = event.currentTarget;
@@ -183,15 +211,19 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
           <button type="button" className="project-files-line-number" tabIndex={-1}
             aria-label={`第 ${number} 行`} aria-current={selected ? "location" : undefined}
             onClick={() => onPosition(number, 1)}>{number}</button>
-          <code><TextLine text={line} start={lineStarts[number - 1]} activeMatch={activeMatch}
-            matches={matches} matchLength={query.length} column={selected ? file.column : null} /></code>
+          <code>
+            <TextLine tokens={syntax[offset]} text={line} start={lineStarts[number - 1]} activeMatch={activeMatch}
+              matches={matches} matchLength={query.length} column={selected ? file.column : null} />
+            {/* Native multi-line selections skip empty flex rows without a line break. */}
+            {!line && <br />}
+          </code>
         </div>;
       })}
     </div>
   </div>;
 }
 
-export default function ProjectFileReader({ projectId, root, file, jump, scrollKey, multipleRoots, onPosition, onBack, onShowTree }: {
+export default function ProjectFileReader({ projectId, root, file, jump, scrollKey, multipleRoots, onPosition, onBack, onShowTree, treeId, treeHidden, onToggleTree }: {
   projectId: string;
   root: WorkspacePath;
   file: FileLocation;
@@ -201,12 +233,16 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
   onPosition: (line: number, column: number, scroll?: boolean) => void;
   onBack?: () => void;
   onShowTree: () => void;
+  treeId: string;
+  treeHidden: boolean;
+  onToggleTree: () => void;
 }) {
   const reader = useRef<HTMLDivElement>(null);
   const restoreReaderFocus = useRef(false);
   const appliedJump = useRef<FileJump | null>(null);
   const previousRevision = useRef<string | null>(null);
   const { preview, changed, error, recovered, hasRead, loading, reload } = useProjectFilePreview(projectId, root.id, file.path, reader);
+  const pending = useLoadingDelay(loading && !hasRead);
   useLayoutEffect(() => {
     if (loading || !restoreReaderFocus.current) return;
     restoreReaderFocus.current = false;
@@ -282,8 +318,17 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
     trigger?.focus();
   }
 
+  function openJump() {
+    setJumpInput(String(file.line));
+    setJumpError(null);
+    setToolbar("jump");
+  }
+
   useEffect(() => {
-    if (toolbar) toolInput.current?.focus();
+    if (toolbar) {
+      toolInput.current?.focus();
+      toolInput.current?.select();
+    }
   }, [toolbar]);
 
   async function copyLocation(path: string) {
@@ -292,12 +337,20 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
   }
 
   return <div className="project-files-reader" ref={reader} tabIndex={-1} onKeyDown={event => {
-    if (!visibleText || event.nativeEvent.isComposing) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    const key = event.key.toLowerCase();
+    if (visibleText && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (key === "f" || key === "g")) {
       event.preventDefault();
       event.stopPropagation();
-      if (toolbar === "find") toolInput.current?.focus();
+      if (toolbar === (key === "f" ? "find" : "jump")) {
+        toolInput.current?.focus();
+        toolInput.current?.select();
+      } else if (key === "g") openJump();
       else setToolbar("find");
+    } else if (!toolbar && event.key === "Backspace" && !event.altKey && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      onShowTree();
     } else if (event.key === "Escape" && toolbar) {
       event.preventDefault();
       event.stopPropagation();
@@ -305,24 +358,27 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
     }
   }}>
     <header className="project-files-preview-header">
-      <button type="button" className="btn ghost small project-files-show-tree" title="返回目录"
-        aria-label="返回目录" onClick={onShowTree}><Icon name="chevronLeft" />目录</button>
+      <div className="project-files-nav">
+        <PanelToggle side="left" label="文件目录" open={!treeHidden} controls={treeId} onToggle={onToggleTree} />
+        <button type="button" className="btn ghost small project-files-show-tree" title="返回目录 (Backspace)"
+          aria-label="返回目录" aria-keyshortcuts="Backspace" onClick={onShowTree}><Icon name="chevronLeft" />目录</button>
+        {onBack && <button type="button" className="btn ghost small icon-button" title="返回上一位置"
+          aria-label="返回上一位置" onClick={onBack}><Icon name="undo" /></button>}
+      </div>
       <div className="project-files-preview-title" title={preview ? `${fullPath} · ${bytes.format(preview.size)} 字节` : fullPath}>
         <Icon name="file" />
         {parent && <span className="project-files-parent small muted"><bdi dir="ltr">{parent} /</bdi></span>}
-        <h3><bdi dir="ltr">{fileName}</bdi></h3>
+        <h3 aria-label={fileName}><ProjectFileName name={fileName} /></h3>
       </div>
       <div className="project-files-reader-actions" role="group" aria-label="文件操作">
-        {onBack && <button type="button" className="btn ghost small icon-button" title="返回上一位置"
-          aria-label="返回上一位置" onClick={onBack}><Icon name="undo" /></button>}
-        {visibleText && <button type="button" className="btn ghost small project-files-line-jump" title={`${position} · 跳到行`}
-          aria-label="跳到行" aria-description={position} aria-expanded={toolbar === "jump"} ref={goButton}
+        {visibleText && <button type="button" className="btn ghost small project-files-line-jump" title={`${position} · 跳到行 (⌘/Ctrl+G)`}
+          aria-label="跳到行" aria-keyshortcuts="Meta+g Control+g" aria-description={position} aria-expanded={toolbar === "jump"} ref={goButton}
           onClick={() => {
             if (toolbar === "jump") closeTool();
-            else { setJumpInput(String(file.line)); setJumpError(null); setToolbar("jump"); }
+            else openJump();
           }}>{file.line}:{file.column}</button>}
-        <button type="button" className="btn ghost small icon-button" title="查找"
-          aria-label="查找" aria-expanded={toolbar === "find"} disabled={!visibleText} ref={findButton}
+        <button type="button" className="btn ghost small icon-button" title="查找 (⌘/Ctrl+F)"
+          aria-label="查找" aria-keyshortcuts="Meta+f Control+f" aria-expanded={toolbar === "find"} disabled={!visibleText} ref={findButton}
           onClick={() => toolbar === "find" ? closeTool() : setToolbar("find")}><Icon name="search" /></button>
         <button type="button" className="btn ghost small icon-button" title="复制位置" aria-label="复制位置"
           onClick={() => void copyLocation(multipleRoots ? fullPath : file.path.join("/"))}><Icon name="copy" /></button>
@@ -339,13 +395,15 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
         setJumpError(`当前预览只有 ${lineStarts.length} 行。`);
       } else {
         onPosition(line, column, true);
-        closeTool();
+        setToolbar(null);
+        reader.current?.querySelector<HTMLElement>(".project-files-content")?.focus({ preventScroll: true });
       }
     }}>
       <input type="text" aria-label="行号或行列" placeholder="行号[:列号]" ref={toolInput} value={jumpInput}
         onChange={event => { setJumpInput(event.target.value); setJumpError(null); }}
         onKeyDown={event => { if (event.key === "Enter" && !submitsOnEnter(event)) event.preventDefault(); }} />
       <button type="submit" className="btn small">跳转</button>
+      <button type="button" className="btn ghost small icon-button" aria-label="关闭跳转" title="关闭跳转 (Esc)" onClick={closeTool}><Icon name="close" /></button>
       {jumpError && <span className="small danger" role="alert">{jumpError}</span>}
     </form>}
     {toolbar === "find" && <div className="project-files-reader-tool">
@@ -362,14 +420,15 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
             nextMatch(event.shiftKey ? -1 : 1);
           }
         }} />
+      {query && <span className="small muted" role="status">{matches.length
+        ? `${selectedMatch + 1} / ${matches.length}` : "无匹配"}</span>}
       <button type="button" className="btn ghost small icon-button" aria-label="上一个匹配" title="上一个匹配"
         disabled={!matches.length} onClick={() => nextMatch(-1)}><Icon name="arrowUp" /></button>
       <button type="button" className="btn ghost small icon-button" aria-label="下一个匹配" title="下一个匹配"
         disabled={!matches.length} onClick={() => nextMatch(1)}><Icon name="arrowDown" /></button>
-      {query && <span className="small muted" role="status">{matches.length
-        ? `${selectedMatch + 1} / ${matches.length}` : "无匹配"}</span>}
+      <button type="button" className="btn ghost small icon-button" aria-label="关闭查找" title="关闭查找 (Esc)" onClick={closeTool}><Icon name="close" /></button>
     </div>}
-    {loading && !hasRead && !error && !recovered && <p role="status" className="project-files-preview-status small muted">正在读取文件…</p>}
+    {pending && loading && !hasRead && !error && !recovered && <p role="status" className="project-files-preview-status small muted">正在读取文件…</p>}
     {(changed || recovered || error !== null) && <Notice className="project-files-update" tone={error ? "warning" : "info"}
       role={error ? "alert" : "status"}>
       <span>{error ?? (recovered ? "文件已可读取。" : "磁盘上的文件已更改。")}</span>

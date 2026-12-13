@@ -183,3 +183,148 @@ it("requires a choice between roots and ignores a late lookup from a superseded 
   expect(openPath.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(openPath);
 });
+
+it("moves through visible rows, skips locked entries and returns keyboard focus to the selected file", async () => {
+  const name = "消息归档与工作区恢复的完整验证.integration.test.tsx";
+  vi.mocked(api.listProjectFiles).mockImplementation(async (_project, _root, path) => ({
+    entries: path.length ? [{ name, kind: "file" }] : [
+      { name: "src", kind: "directory" }, { name: "locked", kind: "unavailable" }, { name: "notes", kind: "file" },
+    ], next_cursor: null,
+  }));
+  vi.mocked(api.readProjectFile).mockResolvedValue(preview("one\ntwo\nthree"));
+  render(<ProjectFilesPane project={project} scopeKey="session:keys" />);
+  const tree = screen.getByRole("region", { name: "文件目录" });
+  const button = (name: string) => within(tree).getByRole("button", { name });
+  const key = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+  await within(tree).findByRole("button", { name: "src" });
+  act(() => tree.focus());
+  expect(document.activeElement).toBe(button("/main/repo"));
+  key("ArrowRight");
+  expect(document.activeElement).toBe(button("src"));
+  fireEvent.keyDown(button("src"), { key: "ArrowRight", altKey: true });
+  expect(button("src").getAttribute("aria-expanded")).toBe("false");
+  key("ArrowRight");
+  const file = await within(tree).findByRole("button", { name });
+  key("ArrowRight");
+  expect(document.activeElement).toBe(file);
+  key("ArrowLeft");
+  expect(document.activeElement).toBe(button("src"));
+  key("ArrowLeft");
+  key("ArrowDown");
+  expect(document.activeElement).toBe(button("notes"));
+  key("End");
+  expect(document.activeElement).toBe(button("/linked/repo"));
+  key("Home");
+  key("ArrowDown");
+  key(" ");
+  key("ArrowDown");
+  expect(document.activeElement).toBe(file);
+  fireEvent.keyDown(file, { key: "Enter", isComposing: true });
+  expect(api.readProjectFile).not.toHaveBeenCalled();
+  key("Enter");
+  const content = await screen.findByRole("region", { name: "预览内容" });
+  expect(api.readProjectFile).toHaveBeenCalledWith("p1", "main", ["src", name]);
+  expect(screen.getByRole("heading", { name }).textContent).toBe(name);
+  expect(file.title).toBe(name);
+  expect(file.getAttribute("aria-current")).toBe("true");
+  fireEvent.keyDown(content, { key: "g", metaKey: true });
+  const input = screen.getByRole("textbox", { name: "行号或行列" });
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value: "2:2" } });
+  fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+  expect(document.activeElement).toBe(content);
+  expect(within(content).getByRole("button", { name: "第 2 行", current: "location" })).toBeTruthy();
+  key("Backspace");
+  expect(document.activeElement).toBe(file);
+  expect(api.readProjectFile).toHaveBeenCalledTimes(1);
+});
+
+it("reveals a link under a collapsed directory past page one and restores a manually scrolled viewport", async () => {
+  vi.mocked(api.listProjectFiles).mockImplementation(async (_p, _r, path, cursor) => {
+    if (!path.length) return { entries: [{ name: "src", kind: "directory" }, { name: "a.txt", kind: "file" }], next_cursor: null };
+    return cursor ? { entries: [{ name: "z.txt", kind: "file" }], next_cursor: "unneeded" }
+      : { entries: [{ name: "b.txt", kind: "file" }], next_cursor: "page-two" };
+  });
+  vi.mocked(api.locateProjectFile).mockResolvedValue([{ rootId: "main", path: ["src", "z.txt"] }]);
+  vi.mocked(api.readProjectFile).mockResolvedValue(preview("line\n".repeat(220)));
+  const pane = (sequence?: number) => <ProjectFilesPane project={project} scopeKey="project:history"
+    request={sequence ? { sequence, text: "src/z.txt:43:2" } : null} />;
+  const { rerender } = render(pane());
+  const folder = await screen.findByRole("button", { name: "src" });
+  fireEvent.click(folder);
+  await screen.findByRole("button", { name: "加载更多" });
+  fireEvent.click(folder);
+  fireEvent.click(screen.getByRole("button", { name: "a.txt" }));
+  const content = await screen.findByRole("region", { name: "预览内容" });
+  content.scrollTop = 1840;
+  content.scrollLeft = 40;
+  fireEvent.scroll(content);
+  expect(api.listProjectFiles).toHaveBeenCalledTimes(2);
+  rerender(pane(1));
+  const selected = await screen.findByRole("button", { name: "z.txt", current: true });
+  expect(folder.getAttribute("aria-expanded")).toBe("true");
+  expect(api.listProjectFiles).toHaveBeenCalledTimes(3);
+  expect(api.listProjectFiles).toHaveBeenLastCalledWith("p1", "main", ["src"], "page-two");
+  fireEvent.click(screen.getByRole("button", { name: "收起文件目录" }));
+  fireEvent.click(screen.getByRole("button", { name: "展开文件目录" }));
+  expect(document.activeElement).toBe(selected);
+  fireEvent.click(screen.getByRole("button", { name: "返回上一位置" }));
+  const restored = await screen.findByRole("region", { name: "预览内容" });
+  expect(restored.scrollTop).toBe(1840);
+  expect(restored.scrollLeft).toBe(40);
+  expect(document.activeElement).toBe(restored);
+  expect(screen.getByRole("button", { name: "a.txt", current: true })).toBeTruthy();
+});
+
+it("keeps a pending path visible, cancels stale lookups and rejects results outside current roots", async () => {
+  let finish!: (value: {rootId: string; path: string[]}[]) => void;
+  vi.mocked(api.locateProjectFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce([{ rootId: "retired", path: ["secret.txt"] }]);
+  const request = { sequence: 1, text: "a.ts" };
+  const view = render(<ProjectFilesPane project={project} scopeKey="session:cancel" request={request} />);
+  expect(screen.queryByText("正在定位文件…")).toBeNull();
+  await screen.findByText("正在定位文件…");
+  view.rerender(<ProjectFilesPane project={{ ...project, workspace_paths: [...project.workspace_paths] }}
+    scopeKey="session:cancel" request={request} />);
+  expect(api.locateProjectFile).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  await act(async () => finish([{ rootId: "main", path: ["a.ts"] }]));
+  expect(screen.queryByText("正在定位文件…")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "打开路径" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开路径" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("找不到此文件");
+  expect(api.readProjectFile).not.toHaveBeenCalled();
+});
+
+it("preserves text, selection offsets and one cross-token search mark in a colored preview", async () => {
+  const source = 'const path = "https://example.test/🌱"; // <script>text</script>';
+  const long = "let counter = 42; " + "x".repeat(4096);
+  vi.mocked(api.locateProjectFile).mockResolvedValue([{ rootId: "main", path: ["view.tsx"] }]);
+  vi.mocked(api.readProjectFile).mockResolvedValue(preview(source + "\n\n" + long));
+  render(<ProjectFilesPane project={project} scopeKey="session:syntax" request={{ sequence: 1, text: "view.tsx:1:3" }} />);
+  const content = await screen.findByRole("region", { name: "预览内容" });
+  const [first, empty, last] = content.querySelectorAll("code");
+  expect(first.textContent).toBe(source);
+  expect(first.querySelector("[data-file-column]")?.textContent).toBe("n");
+  expect(first.querySelector('[data-syntax="string"]')?.textContent).toBe('"https://example.test/🌱"');
+  expect(first.querySelector("script")).toBeNull();
+  expect(empty.textContent).toBe("");
+  expect(empty.querySelector("br")).toBeTruthy();
+  expect(last.textContent).toBe(long);
+  expect(last.querySelector("[data-syntax]")).toBeNull();
+  fireEvent.keyDown(content, { key: "f", ctrlKey: true });
+  const query = 'st path = "https';
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: query } });
+  expect(first.querySelectorAll("mark")).toHaveLength(1);
+  expect(first.querySelector("mark[data-file-column]")?.textContent).toBe(query);
+  expect(first.textContent).toBe(source);
+  expect(screen.getByRole("button", { name: "跳到行" }).textContent).toBe("1:4");
+  fireEvent.click(screen.getByRole("button", { name: "关闭查找" }));
+  expect(first.querySelector("mark")).toBeNull();
+  expect(first.textContent).toBe(source);
+  fireEvent.click(screen.getByRole("button", { name: "第 2 行" }));
+  expect(empty.querySelector("[data-file-column]")?.textContent).toBe("");
+  expect(Array.from(content.querySelectorAll("code"), node => node.textContent).join("\n")).toBe(source + "\n\n" + long);
+  expect(api.readProjectFile).toHaveBeenCalledTimes(1);
+});
