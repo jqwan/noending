@@ -45,7 +45,8 @@ jobs:
         run: cargo check --all-targets
 
       - name: cargo test
-        run: cargo test --all-targets
+        # Retain the failure and still report integration suites on both OSes.
+        run: cargo test --all-targets --no-fail-fast
 
       # Report frontend results even when a Rust check fails.
       - name: frontend install

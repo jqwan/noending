@@ -1792,8 +1792,11 @@ mod tests {
     /// Poll until `f` answers, with a generous deadline — PTY output is
     /// async, tests must not sleep-and-hope.
     fn until<T>(desc: &str, f: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut f = f;
+        until_for(desc, Duration::from_secs(10), f)
+    }
+
+    fn until_for<T>(desc: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + timeout;
         loop {
             if let Some(v) = f() {
                 return v;
@@ -1805,6 +1808,20 @@ mod tests {
 
     fn registry() -> TerminalRegistry {
         TerminalRegistry::new(None)
+    }
+
+    // Cold PowerShell + Node startup under concurrent Windows CI load can
+    // exceed ten seconds. Keep the shorter deadlines for input and exit.
+    #[cfg(windows)]
+    const CONPTY_STARTUP: Duration = Duration::from_secs(30);
+
+    #[cfg(windows)]
+    struct ConptyCleanup<'a>(&'a TerminalRegistry);
+    #[cfg(windows)]
+    impl Drop for ConptyCleanup<'_> {
+        fn drop(&mut self) {
+            self.0.kill_all();
+        }
     }
 
     /// Real Windows ConPTY and built-in PowerShell are prerequisites, and
@@ -1821,13 +1838,7 @@ mod tests {
             .status
             .success());
         let registry = registry();
-        struct Cleanup<'a>(&'a TerminalRegistry);
-        impl Drop for Cleanup<'_> {
-            fn drop(&mut self) {
-                self.0.kill_all();
-            }
-        }
-        let _cleanup = Cleanup(&registry);
+        let _cleanup = ConptyCleanup(&registry);
         // Pi's exact order: enter alternate screen and enable mouse, THEN
         // initialize Node raw input. Cooked ConPTY otherwise eats DECSET.
         let cmd = AgentToolCommand { program: "node".into(), args: vec!["-e".into(),
@@ -1874,8 +1885,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(25));
             }
         };
-        // A cold PowerShell and Node can take longer under the Windows CI load.
-        let output = wait_for("MOUSE-READY", Duration::from_secs(30));
+        let output = wait_for("MOUSE-READY", CONPTY_STARTUP);
         assert!(
             output.contains("\x1b[?1000h"),
             "ConPTY dropped mouse tracking: {output:?}"
@@ -1893,13 +1903,7 @@ mod tests {
     fn windows_conpty_resize_input_exit_and_process_tree_close() {
         use std::os::windows::process::CommandExt;
         let registry = registry();
-        struct Cleanup<'a>(&'a TerminalRegistry);
-        impl Drop for Cleanup<'_> {
-            fn drop(&mut self) {
-                self.0.kill_all();
-            }
-        }
-        let _cleanup = Cleanup(&registry);
+        let _cleanup = ConptyCleanup(&registry);
         let cmd = AgentToolCommand {
             program: "powershell".into(),
             args: vec!["-NoProfile".into(), "-Command".into(),
@@ -1908,7 +1912,7 @@ mod tests {
         };
         let launched = spawn_embedded(&cmd, &target(&registry, "windows-probe")).unwrap();
         let id = launched.terminal_id.unwrap();
-        let output = until("ConPTY child ready", || {
+        let output = until_for("ConPTY child ready", CONPTY_STARTUP, || {
             let snapshot = registry.attach(&id).unwrap();
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(snapshot.scrollback)
@@ -1960,13 +1964,7 @@ mod tests {
     #[cfg(windows)]
     fn windows_snapshot_lookup_keeps_unviewed_output_running() {
         let registry = registry();
-        struct Cleanup<'a>(&'a TerminalRegistry);
-        impl Drop for Cleanup<'_> {
-            fn drop(&mut self) {
-                self.0.kill_all();
-            }
-        }
-        let _cleanup = Cleanup(&registry);
+        let _cleanup = ConptyCleanup(&registry);
         let cmd = AgentToolCommand {
             program: "powershell".into(),
             args: vec!["-NoProfile".into(), "-Command".into(),
@@ -1978,7 +1976,7 @@ mod tests {
             .terminal_id
             .unwrap();
         let mut answered = false;
-        until("unviewed child ready", || {
+        until_for("unviewed child ready", CONPTY_STARTUP, || {
             let snapshot = registry.attach(&id).unwrap();
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(snapshot.scrollback)
@@ -3485,6 +3483,7 @@ mod tests {
             let db = binding_db();
             let session = ingested_native(&db, agent, "managed");
             let registry = registry();
+            let _cleanup = ConptyCleanup(&registry);
             registry.initialize_mailboxes(&db).unwrap();
             let mut target = target(&registry, &session.id);
             target.agent = agent;
@@ -3514,14 +3513,18 @@ mod tests {
                 .unwrap()
                 .terminal_id
                 .unwrap();
-            until("managed child ready", || {
+            until_for("managed child ready", CONPTY_STARTUP, || {
                 let snapshot = registry.attach(&id).unwrap();
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(snapshot.scrollback)
                     .unwrap();
-                String::from_utf8_lossy(&bytes)
-                    .contains(&format!("READY-{id}"))
-                    .then_some(())
+                let output = String::from_utf8_lossy(&bytes);
+                assert!(
+                    snapshot.summary.live,
+                    "{agent:?} exited before READY, exit={:?}, output={output:?}",
+                    snapshot.summary.exit_code
+                );
+                output.contains(&format!("READY-{id}")).then_some(())
             });
             assert!(registry.write(&id, "人工输入").is_err());
             db.mailbox_send(&session.id, None, "来信").unwrap();
