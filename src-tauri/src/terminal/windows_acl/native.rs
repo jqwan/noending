@@ -340,7 +340,11 @@ fn verify(
 #[test]
 fn codex_resume_checks_the_current_page_and_recorded_cwd() {
     use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
+    // CI can supply an 8.3 TEMP alias. Keep a long, non-verbatim fixture
+    // path so the index later exercises a real change in representation.
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    let path = crate::workspace::normalize_path(parent.to_str().unwrap()).unwrap();
+    let dir = tempfile::tempdir_in(path).unwrap();
     let store = dir.path().join(".codex");
     let pages = store.join("sessions/2026/01/02");
     std::fs::create_dir_all(&pages).unwrap();
@@ -393,10 +397,14 @@ fn codex_resume_checks_the_current_page_and_recorded_cwd() {
     assert!(!allowed(&head, &[old.to_str().unwrap().to_owned()]));
     // Codex can switch to an extended-length path in its SQLite index
     // between the resume request and the first real hook.
+    let extended = first.canonicalize().unwrap();
+    assert_ne!(first.as_os_str(), extended.as_os_str());
+    assert!(!first.to_str().unwrap().starts_with(r"\\?\"));
+    assert!(extended.to_str().unwrap().starts_with(r"\\?\"));
     index
         .execute(
             "UPDATE threads SET rollout_path=?1",
-            [first.canonicalize().unwrap().to_str().unwrap()],
+            [extended.to_str().unwrap()],
         )
         .unwrap();
     assert!(allowed(&first, &[]));
