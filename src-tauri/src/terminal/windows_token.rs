@@ -448,10 +448,12 @@ impl Job {
         let mut command = wide(OsStr::new(&format!("\"{}\" {args}", exe.display())));
         let exe = wide(exe.as_os_str());
         let cwd = wide(cwd.as_os_str());
-        let mut desktop = wide(OsStr::new(r"winsta0\default"));
+        // Inherit this worker's window station and desktop (null lpDesktop).
+        // ConPTY provides console I/O even on a service station. Forcing the
+        // interactive WinSta0 desktop can block PowerShell initialization
+        // there, before its first command runs.
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOEXW>() as _,
-            lpDesktop: desktop.as_mut_ptr(),
             ..Default::default()
         };
         let mut info = PROCESS_INFORMATION::default();

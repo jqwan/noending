@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Use a long, ordinary drive path for both cmd.exe and the Home fence.
+// Use a long, ordinary drive path for both the child and the Home fence.
 // TEMP can be the 8.3 alias of the profile on Windows CI.
 fn physical_tempdir() -> tempfile::TempDir {
     let parent = std::env::temp_dir().canonicalize().unwrap();
@@ -89,19 +89,19 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
         .unwrap();
         migrate_data_root(&plan).unwrap();
     }
-    let mut script = String::from("@echo off\r\nchcp 65001 >nul\r\n");
-    for home in [&old, &intermediate, &new] {
+    let controls = [&old, &intermediate, &new].map(|home| {
         assert!(home.db_path.is_file());
         let file = home.data_dir.join("private");
         fs::write(&file, "control").unwrap();
-        script.push_str(&format!(
-            "type \"{}\" >nul && exit /b 1\r\necho changed >>\"{}\" && exit /b 2\r\n",
-            file.display(),
-            file.display()
-        ));
-    }
-    script.push_str("echo ok>verified\r\nexit /b 0\r\n");
-    fs::write(cwd.join("probe.cmd"), script).unwrap();
+        file
+    });
+    // Supply the exact Unicode paths as data. A batch file's "type" and
+    // redirection can both fail on a misdecoded path without hitting the ACL.
+    fs::write(
+        cwd.join("controls.json"),
+        serde_json::to_vec(&controls).unwrap(),
+    )
+    .unwrap();
     let db = Arc::new(Db::open(&new.db_path).unwrap());
     let (registry, _cleanup, host) = desktop(&new, &db);
     let fence = HomeFence::new(&temp).unwrap();
@@ -115,14 +115,17 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
         user_initiated: true,
     };
     let cmd = AgentToolCommand {
-        program: "cmd.exe".into(),
-        args: vec!["/d".into(), "/c".into(), "probe.cmd".into()],
+        program: std::env::current_exe().unwrap().to_str().unwrap().into(),
+        args: ["--exact", "relocation_probe", "--ignored", "--nocapture"]
+            .map(String::from)
+            .into(),
         cwd: Some(cwd.clone()),
     };
-    let result = fence.launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target);
-    let id = result.unwrap().terminal_id.unwrap();
+    let result = fence
+        .launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target)
+        .unwrap();
+    let id = result.terminal_id.unwrap();
     let start = Instant::now();
-    let mut answered = false;
     loop {
         let snapshot = registry.attach(&id).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
@@ -131,28 +134,57 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
         let log = String::from_utf8_lossy(&bytes);
         if !snapshot.summary.live {
             assert!(
-                snapshot.summary.exit_code == Some(0) && cwd.join("verified").is_file(),
+                snapshot.summary.exit_code == Some(0)
+                    && fs::read(cwd.join("verified")).is_ok_and(|bytes| bytes == b"ok"),
                 "worker exited {:?}: {log:?}",
                 snapshot.summary.exit_code
             );
             break;
         }
-        // This probe has no frontend. Answer a visible child cursor request
-        // as in the other HomeFence probes, without submitting a command.
-        if !answered && log.contains("\x1b[6n") {
-            registry.write(&id, "\x1b[1;1R").unwrap();
-            answered = true;
-        }
+        // Exercise the same startup path as a managed terminal without a viewer.
         assert!(
             start.elapsed() < Duration::from_secs(45),
-            "worker did not exit, marker={}, cursor answered={answered}, output={log:?}",
+            "worker {:?} did not exit, lease={:?}, marker={}, output={log:?}",
+            result.pid,
+            worker_lease_error(&new),
             cwd.join("verified").is_file(),
         );
         std::thread::sleep(Duration::from_millis(30));
     }
-    for home in [&old, &intermediate, &new] {
-        assert_eq!(fs::read(home.data_dir.join("private")).unwrap(), b"control");
+    for file in controls {
+        assert_eq!(fs::read(file).unwrap(), b"control");
     }
+}
+
+// On timeout, a sharing violation shows the worker reached boundary
+// verification and holds its lease. Never take the owner's write lock.
+fn worker_lease_error(home: &NoEndingHome) -> Option<i32> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(home.root.join(".terminal-workers"))
+        .err()
+        .and_then(|err| err.raw_os_error())
+}
+
+#[test]
+#[ignore = "subprocess fixture run by conpty_denies_both_retired_homes_after_two_relocations"]
+fn relocation_probe() {
+    use std::{io::Write, path::PathBuf};
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    let files: [PathBuf; 3] = serde_json::from_slice(&fs::read("controls.json").unwrap()).unwrap();
+    for (index, file) in files.iter().enumerate() {
+        println!("Checking Home {index}");
+        let denied = Some(ERROR_ACCESS_DENIED as i32);
+        assert_eq!(fs::read(file).unwrap_err().raw_os_error(), denied);
+        let write = fs::OpenOptions::new()
+            .append(true)
+            .open(file)
+            .and_then(|mut file| file.write_all(b"changed"));
+        assert_eq!(write.unwrap_err().raw_os_error(), denied);
+    }
+    fs::write("verified", b"ok").unwrap();
 }
 
 #[test]

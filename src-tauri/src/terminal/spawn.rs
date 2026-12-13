@@ -10,35 +10,49 @@
 use crate::adapters::AgentToolCommand;
 use crate::error::{other, Result};
 
-/// ConPTY starts with a cursor query before the child can run. A fresh PTY
-/// has an empty screen at 1;1. Answer only this initial query, removing it
-/// from replay so a later xterm attachment cannot answer it a second time.
-/// Subsequent agent tool VT queries remain the frontend terminal's responsibility.
+/// With INHERIT_CURSOR, OpenConsole asks for the cursor position and then
+/// waits for a primary device attributes (DA1) reply. It may announce window
+/// visibility first. Consume only these startup queries so a later xterm
+/// attachment cannot reply again. Forward visibility, modes and agent output.
 #[cfg(any(windows, test))]
 #[derive(Default)]
 pub(super) struct StartupQuery {
     prefix: Vec<u8>,
+    cursor_answered: bool,
     finished: bool,
 }
 #[cfg(any(windows, test))]
 impl StartupQuery {
-    pub fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, bool) {
+    pub fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
         if self.finished {
-            return (bytes.to_vec(), false);
+            return (bytes.to_vec(), Vec::new());
         }
         self.prefix.extend_from_slice(bytes);
-        const QUERY: &[u8] = b"\x1b[6n";
-        if QUERY.starts_with(&self.prefix) && self.prefix.len() < QUERY.len() {
-            return (Vec::new(), false);
+        let mut output = Vec::new();
+        let mut reply = Vec::new();
+        if !self.cursor_answered {
+            const CURSOR: &[u8] = b"\x1b[6n";
+            const STARTS: [&[u8]; 3] = [CURSOR, b"\x1b[1t\x1b[6n", b"\x1b[2t\x1b[6n"];
+            if let Some(start) = STARTS.iter().find(|s| self.prefix.starts_with(s)) {
+                output.extend_from_slice(&start[..start.len() - CURSOR.len()]);
+                self.prefix.drain(..start.len());
+                self.cursor_answered = true;
+                reply.extend_from_slice(b"\x1b[1;1R");
+            } else if STARTS.iter().any(|s| s.starts_with(&self.prefix)) {
+                return (output, reply);
+            }
+        }
+        if self.cursor_answered {
+            const DA1: &[u8] = b"\x1b[c";
+            if self.prefix.starts_with(DA1) {
+                self.prefix.drain(..DA1.len());
+                reply.extend_from_slice(b"\x1b[?1;2c"); // same as xterm.js
+            } else if DA1.starts_with(&self.prefix) {
+                return (output, reply);
+            }
         }
         self.finished = true;
-        let reply = self.prefix.starts_with(QUERY);
-        let output = if reply {
-            self.prefix[QUERY.len()..].to_vec()
-        } else {
-            self.prefix.clone()
-        };
-        self.prefix.clear();
+        output.append(&mut self.prefix);
         (output, reply)
     }
 }
@@ -311,21 +325,32 @@ mod tests {
 
     #[test]
     fn initial_conpty_query_is_answered_once_without_a_frontend() {
-        for split in 0..=4 {
-            let mut query = super::StartupQuery::default();
-            let wire = b"\x1b[6nready\x1b[6n";
-            let (first, first_reply) = query.feed(&wire[..split]);
-            let (second, second_reply) = query.feed(&wire[split..]);
-            assert_eq!([first, second].concat(), b"ready\x1b[6n");
-            assert!(first_reply ^ second_reply);
-            assert_eq!(query.feed(b"\x1b[6n"), (b"\x1b[6n".to_vec(), false));
+        for (wire, expected, replies) in [
+            ("\x1b[6nready\x1b[6n", "ready\x1b[6n", "\x1b[1;1R"),
+            (
+                "\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h\x1b[1;1H",
+                "\x1b[1t\x1b[?1004h\x1b[?9001h\x1b[1;1H",
+                "\x1b[1;1R\x1b[?1;2c",
+            ),
+            ("\x1b[2t\x1b[6n\x1b[c", "\x1b[2t", "\x1b[1;1R\x1b[?1;2c"),
+            ("normal output\x1b[6n", "normal output\x1b[6n", ""),
+            ("\x1b[1t\x1b[c", "\x1b[1t\x1b[c", ""),
+        ] {
+            for size in 1..=wire.len() {
+                let mut query = super::StartupQuery::default();
+                let mut output = Vec::new();
+                let mut replies_sent = Vec::new();
+                for chunk in wire.as_bytes().chunks(size) {
+                    let (visible, reply) = query.feed(chunk);
+                    output.extend(visible);
+                    replies_sent.extend(reply);
+                }
+                assert_eq!(output, expected.as_bytes());
+                assert_eq!(replies_sent, replies.as_bytes());
+                let later = b"\x1b[6n\x1b[c";
+                assert_eq!(query.feed(later), (later.to_vec(), Vec::new()));
+            }
         }
-        let mut query = super::StartupQuery::default();
-        assert_eq!(
-            query.feed(b"normal output"),
-            (b"normal output".to_vec(), false)
-        );
-        assert_eq!(query.feed(b"\x1b[6n"), (b"\x1b[6n".to_vec(), false));
     }
     use super::*;
 

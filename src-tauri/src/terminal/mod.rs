@@ -1323,7 +1323,7 @@ impl TerminalRegistry {
                         #[cfg(windows)]
                         let data = {
                             let (output, reply) = startup_query.feed(data);
-                            if reply {
+                            if !reply.is_empty() {
                                 let writer = reader_record
                                     .lock()
                                     .ok()
@@ -1334,7 +1334,7 @@ impl TerminalRegistry {
                                     };
                                     use std::io::Write;
                                     if writer
-                                        .write_all(b"\x1b[1;1R")
+                                        .write_all(&reply)
                                         .and_then(|_| writer.flush())
                                         .is_err()
                                     {
@@ -1866,11 +1866,11 @@ mod tests {
                         if query == CURSOR_QUERY && end > replied_through {
                             registry.write(&id, "\x1b[1;1R").unwrap();
                             replied_through = end;
-                            if !focus_reported {
-                                registry.write(&id, "\x1b[I").unwrap();
-                                focus_reported = true;
-                            }
                         }
+                    }
+                    if !focus_reported && text.contains("\x1b[?1004h") {
+                        registry.write(&id, "\x1b[I").unwrap();
+                        focus_reported = true;
                     }
                 }
                 if text.contains(marker) {
