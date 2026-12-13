@@ -1013,7 +1013,7 @@ fn run_with_package_clis(f: &Fixture, test: &str, tools: &[&str], script: &str) 
     }
     for tool in tools {
         #[cfg(windows)]
-        f.write(&format!("bin/{tool}.cmd"), script);
+        f.write(&format!("bin/{tool}.cmd"), &script.replace('\n', "\r\n"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1162,19 +1162,30 @@ fn dsh_uses_the_configured_home_and_preserves_declarations_on_failed_uninstall()
     }"#;
 
     let mut f = Fixture::new();
+    // The disposable cmd.exe process is the CLI. Propagate its status
+    // directly, with no compound IF blocks or fall-through after a failure.
     #[cfg(windows)]
     let script = r#"@echo off
-if "%~1"=="--version" exit /b 0
-if "%~1 %~2 %~3 %~4"=="plugin --profile desktop add" (
-    if not "%~5"=="link:%TEST_SOURCE%" exit /b 2
-    echo add>>calls
-    if exist "%DSH_HOME%\fail" (echo simulated DSH install failure 1>&2 & exit /b 7)
-    copy /y "%DSH_HOME%\installed.json" "%DSH_HOME%\profiles\desktop\package.json" >nul
-    exit /b 0
-)
-if not "%~1 %~2 %~3 %~4 %~5"=="plugin --profile desktop remove @example/dsh-extra" exit /b 2
-if exist "%DSH_HOME%\fail" (echo simulated DSH uninstall failure 1>&2 & exit /b 7)
+if "%~1"=="--version" exit 0
+if not exist "%DSH_HOME%\profiles\desktop\package.json" exit 3
+if "%~4"=="remove" goto remove
+if not "%~1 %~2 %~3 %~4"=="plugin --profile desktop add" exit 2
+if not "%~5"=="link:%TEST_SOURCE%" exit 2
+echo add>>calls
+if not exist "%DSH_HOME%\fail" goto install
+echo simulated DSH install failure 1>&2
+exit 7
+:install
+copy /y "%DSH_HOME%\installed.json" "%DSH_HOME%\profiles\desktop\package.json" >nul
+exit %errorlevel%
+:remove
+if not "%~1 %~2 %~3 %~4 %~5"=="plugin --profile desktop remove @example/dsh-extra" exit 2
+if not exist "%DSH_HOME%\fail" goto uninstall
+echo simulated DSH uninstall failure 1>&2
+exit 7
+:uninstall
 copy /y "%DSH_HOME%\after.json" "%DSH_HOME%\profiles\desktop\package.json" >nul
+exit %errorlevel%
 "#;
     #[cfg(unix)]
     let script = r#"#!/bin/sh
@@ -1230,10 +1241,8 @@ exec /bin/cp "$DSH_HOME/after.json" "$DSH_HOME/profiles/desktop/package.json"
     assert_eq!(preview.options[0].name, BUNDLE);
     let fail = f.roots.dsh.join("fail");
     fs::write(&fail, "").unwrap();
-    assert!(install()
-        .unwrap_err()
-        .to_string()
-        .contains("simulated DSH install failure"));
+    let error = install().unwrap_err().to_string();
+    assert!(error.contains("simulated DSH install failure"), "{error}");
     assert_eq!(fs::read_to_string(&manifest).unwrap(), clean);
 
     fs::remove_file(&fail).unwrap();

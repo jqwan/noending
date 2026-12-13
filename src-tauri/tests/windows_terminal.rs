@@ -100,7 +100,7 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
             file.display()
         ));
     }
-    script.push_str("echo ok>verified\r\n");
+    script.push_str("echo ok>verified\r\nexit /b 0\r\n");
     fs::write(cwd.join("probe.cmd"), script).unwrap();
     let db = Arc::new(Db::open(&new.db_path).unwrap());
     let (registry, _cleanup, host) = desktop(&new, &db);
@@ -122,20 +122,32 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
     let result = fence.launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target);
     let id = result.unwrap().terminal_id.unwrap();
     let start = Instant::now();
+    let mut answered = false;
     loop {
         let snapshot = registry.attach(&id).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(snapshot.scrollback)
+            .unwrap();
+        let log = String::from_utf8_lossy(&bytes);
         if !snapshot.summary.live {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(snapshot.scrollback)
-                .unwrap();
             assert!(
-                cwd.join("verified").is_file(),
-                "{}",
-                String::from_utf8_lossy(&bytes)
+                snapshot.summary.exit_code == Some(0) && cwd.join("verified").is_file(),
+                "worker exited {:?}: {log:?}",
+                snapshot.summary.exit_code
             );
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(15));
+        // This probe has no frontend. Answer a visible child cursor request
+        // as in the other HomeFence probes, without submitting a command.
+        if !answered && log.contains("\x1b[6n") {
+            registry.write(&id, "\x1b[1;1R").unwrap();
+            answered = true;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(45),
+            "worker did not exit, marker={}, cursor answered={answered}, output={log:?}",
+            cwd.join("verified").is_file(),
+        );
         std::thread::sleep(Duration::from_millis(30));
     }
     for home in [&old, &intermediate, &new] {
