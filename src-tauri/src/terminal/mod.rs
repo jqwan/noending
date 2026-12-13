@@ -4231,23 +4231,141 @@ mod tests {
         assert!(db.mailbox_read(&session, &m.id).is_err());
     }
 
+    struct OnPaste(ReminderWriter, Option<Box<dyn FnOnce() + Send>>);
+    impl std::io::Write for OnPaste {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            let n = self.0.write(data)?;
+            if let Some(after_paste) = self.1.take() {
+                after_paste();
+            }
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    #[test]
+    fn mailbox_delivery_restart_after_submit_and_failed_checkpoint_skips_only_sent_mail() {
+        use std::sync::Arc;
+        for (agent, key) in [(AgentTool::Codex, "\t"), (AgentTool::ClaudeCode, "\x18\r")] {
+            let (registry, db, id, session, bytes) = mailbox_terminal(agent);
+            let rev = registry.notification_state(&id).unwrap().identity_revision;
+            registry.set_managed(&db, &id, rev, true).unwrap();
+            let first = db.mailbox_send(&session, None, "private").unwrap();
+            let path = std::path::PathBuf::from(db.read().path().unwrap());
+            let other = Arc::new(crate::storage::Db::open(&path).unwrap());
+            let conn = other.clone();
+            let recipient = session.clone();
+            let after_paste = move || {
+                // Both the original pending ID and the write lock must still
+                // be available between paste and the actual submit key.
+                assert!(notifications::hint_candidates(&conn, &recipient)
+                    .unwrap()
+                    .contains(&first.id));
+                conn.write()
+                    .busy_timeout(std::time::Duration::ZERO)
+                    .unwrap();
+                conn.write().execute_batch("BEGIN IMMEDIATE").unwrap();
+                if agent == AgentTool::ClaudeCode {
+                    conn.write().execute_batch("ROLLBACK").unwrap();
+                }
+            };
+            registry.records.lock().unwrap()[&id].lock().unwrap().writer =
+                Some(Arc::new(Mutex::new(Box::new(OnPaste(
+                    ReminderWriter(bytes.clone(), false),
+                    Some(Box::new(after_paste)),
+                )))));
+            db.write().busy_timeout(std::time::Duration::ZERO).unwrap();
+            // Reject only the acknowledgement, not collection of the batch.
+            if agent == AgentTool::ClaudeCode {
+                db.write().execute_batch(
+                    "CREATE TEMP TRIGGER reject_ack BEFORE UPDATE ON settings
+                     WHEN NEW.key='terminal.mailbox.delivery.v1' AND json_extract(NEW.value,'$.pending')='{}'
+                     BEGIN SELECT RAISE(ABORT,'reject_ack'); END;"
+                ).unwrap();
+            }
+            let error = registry.check_mailboxes(&db).unwrap_err().to_string();
+            assert!(
+                error.contains(if agent == AgentTool::Codex {
+                    "locked"
+                } else {
+                    "reject_ack"
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                *bytes.lock().unwrap(),
+                format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{key}").as_bytes()
+            );
+            assert!(notifications::hint_candidates(&db, &session)
+                .unwrap()
+                .is_empty());
+            drop(other);
+            drop(registry);
+            drop(db);
+
+            let db = crate::storage::Db::open(&path).unwrap();
+            let reopened = TerminalRegistry::new(None);
+            reopened.initialize_mailboxes(&db).unwrap();
+            let id = identity_terminal(&reopened, agent, Some("mailbox-native"), Some(&session));
+            let record = reopened.records.lock().unwrap()[&id].clone();
+            record.lock().unwrap().writer = Some(Arc::new(Mutex::new(Box::new(ReminderWriter(
+                bytes.clone(),
+                false,
+            )))));
+            let rev = reopened.notification_state(&id).unwrap().identity_revision;
+            let once = bytes.lock().unwrap().clone();
+            reopened.set_managed(&db, &id, rev, true).unwrap();
+            reopened.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once);
+            db.mailbox_send(&session, None, "later").unwrap();
+            reopened.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once.repeat(2));
+            reopened.initialize_mailboxes(&db).unwrap();
+            for managed in [false, true] {
+                reopened.set_managed(&db, &id, rev, managed).unwrap();
+                reopened.check_mailboxes(&db).unwrap();
+            }
+            assert_eq!(*bytes.lock().unwrap(), once.repeat(2));
+            assert_eq!(db.mailbox_unread(&session).unwrap(), 2);
+        }
+    }
+
+    #[test]
+    fn mailbox_delivery_failed_pty_write_keeps_batch_without_retrying_into_a_draft() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let rev = registry.notification_state(&id).unwrap().identity_revision;
+        registry.set_managed(&db, &id, rev, true).unwrap();
+        let mail = db.mailbox_send(&session, None, "unsubmitted").unwrap();
+        let record = registry.records.lock().unwrap()[&id].clone();
+        record.lock().unwrap().writer = Some(std::sync::Arc::new(Mutex::new(Box::new(
+            ReminderWriter(bytes.clone(), true),
+        ))));
+        registry.check_mailboxes(&db).unwrap();
+        let state = registry.notification_state(&id).unwrap();
+        assert!(!state.managed && state.error.is_some());
+        record.lock().unwrap().writer = Some(std::sync::Arc::new(Mutex::new(Box::new(
+            ReminderWriter(bytes.clone(), false),
+        ))));
+        registry.check_mailboxes(&db).unwrap();
+        assert!(bytes.lock().unwrap().is_empty());
+        let path = std::path::PathBuf::from(db.read().path().unwrap());
+        drop(registry);
+        drop(db);
+        let db = crate::storage::Db::open(&path).unwrap();
+        assert_eq!(
+            notifications::Delivery::open(&db)
+                .unwrap()
+                .collect(&db)
+                .unwrap()[&session],
+            [mail.id]
+        );
+    }
+
     #[test]
     fn reminder_does_not_submit_into_an_approval_that_appears_after_paste() {
         use std::sync::Arc;
-
-        struct OnPaste(ReminderWriter, Option<Box<dyn FnOnce() + Send>>);
-        impl std::io::Write for OnPaste {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                let n = self.0.write(data)?;
-                if let Some(after_paste) = self.1.take() {
-                    after_paste();
-                }
-                Ok(n)
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.0.flush()
-            }
-        }
 
         for read in [false, true] {
             let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
