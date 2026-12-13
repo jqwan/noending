@@ -83,16 +83,19 @@ pub(super) fn hook_event(
     // CLI and IDE hooks have the same shape. Require this CLI's explicit
     // transcript location and native root relation before changing identity.
     let transcript = Path::new(value.get("transcriptPath")?.as_str()?);
-    let logs = store_root
-        .join("brain")
-        .join(native_id)
-        .join(".system_generated/logs");
-    // agy sends the full transcript in lifecycle payloads; its exported
-    // transcript is a separate file in the same conversation directory.
-    let valid_transcript = transcript == logs.join("transcript_full.jsonl")
-        || transcript == logs.join("transcript.jsonl");
+    // Embedded launches may point a private config home at the native
+    // store. The CLI reports either spelling, SQLite needs the physical one.
+    let physical = store_root.canonicalize().ok()?;
+    let valid_transcript = [store_root, &physical].iter().any(|root| {
+        let logs = root
+            .join("brain")
+            .join(native_id)
+            .join(".system_generated/logs");
+        transcript == logs.join("transcript_full.jsonl")
+            || transcript == logs.join("transcript.jsonl")
+    });
     if !valid_transcript
-        || !crate::adapters::antigravity::is_root_conversation(store_root, native_id)
+        || !crate::adapters::antigravity::is_root_conversation(&physical, native_id)
     {
         return None;
     }
@@ -112,7 +115,7 @@ pub(super) fn hook_event(
             .then(|| {
                 let steps = value["initialNumSteps"].as_u64()?;
                 let (idx, _text) = crate::adapters::antigravity::invocation_user_input(
-                    store_root, native_id, steps,
+                    &physical, native_id, steps,
                 )?;
                 Some(NativeInput {
                     id: Some(format!("step:{idx}")),
@@ -210,10 +213,11 @@ pub(super) fn install_plugin(store_root: &Path, executable: &Path) -> Result<()>
         }))?,
     )?;
     let legacy = store_root.join("plugins").join(PLUGIN);
-    if std::fs::read(legacy.join(".noending-managed"))
-        .ok()
-        .as_deref()
-        == Some(b"noending-terminal-identity-v1\n")
+    if !store_root.is_symlink()
+        && std::fs::read(legacy.join(".noending-managed"))
+            .ok()
+            .as_deref()
+            == Some(b"noending-terminal-identity-v1\n")
     {
         std::fs::remove_dir_all(legacy)?;
     }
@@ -306,6 +310,30 @@ mod tests {
             "invocationNum":0,"initialNumSteps":3,
             "lastAssistantMessage":"private response"
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_store_alias_accepts_both_hook_paths_without_modifying_user_plugins() {
+        let store = Store::new();
+        let temp = tempfile::tempdir().unwrap();
+        let alias = temp.path().join("antigravity-cli");
+        std::os::unix::fs::symlink(&store.0, &alias).unwrap();
+        let legacy = store.0.join("plugins").join(PLUGIN);
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join(".noending-managed"),
+            b"noending-terminal-identity-v1\n",
+        )
+        .unwrap();
+        install_plugin(&alias, &std::env::current_exe().unwrap()).unwrap();
+        assert!(legacy.join(".noending-managed").exists());
+        let physical = store.0.canonicalize().unwrap();
+        for spelling in [&alias, &physical] {
+            assert!(hook_event(input(spelling, ROOT_A), "PreInvocation", &alias).is_some());
+            assert!(hook_event(input(spelling, CHILD), "PreInvocation", &alias).is_none());
+        }
+        assert!(hook_event(input(temp.path(), ROOT_A), "PreInvocation", &alias).is_none());
     }
 
     #[test]
@@ -493,9 +521,12 @@ mod tests {
         .unwrap();
         let (send_a, recv_a) = mpsc::channel();
         let (send_b, recv_b) = mpsc::channel();
-        first.bridge.activate(Arc::new(move |event| {
-            send_a.send(event).unwrap();
-        }));
+        first
+            .bridge
+            .activate_with_mail(Arc::new(move |event, hint| {
+                *hint = event.source.as_deref() == Some("PreInvocation");
+                send_a.send(event).unwrap();
+            }));
         second.bridge.activate(Arc::new(move |event| {
             send_b.send(event).unwrap();
         }));
@@ -531,8 +562,16 @@ mod tests {
             assert_eq!(b.native_id, ROOT_B);
             assert_eq!(a.source.as_deref(), Some(source));
             assert_eq!(b.source.as_deref(), Some(source));
-            for worker in workers {
-                worker.join().unwrap();
+            for (index, worker) in workers.into_iter().enumerate() {
+                let response = worker.join().unwrap();
+                if index == 0 && source == "PreInvocation" {
+                    assert_eq!(
+                        response.unwrap()["injectSteps"][0]["systemMessage"]["systemMessage"],
+                        crate::terminal::notifications::MAIL_CONTEXT
+                    );
+                } else {
+                    assert!(response.is_none());
+                }
             }
         }
         let mut question = input(&store.0, ROOT_A);

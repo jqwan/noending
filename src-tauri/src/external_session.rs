@@ -30,7 +30,7 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-pub(crate) const TOOL_REVISION: u32 = 10;
+pub(crate) const TOOL_REVISION: u32 = 11;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -453,6 +453,7 @@ impl Connector {
         #[cfg(target_os = "macos")] turn: Option<native_desktop::external_cli::Turn>,
         command: Command,
         request_id: Option<String>,
+        notice: &mut bool,
     ) -> CliResult<Value> {
         // A synchronous request under this lock keeps the signed sequence in
         // delivery order even if the MCP client dispatches tools concurrently.
@@ -460,7 +461,9 @@ impl Connector {
         crate::platform::cancellation::check()?;
         if self.host.uses_native_launch() {
             #[cfg(target_os = "macos")]
-            return native_desktop::call(home, self.host, native_id, turn, command, request_id);
+            return native_desktop::call(
+                home, self.host, native_id, turn, command, request_id, notice,
+            );
             #[cfg(not(target_os = "macos"))]
             return Err(self.host.access_required());
         }
@@ -491,13 +494,7 @@ impl Connector {
             request_id,
         };
         let signature = self.key.sign(&payload.signed_bytes()?).to_vec();
-        crate::session_control::request(
-            home,
-            ControlCommand::CallExternalSession {
-                call: Call { payload, signature },
-            },
-            None,
-        )
+        crate::session_control::external_request(home, Call { payload, signature }, notice)
     }
 }
 
@@ -539,6 +536,7 @@ pub(crate) struct ExternalSessions {
     db: Arc<Db>,
     home: NoEndingHome,
     proofs: Mutex<HashMap<(ExternalHost, Uuid), ConnectorProof>>,
+    hinted: Mutex<HashMap<(String, String), std::collections::HashSet<String>>>,
     #[cfg(target_os = "macos")]
     native_desktop: native_desktop::Desktop,
 }
@@ -556,6 +554,7 @@ impl ExternalSessions {
             db,
             home,
             proofs: Default::default(),
+            hinted: Default::default(),
             #[cfg(target_os = "macos")]
             native_desktop: Default::default(),
         }
@@ -774,6 +773,7 @@ impl ExternalSessions {
         home: &NoEndingHome,
         epoch: &str,
         call: Call,
+        notice: &mut bool,
         on_mailbox_sent: impl FnOnce(),
         control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) -> CliResult<Value> {
@@ -785,11 +785,15 @@ impl ExternalSessions {
         }
         let command: Command = serde_json::from_value(call.payload.command.clone())?;
         let session = self.authorize(&call, &command)?.id;
-        self.dispatch(
+        self.dispatch_with_notice(
             home,
             session,
             command,
             call.payload.request_id.as_deref(),
+            (
+                format!("signed-{:?}", call.payload.trusted_connector_id),
+                notice,
+            ),
             on_mailbox_sent,
             control,
         )
@@ -844,7 +848,7 @@ impl ExternalSessions {
             self.native_desktop.serve_pending(
                 &self.home,
                 host,
-                |native_id, command, request_id, source| {
+                |native_id, command, request_id, source, notice| {
                     if let Some(cli) = &source {
                         cli.discover(&self.db, &native_id)?;
                     }
@@ -852,11 +856,12 @@ impl ExternalSessions {
                     if let Some(cli) = source {
                         cli.confirm(&self.home, &self.db, &session)?;
                     }
-                    self.dispatch(
+                    self.dispatch_with_notice(
                         &self.home,
                         session.id,
                         command,
                         request_id.as_deref(),
+                        notice,
                         &on_mailbox_sent,
                         control,
                     )
@@ -893,12 +898,35 @@ impl ExternalSessions {
         Ok(session)
     }
 
+    #[cfg(all(test, target_os = "macos"))]
     fn dispatch(
         &self,
         home: &NoEndingHome,
         session: String,
         command: Command,
         request_id: Option<&str>,
+        notice: &mut bool,
+        on_mailbox_sent: impl FnOnce(),
+        control: &impl Fn(ControlCommand) -> CliResult<Value>,
+    ) -> CliResult<Value> {
+        self.dispatch_with_notice(
+            home,
+            session,
+            command,
+            request_id,
+            ("test".into(), notice),
+            on_mailbox_sent,
+            control,
+        )
+    }
+
+    fn dispatch_with_notice(
+        &self,
+        home: &NoEndingHome,
+        session: String,
+        command: Command,
+        request_id: Option<&str>,
+        (connection, notice): (String, &mut bool),
         on_mailbox_sent: impl FnOnce(),
         control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) -> CliResult<Value> {
@@ -916,11 +944,29 @@ impl ExternalSessions {
                 home, &self.db, &session, command, request_id, control,
             );
         }
+        // Notice selection uses the verified host's session, never the
+        // session, agent or path named by the tool. Never decorate receipts,
+        // status probes, identity checks, extraction, or mailbox operations.
+        let notify = matches!(
+            &command,
+            Command::TeamShow
+                | Command::TaskItems { .. }
+                | Command::List { .. }
+                | Command::Count { .. }
+                | Command::Search { .. }
+                | Command::Show { .. }
+                | Command::Messages(_)
+                | Command::Summary { .. }
+                | Command::SearchSummaries { .. }
+                | Command::AgentGet { .. }
+                | Command::ResolveProject { .. }
+                | Command::ResolveSession { .. }
+        );
         let db = &self.db;
         let request_id = || {
             request_id.ok_or_else(|| CliError::new("invalid_arguments", "会话写操作需要请求编号"))
         };
-        match command {
+        let result = match command {
             Command::MailboxSend(input) => mailbox::send_as(
                 db,
                 home,
@@ -963,8 +1009,11 @@ impl ExternalSessions {
             }
             Command::Receipt { id } => receipts::show_for(db, home, &id, &session),
             command if command.available_to_external_session() => {
-                let service =
-                    crate::cli::service::Service::from_verified_host(home, db.clone(), session)?;
+                let service = crate::cli::service::Service::from_verified_host(
+                    home,
+                    db.clone(),
+                    session.clone(),
+                )?;
                 let command = if command.is_write() {
                     Command::ExecuteOnce {
                         command: Box::new(command),
@@ -976,7 +1025,26 @@ impl ExternalSessions {
                 service.dispatch(command)
             }
             _ => Err(CliError::new("permission_denied", "外部会话不支持此操作")),
+        };
+        if notify && result.is_ok() && !crate::platform::cancellation::requested() {
+            if let Ok(ids) = crate::terminal::notifications::hint_candidates(db, &session) {
+                let mut notified = self.hinted.lock().unwrap();
+                // Peers speaking an older protocol ignore the sideband. They
+                // must not consume a later connector's first opportunity.
+                let key = (session, connection);
+                if ids.is_empty() {
+                    notified.remove(&key);
+                } else {
+                    if notified.len() >= 1024 && !notified.contains_key(&key) {
+                        notified.clear();
+                    }
+                    let previous = notified.entry(key).or_default();
+                    *notice = ids.iter().any(|id| !previous.contains(id));
+                    *previous = ids;
+                }
+            }
         }
+        result
     }
 }
 
@@ -1021,6 +1089,66 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn mailbox_hint_only_accompanies_a_successful_verified_workspace_operation() {
+        let root = tempfile::tempdir().unwrap();
+        let (home, db, _, _) = external_team_home(root.path());
+        let sessions = ExternalSessions::new(db.clone(), home.clone());
+        let registry = crate::terminal::TerminalRegistry::new(None);
+        let chief = sessions
+            .resolve_native_session(ExternalHost::Codex, "chief".into(), false)
+            .unwrap()
+            .id;
+        db.mailbox_send(&chief, None, "old").unwrap();
+        registry.initialize_mailboxes(&db).unwrap();
+        let call = |name: &str, command| {
+            let mut hint = false;
+            let who = sessions
+                .resolve_native_session(ExternalHost::Codex, name.into(), false)
+                .unwrap()
+                .id;
+            let result = sessions.dispatch_with_notice(
+                &home,
+                who,
+                command,
+                None,
+                ("test".into(), &mut hint),
+                || unreachable!(),
+                &|_| unreachable!(),
+            );
+            (result, hint)
+        };
+        assert!(!call("chief", Command::TeamShow).1);
+        let first = db.mailbox_send(&chief, None, "private").unwrap();
+        assert!(!call("peer", Command::TeamShow).1);
+        assert!(
+            !call(
+                "chief",
+                Command::SessionControl {
+                    command: ControlCommand::Identity { claimed: None }
+                }
+            )
+            .1
+        );
+        let (denied, shown) = call(
+            "chief",
+            Command::TaskItems {
+                task: "not-found".into(),
+            },
+        );
+        assert!(denied.is_err() && !shown);
+        let (ordinary, hint) = call("chief", Command::TeamShow);
+        assert!(hint);
+        assert!(!ordinary.unwrap().to_string().contains("private"));
+        assert!(!call("chief", Command::TeamShow).1);
+        db.mailbox_mark(&chief, &first.id, first.revision, true)
+            .unwrap();
+        db.mailbox_send(&chief, None, "second").unwrap();
+        assert!(call("chief", Command::TeamShow).1);
+        assert_eq!(db.mailbox_unread(&chief).unwrap(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn external_membership_commands_recheck_the_resolved_session_before_replay() {
         use crate::{agent, cli::team::Membership};
         let root = tempfile::tempdir().unwrap();
@@ -1034,6 +1162,7 @@ mod tests {
                 session.id,
                 command,
                 request,
+                &mut false,
                 || unreachable!(),
                 &|_| unreachable!(),
             )
@@ -1172,6 +1301,7 @@ mod tests {
                 resolved.id,
                 Command::SessionControl { command },
                 Some(request),
+                &mut false,
                 || unreachable!(),
                 &|control| {
                     let ControlCommand::Start(options) = control else {
@@ -1293,6 +1423,7 @@ mod tests {
                 session.id,
                 command,
                 request,
+                &mut false,
                 || notifications.set(notifications.get() + 1),
                 &|_| unreachable!(),
             )

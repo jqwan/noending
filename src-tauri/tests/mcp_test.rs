@@ -56,6 +56,17 @@ impl Drop for Fixture {
 
 #[test]
 fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
+    restricted_terminal_contract(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_ne")), None);
+}
+
+#[test]
+#[ignore = "set NE_TEST_V10_CONNECTOR to a trusted v10 ne binary from the previous build"]
+fn v10_connector_preserves_verified_reads_writes_and_wait_on_newer_host() {
+    let program = std::env::var_os("NE_TEST_V10_CONNECTOR").expect("missing NE_TEST_V10_CONNECTOR");
+    restricted_terminal_contract(&program, Some(10));
+}
+
+fn restricted_terminal_contract(program: &std::ffi::OsStr, legacy_revision: Option<u64>) {
     let fixture = Fixture::new();
     let db = Db::open(&fixture.home.db_path).unwrap();
     support::workspace_manager(&db, &fixture.home, "chief");
@@ -67,12 +78,8 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         .unwrap();
     let host = support::session_desktop(&fixture.home, &["chief", "reply"]);
     let command = |session| {
-        let mut command = support::restricted_session_command(
-            &fixture.home,
-            &host,
-            env!("CARGO_BIN_EXE_ne"),
-            session,
-        );
+        let mut command =
+            support::restricted_session_command(&fixture.home, &host, program, session);
         command.args([
             "--home",
             fixture.home.root.to_str().unwrap(),
@@ -124,8 +131,13 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         true
     );
     let additional = chief.ok("workspace_tools", json!({}));
-    assert_eq!(additional["tools"], json!([]));
-    assert_eq!(additional["api_revision"], additional["connector_revision"]);
+    if let Some(old) = legacy_revision {
+        assert_eq!(additional["connector_revision"], old);
+        assert!(additional["api_revision"].as_u64().unwrap() > old);
+    } else {
+        assert_eq!(additional["tools"], json!([]));
+        assert_eq!(additional["api_revision"], additional["connector_revision"]);
+    }
     assert_eq!(
         chief.call("workspace_read", json!({"name":"team_show"}))["error"]["code"],
         "direct_tool_required"
@@ -1770,6 +1782,26 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         "invalid_arguments"
     );
     let args = json!({"session":"target","message":"persisted text","request_id":"mailbox-once"});
+    // A failed insert is a completed *request*, never a delivery. Even after
+    // the cause clears, replay must return that error without sending again.
+    db.write()
+        .execute_batch(
+            "CREATE TRIGGER fail_delivery BEFORE INSERT ON mailbox_messages
+         BEGIN SELECT RAISE(ABORT, 'test insert failure'); END;",
+        )
+        .unwrap();
+    let mut failed = args.clone();
+    failed["request_id"] = json!("mailbox-failed");
+    let error = sender.call("mailbox_send", failed.clone());
+    db.write()
+        .execute_batch("DROP TRIGGER fail_delivery")
+        .unwrap();
+    let receipt = sender.ok("request_get", json!({"id":"mailbox-failed"}));
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["response"]["ok"], false);
+    assert_eq!(receipt["response"]["error"], error["error"]);
+    assert!(receipt["response"]["data"]["message_id"].is_null());
+    assert_eq!(sender.call("mailbox_send", failed)["error"], error["error"]);
     let mut old_send = args.clone();
     old_send["from_session"] = json!("sender");
     assert_eq!(
@@ -2726,7 +2758,12 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     }
     let _cleanup = Cleanup(isolated(&cli));
     assert_eq!(service("start")["window_open"], false);
-    let connector = home.join("data/desktop-connector/v10/ne");
+    let status = isolated(&cli).arg("status").output().unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let revision = serde_json::from_slice::<Value>(&status.stdout).unwrap()["data"]["api_revision"]
+        .as_u64()
+        .unwrap();
+    let connector = home.join(format!("data/desktop-connector/v{revision}/ne"));
     let ready = home.join("runtime/codex-native-desktop.json");
     let end = Instant::now() + Duration::from_secs(15);
     while !connector.is_file() || !ready.is_file() {

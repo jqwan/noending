@@ -388,6 +388,18 @@ it("an attach failure shows the message with a retry", async () => {
   expect(screen.queryByText(/内嵌终端不可用/)).toBeNull();
 });
 
+it("allows taking over a managed terminal before login and first binding", async () => {
+  const current = await api.terminalNotifications("t-1");
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ session_id: null }));
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...current, session_id: null, managed: true });
+  vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...current, session_id: null, managed: false, revision: 2, input_revision: 1 });
+  renderView();
+  const button = await screen.findByRole("button", { name: "接管终端" });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  fireEvent.click(button);
+  await waitFor(() => expect(api.terminalSetManaged).toHaveBeenCalledWith("t-1", 1, false));
+});
+
 it("an unbound terminal keeps the session-detail entry disabled; binding lights it up", async () => {
   const navigate = vi.fn();
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ session_id: null }));
@@ -1032,6 +1044,15 @@ it("managed terminals block user input but still answer terminal queries and res
   expect(term.textarea.readOnly).toBe(false);
   act(() => FakeTerminal.last!.dataHandler("manual input"));
   expect(api.terminalInput).toHaveBeenCalledWith("t-1", "manual input", undefined, 2);
+  vi.mocked(api.terminalManagementHint).mockResolvedValueOnce(false);
+  fireEvent.click(screen.getByRole("button", { name: "开启自动托管" }));
+  const draftDialog = await screen.findByRole("dialog", { name: "开启自动托管" });
+  act(() => FakeTerminal.last!.dataHandler("draft"));
+  vi.mocked(api.terminalSetManaged).mockRejectedValueOnce("终端仍可能有手动输入");
+  fireEvent.click(within(draftDialog).getByRole("button", { name: "开启自动托管" }));
+  expect(await within(draftDialog).findByText("终端仍可能有手动输入")).toBeTruthy();
+  expect(term.textarea.readOnly).toBe(false);
+  expect(api.terminalInput).toHaveBeenLastCalledWith("t-1", "draft", undefined, 2);
 });
 it("restores managed focus routing after remount and keeps a collapsed sidebar from taking focus", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));

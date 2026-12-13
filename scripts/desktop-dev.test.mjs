@@ -44,10 +44,10 @@ it("keeps the owner on a failed build and switches after a CLI restart only when
   let waited = false;
   ops.delay = async () => {
     expect(discarded).toEqual([]);
-    if (owner.terminals) {
+    if (owner.busy_reason) {
       waited = true;
       expect(opened).toEqual(["a"]);
-      Object.assign(owner, { terminals: 0, busy_reason: null });
+      Object.assign(owner, { terminals: 1, busy_reason: null });
     }
   };
   await reload();

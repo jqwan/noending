@@ -22,6 +22,30 @@ pub(super) fn fixture_roots(root: &Path) -> crate::skills::Roots {
     roots
 }
 
+pub(super) fn native_launch(
+    db: &Db,
+    home: &NoEndingHome,
+    host: &crate::skills::Roots,
+    scope: &FileScope,
+    agent: AgentTool,
+    session: Option<&str>,
+) -> Result<NativeState> {
+    let parent = launch_root(home)?;
+    ensure_private_dir(&parent)?;
+    let base = parent.join(crate::storage::new_id());
+    fs::create_dir(&base)?;
+    NativeState::initialize(
+        db,
+        home,
+        agent,
+        session,
+        base,
+        scope,
+        fixture_roots(host.home.parent().unwrap()),
+        Some(host.pi.join("sessions")),
+    )
+}
+
 #[test]
 fn relocation_before_first_identity_keeps_only_verified_external_resume_sources() {
     use crate::{
@@ -203,6 +227,59 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
         };
         assert!(same_transcript(&head, &source));
     }
+}
+
+#[test]
+fn codex_native_and_embedded_writers_contend_per_thread() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let locks = host.codex.join("thread-writer-locks");
+    let stage = |path: &str| {
+        let tool = root.join(path);
+        fs::create_dir(&tool).unwrap();
+        link_tool_resources(AgentTool::Codex, &host, &root, &tool)?;
+        Ok::<_, crate::error::AppError>(tool.join("thread-writer-locks"))
+    };
+    let first = stage("first").unwrap();
+    let second = stage("second").unwrap();
+    assert!(!root.join("first/sessions").exists());
+    let key = format!("{}.lock", crate::storage::new_id());
+    let acquire = |dir: &Path| {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(&key))
+            .unwrap();
+        file.try_lock().map(|_| file)
+    };
+    let internal = acquire(&first).unwrap();
+    assert!(matches!(
+        acquire(&locks),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    assert!(matches!(
+        acquire(&second),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    fs::File::create(locks.join("other.lock"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
+    drop(internal);
+    let external = acquire(&locks).unwrap();
+    assert!(matches!(
+        acquire(&first),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(external);
+    acquire(&second).unwrap();
+    let moved = host.codex.join("moved");
+    fs::rename(&locks, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &locks).unwrap();
+    assert!(stage("redirected").is_err());
 }
 
 #[test]
@@ -486,6 +563,15 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         );
         let id =
             super::codex_pages::seed_paginated_session(&db, &home, &host.codex, &scope, &state);
+        let stored = db
+            .find_session_by_root_native_id(agent, &id)
+            .unwrap()
+            .unwrap();
+        let state = native_launch(&db, &home, &host, &scope, agent, Some(&stored.id)).unwrap();
+        assert_eq!(
+            state.store.as_ref().unwrap().selected(),
+            Some(Path::new(&stored.source_path))
+        );
         let cmd = adapter_for(agent)
             .build_resume_message_command(
                 &install,
@@ -569,12 +655,7 @@ fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
             );
             let scope = FileScope::resolve(&db, &home, cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), target);
-            let state = stage_at(
-                home.root
-                    .join("terminal-state")
-                    .join(crate::storage::new_id()),
-                AgentTool::Codex,
-            );
+            let state = native_launch(&db, &home, &host, &scope, AgentTool::Codex, None).unwrap();
             let install = AgentToolInstallation {
                 agent: AgentTool::Codex,
                 executable_path: std::env::var("NE_TEST_CODEX").unwrap(),
@@ -608,16 +689,9 @@ fn check_codex_prompt(
     let port = listener.local_addr().unwrap().port();
     let config=format!("model='offline-local'\nmodel_provider='offline_fixture'\n[model_providers.offline_fixture]\nname='Offline test'\nbase_url='http://127.0.0.1:{port}/v1'\nwire_api='responses'\n");
     fs::write(host.codex.join("config.toml"), config).unwrap();
-    workspace_trust::stage(
-        AgentTool::Codex,
-        host,
-        &scope.cwd,
-        &state.user_home,
-        &state.tool_home,
-    )
-    .unwrap();
     let pty = crate::terminal::spawn::PtyPair::open().unwrap();
     let mut command = Prepared::prepare(&cmd, scope, state).unwrap().command;
+    assert_eq!(command.get_env("CODEX_HOME"), Some(host.codex.as_os_str()));
     for name in [
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -648,6 +722,7 @@ fn check_codex_prompt(
     let end = Instant::now() + Duration::from_secs(15);
     let mut screen = Vec::new();
     let mut delivered = false;
+    let mut held = false;
     while !delivered && Instant::now() < end {
         if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(40)) {
             // Terminal protocol only. Never send a keystroke or confirm a dialog.
@@ -691,6 +766,15 @@ fn check_codex_prompt(
                                     .filter(|t| t.ends_with("-page-text") || *t == prompt)
                                     .collect();
                                 delivered = selected == expected;
+                                held = fs::read_dir(host.codex.join("thread-writer-locks"))
+                                    .unwrap()
+                                    .flatten()
+                                    .any(|entry| {
+                                        matches!(
+                                            fs::File::open(entry.path()).unwrap().try_lock_shared(),
+                                            Err(std::fs::TryLockError::WouldBlock)
+                                        )
+                                    });
                             }
                         }
                         break;
@@ -716,6 +800,10 @@ fn check_codex_prompt(
             .chars()
             .rev()
             .collect::<String>()
+    );
+    assert!(
+        held,
+        "{case}: no writer lock visible from the native Codex root"
     );
     eprintln!(
         "Codex {case}: synthetic message reached the loopback provider without keyboard input"
@@ -765,6 +853,14 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending_mailbox"];
         let managed = !variant.starts_with("unmanaged") && variant != future;
+        let flags = workspace_trust::codex_flags(Some(&home), &host, &root).unwrap();
+        assert_eq!(
+            flags
+                .iter()
+                .any(|flag| flag.starts_with("mcp_servers.noending_mailbox.env_vars=")),
+            managed
+        );
+        assert!(!flags.join(" ").contains("NOENDING_EXTERNAL_HOST"));
         let expected = if managed { &cli } else { &cmd };
         assert_eq!(entry["command"].as_str(), expected.to_str());
         assert_eq!(entry["enabled"].as_bool(), Some(false));
@@ -805,5 +901,163 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         );
         assert_eq!(servers["keep"], agy["mcpServers"]["keep"]);
         assert_eq!(fs::read_to_string(&src).unwrap(), agy.to_string());
+    }
+}
+
+#[test]
+fn native_store_checks_the_selected_head_and_preserves_private_history() {
+    use crate::terminal::identity::NativeIdentityEvent;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let scope = FileScope {
+        project: "main".into(),
+        agent: None,
+        cwd: cwd.clone(),
+        excluded: BTreeSet::new(),
+        archive_root: None,
+        own_archives: BTreeSet::new(),
+    };
+    let agent = AgentTool::Codex;
+    let id = crate::storage::new_id();
+    let relative = format!("sessions/2026/12/12/rollout-2026-12-12T00-00-00-{id}.jsonl");
+    let stage = stage_at(
+        home.root
+            .join("terminal-state")
+            .join(crate::storage::new_id()),
+        agent,
+    );
+    let old = stage.tool_home.join(&relative);
+    let original = host.codex.join(&relative);
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    let body = format!(
+        "{}\n",
+        json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}})
+    );
+    fs::write(&old, &body).unwrap();
+    let mut event = NativeIdentityEvent {
+        native_id: id.clone(),
+        cwd: cwd.to_str().map(str::to_owned),
+        source_path: old.to_str().map(str::to_owned),
+        source: Some("resume".into()),
+        activity: None,
+        input: None,
+    };
+    let mut legacy = RestrictedIdentity::new(&stage, &scope, None);
+    assert!(legacy.admit(&db, agent, Some(&id), &event).unwrap());
+    let key = db
+        .upsert_logical_session(
+            agent,
+            &id,
+            None,
+            None,
+            cwd.to_str(),
+            None,
+            None,
+            None,
+            None,
+            "fixture",
+            old.to_str().unwrap(),
+            &json!({}),
+        )
+        .unwrap()
+        .0;
+    let mut session = db.get_session(&key).unwrap().unwrap();
+    session.project_id = Some(scope.project.clone());
+    let select =
+        || native::Store::select(&db, &home, &host, agent, Some(&session), &cwd, &host.codex);
+    let store = select().unwrap().unwrap();
+    assert_eq!(store.selected(), Some(original.as_path()));
+    assert!(crate::terminal::native_history::same_transcript(
+        &old, &original
+    ));
+    assert!(select().is_ok());
+    let fresh = native_launch(&db, &home, &host, &scope, agent, None).unwrap();
+    let mut identity = RestrictedIdentity::new(&fresh, &scope, None);
+    event.source_path = original.to_str().map(str::to_owned);
+    assert!(!identity.admit(&db, agent, None, &event).unwrap());
+    fs::remove_file(&original).unwrap();
+    fs::write(&original, format!("{body}{{}}\n")).unwrap();
+    assert!(store
+        .source(agent, &stage.tool_home, &id, &original, &cwd, true)
+        .is_none());
+    assert!(select().is_err());
+    assert_eq!(fs::read_to_string(&old).unwrap(), body);
+    assert_eq!(
+        fs::read_to_string(&original).unwrap(),
+        format!("{body}{{}}\n")
+    );
+    let next = crate::storage::new_id();
+    let next_path = host.codex.join(relative.replace(&id, &next));
+    fs::write(
+        &next_path,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{"id":next,"cwd":cwd}})
+        ),
+    )
+    .unwrap();
+    event.native_id = next;
+    event.source_path = next_path.to_str().map(str::to_owned);
+    assert!(identity.admit(&db, agent, None, &event).unwrap());
+    assert_eq!(identity.source(), Some(next_path.as_path()));
+}
+
+#[test]
+fn native_launch_removes_only_temporary_configuration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    let scope = FileScope {
+        project: "main".into(),
+        agent: None,
+        cwd: root.clone(),
+        excluded: BTreeSet::new(),
+        archive_root: None,
+        own_archives: BTreeSet::new(),
+    };
+    for (agent, dir, config) in [
+        (AgentTool::Codex, host.codex.clone(), "config.toml"),
+        (AgentTool::ClaudeCode, host.claude.clone(), "settings.json"),
+        (
+            AgentTool::Antigravity,
+            host.home.join(".gemini/antigravity-cli"),
+            "settings.json",
+        ),
+        (AgentTool::Pi, host.pi.join("sessions"), "settings.json"),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join(config);
+        let contents = if agent == AgentTool::Codex {
+            "# preserved"
+        } else {
+            "{}"
+        };
+        fs::write(&settings, contents).unwrap();
+        let state = native_launch(&db, &home, &host, &scope, agent, None).unwrap();
+        assert_eq!(state.store.as_ref().unwrap().root, dir);
+        let stage = state.base.clone();
+        if agent == AgentTool::ClaudeCode {
+            assert_eq!(
+                state.tool_home.join("projects").canonicalize().unwrap(),
+                dir.join("projects")
+            );
+        }
+        if agent == AgentTool::Antigravity {
+            assert_eq!(state.tool_home.canonicalize().unwrap(), dir);
+        }
+        assert!(stage.starts_with(home.runtime_dir.join("terminals")));
+        assert!(!home.root.join("terminal-state").exists());
+        drop(state);
+        assert!(!stage.exists());
+        assert_eq!(fs::read_to_string(&settings).unwrap(), contents);
     }
 }

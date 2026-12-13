@@ -108,8 +108,8 @@ export function reloader(ops = { build, status, open, discard, delay }) {
       if (waiting && owner.instance_id !== waiting) throw new Error("等待期间后台已切换，已取消这次交接。");
       if (owner.state === "running" && owner.build_id === candidate.id) {
         if (active) return;
-      } else if (owner.state === "running" && (owner.terminals || owner.busy_reason)) {
-        if (!waiting) console.warn("[dev] 新构建待生效，内嵌终端结束后再切换。");
+      } else if (owner.state === "running" && (owner.busy_reason || (owner.terminals && owner.busy_reason !== null))) {
+        if (!waiting) console.warn("[dev] 新构建待生效，内嵌终端空闲后再切换。");
         waiting = owner.instance_id;
         await ops.delay(1500);
         continue;

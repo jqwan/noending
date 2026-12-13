@@ -119,5 +119,37 @@ fn only_current_page_can_report_a_resumed_session() {
             .join(crate::storage::new_id()),
         AgentTool::Codex,
     );
-    seed_paginated_session(&db, &home, &original, &scope, &state);
+    let id = seed_paginated_session(&db, &home, &original, &scope, &state);
+    let old = db
+        .find_session_by_root_native_id(AgentTool::Codex, &id)
+        .unwrap()
+        .unwrap();
+    let native = Path::new(&old.source_path);
+    let alias = state
+        .tool_home
+        .join(native.strip_prefix(&original).unwrap());
+    let reindex = || {
+        let (stored, is_new) = db
+            .upsert_logical_session(
+                AgentTool::Codex,
+                &id,
+                None,
+                None,
+                cwd.to_str(),
+                None,
+                None,
+                None,
+                None,
+                "fixture",
+                alias.to_str().unwrap(),
+                &json!({}),
+            )
+            .unwrap();
+        assert!(!is_new);
+        assert_eq!(stored, old.id);
+        db.get_session(&stored).unwrap().unwrap().source_path
+    };
+    assert_eq!(reindex(), old.source_path);
+    fs::remove_file(native).unwrap();
+    assert_eq!(reindex(), alias.to_str().unwrap());
 }

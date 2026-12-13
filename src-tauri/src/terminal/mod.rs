@@ -222,8 +222,9 @@ pub struct TerminalRegistry {
     /// Serializes Session startup and excludes conflicting native bindings.
     /// Always acquired before `records`; never held across a process spawn.
     resume_reservations: Mutex<HashSet<String>>,
-    mailbox_frontier: Mutex<i64>,
-    waking_sessions: Mutex<HashMap<String, Vec<String>>>,
+    delivery: Mutex<notifications::Delivery>,
+    mailbox_pass: Mutex<()>,
+    waking_sessions: Mutex<HashSet<String>>,
     notification_actions: Mutex<()>,
     notification_worker: std::sync::atomic::AtomicBool,
     notification_dirty: std::sync::atomic::AtomicBool,
@@ -283,8 +284,9 @@ impl TerminalRegistry {
             output_flows: Mutex::new(HashMap::new()),
             identity_mutations: Mutex::new(()),
             resume_reservations: Mutex::new(HashSet::new()),
-            mailbox_frontier: Mutex::new(0),
-            waking_sessions: Mutex::new(HashMap::new()),
+            delivery: Default::default(),
+            mailbox_pass: Mutex::new(()),
+            waking_sessions: Default::default(),
             notification_actions: Mutex::new(()),
             notification_worker: std::sync::atomic::AtomicBool::new(false),
             notification_dirty: std::sync::atomic::AtomicBool::new(false),
@@ -324,15 +326,27 @@ impl TerminalRegistry {
     }
 
     /// Lifecycle operations must fail closed if the live set cannot be read.
-    pub(crate) fn live_count(&self) -> Result<usize> {
+    pub(crate) fn terminal_counts(&self) -> Result<(usize, usize)> {
         let unavailable = || other("无法确认内嵌终端状态，已保留当前后台。");
         let records = self.records.lock().map_err(|_| unavailable())?;
-        let mut count = 0;
+        let (mut live, mut busy) = (0, 0);
         for record in records.values() {
             let terminal = record.lock().map_err(|_| unavailable())?;
-            count += usize::from(terminal.summary.live);
+            if terminal.summary.live {
+                live += 1;
+                let summary = &terminal.summary;
+                if summary.session_id.is_none()
+                    || !matches!(
+                        summary.activity.state,
+                        activity::ActivityState::Idle | activity::ActivityState::Completed
+                    )
+                    || !terminal.notification.can_stop()
+                {
+                    busy += 1;
+                }
+            }
         }
-        Ok(count)
+        Ok((live, busy))
     }
 
     /// Every retained terminal, newest first. Exited terminals stay visible
@@ -539,13 +553,28 @@ impl TerminalRegistry {
 
     /// Native hooks only schedule history work. The ingestion worker owns all
     /// source reads and database updates, independently of mailbox notifications.
+    #[cfg(test)]
     fn native_ingest_request(
         &self,
         db: &crate::storage::Db,
         terminal_id: &str,
         event: &identity::NativeIdentityEvent,
     ) -> Option<crate::commands::ingestion::IngestScope> {
+        self.native_hook(db, terminal_id, event, &mut false)
+    }
+
+    fn native_hook(
+        &self,
+        db: &crate::storage::Db,
+        terminal_id: &str,
+        event: &identity::NativeIdentityEvent,
+        hint: &mut bool,
+    ) -> Option<crate::commands::ingestion::IngestScope> {
         let (current, new_input) = self.apply_native_identity(db, terminal_id, event)?;
+        *hint = self.hook_mail_hint(db, &current, event);
+        if event.source.as_deref() == Some("mailbox_context") {
+            return None;
+        }
         #[cfg(target_os = "macos")]
         {
             let records = self.records.lock().ok()?;
@@ -646,7 +675,14 @@ impl TerminalRegistry {
             }
             if (matches!(
                 event.source.as_deref(),
-                Some("Stop" | "agent_end" | "agent_settled" | "message_start" | "user_message")
+                Some(
+                    "Stop"
+                        | "agent_end"
+                        | "agent_settled"
+                        | "message_start"
+                        | "user_message"
+                        | "mailbox_context"
+                )
             ) || event
                 .activity
                 .as_ref()
@@ -707,6 +743,10 @@ impl TerminalRegistry {
             {
                 record.launch_agent_id = None;
             }
+            // The first native ID completes startup. Preserve the initial
+            // owner (including a takeover during login) across that binding.
+            let first_binding =
+                record.root_native_session_id.is_none() && record.summary.session_id.is_none();
             if identity_changed {
                 record.summary.activity.reset();
                 record.root_native_session_id = Some(event.native_id.clone());
@@ -721,7 +761,9 @@ impl TerminalRegistry {
             }
             if identity_changed {
                 record.observed_inputs.clear();
-                record.notification.reset();
+                if !first_binding {
+                    record.notification.reset();
+                }
                 record.started_turns = 0;
             }
             if event
@@ -735,6 +777,14 @@ impl TerminalRegistry {
                 .activity
                 .as_ref()
                 .is_some_and(|signal| record.summary.activity.apply(signal));
+            if activity_changed
+                && event
+                    .activity
+                    .as_ref()
+                    .is_some_and(|signal| signal.starts_turn)
+            {
+                record.notification.turn_started();
+            }
             let new_input = event.input.as_ref().is_some_and(|input| {
                 let key = input
                     .id
@@ -745,6 +795,17 @@ impl TerminalRegistry {
                 }
                 record.observed_inputs.insert(key)
             });
+            if new_input
+                && !identity_changed
+                && record.notification.awaiting_input_hook == Some(record.summary.identity_revision)
+                && event
+                    .activity
+                    .as_ref()
+                    .is_none_or(|s| record.summary.activity.matches_turn(s))
+            {
+                record.notification.manual_input = false;
+                record.notification.awaiting_input_hook = None;
+            }
             let state = record.summary.activity.state;
             record.notification.observe(state);
             (
@@ -1108,6 +1169,7 @@ impl TerminalRegistry {
         data: &[u8],
         input_revision: Option<u64>,
     ) -> Result<()> {
+        let _permit = crate::background::begin_terminal(self.app.as_ref())?;
         let records = self
             .records
             .lock()
@@ -1128,7 +1190,7 @@ impl TerminalRegistry {
                 .ok_or_else(|| other("终端输入流不可用"))?
         };
         let mut writer = writer.lock().map_err(|_| other("终端输入流不可用"))?;
-        let record = record
+        let mut record = record
             .lock()
             .map_err(|_| other("terminal record lock poisoned"))?;
         if !record.summary.live {
@@ -1141,6 +1203,14 @@ impl TerminalRegistry {
                 || input_revision.is_some_and(|epoch| epoch != record.notification.input_revision))
         {
             return Err(other("终端处于自动托管或输入状态已变化，请使用信箱"));
+        }
+        if !reply && !data.is_empty() {
+            // PTY bytes cannot tell us whether the editor still has a draft.
+            // A submit key alone is not evidence: require the subsequent
+            // native user-input event, with no intervening manual bytes.
+            record.notification.manual_input = true;
+            record.notification.awaiting_input_hook =
+                matches!(data, b"\r" | b"\n").then_some(record.summary.identity_revision);
         }
         drop(record);
         // Never hold a record lock across blocking PTY I/O.
@@ -1217,7 +1287,6 @@ impl TerminalRegistry {
         session_access: String,
         launch_agent_id: Option<uuid::Uuid>,
         scrollback: Scrollback,
-        managed_on_start: bool,
         master: Box<dyn portable_pty::MasterPty + Send>,
         writer: Box<dyn std::io::Write + Send>,
         killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
@@ -1243,7 +1312,7 @@ impl TerminalRegistry {
         // An automatic wake already brings the initial reminder in its
         // startup prompt. Wait for the next arrival before queuing another.
         let mut notification = notifications::NotificationState::default();
-        notification.managed = managed_on_start;
+        notification.managed = true;
         #[cfg(windows)]
         let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
@@ -1421,6 +1490,7 @@ impl TerminalRegistry {
             };
             drop(bridge);
             if let Some(app) = &wait_app {
+                app.state::<TerminalRegistry>().kick_notifications(&wait_id);
                 let _ = app.emit(
                     &format!("{EVENT_EXIT_PREFIX}{wait_id}"),
                     TerminalExit { exit_code },
@@ -1464,32 +1534,17 @@ pub fn spawn_embedded(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
-    spawn_embedded_with_management(
+    spawn_prepared(
         cmd,
         target,
-        false,
         #[cfg(windows)]
         None,
     )
 }
 
-pub(crate) fn spawn_managed_embedded(
+fn spawn_prepared(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
-) -> Result<crate::platform::launcher::LaunchOutcome> {
-    spawn_embedded_with_management(
-        cmd,
-        target,
-        true,
-        #[cfg(windows)]
-        None,
-    )
-}
-
-fn spawn_embedded_with_management(
-    cmd: &AgentToolCommand,
-    target: &EmbeddedTarget,
-    managed_on_start: bool,
     #[cfg(windows)] isolated: Option<windows_acl::Prepared>,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
     let _permit = crate::background::begin_terminal(target.registry.app.as_ref())?;
@@ -1522,7 +1577,7 @@ fn spawn_embedded_with_management(
         )));
     }
     #[cfg(target_os = "macos")]
-    let mut secured = if cfg!(test) && app.is_none() {
+    let secured = if cfg!(test) && app.is_none() {
         None
     } else {
         let app = app.ok_or_else(|| other("隔离终端缺少应用状态，已拒绝启动。"))?;
@@ -1585,7 +1640,7 @@ fn spawn_embedded_with_management(
     };
     let pty = spawn::PtyPair::open()?;
     #[cfg(target_os = "macos")]
-    let mut wrapped = if let Some((db, home, scope, state)) = secured.as_mut() {
+    let mut wrapped = if let Some((db, home, scope, state)) = secured.as_ref() {
         let files = crate::skills::noending_terminal_files(db)?;
         let cli_bin = files
             .iter()
@@ -1603,8 +1658,7 @@ fn spawn_embedded_with_management(
                 std::env::join_paths(std::iter::once(cli_bin).chain(existing)).map_err(other)?;
             prepared.command.env("PATH", path);
         }
-        // Tool preparation may take seconds. Recheck before publishing
-        // the source and handing a potentially privileged sandbox to the CLI.
+        // Tool preparation may take seconds. Recheck before handing the sandbox to the CLI.
         scope.revalidate(
             db,
             home,
@@ -1612,7 +1666,6 @@ fn spawn_embedded_with_management(
             target.session_id,
             target.user_initiated,
         )?;
-        state.register_source(db)?;
         prepared.command
     } else {
         spawn::wrapped_command(runtime_cmd, target.require_cwd)
@@ -1648,16 +1701,7 @@ fn spawn_embedded_with_management(
         .map_err(|_| other("terminal identity lock poisoned"))?;
     let reader = pty.take_reader()?;
     let writer = pty.take_writer()?;
-    let child = match pty.spawn_command(&wrapped) {
-        Ok(child) => child,
-        Err(error) => {
-            #[cfg(target_os = "macos")]
-            if let Some((db, _, _, state)) = secured.take() {
-                state.discard(&db);
-            }
-            return Err(error);
-        }
-    };
+    let child = pty.spawn_command(&wrapped)?;
     let pid = child.process_id();
     #[cfg(target_os = "macos")]
     let (child, group) = {
@@ -1668,9 +1712,6 @@ fn spawn_embedded_with_management(
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some((db, _, _, state)) = secured.take() {
-                        state.discard(&db);
-                    }
                     return Err(error);
                 }
             }
@@ -1679,10 +1720,6 @@ fn spawn_embedded_with_management(
         };
         (child, group)
     };
-    #[cfg(target_os = "macos")]
-    if let Some((_, _, _, state)) = secured.as_mut() {
-        state.retain();
-    }
     #[cfg(windows)]
     let killer = spawn::process_tree_killer(child.as_ref());
     #[cfg(target_os = "macos")]
@@ -1724,7 +1761,6 @@ fn spawn_embedded_with_management(
             session_access,
             target.launch_agent_id,
             Scrollback::default(),
-            managed_on_start,
             pty.into_master(),
             writer,
             killer,
@@ -1763,10 +1799,10 @@ fn spawn_embedded_with_management(
 
     if let (Some(bridge), Some(app)) = (bridge, target.registry.app.clone()) {
         let terminal_id = summary.terminal_id.clone();
-        bridge.activate(std::sync::Arc::new(move |event| {
+        bridge.activate_with_mail(std::sync::Arc::new(move |event, hint| {
             let registry = app.state::<TerminalRegistry>();
             let state = app.state::<crate::commands::AppState>();
-            if let Some(scope) = registry.native_ingest_request(&state.db, &terminal_id, &event) {
+            if let Some(scope) = registry.native_hook(&state.db, &terminal_id, &event, hint) {
                 crate::commands::ingestion::enqueue(&app, scope);
             }
         }));
@@ -1890,6 +1926,10 @@ mod tests {
             output.contains("\x1b[?1006h"),
             "ConPTY dropped SGR encoding: {output:?}"
         );
+        let status = registry.notification_state(&id).unwrap();
+        registry
+            .set_managed(&binding_db(), &id, status.identity_revision, false)
+            .unwrap();
         registry.write(&id, "\x1b[<64;3;4M").unwrap();
         wait_for("1b5b3c36343b333b344d", Duration::from_secs(10));
     }
@@ -1932,6 +1972,10 @@ mod tests {
         registry.resize(&id, 101, 31).unwrap();
         let size = registry.attach(&id).unwrap();
         assert_eq!((size.cols, size.rows), (101, 31));
+        let status = registry.notification_state(&id).unwrap();
+        registry
+            .set_managed(&binding_db(), &id, status.identity_revision, false)
+            .unwrap();
         registry.write(&id, "中文 input\r").unwrap();
         until("Unicode PTY input echoed by child", || {
             let snapshot = registry.attach(&id).unwrap();
@@ -1984,6 +2028,10 @@ mod tests {
             }
             text.contains("READY").then_some(())
         });
+        let status = registry.notification_state(&id).unwrap();
+        registry
+            .set_managed(&binding_db(), &id, status.identity_revision, false)
+            .unwrap();
         registry.write(&id, "\r").unwrap();
         until("unviewed process finishes without parser ACK", || {
             registry
@@ -3197,6 +3245,10 @@ mod tests {
         until("raw-mode PTY", || {
             output().filter(|s| s.contains("INPUT_READY"))
         });
+        let status = registry.notification_state(&id).unwrap();
+        registry
+            .set_managed(&binding_db(), &id, status.identity_revision, false)
+            .unwrap();
         assert!(registry.write_binary(&id, "你").is_err());
         registry
             .write_binary(&id, "\u{1b}[M\u{80}\u{c8}\u{ff}")
@@ -3252,14 +3304,18 @@ mod tests {
     fn a_managed_spawn_preserves_a_live_terminal_and_manages_its_replacement() {
         let registry = registry();
         let live = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
-        assert!(spawn_managed_embedded(&sh("sleep 30"), &target(&registry, "s-two")).is_err());
         let live_id = live.terminal_id.as_deref().unwrap();
+        let current = registry.notification_state(live_id).unwrap();
+        assert!(current.managed);
+        registry
+            .set_managed(&binding_db(), live_id, current.identity_revision, false)
+            .unwrap();
+        assert!(spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).is_err());
         assert_eq!(registry.for_session("s-two").unwrap().terminal_id, live_id);
         assert!(!registry.notification_state(live_id).unwrap().managed);
         assert_eq!(registry.list().len(), 1);
         registry.close(live_id).unwrap();
-        let replacement =
-            spawn_managed_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
+        let replacement = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
         let replacement_id = replacement.terminal_id.as_deref().unwrap();
         assert_eq!(
             registry.for_session("s-two").unwrap().terminal_id,
@@ -3412,6 +3468,84 @@ mod tests {
     }
 
     #[test]
+    fn only_bound_idle_terminals_without_drafts_or_queued_input_can_stop() {
+        use activity::{ActivitySignal, ActivityState::*};
+        let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Codex);
+        let counts = || registry.terminal_counts().unwrap();
+        let notify = |state, turn: &str| {
+            let mut event = native_event("mailbox-native");
+            event.activity = Some(ActivitySignal {
+                state,
+                turn_id: Some(turn.into()),
+                starts_turn: state == Working,
+            });
+            registry.report_native_identity(&db, &id, &event);
+        };
+        assert_eq!(counts(), (1, 0));
+        let peer = identity_terminal(&registry, AgentTool::Codex, None, None);
+        assert_eq!(counts(), (2, 1));
+        registry.close(&peer).unwrap();
+        notify(Working, "1");
+        assert_eq!(counts(), (1, 1));
+        notify(Waiting, "1");
+        assert_eq!(counts(), (1, 1));
+        notify(Completed, "1");
+        assert_eq!(counts(), (1, 0));
+        let identity = registry.notification_state(&id).unwrap().identity_revision;
+        for _ in 0..2 {
+            registry
+                .send_terminal_message(
+                    &db,
+                    &id,
+                    identity,
+                    "queued",
+                    messaging::MessageDelivery::Queue,
+                )
+                .unwrap();
+        }
+        assert_eq!(counts(), (1, 1));
+        notify(Working, "2");
+        notify(Completed, "2");
+        assert_eq!(counts(), (1, 1));
+        notify(Working, "3");
+        notify(Completed, "3");
+        assert_eq!(counts(), (1, 0));
+        registry.write(&id, "draft").unwrap();
+        assert_eq!(counts(), (1, 1));
+        registry.close(&id).unwrap();
+        assert_eq!(counts(), (0, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initial_identity_preserves_default_management_and_early_takeover() {
+        for takeover in [true, false] {
+            let registry = registry();
+            let db = binding_db();
+            let mut target = target(&registry, "start");
+            target.session_id = None;
+            target.root_native_session_id = None;
+            let id = spawn_embedded(&sh("sleep 30"), &target)
+                .unwrap()
+                .terminal_id
+                .unwrap();
+            let initial = registry.notification_state(&id).unwrap();
+            assert!(initial.managed);
+            if takeover {
+                registry
+                    .set_managed(&db, &id, initial.identity_revision, false)
+                    .unwrap();
+            }
+            ingested_native(&db, target.agent, "fresh");
+            registry.report_native_identity(&db, &id, &native_event("fresh"));
+            let bound = registry.notification_state(&id).unwrap();
+            assert!(bound.session_id.is_some());
+            assert_eq!(bound.managed, !takeover);
+            registry.close(&id).unwrap();
+        }
+    }
+
+    #[test]
     fn automatic_mail_and_schedules_share_managed_queue_rules() {
         use activity::ActivityState::*;
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
@@ -3507,10 +3641,7 @@ mod tests {
                 ],
                 cwd: None,
             };
-            let id = spawn_managed_embedded(&cmd, &target)
-                .unwrap()
-                .terminal_id
-                .unwrap();
+            let id = spawn_embedded(&cmd, &target).unwrap().terminal_id.unwrap();
             until_for("managed child ready", CONPTY_STARTUP, || {
                 let snapshot = registry.attach(&id).unwrap();
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -3605,6 +3736,217 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn managed_hook_mail_uses_active_identity_and_only_unhandled_arrivals_fall_back() {
+        use activity::{ActivitySignal, ActivityState::*};
+        for (agent, source) in [
+            (AgentTool::Codex, "PostToolUse"),
+            (AgentTool::ClaudeCode, "PostToolUse"),
+            (AgentTool::Pi, "mailbox_context"),
+            (AgentTool::Antigravity, "PreInvocation"),
+        ] {
+            let (registry, db, id, session, bytes) = mailbox_terminal(agent);
+            let revision = registry.attach(&id).unwrap().summary.identity_revision;
+            registry.set_managed(&db, &id, revision, true).unwrap();
+            let hook = |source: &str, state, starts_turn| {
+                let mut event = native_event("mailbox-native");
+                event.source = Some(source.into());
+                event.activity = Some(ActivitySignal {
+                    state,
+                    starts_turn,
+                    turn_id: Some("current".into()),
+                });
+                let mut hint = false;
+                registry.native_hook(&db, &id, &event, &mut hint);
+                hint
+            };
+            assert!(!hook(source, Working, true));
+            let first = db
+                .mailbox_send(&session, None, "must stay private")
+                .unwrap();
+            registry.check_mailboxes(&db).unwrap();
+            assert!(!hook("PermissionRequest", Waiting, false));
+            assert!(hook(source, Working, false), "{agent:?}");
+            assert!(!hook(source, Working, false));
+            assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
+            registry.check_mailboxes(&db).unwrap();
+            assert!(bytes.lock().unwrap().is_empty());
+            db.mailbox_mark(&session, &first.id, first.revision, true)
+                .unwrap();
+            // A new message replaces the old one without changing the count.
+            let second = db.mailbox_send(&session, None, "remaining").unwrap();
+            assert!(hook(source, Working, false));
+            assert!(!hook(source, Working, false));
+            assert!(!hook("Stop", Completed, false));
+            registry.check_mailboxes(&db).unwrap();
+            let once = bytes.lock().unwrap().clone();
+            assert_eq!(
+                String::from_utf8_lossy(&once)
+                    .matches(EXPECTED_INCOMING_MAIL_REMINDER)
+                    .count(),
+                1
+            );
+            assert!(!String::from_utf8_lossy(&once).contains("remaining"));
+            assert!(db
+                .mailbox_read(&session, &second.id)
+                .unwrap()
+                .read_at
+                .is_none());
+
+            // A previous, already reminded unread message must not revive a
+            // batch that was completely handled while the agent was working.
+            assert!(!hook(source, Working, true));
+            let third = db.mailbox_send(&session, None, "handled").unwrap();
+            assert!(hook(source, Working, false));
+            db.mailbox_mark(&session, &third.id, third.revision, true)
+                .unwrap();
+            assert!(!hook("Stop", Completed, false));
+            registry.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once);
+
+            db.mailbox_send(&session, None, "take over").unwrap();
+            registry.set_managed(&db, &id, revision, false).unwrap();
+            assert!(!hook(source, Working, true));
+            registry.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once);
+        }
+    }
+
+    #[test]
+    fn hook_mail_rejects_a_stale_or_uncredentialed_binding_and_a_closed_terminal() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let revision = registry.attach(&id).unwrap().summary.identity_revision;
+        registry.set_managed(&db, &id, revision, true).unwrap();
+        let mut event = native_event("mailbox-native");
+        event.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            starts_turn: true,
+            turn_id: Some("current".into()),
+        });
+        event.source = Some("PostToolUse".into());
+        let current = registry.report_native_identity(&db, &id, &event).unwrap();
+        db.mailbox_send(&session, None, "test").unwrap();
+        let mut late = event.clone();
+        late.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            starts_turn: false,
+            turn_id: Some("old".into()),
+        });
+        let mut hint = false;
+        registry.native_hook(&db, &id, &late, &mut hint);
+        assert!(!hint);
+        let mut other = event.clone();
+        other.native_id = "another".into();
+        assert!(!registry.hook_mail_hint(&db, &current, &other));
+        let mut stale = current.clone();
+        stale.identity_revision += 1;
+        assert!(!registry.hook_mail_hint(&db, &stale, &event));
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let token = std::mem::take(&mut record.lock().unwrap().session_access);
+        assert!(!registry.hook_mail_hint(&db, &current, &event));
+        record.lock().unwrap().session_access = token;
+        assert!(registry.hook_mail_hint(&db, &current, &event));
+        record.lock().unwrap().session_access.clear();
+        event.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Completed,
+            starts_turn: false,
+            turn_id: Some("current".into()),
+        });
+        registry.report_native_identity(&db, &id, &event);
+        registry.check_mailboxes(&db).unwrap();
+        registry.close_locked(&id);
+        assert!(!registry.hook_mail_hint(&db, &current, &event));
+        assert!(bytes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mailbox_delivery_closed_binding_does_not_cold_launch_its_old_batch() {
+        let (registry, db, id, session, out) = mailbox_terminal(AgentTool::Codex);
+        let rev = registry.notification_state(&id).unwrap().identity_revision;
+        registry.set_managed(&db, &id, rev, true).unwrap();
+        let mut event = native_event("mailbox-native");
+        event.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            starts_turn: true,
+            turn_id: None,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        db.mailbox_send(&session, None, "before close").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        registry.close_locked(&id);
+        let fresh = db.mailbox_send(&session, None, "after close").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(
+            notifications::Delivery::open(&db)
+                .unwrap()
+                .collect(&db)
+                .unwrap()[&session],
+            [fresh.id]
+        );
+        assert!(out.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mailbox_delivery_desktop_only_retains_a_hint_but_never_schedules_a_pty() {
+        let registry = registry();
+        let db = binding_db();
+        let session = ingested_native(&db, AgentTool::ZCode, "desktop-only").id;
+        db.mailbox_send(&session, None, "old").unwrap();
+        registry.initialize_mailboxes(&db).unwrap();
+        let m = db.mailbox_send(&session, None, "new").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        let later = db.mailbox_send(&session, None, "second batch").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        registry.initialize_mailboxes(&db).unwrap();
+        assert_eq!(
+            notifications::hint_candidates(&db, &session).unwrap(),
+            HashSet::from([m.id.clone(), later.id.clone()])
+        );
+        db.mailbox_mark(&session, &later.id, later.revision, true)
+            .unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(notifications::Delivery::open(&db)
+            .unwrap()
+            .collect(&db)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            notifications::hint_candidates(&db, &session).unwrap(),
+            HashSet::from([m.id.clone()])
+        );
+        db.mailbox_mark(&session, &m.id, m.revision, true).unwrap();
+        assert!(notifications::hint_candidates(&db, &session)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn mailbox_delivery_restarts_keep_only_unconfirmed_ids_and_protect_later_arrivals() {
+        use notifications::Delivery;
+        let db = binding_db();
+        let session = ingested_native(&db, AgentTool::Codex, "delivery").id;
+        db.mailbox_send(&session, None, "old unread").unwrap();
+        let mut state = Delivery::open(&db).unwrap();
+        assert!(state.collect(&db).unwrap().is_empty());
+        let a = db.mailbox_send(&session, None, "first").unwrap();
+        let batch = state.collect(&db).unwrap().remove(&session).unwrap();
+        assert_eq!(batch, [a.id.clone()]);
+        drop(state);
+        let b = db.mailbox_send(&session, None, "during restart").unwrap();
+        let mut state = Delivery::open(&db).unwrap();
+        assert_eq!(state.collect(&db).unwrap()[&session], [a.id, b.id.clone()]);
+        state.finish(&db, &session, &batch).unwrap();
+        let mut state = Delivery::open(&db).unwrap();
+        assert_eq!(state.collect(&db).unwrap()[&session], [b.id.clone()]);
+        state.finish(&db, &session, &[b.id]).unwrap();
+        assert!(Delivery::open(&db)
+            .unwrap()
+            .collect(&db)
+            .unwrap()
+            .is_empty());
+        assert_eq!(db.mailbox_unread(&session).unwrap(), 3);
+    }
+
     #[test]
     fn direct_terminal_messages_respect_delivery_mode_and_reject_stale_identity() {
         use messaging::MessageDelivery::{Queue, Steer};
@@ -3855,41 +4197,167 @@ mod tests {
             }
         }
 
-        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-        db.mailbox_send(&session, None, "unread message").unwrap();
-        let registry = Arc::new(registry);
-        let db = Arc::new(db);
-        let weak_registry = Arc::downgrade(&registry);
-        let event_db = db.clone();
-        let event_terminal = id.clone();
-        let after_paste = move || {
-            let mut event = native_event("mailbox-native");
-            event.activity = Some(activity::ActivitySignal {
-                state: activity::ActivityState::Waiting,
-                turn_id: Some("approval".into()),
-                starts_turn: false,
-            });
-            weak_registry.upgrade().unwrap().report_native_identity(
-                &event_db,
-                &event_terminal,
-                &event,
-            );
-        };
-        registry.records.lock().unwrap()[&id].lock().unwrap().writer =
-            Some(Arc::new(Mutex::new(Box::new(OnPaste(
-                ReminderWriter(bytes.clone(), false),
-                Some(Box::new(after_paste)),
-            )))));
+        for read in [false, true] {
+            let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+            let mail = db.mailbox_send(&session, None, "unread message").unwrap();
+            let registry = Arc::new(registry);
+            let db = Arc::new(db);
+            let weak_registry = Arc::downgrade(&registry);
+            let event_db = db.clone();
+            let event_terminal = id.clone();
+            let owner = session.clone();
+            let after_paste = move || {
+                if read {
+                    event_db
+                        .mailbox_mark(&owner, &mail.id, mail.revision, true)
+                        .unwrap();
+                    event_db.mailbox_send(&owner, None, "new arrival").unwrap();
+                    return;
+                }
+                let mut event = native_event("mailbox-native");
+                event.activity = Some(activity::ActivitySignal {
+                    state: activity::ActivityState::Waiting,
+                    turn_id: Some("approval".into()),
+                    starts_turn: false,
+                });
+                weak_registry.upgrade().unwrap().report_native_identity(
+                    &event_db,
+                    &event_terminal,
+                    &event,
+                );
+            };
+            registry.records.lock().unwrap()[&id].lock().unwrap().writer =
+                Some(Arc::new(Mutex::new(Box::new(OnPaste(
+                    ReminderWriter(bytes.clone(), false),
+                    Some(Box::new(after_paste)),
+                )))));
 
+            let expected = if read {
+                let revision = registry.notification_state(&id).unwrap().identity_revision;
+                registry.set_managed(&db, &id, revision, true).unwrap();
+                registry.check_mailboxes(&db).unwrap();
+                registry.check_mailboxes(&db).unwrap();
+                assert!(!registry.notification_state(&id).unwrap().managed);
+                EXPECTED_INCOMING_MAIL_REMINDER
+            } else {
+                assert!(registry
+                    .remind(&db, &id, notifications::ReminderKind::Manual)
+                    .is_err());
+                EXPECTED_MANUAL_MAIL_REMINDER
+            };
+            assert_eq!(
+                &*bytes.lock().unwrap(),
+                format!("\x1b[200~{expected}\x1b[201~").as_bytes()
+            );
+
+            assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
+            assert!(!registry.notification_state(&id).unwrap().writing);
+        }
+    }
+
+    #[test]
+    fn hook_mail_takeover_keeps_submitted_batch_and_requires_current_draft_confirmation() {
+        let (registry, db, id, session, out) = mailbox_terminal(AgentTool::Codex);
+        let rev = registry.notification_state(&id).unwrap().identity_revision;
+        let toggle = |value| registry.set_managed(&db, &id, rev, value);
+        toggle(true).unwrap();
+        db.mailbox_send(&session, None, "A").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        let once = out.lock().unwrap().clone();
+        assert!(once.ends_with(b"\t"));
+        toggle(false).unwrap();
+        toggle(true).unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(*out.lock().unwrap(), once);
+        let manual = toggle(false).unwrap();
+        registry
+            .write_guarded(&id, "draft", false, manual.input_revision)
+            .unwrap();
+        db.mailbox_send(&session, None, "B").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        registry
+            .write_guarded(&id, "\r", false, manual.input_revision)
+            .unwrap();
+        assert!(toggle(true).is_err());
+        registry
+            .write_guarded(&id, "!", false, manual.input_revision)
+            .unwrap();
+        let mut prompt = native_event("mailbox-native");
+        prompt.input = Some(identity::NativeInput {
+            id: Some("delayed".into()),
+        });
+        registry.report_native_identity(&db, &id, &prompt);
+        assert!(toggle(true).is_err());
+        registry.check_mailboxes(&db).unwrap();
+        assert!(out.lock().unwrap().ends_with(b"draft\r!"));
+        registry
+            .write_guarded(&id, "\r", false, manual.input_revision)
+            .unwrap();
+        assert!(toggle(true).is_err());
+        prompt.input = Some(identity::NativeInput {
+            id: Some("current".into()),
+        });
+        registry.report_native_identity(&db, &id, &prompt);
+        toggle(true).unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(out.lock().unwrap().iter().filter(|b| **b == 9).count(), 2);
+    }
+
+    #[test]
+    fn hook_mail_manual_submit_is_bound_to_the_original_identity() {
+        let (registry, db, id, _, out) = mailbox_terminal(AgentTool::Codex);
+        let other = ingested_native(&db, AgentTool::Codex, "other-native");
+        let original = registry.notification_state(&id).unwrap();
+        for data in ["draft", "\r"] {
+            registry
+                .write_guarded(&id, data, false, original.input_revision)
+                .unwrap();
+        }
+        let mut event = native_event("other-native");
+        registry.report_native_identity(&db, &id, &event).unwrap();
+        let next = registry.notification_state(&id).unwrap();
+        assert_eq!(next.session_id.as_ref(), Some(&other.id));
+        event.input = Some(identity::NativeInput {
+            id: Some("other-prompt".into()),
+        });
+        registry.report_native_identity(&db, &id, &event).unwrap();
         assert!(registry
-            .remind(&db, &id, notifications::ReminderKind::Manual)
+            .set_managed(&db, &id, next.identity_revision, true)
             .is_err());
-        assert_eq!(
-            &*bytes.lock().unwrap(),
-            format!("\x1b[200~{EXPECTED_MANUAL_MAIL_REMINDER}\x1b[201~").as_bytes()
-        );
-        assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
-        assert!(!registry.notification_state(&id).unwrap().writing);
+        assert_eq!(*out.lock().unwrap(), b"draft\r");
+    }
+
+    #[test]
+    fn hook_mail_idle_prompt_cannot_dismiss_pending_approval() {
+        use activity::{ActivitySignal, ActivityState::*};
+        let (registry, db, id, session, out) = mailbox_terminal(AgentTool::ClaudeCode);
+        let rev = registry.notification_state(&id).unwrap().identity_revision;
+        registry.set_managed(&db, &id, rev, true).unwrap();
+        let emit = |state, turn: Option<&str>, starts_turn| {
+            let mut event = native_event("mailbox-native");
+            event.activity = Some(ActivitySignal {
+                state,
+                turn_id: turn.map(String::from),
+                starts_turn,
+            });
+            registry.report_native_identity(&db, &id, &event);
+            registry.check_mailboxes(&db).unwrap();
+        };
+        for turn in [None, Some("now")] {
+            emit(Working, turn, true);
+            emit(Waiting, turn, false);
+            db.mailbox_send(&session, None, "new").unwrap();
+            emit(Completed, Some("old"), false);
+            if turn.is_some() {
+                emit(Completed, None, false);
+            }
+            emit(Idle, None, false);
+            assert!(out.lock().unwrap().is_empty());
+            emit(Working, turn, false);
+            emit(Completed, turn, false);
+            assert!(!out.lock().unwrap().is_empty());
+            out.lock().unwrap().clear();
+        }
     }
 
     #[test]

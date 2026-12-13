@@ -117,10 +117,10 @@ impl Admission {
     }
 
     pub(super) fn activate(&self, binding: Weak<Binding>) {
-        self.bridge.activate(Arc::new(move |event| {
+        self.bridge.activate_with_mail(Arc::new(move |event, hint| {
             if let Some(binding) = binding.upgrade() {
                 if let Some(native) = &binding.native {
-                    native.receive(&binding, Some(event));
+                    native.receive(&binding, Some(event), hint);
                 }
             }
         }));
@@ -128,7 +128,7 @@ impl Admission {
 
     pub(super) fn retry(&self, binding: &Binding) {
         if !self.confirmed() && self.pending.lock().is_ok_and(|p| p.is_some()) {
-            self.receive(binding, None);
+            self.receive(binding, None, &mut false);
         }
     }
 
@@ -157,7 +157,7 @@ impl Admission {
             })
     }
 
-    fn receive(&self, binding: &Binding, event: Option<NativeIdentityEvent>) {
+    fn receive(&self, binding: &Binding, event: Option<NativeIdentityEvent>, hint: &mut bool) {
         if binding.revoked.load(Ordering::Acquire) {
             return;
         }
@@ -239,8 +239,7 @@ impl Admission {
         if let Some(app) = &self.app {
             let registry = app.state::<TerminalRegistry>();
             let db = &app.state::<crate::commands::AppState>().db;
-            if let Some(scope) =
-                registry.native_ingest_request(db, &self.terminal_id, &candidate.event)
+            if let Some(scope) = registry.native_hook(db, &self.terminal_id, &candidate.event, hint)
             {
                 crate::commands::ingestion::enqueue(app, scope);
             }

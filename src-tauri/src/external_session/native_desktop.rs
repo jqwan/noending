@@ -454,6 +454,7 @@ impl Desktop {
             Command,
             Option<String>,
             Option<external_cli::Source>,
+            (String, &mut bool),
         ) -> CliResult<Value>,
     ) {
         let Ok(mut state) = self.listeners.try_lock() else {
@@ -474,6 +475,7 @@ impl Desktop {
         let denied = || host.access_required();
         let result = (|| {
             let identity = peer(&stream).ok_or_else(denied)?;
+            let connection = format!("native-{}", identity.pid());
             let mut request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
             if request.host != host {
                 return Err(denied());
@@ -510,22 +512,28 @@ impl Desktop {
                 }
                 None
             };
-            Ok((request, source))
+            Ok((request, source, connection))
         })();
         drop(state);
         if matches!(&result,Err(e) if e.code=="pending_native_record") {
             let _ = write_frame(&mut stream, br#"{"pending_native_record":true}"#);
             return;
         }
-        let result = result.and_then(|(request, source)| {
+        let mut notice = false;
+        let result = result.and_then(|(request, source, connection)| {
             dispatch(
                 request.native_id,
                 request.command,
                 request.request_id,
                 source,
+                (connection, &mut notice),
             )
         });
-        let _ = write_frame(&mut stream, cli::envelope(result).to_string().as_bytes());
+        let mut response = cli::envelope(result);
+        if notice && response["ok"] == true {
+            response["mailbox_hint"] = Value::Bool(true);
+        }
+        let _ = write_frame(&mut stream, response.to_string().as_bytes());
     }
 }
 
@@ -536,6 +544,7 @@ pub(super) fn call(
     turn: Option<external_cli::Turn>,
     command: Command,
     request_id: Option<String>,
+    notice: &mut bool,
 ) -> CliResult<Value> {
     let denied = || host.access_required();
     crate::background::service::ensure_for_connector(home, &command)?;
@@ -624,6 +633,7 @@ pub(super) fn call(
             return Err(denied());
         }
         if value["ok"] == true {
+            *notice = value["mailbox_hint"] == true;
             Ok(value["data"].clone())
         } else {
             Err(serde_json::from_value(value["error"].clone())?)

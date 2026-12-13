@@ -1,8 +1,9 @@
 //! A loaded Codex thread keeps its native writer lock even between turns.
 //! Only observe locks in the configured tool root. Never create or remove a
 //! Codex lock, open another writer, or edit Codex's queue or rollout directly.
-use super::{history, native_handoff_head};
+use super::{history, is_compressed, native_handoff_head};
 use crate::{
+    adapters::StableFile,
     domain::{AgentTool, Session},
     error::{other, Result},
     platform::{exec_resolver, exec_runner, paths},
@@ -11,7 +12,7 @@ use crate::{
 };
 use std::{
     fs::{self, File, TryLockError},
-    io,
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -30,7 +31,11 @@ pub(crate) fn loaded(session: &Session) -> Result<Option<Writer>> {
     Writer::detect(&root, &session.root_native_session_id)
 }
 
-fn held(root: &Path, thread: Uuid) -> io::Result<bool> {
+fn held(root: &Path, thread: Uuid) -> Result<bool> {
+    writer_lock_held(root, thread).map_err(|_| other("无法检查 Codex 会话占用状态，已暂停续接"))
+}
+
+fn writer_lock_held(root: &Path, thread: Uuid) -> io::Result<bool> {
     let dir = root.join("thread-writer-locks");
     let path = dir.join(format!("{thread}.lock"));
     for (path, directory) in [(&dir, true), (&path, false)] {
@@ -87,8 +92,7 @@ impl Writer {
         if !root.is_absolute() {
             return Err(other("无法确认 Codex 数据目录，已暂停续接"));
         }
-        if !held(root, thread).map_err(|_| other("无法检查 Codex 会话占用状态，已暂停续接"))?
-        {
+        if !held(root, thread)? {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -97,27 +101,35 @@ impl Writer {
         }))
     }
 
-    fn check_source(&self, session: &Session) -> Result<()> {
+    fn check_source(&self, session: &Session) -> Result<PathBuf> {
         let id = self.thread.to_string();
         let root = self.root.canonicalize()?;
-        let matches = session.agent == AgentTool::Codex
-            && !session.is_archived()
-            && session.root_native_session_id == id
-            && session.source_kind == "codex_rollout"
-            && native_handoff_head(&root, &id)?.is_some_and(|path| {
+        let mismatch =
+            || other("外部 Codex 占用了同名线程，但当前转录不一致。来信仍未读，请刷新会话");
+        if session.agent != AgentTool::Codex
+            || session.is_archived()
+            || session.root_native_session_id != id
+            || session.source_kind != "codex_rollout"
+        {
+            return Err(mismatch());
+        }
+        native_handoff_head(&root, &id)?
+            .filter(|path| {
                 path.canonicalize()
                     .is_ok_and(|p| p.starts_with(root.join("sessions")))
-                    && history::same_path(Path::new(&session.source_path), &path)
-                    && history::header(&path).ok().flatten().is_some_and(|meta| {
+                    && history::same_path(Path::new(&session.source_path), path)
+                    && history::header(path).ok().flatten().is_some_and(|meta| {
                         meta["id"].as_str().or_else(|| meta["session_id"].as_str()) == Some(&id)
                     })
-            });
-        if !matches {
-            return Err(other(
-                "外部 Codex 占用了同名线程，但当前转录不一致。来信仍未读，请刷新会话",
-            ));
-        }
-        Ok(())
+            })
+            .ok_or_else(mismatch)
+    }
+
+    fn current_source(&self, db: &Db, session: &str) -> Result<PathBuf> {
+        let current = db
+            .get_session(session)?
+            .ok_or_else(|| other("收件会话不存在"))?;
+        self.check_source(&current)
     }
 
     fn supports_queue(&self, cli: &Path) -> bool {
@@ -160,14 +172,41 @@ impl Writer {
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<()> {
         let cli = self.program(db)?;
-        let current = db
-            .get_session(session)?
-            .ok_or_else(|| other("收件会话不存在"))?;
-        self.check_source(&current)?;
+        self.current_source(db, session)?;
         if !still_eligible() {
             return Ok(());
         }
         self.enqueue(&cli)
+    }
+
+    /// Only Ok(false) may be retried, after rediscovering the writer. Ok(true)
+    /// also covers an arrival read in the meantime. Never retry a queue error.
+    pub(crate) fn remind_when_idle(
+        &self,
+        db: &Db,
+        session: &str,
+        still_eligible: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        let path = self.current_source(db, session)?;
+        let source = StableFile::open(&path)?;
+        if !held(&self.root, self.thread)? || !can_queue(&source, is_compressed(&path))? {
+            return Ok(false);
+        }
+
+        // The capability probe may take seconds. Recheck the arrival and
+        // reject a changed head, archive, new turn or closed writer before queue.
+        let cli = self.program(db)?;
+        if !still_eligible() {
+            return Ok(true);
+        }
+        if self.current_source(db, session)? != path
+            || source.validate().is_err()
+            || !held(&self.root, self.thread)?
+        {
+            return Ok(false);
+        }
+        self.enqueue(&cli)?;
+        Ok(true)
     }
 
     fn enqueue(&self, cli: &Path) -> Result<()> {
@@ -201,6 +240,89 @@ impl Writer {
         }
     }
 }
+
+// Read only the active rollout, never an inherited base or a stored message.
+// A cut-off turn, a partial write or an unreadable event is not evidence of idle.
+fn can_queue(source: &StableFile, compressed: bool) -> io::Result<bool> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    let mut file = &source.file;
+    let whole = if compressed {
+        // A cold rollout is not seekable. Never mistake a prefix for the tail.
+        zstd::stream::read::Decoder::new(file)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Ok(false);
+        }
+        true
+    } else {
+        let size = source.observed.size;
+        let start = size.saturating_sub(LIMIT);
+        file.seek(SeekFrom::Start(start))?;
+        file.take(size - start).read_to_end(&mut bytes)?;
+        start == 0
+    };
+    Ok(turn_allows_queue(&bytes, whole))
+}
+
+fn turn_allows_queue(bytes: &[u8], whole: bool) -> bool {
+    // Deserialize only the envelope and turn markers. Message text and tool
+    // output (including mailbox responses) must never count as native events.
+    #[derive(serde::Deserialize)]
+    struct Row<'a> {
+        r#type: &'a str,
+        #[serde(borrow)]
+        payload: Payload<'a>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Payload<'a> {
+        r#type: Option<&'a str>,
+        turn_id: Option<&'a str>,
+    }
+
+    if !bytes.ends_with(b"\n") {
+        return false;
+    }
+    let mut lines = bytes.split(|b| *b == b'\n');
+    if !whole {
+        lines.next(); // The first line may start in the middle of a tool result.
+    }
+    let mut finished = std::collections::HashSet::new();
+    for line in lines.rev().filter(|line| !line.trim_ascii().is_empty()) {
+        let Ok(row) = serde_json::from_slice::<Row>(line) else {
+            return false;
+        };
+        if row.r#type != "event_msg" {
+            continue;
+        }
+        let turn = row.payload.turn_id;
+        if turn == Some("") {
+            return false;
+        }
+        match row.payload.r#type {
+            Some("task_started" | "turn_started") => {
+                return finished.contains(&turn);
+            }
+            Some(
+                "task_complete" | "turn_complete" | "turn_completed" | "turn_aborted"
+                | "task_aborted",
+            ) => {
+                // Legacy markers pair only with legacy markers. A delayed
+                // completion without a matching ID cannot clear a newer turn.
+                finished.insert(turn);
+            }
+            None => return false,
+            _ => {}
+        }
+    }
+    // A complete, verified legacy transcript without lifecycle events keeps
+    // the original queue fallback. A bounded tail alone cannot establish that.
+    !finished.is_empty() || whole
+}
+
+#[cfg(test)]
+mod idle_tests;
 
 #[cfg(test)]
 mod tests {
@@ -290,33 +412,8 @@ mod tests {
         (db, session)
     }
 
-    #[test]
-    fn external_mail_only_queues_a_fixed_notice_to_the_verified_writer() {
-        // Use a separate test process so other tests never see our CODEX_HOME.
-        const CHILD: &str = "NE_TEST_CODEX_MAIL_FIXTURE";
-        let Some(folder) = std::env::var_os(CHILD) else {
-            let temp = tempfile::tempdir().unwrap();
-            let root = temp.path().canonicalize().unwrap();
-            let case = "adapters::codex::inbox::tests::external_mail_only_queues_a_fixed_notice_to_the_verified_writer";
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", case, "--nocapture"])
-                .env(CHILD, &root)
-                .env("CODEX_HOME", root.join("tool home"))
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "{output:?}"
-            );
-            return;
-        };
-        let root = PathBuf::from(folder);
+    pub(super) fn fixture(root: &Path) -> (NoEndingHome, Db, String, String, PathBuf) {
         let tool = root.join("tool home");
-        assert_eq!(
-            paths::resolve_agent_data_dir(AgentTool::Codex).unwrap(),
-            tool
-        );
         let project = root.join("work");
         let id = Uuid::new_v4().to_string();
         let dir = tool.join("sessions");
@@ -363,6 +460,37 @@ exit /b 0
         )
         .unwrap();
         let (db, s) = workspace_with_thread(&home, &cli, &project, &source, &id);
+        (home, db, s, id, source)
+    }
+
+    #[test]
+    fn external_mail_only_queues_a_fixed_notice_to_the_verified_writer() {
+        // Use a separate test process so other tests never see our CODEX_HOME.
+        const CHILD: &str = "NE_TEST_CODEX_MAIL_FIXTURE";
+        let Some(folder) = std::env::var_os(CHILD) else {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let case = "adapters::codex::inbox::tests::external_mail_only_queues_a_fixed_notice_to_the_verified_writer";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", case, "--nocapture"])
+                .env(CHILD, &root)
+                .env("CODEX_HOME", root.join("tool home"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        };
+        let root = PathBuf::from(folder);
+        let tool = root.join("tool home");
+        assert_eq!(
+            paths::resolve_agent_data_dir(AgentTool::Codex).unwrap(),
+            tool
+        );
+        let (home, db, s, id, source) = fixture(&root);
         let registry = TerminalRegistry::new(None);
         let mail = db
             .mailbox_send(&s, None, "body never goes on argv")
@@ -416,7 +544,7 @@ exit /b 0
         assert_eq!(db.mailbox_unread(&s).unwrap(), 1);
         assert!(registry.for_session(&s).is_none());
         let mut other = db.get_session(&s).unwrap().unwrap();
-        let copy = project.join("copy.jsonl");
+        let copy = root.join("work/copy.jsonl");
         fs::copy(&source, &copy).unwrap();
         other.source_path = copy.to_str().unwrap().into();
         assert!(loaded(&other)

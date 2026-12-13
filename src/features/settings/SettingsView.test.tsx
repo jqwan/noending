@@ -221,12 +221,14 @@ it("keeps a newly reported terminal visible while a preference is being saved", 
     ready: true, terminals: 1, busy_reason: null,
   });
   fireEvent(window, new Event(EVT_TERMINALS));
-  await screen.findByText(/请先结束正在运行的 1 个内嵌终端/);
+  await screen.findByText("1 个运行中的内嵌终端");
   finish();
   await waitFor(() => expect(keep.disabled).toBe(false));
   expect(keep.checked).toBe(false);
-  expect(screen.getByRole("button", { name: "重启后台" })).toHaveProperty("disabled", true);
-  expect(screen.getByText("1 个运行中的内嵌终端")).toBeTruthy();
+  const restart = screen.getByRole("button", { name: "重启后台" });
+  expect(restart).toHaveProperty("disabled", false);
+  fireEvent.click(restart);
+  expect(screen.getByText(/重启会关闭空闲的内嵌终端/)).toBeTruthy();
 });
 
 it("keeps an unsuccessful restart visible and lets the user retry safely", async () => {

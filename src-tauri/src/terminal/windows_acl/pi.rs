@@ -134,64 +134,66 @@ impl Admission {
         let terminal_id = terminal_id.to_owned();
         let state = Arc::new(Mutex::new(State::Pending(Instant::now())));
         let observed = state.clone();
-        prepared.bridge.activate(Arc::new(move |event| {
-            let _pin = &directory_handle;
-            let mut current = observed.lock().unwrap_or_else(|e| e.into_inner());
-            let path = event
-                .source_path
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            if event.native_id != id
-                || path.parent() != Some(&directory)
-                || !path.extension().is_some_and(|e| e == "jsonl")
-                || !matches_cwd(event.cwd.as_deref(), &cwd)
-            {
-                *current = State::Revoked;
-                return;
-            }
-            let same_source = match &*current {
-                State::Pending(_) => resume.as_ref().map_or_else(
-                    || {
-                        path.file_stem()
-                            .and_then(|s| s.to_str())
-                            .and_then(|s| s.rsplit('_').next())
-                            == Some(id.as_str())
-                            && path
-                                .symlink_metadata()
-                                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                    },
-                    |(expected, _)| expected == &path,
-                ),
-                State::Confirmed(expected) => expected == &path,
-                State::Revoked => false,
-            };
-            if !same_source {
-                *current = State::Revoked;
-                return;
-            }
-            *current = State::Confirmed(path.clone());
-            drop(current);
-            if let Some(app) = &app {
-                use tauri::Manager;
-                let registry = app.state::<crate::terminal::TerminalRegistry>();
-                let db = &app.state::<crate::commands::AppState>().db;
-                // Pi can announce a session before its first persisted line.
-                // Never ask ingestion to scan surrounding global histories.
-                if matches!(path.try_exists(), Ok(false)) {
-                    registry.apply_native_identity(db, &terminal_id, &event);
+        prepared
+            .bridge
+            .activate_with_mail(Arc::new(move |event, hint| {
+                let _pin = &directory_handle;
+                let mut current = observed.lock().unwrap_or_else(|e| e.into_inner());
+                let path = event
+                    .source_path
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                if event.native_id != id
+                    || path.parent() != Some(&directory)
+                    || !path.extension().is_some_and(|e| e == "jsonl")
+                    || !matches_cwd(event.cwd.as_deref(), &cwd)
+                {
+                    *current = State::Revoked;
                     return;
                 }
-                let Ok(file) = pin(&path, false) else {
-                    return;
+                let same_source = match &*current {
+                    State::Pending(_) => resume.as_ref().map_or_else(
+                        || {
+                            path.file_stem()
+                                .and_then(|s| s.to_str())
+                                .and_then(|s| s.rsplit('_').next())
+                                == Some(id.as_str())
+                                && path
+                                    .symlink_metadata()
+                                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        },
+                        |(expected, _)| expected == &path,
+                    ),
+                    State::Confirmed(expected) => expected == &path,
+                    State::Revoked => false,
                 };
-                if check_header(&file, &id, &cwd).is_ok() {
-                    if let Some(scope) = registry.native_ingest_request(db, &terminal_id, &event) {
-                        crate::commands::ingestion::enqueue(app, scope);
+                if !same_source {
+                    *current = State::Revoked;
+                    return;
+                }
+                *current = State::Confirmed(path.clone());
+                drop(current);
+                if let Some(app) = &app {
+                    use tauri::Manager;
+                    let registry = app.state::<crate::terminal::TerminalRegistry>();
+                    let db = &app.state::<crate::commands::AppState>().db;
+                    // Pi can announce a session before its first persisted line.
+                    // Never ask ingestion to scan surrounding global histories.
+                    if matches!(path.try_exists(), Ok(false)) {
+                        registry.apply_native_identity(db, &terminal_id, &event);
+                        return;
+                    }
+                    let Ok(file) = pin(&path, false) else {
+                        return;
+                    };
+                    if check_header(&file, &id, &cwd).is_ok() {
+                        if let Some(scope) = registry.native_hook(db, &terminal_id, &event, hint) {
+                            crate::commands::ingestion::enqueue(app, scope);
+                        }
                     }
                 }
-            }
-        }));
+            }));
         Ok((
             Self {
                 _bridge: prepared.bridge,

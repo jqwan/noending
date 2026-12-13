@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { EVT_TERMINALS, onEvent } from "../../app/routes";
+import { EVT_TERMINALS, EVT_TERMINAL_ACTIVITY, onEvent } from "../../app/routes";
 import { Modal } from "../../components/common";
 import { DetailLoading } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
@@ -29,7 +29,9 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
   }
   useEffect(() => {
     load();
-    return onEvent(EVT_TERMINALS, load);
+    const off = onEvent(EVT_TERMINALS, load);
+    const offActivity = onEvent(EVT_TERMINAL_ACTIVITY, load);
+    return () => { off(); offActivity(); };
   }, []);
 
   async function update(field: "keep_running" | "start_on_login", enabled: boolean) {
@@ -49,7 +51,6 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
 
   const restarting = confirming === "restart";
   const restartHint = status && (status.busy_reason
-    || (status.terminals > 0 && `请先结束正在运行的 ${status.terminals} 个内嵌终端，再重启后台。`)
     || (!status.ready && "后台正在切换，请稍后再试。"));
   const blocked = !status || !!restartHint;
   function confirm() {
@@ -119,7 +120,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
     </div>}
     {confirming && <Modal title={restarting ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
       {restarting
-        ? <p>{restartHint || "重启期间，来信唤醒、定时指令、心跳和远程联机会暂停。后台就绪后将重新打开主窗口。"}</p>
+        ? <p>{restartHint || "重启会关闭空闲的内嵌终端，保留会话记录。来信唤醒、定时指令、心跳和远程联机会短暂停顿。"}</p>
         : <p>正在运行的内嵌终端将结束，定时指令、心跳和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
       <DialogActions>
         <button className="btn" disabled={busy} onClick={() => setConfirming(null)}>取消</button>

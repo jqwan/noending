@@ -264,7 +264,7 @@ pub(crate) fn request(
             "当前命令未继承 NoEnding 终端上下文，请使用宿主提供的原生会话 ID 解析身份",
         ));
     }
-    request_as(home, command, request_id, sender_terminal)
+    request_as(home, command, request_id, sender_terminal, &mut false)
 }
 
 fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
@@ -287,11 +287,26 @@ fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
     Ok(())
 }
 
+pub(crate) fn external_request(
+    home: &NoEndingHome,
+    call: crate::external_session::Call,
+    notice: &mut bool,
+) -> CliResult<Value> {
+    request_as(
+        home,
+        ControlCommand::CallExternalSession { call },
+        None,
+        None,
+        notice,
+    )
+}
+
 fn request_as(
     home: &NoEndingHome,
     command: ControlCommand,
     request_id: Option<String>,
     sender_terminal: Option<String>,
+    notice: &mut bool,
 ) -> CliResult<Value> {
     let lease = std::fs::OpenOptions::new()
         .read(true)
@@ -303,7 +318,7 @@ fn request_as(
         Ok(()) => return Err(unavailable()),
         Err(error) => return Err(error.into()),
     }
-    transport::request_with_timeout(
+    transport::request_with_notice(
         &endpoint(home),
         serde_json::to_value(Request {
             session_access: if command.requires_session() {
@@ -316,6 +331,7 @@ fn request_as(
             sender_terminal,
         })?,
         Duration::from_secs(30),
+        notice,
     )
 }
 
@@ -406,7 +422,13 @@ impl AgentCaller {
                 "此操作需要 NoEnding 签发的会话凭证",
             )
         })?;
-        request_as(home, command(access.clone()), None, Some(terminal.clone()))
+        request_as(
+            home,
+            command(access.clone()),
+            None,
+            Some(terminal.clone()),
+            &mut false,
+        )
     }
 
     fn bind(
@@ -563,75 +585,89 @@ impl DesktopHost {
                     while !worker_stop.load(Ordering::Acquire) {
                         // Do not let an accepted service exit race its final IPC reply.
                         let mut replies = None;
-                        transport::serve_pending(&worker_connection, |value| {
-                            if worker_stop.load(Ordering::Acquire) {
-                                return Err(unavailable());
-                            }
-                            let request: Request = serde_json::from_value(value)?;
-                            if matches!(
-                                request.command,
-                                ControlCommand::Service { .. } | ControlCommand::Handoff { .. }
-                            ) {
-                                if request.sender_terminal.is_some()
-                                    || request.session_access.is_some()
-                                {
-                                    return Err(crate::background::service::terminal_denied());
+                        transport::serve_pending_with_notice(
+                            &worker_connection,
+                            |value, notice| {
+                                if worker_stop.load(Ordering::Acquire) {
+                                    return Err(unavailable());
                                 }
-                                if !matches!(
+                                let request: Request = serde_json::from_value(value)?;
+                                if matches!(
                                     request.command,
-                                    ControlCommand::Service {
-                                        operation: ServiceOperation::Status,
-                                        ..
-                                    }
+                                    ControlCommand::Service { .. } | ControlCommand::Handoff { .. }
                                 ) {
-                                    replies.get_or_insert_with(crate::background::hold_reply);
-                                }
-                            }
-                            // Authenticate on the desktop as well as at the tool entry.
-                            // The terminal ID alone is never a session credential.
-                            if request.command.requires_session() {
-                                let access = request.session_access.ok_or_else(|| {
-                                    CliError::new("session_access_required", "终端控制需要会话凭证")
-                                })?;
-                                let identity = dispatch(
-                                    ControlCommand::VerifyAgentSession { access },
-                                    request.sender_terminal.clone(),
-                                )?;
-                                let session = identity["session_id"].as_str().ok_or_else(|| {
-                                    CliError::new("sender_unbound", "会话尚未绑定")
-                                })?;
-                                let db = crate::storage::Db::open(&worker_home.db_path)?;
-                                return dispatch_verified(
-                                    &worker_home,
-                                    &db,
-                                    session,
-                                    request.command,
-                                    request.request_id.as_deref(),
-                                    |c| dispatch(c, request.sender_terminal),
-                                );
-                            } else if request.request_id.is_some() {
-                                Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"))
-                            } else {
-                                match request.command {
-                                    ControlCommand::RegisterCodexLaunch { registration } => {
-                                        worker_external
-                                            .as_ref()
-                                            .ok_or_else(unavailable)?
-                                            .register_launch(&worker_connection.token, registration)
+                                    if request.sender_terminal.is_some()
+                                        || request.session_access.is_some()
+                                    {
+                                        return Err(crate::background::service::terminal_denied());
                                     }
-                                    ControlCommand::CallExternalSession { call } => {
-                                        worker_external.as_ref().ok_or_else(unavailable)?.call(
-                                            &worker_home,
-                                            &worker_connection.token,
-                                            call,
-                                            &on_mailbox_sent,
-                                            &|c| dispatch(c, None),
+                                    if !matches!(
+                                        request.command,
+                                        ControlCommand::Service {
+                                            operation: ServiceOperation::Status,
+                                            ..
+                                        }
+                                    ) {
+                                        replies.get_or_insert_with(crate::background::hold_reply);
+                                    }
+                                }
+                                // Authenticate on the desktop as well as at the tool entry.
+                                // The terminal ID alone is never a session credential.
+                                if request.command.requires_session() {
+                                    let access = request.session_access.ok_or_else(|| {
+                                        CliError::new(
+                                            "session_access_required",
+                                            "终端控制需要会话凭证",
                                         )
+                                    })?;
+                                    let identity = dispatch(
+                                        ControlCommand::VerifyAgentSession { access },
+                                        request.sender_terminal.clone(),
+                                    )?;
+                                    let session =
+                                        identity["session_id"].as_str().ok_or_else(|| {
+                                            CliError::new("sender_unbound", "会话尚未绑定")
+                                        })?;
+                                    let db = crate::storage::Db::open(&worker_home.db_path)?;
+                                    return dispatch_verified(
+                                        &worker_home,
+                                        &db,
+                                        session,
+                                        request.command,
+                                        request.request_id.as_deref(),
+                                        |c| dispatch(c, request.sender_terminal),
+                                    );
+                                } else if request.request_id.is_some() {
+                                    Err(CliError::new(
+                                        "invalid_arguments",
+                                        "查询操作不接受请求编号",
+                                    ))
+                                } else {
+                                    match request.command {
+                                        ControlCommand::RegisterCodexLaunch { registration } => {
+                                            worker_external
+                                                .as_ref()
+                                                .ok_or_else(unavailable)?
+                                                .register_launch(
+                                                    &worker_connection.token,
+                                                    registration,
+                                                )
+                                        }
+                                        ControlCommand::CallExternalSession { call } => {
+                                            worker_external.as_ref().ok_or_else(unavailable)?.call(
+                                                &worker_home,
+                                                &worker_connection.token,
+                                                call,
+                                                notice,
+                                                &on_mailbox_sent,
+                                                &|c| dispatch(c, None),
+                                            )
+                                        }
+                                        command => dispatch(command, request.sender_terminal),
                                     }
-                                    command => dispatch(command, request.sender_terminal),
                                 }
-                            }
-                        });
+                            },
+                        );
                         drop(replies);
                         if let Some(external) = &worker_external {
                             #[cfg(target_os = "macos")]

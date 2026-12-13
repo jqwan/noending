@@ -843,7 +843,15 @@ mod tests {
                     .resolve_native_session(ExternalHost::Codex, id.clone(), cli)
                     .unwrap();
                 assert_eq!(s.id, sid);
-                expect(external.dispatch(&home, s.id, show(), None, || {}, &|_| unreachable!()));
+                expect(external.dispatch(
+                    &home,
+                    s.id,
+                    show(),
+                    None,
+                    &mut false,
+                    || {},
+                    &|_| unreachable!(),
+                ));
             }
         };
         verify(true);
@@ -896,6 +904,7 @@ mod tests {
                     s.id,
                     note(entry),
                     Some(entry),
+                    &mut false,
                     || {},
                     &|_| unreachable!(),
                 )

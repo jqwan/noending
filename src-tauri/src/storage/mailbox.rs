@@ -185,7 +185,9 @@ impl Db {
             return Err(other("消息不能为空"));
         }
         let mut writer = self.write();
-        let tx = writer.transaction()?;
+        // Reserve the writer before looking up the participants. Upgrading
+        // a WAL read snapshot can fail immediately despite busy_timeout.
+        let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         require_session(&tx, session)?;
         if let Some(sender) = sender {
             require_session(&tx, sender)?;
@@ -291,6 +293,21 @@ impl Db {
     pub fn mailbox_unread(&self, session: &str) -> Result<i64> {
         Ok(self.read().query_row("SELECT count(*) FROM mailbox_messages WHERE recipient_session_id=?1 AND read_at IS NULL",[session],|r|r.get(0))?)
     }
+    /// One snapshot for reminder delivery. Desktop-only invitations stay in
+    /// the user's inbox but must never trigger a terminal notification.
+    pub(crate) fn mailbox_unread_ids(&self, session: &str) -> Result<Vec<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM mailbox_messages
+             WHERE recipient_session_id=?1 AND read_at IS NULL
+               AND substr(id,1,length(?2))<>?2
+             ORDER BY seq",
+        )?;
+        let ids = stmt.query_map(params![session, DESKTOP_COLLABORATION_INVITE_PREFIX], |r| {
+            r.get(0)
+        })?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
     /// Remote explicit Resume can start with the fixed read-mail prompt only
     /// for an unread message from the desktop user, not a session sender or
     /// a desktop collaboration invitation (which does not notify terminals).
@@ -317,7 +334,7 @@ impl Db {
         read: bool,
     ) -> Result<MailboxMessage> {
         let mut c = self.write();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old = message(&tx, session, id)?;
         if old.revision != revision {
             return Err(other("消息已变化，请重新读取"));
@@ -341,7 +358,7 @@ impl Db {
             return Err(other("消息不能为空"));
         }
         let mut c = self.write();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old = message(&tx, session, id)?;
         if old.revision != revision || old.read_at.is_some() {
             return Err(other("消息已变化或已读，请刷新"));
@@ -353,7 +370,7 @@ impl Db {
     }
     pub fn mailbox_delete(&self, session: &str, id: &str, revision: i64) -> Result<()> {
         let mut c = self.write();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old = message(&tx, session, id)?;
         if old.revision != revision || old.read_at.is_some() {
             return Err(other("消息已变化或已读，请刷新"));
@@ -386,5 +403,39 @@ impl Db {
             .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminder_ids_keep_arrival_order_and_skip_read_foreign_and_desktop_only_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("noending.db")).unwrap();
+        db.tx(|tx| {
+            tx.execute_batch(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+                 VALUES ('a','codex','a','jsonl','/a'),('b','codex','b','jsonl','/b')",
+            )?;
+            for id in [
+                "z",
+                "collaboration-invite:desktop:1",
+                "read",
+                "collaboration-invite:terminal:2",
+                "a",
+            ] {
+                insert_message(tx, id, "a", None, "body")?;
+            }
+            insert_message(tx, "foreign", "b", None, "body")
+        })
+        .unwrap();
+        db.mailbox_mark("a", "read", 1, true).unwrap();
+        assert_eq!(
+            db.mailbox_unread_ids("a").unwrap(),
+            ["z", "collaboration-invite:terminal:2", "a"]
+        );
+        assert_eq!(db.mailbox_unread("a").unwrap(), 4);
     }
 }

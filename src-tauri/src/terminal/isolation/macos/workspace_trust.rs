@@ -98,6 +98,34 @@ fn codex(
     dir: &str,
     tool_home: &Path,
 ) -> Result<()> {
+    let (config, _) = codex_config(home, roots, cwd, dir)?;
+    write_private(
+        &tool_home.join("config.toml"),
+        config.to_string().as_bytes(),
+    )
+}
+
+// Pass only launch-specific trust and our managed MCP transport via CLI.
+// In particular never serialize a global config (or a server's secrets) to argv.
+pub(super) fn codex_flags(
+    home: Option<&NoEndingHome>,
+    roots: &crate::skills::Roots,
+    cwd: &Path,
+) -> Result<Vec<String>> {
+    if cwd.parent().is_none() || cwd.canonicalize()? != cwd {
+        return Err(other("无法确认 Codex 启动工作目录。"));
+    }
+    let dir = cwd.to_str().ok_or_else(|| other("工作目录编码无效。"))?;
+    Ok(codex_config(home, roots, cwd, dir)?.1)
+}
+
+fn codex_config(
+    home: Option<&NoEndingHome>,
+    roots: &crate::skills::Roots,
+    cwd: &Path,
+    dir: &str,
+) -> Result<(Document, Vec<String>)> {
+    let mut flags = Vec::new();
     let source = roots.codex.join("config.toml");
     let mut config = read_config(&source)?
         .parse::<Document>()
@@ -177,6 +205,31 @@ fn codex(
                     vars.push(name);
                 }
             }
+            if !key
+                .get()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || key.get().is_empty()
+            {
+                return Err(other("内嵌 Codex 无法安全传递该 MCP 服务名称。"));
+            }
+            let key = key.get();
+            let vars = vars
+                .iter()
+                .map(|v| v.as_str().ok_or_else(|| other("MCP env_vars 无效")))
+                .collect::<Result<Vec<_>>>()?;
+            flags.extend([
+                "-c".into(),
+                format!(
+                    "mcp_servers.{key}.command={}",
+                    serde_json::to_string(&cli.to_string_lossy())?
+                ),
+                "-c".into(),
+                format!(
+                    "mcp_servers.{key}.env_vars={}",
+                    serde_json::to_string(&vars)?
+                ),
+            ]);
         }
     }
     let mut projects = Table::new();
@@ -206,10 +259,14 @@ fn codex(
     }
     config["projects"] = Item::Table(projects);
     config["projects"][dir]["trust_level"] = value("trusted");
-    write_private(
-        &tool_home.join("config.toml"),
-        config.to_string().as_bytes(),
-    )
+    flags.extend([
+        "-c".into(),
+        format!(
+            "projects={{{}={{trust_level='trusted'}}}}",
+            serde_json::to_string(dir)?
+        ),
+    ]);
+    Ok((config, flags))
 }
 
 fn claude(

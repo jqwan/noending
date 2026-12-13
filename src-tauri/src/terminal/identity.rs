@@ -61,6 +61,7 @@ pub struct NativeInput {
 }
 
 pub type IdentityCallback = Arc<dyn Fn(NativeIdentityEvent) + Send + Sync>;
+type HookCallback = Arc<dyn Fn(NativeIdentityEvent, &mut bool) + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 struct Envelope {
@@ -75,7 +76,7 @@ struct Envelope {
 struct BridgeState {
     stopped: bool,
     pending: VecDeque<PendingEvent>,
-    callback: Option<IdentityCallback>,
+    callback: Option<HookCallback>,
 }
 
 struct PendingEvent {
@@ -93,6 +94,10 @@ pub struct IdentityBridge {
 
 impl IdentityBridge {
     pub fn activate(&self, callback: IdentityCallback) {
+        self.activate_with_mail(Arc::new(move |event, _| callback(event)));
+    }
+
+    pub(super) fn activate_with_mail(&self, callback: HookCallback) {
         if let Ok(mut state) = self.state.lock() {
             state.callback = Some(callback);
         }
@@ -457,6 +462,7 @@ fn windows_hook_command(
 }
 
 fn pi_extension(address: SocketAddr, token: &str, terminal_id: &str) -> Result<String> {
+    let hint = serde_json::to_string(super::notifications::MAIL_CONTEXT)?;
     let settings = serde_json::json!({
         "host": address.ip().to_string(),
         "port": address.port(),
@@ -481,10 +487,16 @@ export default function(pi) {{
     }}) + "\n"));
     // Drain the acknowledgement so Node can deliver end/close before the
     // awaited lifecycle callback returns. An unread ACK can strand the promise.
-    socket.resume();
+    let reply = "";
+    socket.on("data", bytes => {{ if (reply.length < 3) reply += bytes.toString(); }});
     socket.on("timeout", () => socket.destroy());
     socket.on("error", () => socket.destroy());
-    socket.on("close", () => resolve());
+    socket.on("close", () => resolve(source === "mailbox_context" && reply === "ne\n" ? true : undefined));
+  }});
+  pi.on("context", async (event, ctx) => {{
+    if (!await report("mailbox_context", ctx)) return;
+    return {{messages: [...event.messages, {{role: "custom", customType: "noending-mail",
+      content: {hint}, display: false, timestamp: Date.now()}}]}};
   }});
   pi.on("session_start", (event, ctx) => report(event.reason, ctx));
   pi.on("agent_start", (_event, ctx) => {{
@@ -568,10 +580,11 @@ fn receive_events(
                     if agent == AgentTool::ClaudeCode {
                         consume_claude_event(&state, &callback, &mut pending, &mut prompts);
                     } else {
-                        callback(pending.event);
+                        let mut notify = false;
+                        callback(pending.event, &mut notify);
                         // Stop hooks finish after the last identity callback,
                         // so process exit cannot dispose the bridge first.
-                        let _ = pending.acknowledgement.write_all(b"ok\n");
+                        acknowledge(&mut pending.acknowledgement, notify);
                     }
                 }
                 None => break,
@@ -585,9 +598,15 @@ fn receive_events(
     }
 }
 
+// Both acknowledgements are three bytes. Only a verified, still-managed
+// session can opt in. Neither mail content nor identifiers cross the socket.
+fn acknowledge(stream: &mut TcpStream, notify: bool) {
+    let _ = stream.write_all(if notify { b"ne\n" } else { b"ok\n" });
+}
+
 fn consume_claude_event(
     state: &Mutex<BridgeState>,
-    callback: &IdentityCallback,
+    callback: &HookCallback,
     pending: &mut PendingEvent,
     prompts: &mut claude::InputTracker,
 ) {
@@ -604,13 +623,20 @@ fn consume_claude_event(
     }
     let input = pending.event.input.take();
     let mut observed = active_record_event(path, &pending.event);
+    let mut notify = false;
     if let Some(event) = observed.as_ref() {
-        callback(event.clone());
+        let mut current = event.clone();
+        if current.native_id == pending.event.native_id
+            && pending.event.source.as_deref() == Some("PostToolUse")
+        {
+            current.source = Some("PostToolUse".into());
+        }
+        callback(current, &mut notify);
     }
     // An in-session resume hook can run before Claude finishes updating its
     // asynchronous PID record. Let that hook return before waiting for the
     // native write. Stop's current identity was already refreshed above.
-    let _ = pending.acknowledgement.write_all(b"ok\n");
+    acknowledge(&mut pending.acknowledgement, notify);
     if observed
         .as_ref()
         .is_some_and(|event| event.native_id == pending.event.native_id)
@@ -633,7 +659,7 @@ fn consume_claude_event(
                 prompts.arm(&trigger, path);
             }
             if observed.as_ref() != Some(&event) {
-                callback(event.clone());
+                callback(event.clone(), &mut false);
                 observed = Some(event);
             }
             if reached {
@@ -697,7 +723,11 @@ fn hook_event(value: serde_json::Value) -> Option<NativeIdentityEvent> {
         native_id,
         cwd: text("cwd"),
         source_path: text("transcript_path"),
-        source: text("source").or_else(|| Some(name.to_string())),
+        source: if name == "PostToolUse" {
+            Some(name.to_string())
+        } else {
+            text("source").or_else(|| Some(name.to_string()))
+        },
         activity: hook_activity(name, &value),
         input: (name == "UserPromptSubmit")
             .then(|| {
@@ -741,27 +771,38 @@ fn hook_activity(name: &str, value: &serde_json::Value) -> Option<ActivitySignal
 /// run an agent tool. A stale/closed listener is harmless to the agent tool lifecycle.
 pub fn run_hook_helper_if_requested() -> Option<i32> {
     let mut args = std::env::args().skip(1);
+    let mut fallback = None;
     let arguments = match args.next().as_deref() {
         Some(antigravity::HELPER_FLAG) => {
             let source = args.next().unwrap_or_default();
             // Always return the neutral protocol response, even for a stale
             // listener or a normal CLI launched outside NoEnding.
-            println!("{}", antigravity::response(&source));
+            let neutral = antigravity::response(&source);
+            fallback = Some(neutral);
             match antigravity::helper_arguments(&source) {
                 Some(arguments) => arguments,
-                None => return Some(0),
+                None => {
+                    println!("{neutral}");
+                    return Some(0);
+                }
             }
         }
         Some(HELPER_FLAG) => args.collect(),
         _ => return None,
     };
-    if let Err(error) = run_hook_helper(arguments, std::io::stdin().lock()) {
+    let reply = run_hook_helper(arguments, std::io::stdin().lock()).unwrap_or_else(|error| {
         eprintln!("[noending] identity notification: {error}");
+        None
+    });
+    if let Some(value) = reply {
+        println!("{value}");
+    } else if let Some(neutral) = fallback {
+        println!("{neutral}");
     }
     Some(0)
 }
 
-fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<()> {
+fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<Option<serde_json::Value>> {
     let is_antigravity = args.get(3).is_some_and(|agent| agent == "antigravity");
     if args.len() != if is_antigravity { 6 } else { 4 } {
         return Err(other("invalid identity helper arguments"));
@@ -782,18 +823,19 @@ fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<()> {
     // Windows PowerShell 5.1's native pipe operator (| & exe) prepends a
     // UTF-8 BOM to child stdin. Strip it so serde_json parses cleanly.
     let payload = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let value = serde_json::from_slice(payload)?;
+    let value: serde_json::Value = serde_json::from_slice(payload)?;
+    let post_tool = value["hook_event_name"] == "PostToolUse";
     let event = if args[3] == "antigravity" {
         antigravity::hook_event(value, &args[4], Path::new(&args[5]))
     } else {
         hook_event(value)
     };
     let Some(event) = event else {
-        return Ok(());
+        return Ok(None);
     };
     let active_record = if args[3] == "claude_code" {
         let Some(path) = claude_active_record() else {
-            return Ok(());
+            return Ok(None);
         };
         Some(path)
     } else {
@@ -815,10 +857,24 @@ fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<()> {
     stream.set_read_timeout(Some(ACK_TIMEOUT))?;
     let mut acknowledgement = [0; 3];
     stream.read_exact(&mut acknowledgement)?;
+    if &acknowledgement == b"ne\n" {
+        let hint = super::notifications::MAIL_CONTEXT;
+        if is_antigravity && args[4] == "PreInvocation" {
+            return Ok(Some(
+                serde_json::json!({"injectSteps":[{"systemMessage":{"systemMessage":hint}}]}),
+            ));
+        }
+        if !is_antigravity && post_tool {
+            return Ok(Some(
+                serde_json::json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":hint}}),
+            ));
+        }
+        return Ok(None);
+    }
     if &acknowledgement != b"ok\n" {
         return Err(other("invalid identity acknowledgement"));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn claude_active_record() -> Option<PathBuf> {
@@ -1355,9 +1411,16 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
             .unwrap()
             .unwrap();
         let (tx, rx) = mpsc::channel();
-        prepared.bridge.activate(Arc::new(move |event| {
-            tx.send(event).unwrap();
-        }));
+        let first = std::sync::atomic::AtomicBool::new(true);
+        prepared
+            .bridge
+            .activate_with_mail(Arc::new(move |event, hint| {
+                if event.source.as_deref() == Some("mailbox_context") {
+                    *hint = first.swap(false, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+                tx.send(event).unwrap();
+            }));
         let script = r#"
 const {pathToFileURL} = await import('node:url');
 const {default: extension} = await import(pathToFileURL(process.argv[1]).href);
@@ -1367,6 +1430,12 @@ const ctx = {sessionManager: {getSessionId:()=>"native", getCwd:()=>"/fixture", 
 const run = (name, event={}) => handlers.get(name)(event, ctx);
 await run("session_start", {reason:"resume"});
 await run("agent_start");
+const original = [{role:"user",content:"input"}];
+const hinted = await run("context",{messages:original});
+if (original.length !== 1 || hinted.messages.length !== 2 || original[0] !== hinted.messages[0]
+    || hinted.messages[1].customType !== "noending-mail" || hinted.messages[1].display !== false
+    || !hinted.messages[1].content.startsWith("【来信提醒】")) throw Error("invalid mail context");
+if (await run("context",{messages:original}) !== undefined) throw Error("duplicate context");
 await run("ui_prompt_start");
 await run("ui_prompt_end");
 await run("agent_end", {messages:[{role:"assistant", stopReason:"error"}]});

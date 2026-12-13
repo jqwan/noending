@@ -28,7 +28,7 @@ CLI 使用 [access.json](access.json) 中绑定 NoEnding Home 的绝对入口。
 | 停止 | `ne service stop` | `service_stop {}` | 空闲时关闭窗口并退出后台，已停止时保持停止。 |
 | 重启 | `ne service restart` | `service_restart {}` | 重启当前运行的构建，保留窗口开关状态。已停止时返回 `service_stopped`，不自动改为启动。 |
 
-- `service_busy` 表示有内嵌终端正在启动或运行等阻碍。保留当前工作，向用户说明原因。本机交互式 CLI 可能提供「打开后台设置」短时链接，只定位到「设置 → 后台运行」。MCP 不返回该链接。不要用「完全退出」绕过保护。
+- `service_busy` 表示有内嵌终端未确认空闲，或后台正在切换。停止、重启和切换版本都会结束空闲终端。`terminals` 是运行总数，是否允许操作看 `busy_reason` 和命令结果。保留当前工作，向用户说明原因。本机交互式 CLI 可能提供「打开后台设置」短时链接，只定位到「设置 → 后台运行」。MCP 不返回该链接。不要用「完全退出」绕过保护。
 - 后台操作不使用 `request_id`。遇到 `service_timeout` 或 `service_changed`，先在同一 Home 重查状态，避免重复重启或误停新进程。
 - 缺少工具时，先查[新增工具](#新增工具)。macOS 受管连接器返回 `desktop_missing` 时，请用户手动打开对应版本的 NoEnding 重新登记主程序。独立 CLI 遇到此错误时，检查是否使用了应用随附的入口。
 

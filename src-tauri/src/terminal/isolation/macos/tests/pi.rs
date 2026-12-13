@@ -256,15 +256,6 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                 );
                 fs::create_dir(state.tool_home.join("sessions")).unwrap();
             }
-            state.pi_resume = Some(
-                crate::terminal::native_history::seed_pi(
-                    &db,
-                    &home,
-                    &db.get_session(&stored).unwrap().unwrap(),
-                    &state.tool_home,
-                )
-                .unwrap(),
-            );
             existing_session = Some(stored);
             adapter
                 .build_resume_command(&installed, &opts, &id, Some(&project), original.to_str())
@@ -274,6 +265,18 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                 .build_new_command(&installed, &opts, Some(&project))
                 .unwrap()
         };
+        drop(state);
+        let host_roots = workspace_launch::fixture_roots(&root);
+        let state = workspace_launch::native_launch(
+            &db,
+            &home,
+            &host_roots,
+            &scope,
+            AgentTool::Pi,
+            existing_session.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(state.store.is_some(), !relocate);
         // RPC lets this test use Pi's own shell tool without invoking a model.
         command
             .args
@@ -395,7 +398,13 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let current = request(json!({"type":"get_state"}));
         assert_eq!(current["sessionId"], id);
         let source = PathBuf::from(current["sessionFile"].as_str().unwrap());
-        assert!(source.starts_with(state.tool_home.join("sessions")));
+        if relocate {
+            assert!(source.starts_with(state.tool_home.join("sessions")));
+        } else if resume {
+            assert_eq!(source, root.join("custom-history.jsonl"));
+        } else {
+            assert!(source.starts_with(host_roots.pi.join("sessions")));
+        }
         if interrupted {
             assert!(crate::terminal::native_history::same_transcript(
                 &source,
@@ -409,6 +418,14 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         assert!(admission
             .admit(&db, AgentTool::Pi, Some(&id), &event)
             .unwrap());
+        let admitted = admission.source().unwrap();
+        assert!(!admitted.starts_with(&home.runtime_dir));
+        if let Some(stored) = &existing_session {
+            assert_eq!(
+                admitted,
+                Path::new(&db.get_session(stored).unwrap().unwrap().source_path)
+            );
+        }
         let history = request(json!({"type":"get_messages"}));
         assert_eq!(history.to_string().contains("selected-pi-history"), resume);
         let quote = |path: PathBuf| crate::platform::launcher::shell_quote(path.to_str().unwrap());

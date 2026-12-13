@@ -46,11 +46,22 @@ impl TerminalActivity {
         };
     }
 
+    pub(super) fn matches_turn(&self, signal: &ActivitySignal) -> bool {
+        self.turn_id == signal.turn_id
+            || (self.turn_id.is_none()
+                && !matches!(self.state, ActivityState::Waiting | ActivityState::Working))
+    }
+
     pub fn apply(&mut self, signal: &ActivitySignal) -> bool {
+        // Claude's delayed idle_prompt is not an approval resolution.
+        if self.state == ActivityState::Waiting && signal.state == ActivityState::Idle {
+            return false;
+        }
+        // When turn metadata is mixed, it is always safe to pause input.
+        // Never resume it on an uncorrelated completion.
         if !signal.starts_turn
-            && signal.turn_id.is_some()
-            && self.turn_id.is_some()
-            && signal.turn_id != self.turn_id
+            && signal.state != ActivityState::Waiting
+            && !self.matches_turn(signal)
         {
             return false;
         }
@@ -64,7 +75,10 @@ impl TerminalActivity {
         if self.state == signal.state && !new_turn {
             return false;
         }
-        if signal.starts_turn {
+        if signal.starts_turn
+            || (self.turn_id.is_none()
+                && !matches!(self.state, ActivityState::Working | ActivityState::Waiting))
+        {
             self.turn_id = signal.turn_id.clone();
         }
         self.state = signal.state;

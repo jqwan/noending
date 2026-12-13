@@ -312,7 +312,8 @@ impl ServerHandler for Server {
                     },
                     None => command,
                 };
-                match backend {
+                let mut notice = false;
+                let data = match backend {
                     Backend::Desktop { home, connector } => connector.call(
                         &home,
                         external.ok_or_else(|| connector.host().access_required())?,
@@ -320,10 +321,12 @@ impl ServerHandler for Server {
                         turn,
                         command,
                         id,
+                        &mut notice,
                     ),
                     Backend::Local(local) => local.open()?.dispatch(local_command(command)),
                     Backend::Terminal(client) => client.call(local_command(command)),
-                }
+                }?;
+                Ok((data, notice))
             })
         });
         let completed = tokio::select! {
@@ -334,7 +337,7 @@ impl ServerHandler for Server {
             }
         };
         let value = completed.unwrap_or_else(|error| Err(CliError::new("internal_error", error)));
-        Ok(result(value, request_id).into())
+        Ok(result_with_notice(value, request_id, context.ct.is_cancelled()).into())
     }
 }
 
@@ -409,5 +412,46 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
 async fn console_cancelled() {
     while !crate::platform::cancellation::requested() {
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn result_with_notice(
+    value: CliResult<(Value, bool)>,
+    request_id: Option<String>,
+    cancelled: bool,
+) -> CallToolResult {
+    let (value, notice) = match value {
+        Ok((data, hint)) => (Ok(data), hint),
+        Err(error) => (Err(error), false),
+    };
+    let mut reply = result(value, request_id);
+    if notice && !cancelled {
+        reply.content.push(rmcp::model::ContentBlock::text(
+            crate::terminal::notifications::MAIL_CONTEXT,
+        ));
+    }
+    reply
+}
+
+#[cfg(test)]
+#[test]
+fn mailbox_hint_keeps_the_ordinary_result_and_receipt_byte_for_byte() {
+    let data = json!({"items":[],"mailbox_hint":true});
+    let id = Some("unchanged".to_owned());
+    let ordinary = serde_json::to_value(result(Ok(data.clone()), id.clone())).unwrap();
+    for (hint, cancelled) in [(true, false), (false, false), (true, true)] {
+        let mut actual = serde_json::to_value(result_with_notice(
+            Ok((data.clone(), hint)),
+            id.clone(),
+            cancelled,
+        ))
+        .unwrap();
+        if hint && !cancelled {
+            assert_eq!(
+                actual["content"].as_array_mut().unwrap().pop().unwrap()["text"],
+                crate::terminal::notifications::MAIL_CONTEXT
+            );
+        }
+        assert_eq!(actual, ordinary);
     }
 }
