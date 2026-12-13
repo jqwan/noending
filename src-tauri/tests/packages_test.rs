@@ -317,34 +317,56 @@ fn workbuddy_discovery_is_readonly_and_marks_builtin_market() {
 }
 
 #[test]
-fn detail_scans_package_contents_for_the_overview() {
+fn detail_scans_only_recognized_resources_and_handles_a_missing_install_directory() {
     let f = Fixture::new();
-    let root = f.dir("home/.claude/plugins/cache/m/review/1.0.0");
+    let base = "home/.claude/plugins/cache/m/示例 插件/1.0.0";
+    let root = f.dir(base);
     f.write(
-        "home/.claude/plugins/cache/m/review/1.0.0/.claude-plugin/plugin.json",
-        r#"{"name": "review"}"#,
+        &format!("{base}/.claude-plugin/plugin.json"),
+        r#"{"name":"review","skills":["skills/pr-check","extras/notes","../outside","missing"]}"#,
     );
+    for file in [
+        "skills/pr-check/SKILL.md",
+        "skills/scan-only/SKILL.md",
+        "skills/nested/child/SKILL.md",
+        "extras/notes/SKILL.md",
+        ".mcp.json",
+        "mcp.json",
+        "mcp_config.json",
+        "extras/.mcp.json",
+    ] {
+        f.write(&format!("{base}/{file}"), "{}");
+    }
     f.write(
-        "home/.claude/plugins/cache/m/review/1.0.0/skills/pr-check/SKILL.md",
-        "x",
+        "home/.claude/plugins/cache/m/示例 插件/outside/SKILL.md",
+        "outside",
     );
-    f.write("home/.claude/plugins/cache/m/review/1.0.0/.mcp.json", "{}");
     f.write(
         "home/.claude/plugins/installed_plugins.json",
-        r#"{"version": 2, "plugins": {"review@m": [{"scope": "user", "installPath": "ROOT", "version": "1.0.0"}]}}"#,
+        &serde_json::json!({
+            "version": 2,
+            "plugins": {"review@m": [{"scope":"user","installPath":root,"version":"1.0.0"}]}
+        })
+        .to_string(),
     );
-    let mut inventory = packages::discover(&f.roots);
-    let install_path = root.to_string_lossy().into_owned();
-    inventory.packages.iter_mut().for_each(|entry| {
-        if entry.name == "review" {
-            entry.install_path = Some(install_path.clone());
-        }
-    });
-    let detail = packages::detail(&inventory, &inventory.packages[0].id)
-        .unwrap()
-        .expect("detail");
-    assert_eq!(detail.contents.skills, vec!["pr-check"]);
-    assert_eq!(detail.contents.mcp_files, vec![".mcp.json"]);
+    let read = || {
+        let inventory = f.discover();
+        let package = entry(&inventory, "claude_code", "review");
+        packages::detail(&inventory, &package.id).unwrap().unwrap()
+    };
+    let detail = read();
+    assert_eq!(detail.root.as_deref().map(Path::new), Some(root.as_path()));
+    assert_eq!(detail.contents.skills, ["notes", "pr-check", "scan-only"]);
+    assert_eq!(
+        detail.contents.mcp_files,
+        [".mcp.json", "mcp.json", "mcp_config.json"]
+    );
+
+    fs::rename(&root, root.with_file_name("moved")).unwrap();
+    let missing = read();
+    assert!(missing.root.is_none());
+    assert!(missing.contents.skills.is_empty());
+    assert!(missing.contents.mcp_files.is_empty());
 }
 
 #[test]
@@ -642,9 +664,8 @@ fn dsh_install_and_uninstall_pin_the_desktop_plugin_command() {
             "@deepseek-ai/dsh-base"
         ]
     );
-    // The install guard accepts the DSH option the marker detected; running
-    // it in a test would launch the real CLI, so only the guard-rejection
-    // side is exercised (Pi-only directory refuses DSH).
+    // Reject a Pi-only source before running any command. The isolated
+    // CLI test below covers the full DSH lifecycle.
     let f = Fixture::new();
     let plain = f.dir("external/pi-only");
     f.write("external/pi-only/package.json", r#"{"name": "pi-only"}"#);
@@ -975,14 +996,165 @@ fn dsh_bundle_declarations_edit_the_desktop_profile_safely() {
     noending_lib::packages::dsh::undeclare_bundle(&roots, "y").unwrap();
 }
 
+// Resolve each management command to a disposable shim in a separate
+// process. Assert the resolution before testing even the refusal paths.
+fn run_with_package_clis(f: &Fixture, test: &str, tools: &[&str], script: &str) -> bool {
+    const CHILD: &str = "NOENDING_TEST_PACKAGE_COMMAND";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        let bin = std::env::current_dir().unwrap().join("bin");
+        for name in tools {
+            let path = noending_lib::platform::exec_resolver::resolve_executable(name).unwrap();
+            assert_eq!(
+                path.parent().unwrap().canonicalize().unwrap(),
+                bin.canonicalize().unwrap()
+            );
+        }
+        return true;
+    }
+    for tool in tools {
+        #[cfg(windows)]
+        f.write(&format!("bin/{tool}.cmd"), script);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shim = f.write(&format!("bin/{tool}"), script);
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .current_dir(&f.root)
+        .env(CHILD, test)
+        .env("HOME", &f.roots.home)
+        .env("USERPROFILE", &f.roots.home)
+        .env("CODEX_HOME", &f.roots.codex)
+        .env("CLAUDE_CONFIG_DIR", &f.roots.claude)
+        .env("DSH_HOME", "custom dsh home")
+        .env(
+            "TEST_SOURCE",
+            f.dir("local package").canonicalize().unwrap(),
+        )
+        .env("PATH", f.root.join("bin"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[test]
+fn marketplace_validates_before_invoking_only_selected_tools_and_protects_builtins() {
+    use noending_lib::domain::AgentTool::{ClaudeCode, Codex};
+    let f = Fixture::new();
+    #[cfg(windows)]
+    let script = r#"@echo off
+if "%~1"=="--version" exit /b 0
+echo %~n0 %~1 %~2 %~3>>calls
+"#;
+    #[cfg(unix)]
+    let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then exit 0; fi
+echo "${0##*/} $1 $2 $3" >>calls
+"#;
+    if !run_with_package_clis(
+        &f,
+        "marketplace_validates_before_invoking_only_selected_tools_and_protects_builtins",
+        &["codex", "claude", "agy"],
+        script,
+    ) {
+        return;
+    }
+    let market = f.dir("dual market");
+    f.write(
+        "dual market/.claude-plugin/marketplace.json",
+        r#"{"name":"team","plugins":[{"name":"review"}]}"#,
+    );
+    f.write(
+        "dual market/.agents/plugins/marketplace.json",
+        r#"{"name":"team","plugins":[{"name":"docs"},{"name":"-bad"}]}"#,
+    );
+    let install = |claude: &[&str], codex: &[&str]| {
+        packages::install_local_marketplace(
+            market.to_str().unwrap(),
+            &[
+                (ClaudeCode, claude.iter().map(|s| s.to_string()).collect()),
+                (Codex, codex.iter().map(|s| s.to_string()).collect()),
+            ],
+        )
+    };
+    for invalid in ["ghost", "-bad"] {
+        assert!(install(&["review"], &["docs", invalid]).is_err());
+    }
+    assert!(install(&[], &[]).is_err());
+
+    let config = f.write(
+        "home/.codex/config.toml",
+        r#"
+[plugins."chrome@openai-bundled"]
+enabled = true
+[plugins."app@openai-primary-runtime"]
+enabled = false
+[plugins."docs@team"]
+enabled = true
+"#,
+    );
+    let before = fs::read(&config).unwrap();
+    f.write(
+        "home/.gemini/config/plugins/identity/plugin.json",
+        r#"{"name":"noending-identity"}"#,
+    );
+    let inventory = f.discover();
+    for (agent, name) in [
+        ("codex", "chrome"),
+        ("codex", "app"),
+        ("antigravity", "noending-identity"),
+    ] {
+        let builtin = entry(&inventory, agent, name);
+        let error = packages::uninstall(&f.roots, &inventory, &builtin.id).unwrap_err();
+        assert!(error.to_string().contains(if agent == "codex" {
+            "不支持卸载"
+        } else {
+            "内置"
+        }));
+    }
+    assert_eq!(fs::read(&config).unwrap(), before);
+    assert!(!Path::new("calls").exists());
+
+    assert!(install(&["review"], &[])
+        .unwrap()
+        .message
+        .contains("已安装 1 个插件"));
+    assert_eq!(
+        fs::read_to_string("calls").unwrap().trim(),
+        "claude plugin install review"
+    );
+    fs::write("calls", "").unwrap();
+    assert!(install(&[], &["docs"])
+        .unwrap()
+        .message
+        .contains("已安装 1 个插件"));
+    let docs = entry(&inventory, "codex", "docs");
+    packages::uninstall(&f.roots, &inventory, &docs.id).unwrap();
+    assert_eq!(
+        fs::read_to_string("calls")
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "codex plugin marketplace add",
+            "codex plugin add docs@team",
+            "codex plugin remove docs@team",
+        ]
+    );
+}
+
 #[test]
 fn dsh_uses_the_configured_home_and_preserves_declarations_on_failed_uninstall() {
-    const CHILD: &str = "NOENDING_TEST_DSH_UNINSTALL";
     const BUNDLE: &str = "@example/dsh-extra";
-    const INITIAL: &str = r#"{
-        "dependencies": {"@example/dsh-extra": "1.0.0"},
-        "dsh": {"profile": {"bundles": ["@example/dsh-extra", "@example/keep"]}}
-    }"#;
     const AFTER_NATIVE_REMOVAL: &str = r#"{
         "dependencies": {},
         "dsh": {"profile": {"bundles": ["@example/dsh-extra", "@example/keep"]}},
@@ -990,56 +1162,41 @@ fn dsh_uses_the_configured_home_and_preserves_declarations_on_failed_uninstall()
     }"#;
 
     let mut f = Fixture::new();
-    if std::env::var_os(CHILD).is_none() {
-        #[cfg(windows)]
-        let shim = f.write(
-            "bin/dsh.cmd",
-            r#"@echo off
+    #[cfg(windows)]
+    let script = r#"@echo off
 if "%~1"=="--version" exit /b 0
+if "%~1 %~2 %~3 %~4"=="plugin --profile desktop add" (
+    if not "%~5"=="link:%TEST_SOURCE%" exit /b 2
+    echo add>>calls
+    if exist "%DSH_HOME%\fail" (echo simulated DSH install failure 1>&2 & exit /b 7)
+    copy /y "%DSH_HOME%\installed.json" "%DSH_HOME%\profiles\desktop\package.json" >nul
+    exit /b 0
+)
 if not "%~1 %~2 %~3 %~4 %~5"=="plugin --profile desktop remove @example/dsh-extra" exit /b 2
 if exist "%DSH_HOME%\fail" (echo simulated DSH uninstall failure 1>&2 & exit /b 7)
 copy /y "%DSH_HOME%\after.json" "%DSH_HOME%\profiles\desktop\package.json" >nul
-"#,
-        );
-        #[cfg(unix)]
-        let shim = {
-            use std::os::unix::fs::PermissionsExt;
-
-            let shim = f.write(
-                "bin/dsh",
-                r#"#!/bin/sh
+"#;
+    #[cfg(unix)]
+    let script = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then exit 0; fi
+if [ "$1 $2 $3 $4" = "plugin --profile desktop add" ]; then
+    [ "$5" = "link:$TEST_SOURCE" ] || exit 2
+    echo add >>calls
+    if [ -f "$DSH_HOME/fail" ]; then echo "simulated DSH install failure" >&2; exit 7; fi
+    exec /bin/cp "$DSH_HOME/installed.json" "$DSH_HOME/profiles/desktop/package.json"
+fi
 if [ "$*" != "plugin --profile desktop remove @example/dsh-extra" ]; then exit 2; fi
 if [ -f "$DSH_HOME/fail" ]; then echo "simulated DSH uninstall failure" >&2; exit 7; fi
-cp "$DSH_HOME/after.json" "$DSH_HOME/profiles/desktop/package.json"
-"#,
-            );
-            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-            shim
-        };
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let paths = std::iter::once(shim.parent().unwrap().to_path_buf())
-            .chain(std::env::split_paths(&path));
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "dsh_uses_the_configured_home_and_preserves_declarations_on_failed_uninstall",
-            ])
-            .current_dir(&f.root)
-            .env(CHILD, "1")
-            .env("DSH_HOME", "custom dsh home")
-            .env("PATH", std::env::join_paths(paths).unwrap())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+exec /bin/cp "$DSH_HOME/after.json" "$DSH_HOME/profiles/desktop/package.json"
+"#;
+    if !run_with_package_clis(
+        &f,
+        "dsh_uses_the_configured_home_and_preserves_declarations_on_failed_uninstall",
+        &["dsh"],
+        script,
+    ) {
         return;
     }
-
     let cwd = std::env::current_dir().unwrap();
     f.roots.dsh = Roots::current().unwrap().dsh;
     assert_eq!(f.roots.dsh, cwd.join("custom dsh home"));
@@ -1053,11 +1210,48 @@ cp "$DSH_HOME/after.json" "$DSH_HOME/profiles/desktop/package.json"
     );
     let manifest = f.roots.dsh.join("profiles/desktop/package.json");
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-    fs::write(&manifest, INITIAL).unwrap();
-    fs::write(f.roots.dsh.join("after.json"), AFTER_NATIVE_REMOVAL).unwrap();
+    let source = cwd.join("local package");
+    let package = source.join("package.json");
+    let install = || {
+        packages::install_local(
+            source.to_str().unwrap(),
+            &[noending_lib::domain::AgentTool::Dsh],
+        )
+    };
+    let clean = r#"{"dsh":{"profile":{"bundles":["@example/keep"]}}}"#;
+    fs::write(&manifest, clean).unwrap();
+    fs::write(&package, r#"{"dsh":{"bundle":{}}}"#).unwrap();
+    assert!(install().unwrap_err().to_string().contains("缺少 name"));
+    assert!(!cwd.join("calls").exists());
+
+    let source_json = r#"{"name":"@example/dsh-extra","dsh":{"bundle":{"patch":"example.yml"}}}"#;
+    fs::write(&package, source_json).unwrap();
+    let preview = packages::preview_import(source.to_str().unwrap()).unwrap();
+    assert_eq!(preview.options[0].name, BUNDLE);
     let fail = f.roots.dsh.join("fail");
     fs::write(&fail, "").unwrap();
+    assert!(install()
+        .unwrap_err()
+        .to_string()
+        .contains("simulated DSH install failure"));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), clean);
 
+    fs::remove_file(&fail).unwrap();
+    let installed = serde_json::json!({
+        "dependencies": {"@example/dsh-extra": "link:local"},
+        "dsh": {"profile": {"bundles": ["@example/keep"]}}
+    });
+    fs::write(f.roots.dsh.join("installed.json"), installed.to_string()).unwrap();
+    install().unwrap();
+    let initial = fs::read_to_string(&manifest).unwrap();
+    let profile: serde_json::Value = serde_json::from_str(&initial).unwrap();
+    assert_eq!(
+        profile["dsh"]["profile"]["bundles"],
+        serde_json::json!(["@example/keep", BUNDLE])
+    );
+    assert_eq!(profile["dependencies"], installed["dependencies"]);
+    fs::write(f.roots.dsh.join("after.json"), AFTER_NATIVE_REMOVAL).unwrap();
+    fs::write(&fail, "").unwrap();
     let inventory = f.discover();
     assert!(inventory
         .packages
@@ -1069,7 +1263,7 @@ cp "$DSH_HOME/after.json" "$DSH_HOME/profiles/desktop/package.json"
     assert!(error
         .to_string()
         .contains("simulated DSH uninstall failure"));
-    assert_eq!(fs::read_to_string(&manifest).unwrap(), INITIAL);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), initial);
     assert_eq!(entry(&f.discover(), "dsh", BUNDLE).id, bundle.id);
 
     fs::remove_file(&fail).unwrap();
@@ -1093,6 +1287,7 @@ cp "$DSH_HOME/after.json" "$DSH_HOME/profiles/desktop/package.json"
         fs::read_to_string(&manifest).unwrap(),
         format!("{}\n", serde_json::to_string_pretty(&result).unwrap())
     );
+    assert_eq!(fs::read_to_string(package).unwrap(), source_json);
     assert!(fs::read_to_string(default_manifest)
         .unwrap()
         .contains("@example/default-home"));

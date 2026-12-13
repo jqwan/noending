@@ -127,6 +127,9 @@ pub fn uninstall(
     id: &str,
 ) -> Result<PackageOperationResult> {
     let entry = locate(inventory, id)?;
+    if entry.origin == Origin::Bundled || !entry.capabilities.uninstall {
+        return Err(other("该插件包不支持卸载"));
+    }
     let agent = entry
         .agent
         .ok_or_else(|| other("该插件包没有所属 运行工具，无法卸载"))?;
@@ -155,6 +158,9 @@ pub fn set_enabled(
     enable: bool,
 ) -> Result<PackageOperationResult> {
     let entry = locate(inventory, id)?;
+    if !entry.capabilities.toggle {
+        return Err(other("该插件包不支持启停"));
+    }
     files::check_revision(&entry.revision, expected_revision)?;
     let action = if enable {
         PackageAction::Enable
@@ -195,15 +201,10 @@ fn locate<'a>(inventory: &'a PackageInventory, id: &str) -> Result<&'a PackageEn
         .iter()
         .find(|entry| entry.id == id)
         .ok_or_else(|| other("插件包已不存在，请刷新"))?;
-    // Codex's bundled markets are ordinary config.toml entries — writing
-    // `enabled` there is exactly how the agent tool itself toggles them, so
-    // Bundled is not blocked here (capability flags already gate the UI).
-    // NoEnding's own built-ins stay app-managed.
+    // Both actions reject app-managed plugins. Each caller also checks its
+    // own capability because a bundled package may allow only toggling.
     if entry.origin == Origin::NoEndingManaged {
         return Err(other("NoEnding 内置插件包由应用管理，不能在这里操作"));
-    }
-    if !entry.capabilities.toggle && !entry.capabilities.uninstall {
-        return Err(other("该 运行工具 未提供插件包管理命令"));
     }
     Ok(entry)
 }
@@ -272,15 +273,12 @@ pub fn install_local_marketplace(
 ) -> Result<PackageOperationResult> {
     let canonical = super::imported::canonical_dir(raw_path)?;
     let path = canonical.to_string_lossy().into_owned();
-    if selections.is_empty() {
-        return Err(other("请选择要安装的插件"));
-    }
     let markets = super::imported::installable_marketplaces(&canonical);
-    let mut installed = 0;
-    for (agent, plugins) in selections {
-        if plugins.is_empty() {
-            return Err(other("请选择要安装的插件"));
-        }
+    // An unchecked market may arrive as an empty group from an older UI.
+    // Validate every selected target before registering even the first market.
+    let mut commands = Vec::new();
+    let mut count = 0;
+    for (agent, plugins) in selections.iter().filter(|(_, plugins)| !plugins.is_empty()) {
         let market = markets
             .iter()
             .find(|(_, kind)| kind.agent() == *agent)
@@ -294,23 +292,27 @@ pub fn install_local_marketplace(
         if market_name.is_empty() {
             return Err(other("市场清单缺少 name，无法注册"));
         }
+        if *agent == AgentTool::Codex {
+            commands.push((*agent, marketplace_add_args(&path)));
+        }
         for plugin in plugins {
             if !listed.iter().any(|entry| entry.name == *plugin) {
                 return Err(other(format!("市场清单里没有插件「{plugin}」")));
             }
-        }
-        if *agent == AgentTool::Codex {
-            run_cli(AgentTool::Codex, &marketplace_add_args(&path), &[])?;
-        }
-        for plugin in plugins {
             let args = marketplace_install_args(*agent, plugin, &path, &market_name)?;
-            run_cli(*agent, &args, &[])?;
-            installed += 1;
+            commands.push((*agent, args));
+            count += 1;
         }
+    }
+    if count == 0 {
+        return Err(other("请选择要安装的插件"));
+    }
+    for (agent, args) in commands {
+        run_cli(agent, &args, &[])?;
     }
     Ok(PackageOperationResult {
         message: format!(
-            "已安装 {installed} 个插件；本地市场已注册到 运行工具，目录需保留在原处；已有终端请重新加载或重新打开"
+            "已安装 {count} 个插件；本地市场已注册到 运行工具，目录需保留在原处；已有终端请重新加载或重新打开"
         ),
     })
 }
@@ -364,10 +366,11 @@ pub fn install_local(raw_path: &str, agents: &[AgentTool]) -> Result<PackageOper
 }
 
 fn install_dsh(source: &Path, args: &[String]) -> Result<()> {
-    let (name, _) = super::imported::read_manifest_meta(source);
-    if name.is_empty() {
+    let (name, _) = super::imported::read_manifest_meta(&source.join("package.json"));
+    if name.trim().is_empty() {
         return Err(other("源目录 package.json 缺少 name，无法声明插件包"));
     }
+    validate_target(&name)?;
     let roots = Roots::current()?;
     let _guard = DSH_MUTATION
         .lock()

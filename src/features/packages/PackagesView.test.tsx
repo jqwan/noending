@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
 import PackagesView from "./PackagesView";
@@ -69,7 +70,7 @@ beforeEach(() => {
   vi.mocked(api.installLocalPackage).mockResolvedValue({ message: "已安装到 1 个 运行工具" });
   vi.mocked(api.previewImportPackage).mockImplementation(async path => ({
     path, kind: "package" as const,
-    options: [{ agent: "pi" as const, manifest: "plugin.json", name: "toolkit", description: "Imported toolkit", plugins: [] }],
+    options: [{ agent: "pi" as const, manifest: "package.json", name: "toolkit", description: "Imported toolkit", plugins: [] }],
   }));
   vi.mocked(api.installLocalMarketplace).mockResolvedValue({ message: "已安装 2 个插件" });
 });
@@ -174,22 +175,33 @@ it("keeps read-only surfaces for entries whose AgentTool exposes no management",
   expect(screen.queryByRole("button", { name: "启用" })).toBeNull();
 });
 
-it("installs a single-format directory straight to its matched agent without registering", async () => {
+it("keeps a picked Windows directory on install failure and retries only the matched tool", async () => {
+  const folder = "D:\\插件 测试\\toolkit";
+  const canonical = "\\\\?\\" + folder;
+  vi.mocked(open).mockResolvedValueOnce(folder);
+  vi.mocked(api.previewImportPackage).mockResolvedValueOnce({
+    path: canonical, kind: "package",
+    options: [{ agent: "pi", manifest: "package.json", name: "toolkit", description: "", plugins: [] }],
+  });
+  vi.mocked(api.installLocalPackage).mockRejectedValueOnce("Pi 安装失败");
   render(<PackagesView navigate={navigation} />);
   fireEvent.click(await screen.findByRole("button", { name: "导入插件包" }));
-  const dialog = await screen.findByRole("dialog", { name: "导入插件包" });
-  fireEvent.change(within(dialog).getByLabelText("插件包目录"), { target: { value: "/external/toolkit" } });
-  // The preview derives the only installable target from the manifest; there
-  // is no selection control for a single-format directory.
-  expect(await within(dialog).findByText("toolkit")).toBeTruthy();
-  expect(within(dialog).getByText("plugin.json")).toBeTruthy();
-  expect(within(dialog).getByText("将安装到 Pi")).toBeTruthy();
-  expect(within(dialog).queryByRole("checkbox")).toBeNull();
-  fireEvent.click(within(dialog).getByRole("button", { name: "安装" }));
-  await vi.waitFor(() => expect(api.installLocalPackage).toHaveBeenCalledWith("/external/toolkit", ["pi"]));
-  // The install is the whole flow — the dialog closes and the board refresh
-  // toast carries the result. Nothing is registered or rolled back.
-  await vi.waitFor(() => expect(within(dialog).queryByRole("dialog", { name: "导入插件包" })).toBeNull());
+  const dialog = within(await screen.findByRole("dialog", { name: "导入插件包" }));
+  fireEvent.click(dialog.getByRole("button", { name: "选择目录" }));
+  expect(await dialog.findByText("toolkit")).toBeTruthy();
+  expect(api.previewImportPackage).toHaveBeenCalledWith(folder);
+  expect(dialog.getByText("package.json")).toBeTruthy();
+  expect(dialog.getByText("将安装到 Pi")).toBeTruthy();
+  expect(dialog.queryByRole("checkbox")).toBeNull();
+  expect(api.installLocalPackage).not.toHaveBeenCalled();
+
+  fireEvent.click(dialog.getByRole("button", { name: "安装" }));
+  expect((await dialog.findByRole("alert")).textContent).toContain("Pi 安装失败");
+  expect(dialog.getByLabelText("插件包目录")).toHaveProperty("value", folder);
+  expect(showToast).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "安装" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "导入插件包" })).toBeNull());
+  expect(vi.mocked(api.installLocalPackage).mock.calls).toEqual([[canonical, ["pi"]], [canonical, ["pi"]]]);
   expect(showToast).toHaveBeenCalledWith("已安装到 1 个 运行工具");
 });
 
@@ -215,7 +227,7 @@ it("offers every format of a dual-manifest directory and installs only the check
   // Uncheck one — only the other agent is installed.
   fireEvent.click(within(dialog).getByRole("checkbox", { name: /Pi/ }));
   fireEvent.click(within(dialog).getByRole("button", { name: "安装" }));
-  await vi.waitFor(() => expect(api.installLocalPackage).toHaveBeenCalledWith("/external/dual", ["antigravity"]));
+  await waitFor(() => expect(api.installLocalPackage).toHaveBeenCalledWith("/external/dual", ["antigravity"]));
 });
 
 it("installs selected plugins from a local marketplace directory", async () => {
@@ -243,9 +255,40 @@ it("installs selected plugins from a local marketplace directory", async () => {
   expect(boxes.every(box => (box as HTMLInputElement).checked)).toBe(true);
   fireEvent.click(within(dialog).getByRole("checkbox", { name: /docs/ }));
   fireEvent.click(within(dialog).getByRole("button", { name: "安装" }));
-  await vi.waitFor(() => expect(api.installLocalMarketplace).toHaveBeenCalledWith("/external/my-market", [
+  await waitFor(() => expect(api.installLocalMarketplace).toHaveBeenCalledWith("/external/my-market", [
     { agent: "claude_code", plugins: ["review"] },
   ]));
+  expect(api.installLocalPackage).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["claude_code", "review"],
+  ["codex", "docs"],
+])("omits unchecked markets when installing only to %s", async (agent, plugin) => {
+  vi.mocked(api.previewImportPackage).mockResolvedValueOnce({
+    path: "/external/dual-market", kind: "marketplace",
+    options: [
+      { agent: "claude_code", manifest: ".claude-plugin/marketplace.json", name: "team", description: "",
+        plugins: [{ name: "review", description: "" }] },
+      { agent: "codex", manifest: ".agents/plugins/marketplace.json", name: "team", description: "",
+        plugins: [{ name: "docs", description: "" }] },
+    ],
+  });
+  render(<PackagesView navigate={navigation} />);
+  fireEvent.click(await screen.findByRole("button", { name: "导入插件包" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "导入插件包" }));
+  fireEvent.change(dialog.getByLabelText("插件包目录"), { target: { value: "/external/dual-market" } });
+  const install = dialog.getByRole("button", { name: "安装" });
+  const boxes = await dialog.findAllByRole("checkbox");
+  expect(boxes).toHaveLength(2);
+  boxes.forEach(box => fireEvent.click(box));
+  expect(install).toHaveProperty("disabled", true);
+  fireEvent.click(dialog.getByRole("checkbox", { name: plugin }));
+  fireEvent.click(install);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(vi.mocked(api.installLocalMarketplace).mock.calls).toEqual([
+    ["/external/dual-market", [{ agent, plugins: [plugin] }]],
+  ]);
   expect(api.installLocalPackage).not.toHaveBeenCalled();
 });
 
@@ -266,20 +309,20 @@ it("uninstalls through the confirm dialog and returns to the board when the entr
   const dialog = await screen.findByRole("dialog", { name: "卸载插件包" });
   expect(within(dialog).getByText(/原生命令卸载/)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "卸载" }));
-  await vi.waitFor(() => expect(api.uninstallPackage).toHaveBeenCalledWith("pkg-codex-review"));
-  await vi.waitFor(() => expect(navigation).toHaveBeenCalledWith({ view: "packages" }));
+  await waitFor(() => expect(api.uninstallPackage).toHaveBeenCalledWith("pkg-codex-review"));
+  await waitFor(() => expect(navigation).toHaveBeenCalledWith({ view: "packages" }));
 });
 
 it("toggles user level directly from the header icon button", async () => {
   const { unmount } = render(<PackageDetailView packageId="pkg-codex-review" initialTitle="review" navigate={navigation} />);
   fireEvent.click(await screen.findByRole("button", { name: "停用" }));
-  await vi.waitFor(() => expect(api.disablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
+  await waitFor(() => expect(api.disablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
   unmount();
 
   inventory = { packages: [entry({ scopes: [{ scope: "user", state: "disabled", config_path: "c", config_exists: true, project_path: null }] })], warnings: [] };
   render(<PackageDetailView packageId="pkg-codex-review" initialTitle="review" navigate={navigation} />);
   fireEvent.click(await screen.findByRole("button", { name: "启用" }));
-  await vi.waitFor(() => expect(api.enablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
+  await waitFor(() => expect(api.enablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
 });
 
 it("shows the empty and unreadable states without pretending data exists", async () => {
@@ -295,7 +338,7 @@ it("treats a never-written switch as off: gray button, click enables", async () 
   inventory = { packages: [entry({ scopes: [{ scope: "user", state: "unset", config_path: "c", config_exists: false, project_path: null }] })], warnings: [] };
   render(<PackageTestApp />);
   fireEvent.click(await screen.findByRole("button", { name: "启用" }));
-  await vi.waitFor(() => expect(api.enablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
+  await waitFor(() => expect(api.enablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
   expect(api.disablePackage).not.toHaveBeenCalled();
 });
 
@@ -338,8 +381,8 @@ it("uninstalls from the card through a confirm dialog", async () => {
   const dialog = await screen.findByRole("dialog", { name: "卸载插件包" });
   expect(within(dialog).getByText(/原生命令卸载/)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "卸载" }));
-  await vi.waitFor(() => expect(api.uninstallPackage).toHaveBeenCalledWith("pkg-codex-review"));
-  await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "卸载插件包" })).toBeNull());
+  await waitFor(() => expect(api.uninstallPackage).toHaveBeenCalledWith("pkg-codex-review"));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "卸载插件包" })).toBeNull());
 });
 
 it("shows the desktop-only dsh bundle as manageable with unknown enablement", async () => {
@@ -369,7 +412,7 @@ it("gives the AgentTool detail package block the same direct toggle", async () =
   expect(screen.queryByText("已启用")).toBeNull();
   // Same direct user-level toggle as the board cards.
   fireEvent.click(screen.getByRole("button", { name: "停用" }));
-  await vi.waitFor(() => expect(api.disablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
+  await waitFor(() => expect(api.disablePackage).toHaveBeenCalledWith("pkg-codex-review", "r1"));
   expect(navigation).not.toHaveBeenCalled();
   fireEvent.click(row);
   expect(navigation).toHaveBeenCalledWith(expect.objectContaining({ view: "package", packageId: "pkg-codex-review" }));

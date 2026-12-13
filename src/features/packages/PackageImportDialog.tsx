@@ -69,10 +69,10 @@ export default function PackageImportDialog({ onClose, onDone }: {
       : s));
   const pluginsOf = (agent: AgentTool, list: Selection[]) => list.find(s => s.agent === agent)?.plugins ?? [];
 
-  const ready = preview !== null && !previewError && !previewing
-    && (preview.kind === "marketplace"
-      ? selections.some(s => s.plugins.length > 0)
-      : selections.length > 0);
+  const selected = preview?.kind === "marketplace"
+    ? selections.filter(s => s.plugins.length > 0)
+    : selections;
+  const ready = preview !== null && !previewError && !previewing && selected.length > 0;
 
   const submit = async () => {
     if (busy || !ready || !preview) return;
@@ -80,8 +80,8 @@ export default function PackageImportDialog({ onClose, onDone }: {
     setError("");
     try {
       const result = preview.kind === "marketplace"
-        ? await api.installLocalMarketplace(preview.path, selections)
-        : await api.installLocalPackage(preview.path, selections.map(s => s.agent));
+        ? await api.installLocalMarketplace(preview.path, selected)
+        : await api.installLocalPackage(preview.path, selected.map(s => s.agent));
       onDone(result.message);
     } catch (e) {
       setError(String(e));

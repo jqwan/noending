@@ -11,6 +11,7 @@
 
 - [后台运行](guides/background.md)介绍关窗、登录启动、完全退出以及正式版和开发版之间的复用。
 - [工作区互联](guides/workspace-links.md)介绍通过 Tailscale 在两台电脑上的共享会话之间收发信。
+- [插件包](guides/packages.md)介绍本地目录和市场导入、原生启停、卸载及包内资源的显示范围。
 - [CLI 使用说明](guides/cli.md)：独立命令的安装、查询、编辑、同步及提取。
 - [MCP 使用说明](guides/mcp.md)：stdio 服务接入、工具与请求语义。
 - [会话指令](guides/session-schedules.md)：设置单次或周期提示，管理模板并查看投递结果。
@@ -23,6 +24,7 @@
 - 工程结构和通用开发约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
 - [前端开发规范](development/frontend.md)：修改前端前必读，集中维护视觉、公共组件、布局、导航、状态及交互约定。
 - [测试开发规范](development/testing.md)涵盖用例设计、回归覆盖和验证命令。
+- [插件包 Windows 实机验收](development/packages-windows-test.md)列出隔离环境、各工具操作和结果核对步骤。
 
 ## 临时开发材料（不提交）
 
