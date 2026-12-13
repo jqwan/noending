@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import MobileApp from "./MobileApp";
 import { MobileError, type MobileApi, type Session, type Status, type HistoryPage } from "./contracts";
@@ -40,18 +40,26 @@ it("does not read business data before pairing; waits for desktop approval and c
   expect(api.sessions).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "测试手机" } });
   fireEvent.change(screen.getByLabelText("配对码"), { target: { value: "ABCDEFGH" } });
+  expect(screen.getByRole("button", { name: "请求配对" })).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByLabelText("配对码"), { target: { value: "abcd ef09" } });
+  fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "机".repeat(65) } });
+  expect(screen.getByRole("button", { name: "请求配对" })).toHaveProperty("disabled", true);
+  expect(api.pair).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "  测试手机  " } });
   fireEvent.click(screen.getByRole("button", { name: "请求配对" }));
   await screen.findByRole("heading", { name: "等待电脑确认" });
-  expect(api.pair).toHaveBeenCalledWith("ABCDEFGH", "测试手机");
+  expect(api.pair).toHaveBeenCalledWith("ABCDEF09", "测试手机");
   expect(api.sessions).not.toHaveBeenCalled();
   setStatus(authorized); online();
   await openSession();
+  localStorage.setItem("noending.mobile.pending.v1", "pending");
   offline();
   expect(screen.getByRole("heading", { name: "暂时无法连接电脑" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
   setStatus(denied); online();
   await screen.findByRole("heading", { name: "授权此设备" });
   expect(screen.queryByText("历史消息甲")).toBeNull();
+  expect(localStorage.getItem("noending.mobile.pending.v1")).toBeNull();
 });
 
 it("recovers a lost response using the original receipt, never resends automatically, persists no message body", async () => {
@@ -75,6 +83,8 @@ it("recovers a lost response using the original receipt, never resends automatic
   expect(api.sendMessage).toHaveBeenCalledTimes(1);
   expect(localStorage.getItem("noending.mobile.pending.v1")).toBeNull();
   expect((screen.getByLabelText("消息内容") as HTMLTextAreaElement).value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "关闭操作提示" }));
+  expect(screen.queryByText("已提交到终端；请查看会话运行情况。")).toBeNull();
 });
 
 it("catches up across multiple pages after reconnect, deduplicates overlap and replaces rewritten history generation", async () => {
@@ -106,7 +116,8 @@ it("navigates read-only projects/tasks and does not display old session response
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", { name: /原会话 A/ }));
   await waitFor(() => expect(api.history).toHaveBeenCalled());
-  fireEvent.click(screen.getByRole("button", { name: "项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(await screen.findByRole("button", { name: "项目" }));
   fireEvent.click(await screen.findByRole("button", { name: /测试项目/ }));
   fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
   await screen.findByText("事项进度");
@@ -172,7 +183,10 @@ it("labels remote workspace users and sessions separately from local senders wit
 
 it("only resumes on explicit tap and routes contact from an agent profile to its session", async () => {
   const { api } = mock();
-  vi.mocked(api.agents).mockResolvedValue([{ id: "agent", name: "测试智能体", intro: "", project_id: "agent-project" }]);
+  vi.mocked(api.agents).mockResolvedValue([
+    { id: "agent", name: "测试智能体", intro: "个人简介".repeat(30), project_id: "agent-project" },
+    { id: "agent-2", name: "其他伙伴", intro: "", project_id: null },
+  ]);
   vi.mocked(api.session).mockResolvedValue({ ...session, live: false, activity: null, can_resume: true });
   render(<MobileApp api={api} />);
   await openSession();
@@ -180,12 +194,16 @@ it("only resumes on explicit tap and routes contact from an agent profile to its
   fireEvent.click(await screen.findByRole("button", { name: "接续原会话" }));
   await screen.findByText("原会话接续请求已确认。");
   expect(vi.mocked(api.resume).mock.calls[0][0]).toMatchObject({ kind: "session", action: "resume", target: "a" });
-  fireEvent.click(screen.getByRole("button", { name: "智能体" }));
-  fireEvent.click(await screen.findByRole("button", { name: "测试智能体" }));
+  act(() => history.back());
+  fireEvent.click(await screen.findByRole("button", { name: "智能体" }));
+  await screen.findByRole("button", { name: "其他伙伴" });
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索智能体" }), { target: { value: "测试" } });
+  expect(screen.queryByRole("button", { name: "其他伙伴" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^测试智能体/ }));
   await screen.findByRole("heading", { name: "测试智能体" });
   expect(screen.queryByLabelText("消息内容")).toBeNull();
   expect(api.mailbox).not.toHaveBeenCalled();
-  expect(api.sessions).toHaveBeenCalledWith("agent-project");
+  await waitFor(() => expect(api.sessions).toHaveBeenCalledWith("agent-project"));
   await openSession();
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "尚未运行" } });
   expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
@@ -196,5 +214,98 @@ it("only resumes on explicit tap and routes contact from an agent profile to its
   await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
   expect(vi.mocked(api.send).mock.calls[0][0]).toMatchObject({ kind: "session", action: "send", target: "a" });
   await waitFor(() => expect(api.mailbox).toHaveBeenCalledWith("a"));
+  expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
+it("restores list search and scroll on Back, with no private route data in the URL or history state", async () => {
+  const { api } = mock();
+  const href = location.href;
+  vi.mocked(api.sessions).mockResolvedValue([
+    { ...session, id: "private-session-id", title: "查阅方案原件" },
+    { ...session, id: "other", title: "其他事项" },
+  ]);
+  render(<MobileApp api={api} />);
+  await screen.findByRole("button", { name: /其他事项/ });
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索会话" }), { target: { value: "方案" } });
+  expect(screen.queryByRole("button", { name: /其他事项/ })).toBeNull();
+  const list = screen.getByRole("main");
+  list.scrollTop = 360;
+  fireEvent.click(screen.getByRole("button", { name: /查阅方案原件/ }));
+  await screen.findByText("历史消息甲");
+  expect(screen.queryByRole("navigation")).toBeNull();
+  expect(location.href).toBe(href);
+  expect(history.state).toEqual({ mobileNavigation: expect.stringMatching(/^[0-9-]+$/), index: 1 });
+  act(() => history.back());
+  await screen.findByRole("button", { name: /查阅方案原件/ });
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "方案");
+  expect(screen.getByRole("main").scrollTop).toBe(360);
+  act(() => history.forward());
+  await screen.findByText("历史消息甲");
+  expect(api.session).toHaveBeenLastCalledWith("private-session-id");
+});
+
+it("retains older history and independent drafts across tabs, then catches up without reloading the first page", async () => {
+  const { api } = mock();
+  vi.mocked(api.history).mockImplementation(async (_id, params) => {
+    if (params?.before_ordinal === 2) return page([message(1, "更早的记录")], 1, 2);
+    if (params?.after_ordinal === 2) return page([message(3, "新记录")], 1, 3);
+    return page([message(2, "历史消息甲")], 1, 2, 2);
+  });
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.click(screen.getByRole("button", { name: "更早的消息" }));
+  await screen.findByText("更早的记录");
+  const scroller = screen.getByLabelText("会话历史");
+  Object.defineProperty(scroller, "scrollHeight", { value: 1200 });
+  scroller.scrollTop = 241;
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "终端草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "信件草稿" } });
+  online();
+  fireEvent.click(await screen.findByRole("button", { name: "历史消息" }));
+  await screen.findByText("新记录");
+  expect(screen.getByText("更早的记录")).toBeTruthy();
+  expect(screen.getByLabelText("会话历史").scrollTop).toBe(241);
+  expect(screen.getByRole("textbox", { name: "消息内容" })).toHaveProperty("value", "终端草稿");
+  expect(vi.mocked(api.history).mock.calls.filter(call => !call[1])).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  await screen.findByText("暂无来信");
+  expect(screen.getByRole("textbox", { name: "信件正文" })).toHaveProperty("value", "信件草稿");
+  expect(api.send).not.toHaveBeenCalled();
+  expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
+it("invalidates old browser entries, query and drafts on logout and a new authorization", async () => {
+  const { api, setStatus } = mock();
+  render(<MobileApp api={api} />);
+  const search = await screen.findByRole("searchbox");
+  fireEvent.change(search, { target: { value: "原会话" } });
+  await openSession();
+  const previous = history.state;
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "原始草稿" } });
+  act(() => history.back());
+  fireEvent.click(await screen.findByRole("button", { name: "设备与连接" }));
+  fireEvent.click(screen.getByRole("button", { name: "退出授权" }));
+  expect(api.logout).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "退出授权" }));
+  await screen.findByRole("heading", { name: "授权此设备" });
+  setStatus(authorized); online();
+  expect(await screen.findByRole("searchbox")).toHaveProperty("value", "");
+  expect(history.state.mobileNavigation).not.toBe(previous.mobileNavigation);
+  await act(async () => {
+    const restored = new Promise(resolve => window.addEventListener("popstate", resolve, { once: true }));
+    history.forward();
+    await restored;
+  });
+  expect(history.state.index).toBe(0);
+  expect(screen.queryByText("历史消息甲")).toBeNull();
+  await openSession();
+  expect(screen.getByRole("textbox", { name: "消息内容" })).toHaveProperty("value", "");
+  setStatus({ ...authorized, device_name: "另一台设备" });
+  act(() => window.dispatchEvent(new Event("pageshow")));
+  await screen.findByRole("searchbox");
+  expect(screen.queryByText("历史消息甲")).toBeNull();
   expect(api.sendMessage).not.toHaveBeenCalled();
 });

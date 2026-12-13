@@ -14,7 +14,7 @@ export function mergeHistory(current: ConversationMessage[], next: ConversationM
 }
 export function dateLabel(time?: string | null) { return time ? new Date(time).toLocaleString() : ""; }
 
-export default function History({ api, id, epoch, onError, online }: { api: MobileApi; id: string; epoch: number; onError: (e: unknown) => void; online: boolean }) {
+export default function History({ api, id, epoch, onError, online, hidden }: { api: MobileApi; id: string; epoch: number; onError: (e: unknown) => void; online: boolean; hidden: boolean }) {
   const [windowValue, setWindow] = useState<Window>();
   const [error, setError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -27,8 +27,11 @@ export default function History({ api, id, epoch, onError, online }: { api: Mobi
   const adjustment = useRef<{ type: "tail" } | { type: "prepend"; height: number; top: number }>();
   const report = useRef(onError); report.current = onError;
   useEffect(() => { active.current = true; return () => { active.current = false; dirty.current = false; }; }, []);
+  // A late response must not measure a hidden list or move its reading position.
+  // The visible tab catches up from the last published ordinal.
+  function visible() { return active.current && scroller.current && !scroller.current.hidden; }
   function publish(next: Window, mode: "reset" | "append" | "prepend") {
-    if (!active.current) return;
+    if (!visible()) return;
     const el = scroller.current;
     if (mode === "reset" || mode === "append" && (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 64)) {
       adjustment.current = { type: "tail" }; setNewCount(0);
@@ -42,17 +45,17 @@ export default function History({ api, id, epoch, onError, online }: { api: Mobi
   }
   useLayoutEffect(() => {
     const el = scroller.current; const move = adjustment.current;
-    if (!el || !move) return;
+    if (!el || hidden || !online || !move) return;
     if (move.type === "tail") el.scrollTop = el.scrollHeight;
     else el.scrollTop = move.top + Math.max(0, el.scrollHeight - move.height);
     adjustment.current = undefined;
-  }, [windowValue]);
+  }, [windowValue, hidden, online]);
   async function refresh() {
     dirty.current = true;
     if (busy.current) return;
     busy.current = true;
     try {
-      while (active.current && dirty.current) {
+      while (visible() && dirty.current) {
         dirty.current = false;
         let prior = current.current;
         if (!prior || prior.messages.length === 0) {
@@ -64,7 +67,7 @@ export default function History({ api, id, epoch, onError, online }: { api: Mobi
         let after = prior.messages[prior.messages.length - 1].ordinal;
         for (let pages = 0; pages < 20; pages++) {
           const page = await api.history(id, { after_ordinal: after });
-          if (!active.current) break;
+          if (!visible()) break;
           if (page.generation !== prior.generation || page.tail_ordinal < after) {
             publish(fromPage(await api.history(id)), "reset"); break;
           }
@@ -78,13 +81,14 @@ export default function History({ api, id, epoch, onError, online }: { api: Mobi
     } catch (e) { if (active.current) { setError(e instanceof Error ? e.message : "读取历史失败"); report.current(e); } }
     finally { busy.current = false; }
   }
-  useEffect(() => { if (online) void refresh(); }, [epoch, online]);
+  useEffect(() => { if (online && !hidden) void refresh(); }, [epoch, online, hidden]);
   async function older() {
     const prior = current.current;
     if (!prior || prior.older === null || busy.current || !online) return;
     busy.current = true; setLoadingOlder(true);
     try {
       const page = await api.history(id, { before_ordinal: prior.older });
+      if (!visible()) return;
       if (page.generation !== prior.generation) publish(fromPage(await api.history(id)), "reset");
       else publish({ ...prior, messages: mergeHistory(prior.messages, page.messages), older: page.next_before_ordinal }, "prepend");
     } catch (e) { if (active.current) { setError(e instanceof Error ? e.message : "读取历史失败"); report.current(e); } }
@@ -93,8 +97,8 @@ export default function History({ api, id, epoch, onError, online }: { api: Mobi
       if (active.current) { setLoadingOlder(false); if (dirty.current && online) void refresh(); }
     }
   }
-  return <div className="mobile-history" ref={scroller} tabIndex={0} aria-label="会话历史" onScroll={() => {
-    const el = scroller.current; if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 64) setNewCount(0);
+  return <div className="mobile-history" hidden={!online || hidden} ref={scroller} tabIndex={0} aria-label="会话历史" onScroll={() => {
+    const el = scroller.current; if (el && !el.hidden && el.scrollHeight - el.scrollTop - el.clientHeight < 64) setNewCount(0);
   }}>
     {error && <Notice>{error}<button className="btn small" onClick={() => void refresh()}>重试</button></Notice>}
     {windowValue?.older != null && <button className="btn mobile-older" disabled={loadingOlder || !online} onClick={() => void older()}>{loadingOlder ? "读取中…" : "更早的消息"}</button>}

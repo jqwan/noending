@@ -95,6 +95,7 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
     return true;
   }
   return { record, phase, notice, start, check, retryable, completed,
+    dismissNotice: () => { if (!latest.current) setNotice(""); },
     retry: () => { if (latest.current && phase === "missing" && retryable) void post(latest.current); },
     discard: () => { if (phase === "missing" || phase === "interrupted") { clear(); setNotice("已结束本次待确认操作。请先核对信箱或会话，再发起新的操作。"); } },
   };
