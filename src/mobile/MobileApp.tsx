@@ -166,7 +166,7 @@ function Composer({ disabled, onSend, completed, mode, hidden }: {
   const mail = mode === "mail";
   return <form hidden={hidden} autoComplete="off" className={mail ? "mobile-composer" : "terminal-message-composer"} onSubmit={e => {
     e.preventDefault();
-    if (text.trim() && !disabled && !oversize && onSend(text, delivery)) sent.current = text;
+    if (!hidden && text.trim() && !disabled && !oversize && onSend(text, delivery)) sent.current = text;
   }}>
     <label className="mobile-sr-only" htmlFor={`mobile-composer-${mode}`}>{mail ? "信件正文" : "消息内容"}</label>
     <textarea ref={input} id={`mobile-composer-${mode}`} rows={1} autoComplete="off" placeholder={mail ? "给当前会话写信…" : "给终端发消息…"} value={text} onChange={e => setText(e.target.value)} />
@@ -193,15 +193,14 @@ function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps &
       {!session.live && session.can_resume && !session.archived_at && <button className="btn small primary" disabled={locked} onClick={() => intents.start(id, "resume")}>接续原会话</button>}
       {!session.live && !session.can_resume && session.resume_reason && <span className="muted small">{session.resume_reason}</span>}
       {session.activity?.state === "waiting" && <span className="muted small">请到电脑处理授权或确认。</span>}
+      {tab === "mailbox" && !session.archived_at && <button className="btn small ghost mobile-mail-action"
+        aria-label={writing ? "收起写信" : "写信"} aria-expanded={writing} disabled={!writing && locked}
+        onClick={() => setWriting(value => !value)}><Icon name="chatPlus" />{writing ? "收起" : "写信"}</button>}
     </div>}
     <div className="mobile-segment" role="group" aria-label="会话内容">
       <button className="btn ghost" aria-pressed={tab === "history"} onClick={() => setTab("history")}><Icon name="chatLines" />历史消息</button>
       <button className="btn ghost" aria-pressed={tab === "mailbox"} onClick={() => setTab("mailbox")}><Icon name="inbox" />信箱</button>
     </div>
-    {tab === "mailbox" && <div className="mobile-mailbox-toolbar">
-      <span className="muted small">信箱</span>
-      <button className="btn small ghost" aria-label={writing ? "收起写信" : "写信"} aria-expanded={writing} disabled={!writing && locked} onClick={() => setWriting(value => !value)}><Icon name="chatPlus" />{writing ? "收起" : "写信"}</button>
-    </div>}
     <History api={api} id={id} epoch={epoch} onError={onError} online={online} hidden={tab !== "history"} />
     {tab === "mailbox" && <Mailbox api={api} id={id} epoch={epoch} onError={onError} online={online} />}
     {session && !writingMail && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
@@ -301,7 +300,7 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
 }
 
 function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceName }: ViewProps & { onRefresh: () => void; onLogout: () => void; deviceName: string | null }) {
-  // Only an opaque, per-authorization marker and an index survive in browser history.
+  // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
   // Old entries cannot name a route after logout, re-pairing or a full reload.
   const [navigationId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
   const entries = useRef<Route[]>([{ kind: "session" }]);
@@ -311,11 +310,25 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
   const scroller = useRef<HTMLElement>(null);
   const scrollTops = useRef(new Map<string, number>());
   const [dialog, setDialog] = useState<"connection" | "logout" | "discard" | null>(null);
+  const leavingOverlay = useRef(false);
   const routeKey = `${route.kind}:${route.id ?? ""}`;
   const intents = useIntent(api, epoch, online, onError, onRefresh);
+  function openDialog(next: "connection" | "discard") {
+    // A system Back dismisses the overlay without navigating away from a draft.
+    history.pushState({ mobileNavigation: navigationId, index: position.current, overlay: true }, "");
+    setDialog(next);
+  }
+  const closeDialog = useCallback(() => {
+    setDialog(null);
+    // A quick status reply can re-enable the workspace before the asynchronous popstate.
+    if (history.state?.mobileNavigation === navigationId && history.state.overlay && !leavingOverlay.current) {
+      leavingOverlay.current = true;
+      history.back();
+    }
+  }, [navigationId]);
   useEffect(() => {
-    if (dialog === "discard" && !intents.record) setDialog(null);
-  }, [dialog, intents.record]);
+    if (dialog === "discard" && !intents.record) closeDialog();
+  }, [dialog, intents.record, closeDialog]);
   useLayoutEffect(() => {
     if (!online) {
       setDialog(null);
@@ -325,10 +338,13 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
       const state = history.state;
       if (state?.mobileNavigation === navigationId && Number.isSafeInteger(state.index) && entries.current[state.index]) {
         position.current = state.index;
+        // A stale forward entry must never reopen a confirmation.
+        if (state.overlay) closeDialog();
       } else {
         position.current = 0;
         history.replaceState({ mobileNavigation: navigationId, index: 0 }, "");
       }
+      if (!state?.overlay) leavingOverlay.current = false;
       setDialog(null);
       setRoute(entries.current[position.current]);
     }
@@ -336,7 +352,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
     restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [navigationId, online]);
+  }, [navigationId, online, closeDialog]);
   useLayoutEffect(() => {
     const element = scroller.current;
     const top = scrollTops.current.get(routeKey);
@@ -388,7 +404,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
         <button className="btn ghost mobile-icon-button" aria-label="刷新" onClick={onRefresh}><Icon name="refresh" /></button>
       </> : <>
         <BrandLockup cap={17} />
-        <button className="btn ghost mobile-connection-button" aria-label="设备与连接" onClick={() => setDialog("connection")}><span className="mobile-connection-dot" />已连接<Icon name="chevronDown" /></button>
+        <button className="btn ghost mobile-connection-button" aria-label="设备与连接" onClick={() => openDialog("connection")}><span className="mobile-connection-dot" />已连接<Icon name="chevronDown" /></button>
       </>}
     </header>
     {intents.notice && <div className="mobile-operation" role="status">
@@ -399,7 +415,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
       {intents.record && <div className="mobile-operation-actions">
         <button className="btn small" disabled={intents.phase === "sending" || intents.phase === "checking"} onClick={() => void intents.check()}>查询回执</button>
         {intents.phase === "missing" && intents.retryable && <button className="btn small" onClick={intents.retry}>重试原请求</button>}
-        {(intents.phase === "missing" || intents.phase === "interrupted") && <button className="btn small" onClick={() => setDialog("discard")}>结束待确认</button>}
+        {(intents.phase === "missing" || intents.phase === "interrupted") && <button className="btn small" onClick={() => openDialog("discard")}>结束待确认</button>}
       </div>}
     </div>}
     <main ref={scroller} key={routeKey} className={`mobile-main ${route.id && route.kind === "session" ? "mobile-main-session" : ""}`}
@@ -410,27 +426,27 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
       {tabs.map(tab => <button key={tab.kind} className="mobile-nav-button" aria-current={route.kind === tab.kind ? "page" : undefined}
         onClick={() => select(tab.kind)}><Icon name={tab.icon} />{tab.label}</button>)}
     </nav>}
-    {dialog === "connection" && <MobileDialog title="设备与连接" onClose={() => setDialog(null)}>
+    {dialog === "connection" && <MobileDialog title="设备与连接" onClose={closeDialog}>
       <p className="mobile-device-name"><span className="mobile-connection-dot" />{deviceName || "此设备已授权"}</p>
       <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>
       <div className="mobile-dialog-actions">
-        <button className="btn" onClick={() => { setDialog(null); onRefresh(); }}><Icon name="refresh" />重新检测</button>
+        <button className="btn" onClick={() => { closeDialog(); onRefresh(); }}><Icon name="refresh" />重新检测</button>
         <button className="btn ghost danger" onClick={() => setDialog("logout")}>退出授权</button>
       </div>
     </MobileDialog>}
-    {dialog === "logout" && <MobileDialog title="退出此设备的授权？" onClose={() => setDialog(null)}>
+    {dialog === "logout" && <MobileDialog title="退出此设备的授权？" onClose={closeDialog}>
       <p>此设备下次访问时需要重新配对。</p>
       <div className="mobile-dialog-actions">
-        <button className="btn" onClick={() => setDialog(null)}>取消</button>
-        <button className="btn danger" onClick={() => { setDialog(null); onLogout(); }}>退出授权</button>
+        <button className="btn" onClick={closeDialog}>取消</button>
+        <button className="btn danger" onClick={() => { closeDialog(); onLogout(); }}>退出授权</button>
       </div>
     </MobileDialog>}
-    {dialog === "discard" && intents.record && <MobileDialog title="结束待确认操作？" onClose={() => setDialog(null)}>
+    {dialog === "discard" && intents.record && <MobileDialog title="结束待确认操作？" onClose={closeDialog}>
       <p>请先在信箱或会话里核对结果。</p>
       <div className="mobile-dialog-actions">
-        <button className="btn" onClick={() => setDialog(null)}>取消</button>
+        <button className="btn" onClick={closeDialog}>取消</button>
         <button className="btn primary" disabled={intents.phase !== "missing" && intents.phase !== "interrupted"}
-          onClick={() => { setDialog(null); intents.discard(); }}>结束待确认</button>
+          onClick={() => { closeDialog(); intents.discard(); }}>结束待确认</button>
       </div>
     </MobileDialog>}
   </div>;

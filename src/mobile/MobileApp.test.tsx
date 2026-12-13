@@ -164,6 +164,41 @@ it("queries pending metadata on reload without persisting or reconstructing a pr
   expect(screen.getByRole("button", { name: "结束待确认" })).toBeTruthy();
 });
 
+it("dismisses a receipt dialog with system Back before leaving the session, keeping draft and delivery mode", async () => {
+  const { api } = mock();
+  vi.mocked(api.sendMessage).mockRejectedValueOnce(new MobileError("响应丢失", 0));
+  render(<MobileApp api={api} />);
+  await openSession();
+  const entry = history.state;
+  fireEvent.click(screen.getByRole("button", { name: "发送模式：排队发送" }));
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "保留这条草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await screen.findByRole("button", { name: "结束待确认" }));
+  expect(history.state).toEqual({ ...entry, overlay: true });
+  expect(screen.getByRole("dialog", { name: "结束待确认操作？" })).toBeTruthy();
+  act(() => history.back());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(history.state).toEqual(entry);
+  expect(screen.getByRole("textbox", { name: "消息内容" })).toHaveProperty("value", "保留这条草稿");
+  expect(screen.getByRole("button", { name: "发送模式：立即插队" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "重试原请求" })).toBeTruthy();
+  expect(api.sendMessage).toHaveBeenCalledTimes(1);
+  act(() => history.back());
+  await screen.findByRole("searchbox");
+});
+
+it("pops a connection dialog only once if authorization resolves before browser navigation", async () => {
+  const { api } = mock();
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", { name: "设备与连接" }));
+  const back = vi.spyOn(history, "back").mockImplementation(() => {});
+  fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+  await screen.findByRole("searchbox");
+  expect(api.status).toHaveBeenCalledTimes(2);
+  expect(back).toHaveBeenCalledTimes(1);
+  expect(api.logout).not.toHaveBeenCalled();
+});
+
 it("labels remote workspace users and sessions separately from local senders without issuing a command", async () => {
   const { api } = mock();
   const base = { body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
@@ -294,10 +329,9 @@ it("invalidates old browser entries, query and drafts on logout and a new author
   setStatus(authorized); online();
   expect(await screen.findByRole("searchbox")).toHaveProperty("value", "");
   expect(history.state.mobileNavigation).not.toBe(previous.mobileNavigation);
-  await act(async () => {
-    const restored = new Promise(resolve => window.addEventListener("popstate", resolve, { once: true }));
-    history.forward();
-    await restored;
+  act(() => {
+    history.replaceState(previous, "");
+    window.dispatchEvent(new PopStateEvent("popstate", { state: previous }));
   });
   expect(history.state.index).toBe(0);
   expect(screen.queryByText("历史消息甲")).toBeNull();

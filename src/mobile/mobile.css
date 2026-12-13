@@ -277,12 +277,7 @@
 }
 .mobile-older { width: 100%; margin-bottom: var(--space-sm); }
 .mobile-jump-latest { position: sticky; bottom: 0; width: 100%; }
-.mobile-mailbox-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: none;
-}
+.mobile-mail-action { margin-inline-start: auto; }
 .mobile-shell .terminal-message-composer { grid-template-columns: minmax(0, 1fr); }
 .mobile-shell .terminal-message-actions .icon-button { min-width: 44px; }
 .mobile-shell .terminal-message-composer textarea,
@@ -388,6 +383,9 @@
 /* The layout viewport may stay tall while the software keyboard is open. */
 @container mobile-reader (max-height: 360px) {
   .mobile-session { gap: var(--space-xs); }
+  .mobile-history, .mobile-mailbox { min-height: min(3lh, 15cqh); }
+  .mobile-session > form { position: sticky; bottom: 0; }
+  .mobile-composer { background: var(--bg-canvas); }
   .mobile-shell .terminal-message-composer {
     grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--space-xs);
