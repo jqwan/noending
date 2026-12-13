@@ -17,6 +17,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Use a long, ordinary drive path for both cmd.exe and the Home fence.
+// TEMP can be the 8.3 alias of the profile on Windows CI.
+fn physical_tempdir() -> tempfile::TempDir {
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    let path = noending_lib::workspace::normalize_path(parent.to_str().unwrap()).unwrap();
+    tempfile::tempdir_in(path).unwrap()
+}
+
 struct Cleanup(Arc<TerminalRegistry>);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -52,7 +60,7 @@ fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup
 #[test]
 fn conpty_denies_both_retired_homes_after_two_relocations() {
     use noending_lib::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
-    let temp = tempfile::tempdir().unwrap();
+    let temp = physical_tempdir();
     let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();
     let old = create("原 Home");
     let intermediate = create("中转 Home");
@@ -138,7 +146,7 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
 fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = physical_tempdir();
     let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
@@ -320,7 +328,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
     let adapter = adapter_for(AgentTool::Pi);
     let worker = Path::new(env!("CARGO_BIN_EXE_ne"));
     for resume in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = physical_tempdir();
         let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
@@ -474,7 +482,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
 fn conpty_projects_enforce_live_owner_and_granted_access() {
     use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
     use sha2::{Digest, Sha256};
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = physical_tempdir();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());

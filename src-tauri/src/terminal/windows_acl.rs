@@ -1050,7 +1050,9 @@ impl Drop for Lease {
 fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    // Windows runners can expose an 8.3 TEMP alias (RUNNER~1). Build the
+    // disposable Home from the same physical root as the sandbox guard.
+    let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let _access = home.acquire_access().unwrap();
     let _db = crate::storage::Db::open(&home.db_path).unwrap();
