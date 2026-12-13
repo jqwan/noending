@@ -3,6 +3,7 @@
 //! authentication and unrelated histories stay separate.
 mod codex_pages;
 
+#[cfg(test)]
 pub(crate) use super::transcript::check_header;
 pub(super) use super::transcript::simple_rollout;
 use super::transcript::{checked_transcript, is_layout};
@@ -213,6 +214,7 @@ fn pi_project_dir(cwd: &Path) -> Result<String> {
 
 /// Only accept names that seed() or seed_pi() would actually have installed.
 /// This checks an unreported alias for omission, never for admission.
+#[cfg(test)]
 pub(crate) fn is_resume_seed(
     tool: AgentTool,
     id: &str,

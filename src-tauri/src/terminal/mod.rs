@@ -29,7 +29,7 @@ pub use activity::TerminalActivity;
 pub mod identity;
 #[cfg(any(target_os = "macos", windows))]
 mod isolation;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) use isolation::macos::TranscriptAdmission;
 #[cfg(target_os = "macos")]
 pub(crate) use isolation::{

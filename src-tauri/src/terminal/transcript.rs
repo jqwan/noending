@@ -110,6 +110,7 @@ pub(super) fn checked_transcript(
     Err(other("会话记录的原生 ID 与当前会话不符。"))
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn check_header(
     file: &File,
     tool: AgentTool,

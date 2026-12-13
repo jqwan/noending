@@ -36,7 +36,9 @@ impl Pi {
         let source = cwd.join(format!("{}.jsonl", site.id));
         let header = json!({"type":"session","version":3,"id":site.id,"cwd":cwd,"timestamp":"2026-01-01T00:00:00Z"});
         let row = json!({"type":"message","id":"728ba002","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"offline-resume","timestamp":1000}});
-        fs::write(&source, format!("{header}\n{row}\n")).unwrap();
+        if !source.exists() {
+            fs::write(&source, format!("{header}\n{row}\n")).unwrap();
+        }
         site.db
             .write()
             .execute(
@@ -234,7 +236,7 @@ async fn send_frame(site: &Site, status: &tailscale::Status) {
 }
 
 async fn joiner(code: &str, check: Option<&Site>) {
-    let site = Site::new("Pi joiner");
+    let mut site = Site::new("Pi joiner");
     let mut pi = Pi::open(&site);
     let status = tailscale::probe(None).0;
     let pending = site.join(code);
@@ -266,6 +268,23 @@ async fn joiner(code: &str, check: Option<&Site>) {
             let address = routes["contacts"][0]["address"].as_str().unwrap();
             pi.send(address, "pi-hello");
             assert_eq!(site.status(), "queued");
+            // The host has committed the letter but the sender loses its reply.
+            // Restart the Pi process, verifier and DB before the next exchange.
+            // A real retry must deliver only once and preserve the original ID.
+            let mid = site.routes()["sent"][0]["message_id"].clone();
+            assert!(mid.is_string());
+            let job = site.outbound();
+            transport::post(&job.host, &job.body, &status)
+                .await
+                .expect("private Serve HTTPS exchange before receipt loss failed");
+            drop(pi);
+            drop(site.db);
+            site.db = Db::open(&site.home.db_path).unwrap();
+            pi = Pi::open(&site);
+            assert_eq!(site.status(), "queued");
+            assert_eq!(site.routes()["sent"][0]["message_id"], mid);
+            assert_eq!(site.state()["links"][0]["id"], id);
+            eprintln!("JOIN restored pending mail after lost receipt and Pi restart");
             sent = true;
         }
         if site.db.mailbox_unread(&site.id).unwrap() > 0 {
