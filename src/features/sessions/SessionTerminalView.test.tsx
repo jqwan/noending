@@ -1061,7 +1061,7 @@ it("managed terminals block user input but still answer terminal queries and res
   expect(term.textarea.readOnly).toBe(false);
   expect(api.terminalInput).toHaveBeenLastCalledWith("t-1", "draft", undefined, 2);
 });
-it("requires a fresh draft confirmation after manual input and blocks pending approvals", async () => {
+it("does not remember the draft prompt choice on cancellation or failed activation", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   const base = await api.terminalNotifications("t-1");
   renderView();
@@ -1073,7 +1073,7 @@ it("requires a fresh draft confirmation after manual input and blocks pending ap
   vi.mocked(api.terminalNotifications).mockResolvedValue(current);
   fireEvent.click(enter);
   const dialog = await screen.findByRole("dialog", { name: "开启自动托管" });
-  expect(within(dialog).queryByRole("checkbox")).toBeNull();
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "不再提示" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   expect(api.terminalSetManaged).not.toHaveBeenCalled();
   expect(term.textarea.readOnly).toBe(false);
@@ -1087,6 +1087,9 @@ it("requires a fresh draft confirmation after manual input and blocks pending ap
 
   fireEvent.click(enter);
   const confirm = await screen.findByRole("button", { name: "确认无草稿，开启托管" });
+  const skip = screen.getByRole("checkbox", { name: "不再提示" }) as HTMLInputElement;
+  expect(skip.checked).toBe(false);
+  fireEvent.click(skip);
   vi.mocked(api.terminalSetManaged).mockRejectedValueOnce(waiting);
   fireEvent.click(confirm);
   expect(await screen.findByText(waiting)).toBeTruthy();
@@ -1096,10 +1099,43 @@ it("requires a fresh draft confirmation after manual input and blocks pending ap
   vi.mocked(api.terminalNotifications).mockResolvedValue({ ...current, draft_revision: 3 });
   vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...base, managed: true, revision: 1, input_revision: 1 });
   fireEvent.click(enter);
-  fireEvent.click(await screen.findByRole("button", { name: "确认无草稿，开启托管" }));
+  const retry = await screen.findByRole("button", { name: "确认无草稿，开启托管" });
+  expect(screen.getByRole("checkbox", { name: "不再提示" })).toHaveProperty("checked", false);
+  fireEvent.click(retry);
   await screen.findByRole("button", { name: "接管终端" });
   expect(api.terminalSetManaged).toHaveBeenLastCalledWith("t-1", 1, true, 3);
   expect(term.textarea.readOnly).toBe(true);
+});
+it("remembers a successful draft opt-out across remounts but still blocks authorization and checks the latest input", async () => {
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
+  const base = await api.terminalNotifications("t-1");
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, draft_revision: 2 });
+  const first = renderView();
+  fireEvent.click(await screen.findByRole("button", { name: "开启自动托管" }));
+  const dialog = await screen.findByRole("dialog", { name: "开启自动托管" });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "不再提示" }));
+  vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...base, managed: true, revision: 1, input_revision: 1 });
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认无草稿，开启托管" }));
+  await screen.findByRole("button", { name: "接管终端" });
+  expect(api.terminalSetManaged).toHaveBeenCalledWith("t-1", 1, true, 2);
+  first.unmount();
+  viewState.clear();
+  vi.mocked(api.terminalSetManaged).mockClear();
+  const manual = { ...base, revision: 2, input_revision: 2, draft_revision: 5 };
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...manual, waiting: true });
+  renderView();
+  const enter = await screen.findByRole("button", { name: "开启自动托管" });
+  fireEvent.click(enter);
+  await waitFor(() => expect(toastMock).toHaveBeenCalledWith("请先处理运行工具正在等待的确认"));
+  expect(api.terminalSetManaged).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...manual, draft_revision: 6 });
+  vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...base, managed: true, revision: 3, input_revision: 3 });
+  fireEvent.click(enter);
+  await screen.findByRole("button", { name: "接管终端" });
+  expect(api.terminalSetManaged).toHaveBeenCalledWith("t-1", 1, true, 6);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 it("restores managed focus routing after remount and keeps a collapsed sidebar from taking focus", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));

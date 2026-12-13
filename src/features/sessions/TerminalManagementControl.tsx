@@ -5,7 +5,10 @@ import { ActionDialog } from "../../components/ActionDialog";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
+import { booleanPreference, readViewPreference, writeViewPreference } from "../../hooks/useViewState";
 import type { TerminalNotifications } from "../../types";
+
+const skipDraftPromptKey = "terminal.skipDraftConfirmation";
 
 export default function TerminalManagementControl({ notification, disabled, apply }: {
   notification: TerminalNotifications;
@@ -13,6 +16,7 @@ export default function TerminalManagementControl({ notification, disabled, appl
   apply: (state: TerminalNotifications) => void;
 }) {
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
+  const [skipPrompt, setSkipPrompt] = useState(false);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -33,10 +37,13 @@ export default function TerminalManagementControl({ notification, disabled, appl
       if (current.identity_revision !== identity) throw new Error("终端身份已变化，请重试");
       if (current.waiting) {
         showToast("请先处理运行工具正在等待的确认");
-      } else if (current.draft_revision != null) {
-        setDraftRevision(current.draft_revision);
-      } else {
+      } else if (current.draft_revision == null) {
         apply(await api.terminalSetManaged(terminalId, identity, true));
+      } else if (readViewPreference(skipDraftPromptKey, false, booleanPreference)) {
+        apply(await api.terminalSetManaged(terminalId, identity, true, current.draft_revision));
+      } else {
+        setSkipPrompt(false);
+        setDraftRevision(current.draft_revision);
       }
     } catch (reason) {
       showToast(String(reason));
@@ -56,10 +63,18 @@ export default function TerminalManagementControl({ notification, disabled, appl
       {({ busy, onCancel, run }) => <>
         <p>无法判断终端里是否还有草稿。自动提交到期指令或查信提醒时，可能会一起发送未提交的内容。</p>
         <p>请确认输入框已清空，并已退出授权或设置菜单。</p>
+        <label>
+          <input type="checkbox" checked={skipPrompt} disabled={busy} onChange={event => setSkipPrompt(event.currentTarget.checked)} />
+          {" "}不再提示
+        </label>
         <DialogActions>
           <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
           <button type="button" className="btn primary" disabled={busy || disabled || writing}
-            onClick={() => void run(async () => apply(await api.terminalSetManaged(terminalId, identity, true, draftRevision)))}>
+            onClick={() => void run(async () => {
+              const result = await api.terminalSetManaged(terminalId, identity, true, draftRevision);
+              if (skipPrompt && result.managed) writeViewPreference(skipDraftPromptKey, true);
+              apply(result);
+            })}>
             确认无草稿，开启托管
           </button>
         </DialogActions>
