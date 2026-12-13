@@ -547,6 +547,21 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
     let tmp = physical_tempdir();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
+    // A release Home exposes stable public names through local junctions.
+    // Exercise both names from the actual PTY, including after replacement.
+    let vault = home.root.join("vault");
+    fs::create_dir_all(&home.runtime_dir).unwrap();
+    fs::create_dir(&vault).unwrap();
+    fs::write(vault.join(".noending-v1"), []).unwrap();
+    for (name, target) in [
+        ("data", "data"),
+        ("teams", "teams"),
+        ("runtime/remote", "remote"),
+    ] {
+        fs::create_dir(vault.join(target)).unwrap();
+        junction::create(vault.join(target), home.root.join(name)).unwrap();
+    }
+    fs::write(vault.join("private"), "internal").unwrap();
     home.ensure_dirs().unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
     let layer = WorkspaceLayer::new(&home);

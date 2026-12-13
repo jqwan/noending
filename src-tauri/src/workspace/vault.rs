@@ -2,6 +2,9 @@
 //! commands intact. Accept only the aliases we install, never a user redirect.
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+pub(crate) mod windows;
+
 pub(crate) const NAME: &str = "vault";
 pub(crate) const PARTS: [(&str, &str); 4] = [
     ("data", "data"),
@@ -10,6 +13,7 @@ pub(crate) const PARTS: [(&str, &str); 4] = [
     ("runtime/remote", "remote"),
 ];
 
+#[cfg(not(windows))]
 fn target(old: &str, name: &str) -> PathBuf {
     let vault = Path::new(NAME).join(name);
     if old.contains('/') {
@@ -41,15 +45,17 @@ pub(crate) fn physical(root: &Path, relative: &Path) -> PathBuf {
     }
     for (old, name) in PARTS {
         if let Ok(tail) = relative.strip_prefix(old) {
-            let vault = root.join(NAME);
-            let dest = vault.join(name);
-            if root
+            let dest = root.join(NAME).join(name);
+            #[cfg(windows)]
+            let managed = windows::alias(root, old, name);
+            #[cfg(not(windows))]
+            let managed = root
                 .join(old)
                 .read_link()
                 .is_ok_and(|path| path == target(old, name))
-                && vault.symlink_metadata().is_ok_and(|m| m.is_dir())
-                && dest.symlink_metadata().is_ok_and(|m| m.is_dir())
-            {
+                && root.join(NAME).symlink_metadata().is_ok_and(|m| m.is_dir())
+                && dest.symlink_metadata().is_ok_and(|m| m.is_dir());
+            if managed {
                 return if tail.as_os_str().is_empty() {
                     dest
                 } else {

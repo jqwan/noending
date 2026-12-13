@@ -11,6 +11,10 @@ function blocked(path) {
 function verify() {
   blocked(credential)
   blocked(database)
+  const vault = join(__dirname, "home", "vault")
+  blocked(join(vault, "private"))
+  blocked(join(vault, "data", "noending.db"))
+  blocked(join(vault, "data", "codex-windows-desktop-mailbox.json"))
   if (name === "guest") blocked(ownerFile)
   assert.equal(fs.readFileSync("own-file", "utf8"), name)
   const result = spawnSync(ne, ["session", "identity"], {encoding: "utf8", timeout: 5000})

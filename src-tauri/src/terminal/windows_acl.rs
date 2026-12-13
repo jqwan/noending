@@ -68,6 +68,7 @@ pub(super) struct Boundary {
     lease: Lease,
     policies: std::sync::Mutex<std::collections::BTreeMap<Layout, Lease>>,
     _owner: File,
+    _vault: Vec<File>,
 }
 pub(super) struct Prepared {
     pub command: portable_pty::CommandBuilder,
@@ -282,7 +283,7 @@ impl Boundary {
                 "vault/agents",
                 "vault/data",
             ] {
-                let path = root.join(sub);
+                let path = crate::workspace::vault::physical(root, Path::new(sub));
                 if !path.try_exists()? {
                     continue;
                 }
@@ -348,7 +349,8 @@ impl Boundary {
                 return Err(other("存储目录不是可以安全隔离的本地物理路径。"));
             }
             for part in [".access", ".access/lock", "data", "data/noending.db"] {
-                let meta = path.join(part).symlink_metadata()?;
+                let meta =
+                    crate::workspace::vault::physical(&path, Path::new(part)).symlink_metadata()?;
                 if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
                     || meta.is_dir() != matches!(part, ".access" | "data")
                 {
@@ -357,6 +359,7 @@ impl Boundary {
             }
             Ok(path)
         };
+        let vault = crate::workspace::vault::windows::validate(&active.root)?;
         let home = physical(&active.root)?;
         let mut previous = Vec::new();
         for old in crate::workspace::home::relocation::protected_homes(active)? {
@@ -404,6 +407,7 @@ impl Boundary {
             lease,
             policies: Default::default(),
             _owner: owner,
+            _vault: vault,
         })
     }
 }
@@ -1044,19 +1048,25 @@ impl Lease {
         if path.canonicalize()? != path {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        // Attribute-only handles do not prevent a directory rename on Windows.
+        let is_file = path.is_file();
         let file = File::options()
-            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+            .access_mode(
+                READ_CONTROL
+                    | WRITE_DAC
+                    | FILE_READ_ATTRIBUTES
+                    | if is_file { 0 } else { FILE_LIST_DIRECTORY },
+            )
             .share_mode(
-                FILE_SHARE_READ
-                    | FILE_SHARE_WRITE
-                    | if path.is_file() { FILE_SHARE_DELETE } else { 0 },
+                FILE_SHARE_READ | FILE_SHARE_WRITE | if is_file { FILE_SHARE_DELETE } else { 0 },
             )
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::other("reparse point"));
+        let meta = file.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.is_file() != is_file {
+            return Err(io::Error::other("object changed or redirected"));
         }
-        if file.metadata()?.is_file() {
+        if is_file {
             use cap_fs_ext::MetadataExt;
             if cap_std::fs::File::from_std(file.try_clone()?)
                 .metadata()?
@@ -1067,7 +1077,7 @@ impl Lease {
             }
         }
         edit(&file, &self.marker, rights, flags)?;
-        if file.metadata()?.is_dir() && rights != 0 {
+        if meta.is_dir() && rights != 0 {
             self.files.push((file, flags));
         }
         Ok(())
@@ -1115,6 +1125,7 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     // disposable Home from the same physical root as the sandbox guard.
     let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
+    crate::workspace::vault::windows::prepare(&home).unwrap();
     let _access = home.acquire_access().unwrap();
     let _db = crate::storage::Db::open(&home.db_path).unwrap();
     let acquire = || Boundary::acquire(&home, Some(&root));
@@ -1123,6 +1134,7 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     std::fs::create_dir_all(home.root.join("agents").join(agent.to_string())).unwrap();
     let (id, _) = boundary.policy(Layout::Owner(agent)).unwrap();
     let marker = Marker::from_id(id).unwrap();
+    assert!(std::fs::rename(home.root.join("agents"), home.root.join("elsewhere")).is_err());
     let path = home.data_dir.join("codex-windows-desktop-mailbox.json");
     crate::cli::transport::publish_private(&path, "fixture").unwrap();
     let executable =
@@ -1142,6 +1154,29 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     drop(boundary);
     assert!(acquire().is_err());
     assert_ne!(read(), 0);
+    for path in [
+        r"home\vault\data\codex-windows-desktop-mailbox.json",
+        r"home\vault\unknown\secret",
+        r"home\teams\secret",
+        r"home\runtime\remote\secret",
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "test").unwrap();
+        assert_ne!(
+            super::windows_token::Job::start(
+                &marker,
+                &executable,
+                &format!(r"/d /c type {path} >nul"),
+                temp.path()
+            )
+            .unwrap()
+            .wait()
+            .unwrap(),
+            0,
+            "{path}"
+        );
+    }
     drop(active);
     let recovered = acquire().unwrap();
     assert_eq!(read(), 0);

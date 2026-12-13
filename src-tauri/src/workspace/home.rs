@@ -204,6 +204,8 @@ impl NoEndingHome {
     }
 
     pub(crate) fn access_lock_path(&self) -> Result<PathBuf> {
+        #[cfg(windows)]
+        super::vault::windows::check_lock(&self.root)?;
         let directory = self.root.join(".access");
         std::fs::create_dir_all(&directory)?;
         Ok(directory.join("lock"))
@@ -212,13 +214,18 @@ impl NoEndingHome {
     /// Held by desktop and standalone CLI while they access this Home. Keep
     /// the original lock location for coordination with older clients.
     pub(crate) fn acquire_access(&self) -> Result<HomeAccess> {
-        Ok(HomeAccess {
+        let access = HomeAccess {
             _file: crate::platform::file_lock::shared(&self.access_lock_path()?)?,
-        })
+            #[cfg(windows)]
+            _vault: super::vault::windows::validate(&self.root)?,
+        };
+        Ok(access)
     }
 
     /// Create the application storage directories. Session working directories belong to projects.
     pub fn ensure_dirs(&self) -> Result<()> {
+        #[cfg(windows)]
+        let _access = self.acquire_access()?;
         for dir in [
             self.root.as_path(),
             self.data_dir.as_path(),
@@ -246,6 +253,8 @@ impl NoEndingHome {
 
 pub(crate) struct HomeAccess {
     _file: std::fs::File,
+    #[cfg(windows)]
+    _vault: Vec<std::fs::File>,
 }
 
 /// Result of [`NoEndingHome::resolve_reported`].
@@ -681,6 +690,16 @@ pub fn prepare_home(inputs: &StartupInputs) -> Result<StartupOutcome> {
     if let Some(note) = super::vault::mac::prepare(&home)? {
         notes.push(note.to_owned());
     }
+    #[cfg(windows)]
+    {
+        if !cfg!(debug_assertions) {
+            if let Some(note) = super::vault::windows::prepare(&home)? {
+                notes.push(note.into());
+            }
+        }
+        home.ensure_dirs()?;
+    }
+    #[cfg(not(windows))]
     if let Err(e) = home.ensure_dirs() {
         notes.push(format!(
             "无法创建 NoEnding Home 目录 {root}: {e}",

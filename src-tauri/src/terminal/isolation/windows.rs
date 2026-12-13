@@ -49,47 +49,43 @@ pub(in crate::terminal) fn apply(
     if own.is_some() {
         lease.protect_new_children(&root.join("runtime"), false)?;
     }
-    for base in [root.to_owned(), root.join("vault")] {
-        if !base.try_exists()? {
+    // Cover the entire subtree, including future vault entries. Legacy
+    // physical directories are still protected during a deferred upgrade.
+    let vault = root.join("vault");
+    if vault.try_exists()? {
+        lease.protect_object(&vault, FILE_ALL_ACCESS)?;
+    }
+    for name in [
+        "remote",
+        "teams",
+        ".noending-v1",
+        "data",
+        "agents",
+        "role-templates",
+    ] {
+        let path = root.join(name);
+        if !path.try_exists()? {
             continue;
         }
-        if base != *root {
-            lease.protect_object(&base, PROTECT_NAMES)?;
-            lease.protect_new_children(&base, true)?;
+        if crate::workspace::vault::physical(root, Path::new(name)) != path && name != "agents" {
+            continue;
         }
-        for name in [
-            "remote",
-            "teams",
-            ".noending-v1",
-            "data",
-            "agents",
-            "role-templates",
-        ] {
-            let path = base.join(name);
-            if !path.try_exists()? {
-                continue;
-            }
-            if name == "agents" && own.is_some() {
-                lease.protect_object(&path, PROTECT_NAMES)?;
-                lease.protect_new_children(&path, false)?;
-                for child in path.read_dir()? {
-                    let child = child?.path();
-                    if Some(child.as_path()) != own {
-                        lease.protect_object(&child, FILE_ALL_ACCESS)?;
-                    } else {
-                        lease.protect_object(
-                            &child,
-                            DELETE
-                                | WRITE_DAC
-                                | WRITE_OWNER
-                                | FILE_WRITE_ATTRIBUTES
-                                | FILE_WRITE_EA,
-                        )?;
-                    }
+        if name == "agents" && own.is_some() {
+            lease.protect_object(&path, PROTECT_NAMES)?;
+            lease.protect_new_children(&path, false)?;
+            for child in path.read_dir()? {
+                let child = child?.path();
+                if Some(child.as_path()) != own {
+                    lease.protect_object(&child, FILE_ALL_ACCESS)?;
+                } else {
+                    lease.protect_object(
+                        &child,
+                        DELETE | WRITE_DAC | WRITE_OWNER | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA,
+                    )?;
                 }
-            } else {
-                lease.protect_object(&path, FILE_ALL_ACCESS)?;
             }
+        } else {
+            lease.protect_object(&path, FILE_ALL_ACCESS)?;
         }
     }
     Ok(())
@@ -131,6 +127,7 @@ pub(super) fn check_access(
         "vault\\remote",
         "teams",
         "vault\\teams",
+        "vault\\new-kind",
         "role-templates",
         "vault\\role-templates",
         "vault\\agents\\peer",
@@ -178,6 +175,7 @@ pub(super) fn check_access(
             (&root.join("terminal-state"), false),
             (&root.join("teams"), false),
             (&root.join("vault\\teams"), false),
+            (&root.join("vault\\new-kind"), false),
             (&root.join("vault\\remote"), false),
         ] {
             let dir = dir.strip_prefix(&base).unwrap().display();

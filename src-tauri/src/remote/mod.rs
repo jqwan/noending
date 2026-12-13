@@ -91,8 +91,12 @@ impl RemoteState {
                 (false, Some("无法读取远程联机的启动设置。".into()))
             }
         };
-        let (auth, error) = match Auth::load(&home.runtime_dir.join("remote").join("devices.json"))
-        {
+        #[cfg(windows)]
+        let remote =
+            crate::workspace::vault::physical(&home.root, std::path::Path::new("runtime/remote"));
+        #[cfg(not(windows))]
+        let remote = home.runtime_dir.join("remote");
+        let (auth, error) = match Auth::load(&remote.join("devices.json")) {
             Ok(auth) => (Some(auth), None),
             Err(_) => (None, Some("设备授权记录无法读取；远程联机已禁用。".into())),
         };
@@ -869,6 +873,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("noending-remote-route-{}", uuid::Uuid::new_v4()));
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        #[cfg(windows)]
+        crate::workspace::vault::windows::prepare(&home).unwrap();
         let db = Db::open(&home.db_path).unwrap();
         let remote = RemoteState::new(&home, &db);
         assert!(!remote.lock().unwrap().status().enabled);

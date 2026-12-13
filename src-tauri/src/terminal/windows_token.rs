@@ -398,7 +398,8 @@ fn verify_denied(token: &OwnedHandle, home: &Path, mask: u32) -> io::Result<std:
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(&home)
     };
-    let pin = open(FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    // Attribute-only opens do not prevent directory replacement.
+    let pin = open(FILE_READ_ATTRIBUTES | READ_CONTROL | FILE_LIST_DIRECTORY)?;
     check_dacl(token, &pin, mask)?;
     let meta = pin.metadata()?;
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
