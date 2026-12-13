@@ -305,6 +305,10 @@ fn move_profile(destination: &Path, managed: bool) {
     #[cfg(target_os = "macos")]
     if managed {
         vault::mac::migrate(&old).unwrap();
+        // The user may have requested a Home move before installing the
+        // build that returns the archives to an ordinary directory.
+        fs::rename(old.root.join("agents"), old.root.join("vault/agents")).unwrap();
+        std::os::unix::fs::symlink("vault/agents", old.root.join("agents")).unwrap();
     }
     #[cfg(not(target_os = "macos"))]
     let _ = managed;
@@ -316,6 +320,8 @@ fn move_profile(destination: &Path, managed: bool) {
     migrate_data_root(&pending).unwrap();
     #[cfg(target_os = "macos")]
     vault::mac::migrate(&new).unwrap();
+    assert!(new.root.join("agents").symlink_metadata().unwrap().is_dir());
+    assert!(new.root.join("vault/agents").symlink_metadata().is_err());
     assert_eq!(fs::read(ordinary.join("file")).unwrap(), b"user");
     assert!(!new.root.join("workspace").exists());
     assert!(!new.runtime_dir.join("desktop-control.json").exists());

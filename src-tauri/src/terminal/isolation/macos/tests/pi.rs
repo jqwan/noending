@@ -38,10 +38,8 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
     assert!(peer.is_file() && home.db_path.is_file());
     let scope = FileScope::resolve(&db, &home, &own, None, true).unwrap();
     assert_eq!(scope.agent, Some(id));
-    assert_eq!(
-        scope.cwd,
-        home.root.join("vault/agents").join(id.to_string())
-    );
+    assert_eq!(scope.cwd, own);
+    assert!(!home.root.join("agents").is_symlink());
     let terminal = crate::storage::new_id();
     let state = stage_at(
         home.root.join("terminal-state").join(&terminal),
@@ -55,10 +53,12 @@ const assert = require('node:assert/strict');
 const [script, vault, db, peer] = process.argv.slice(-4);
 assert.equal(fs.realpathSync(script), __filename);
 assert.equal(fs.realpathSync('.'), __dirname);
-assert.equal(fs.lstatSync(vault).isDirectory(), true);
+assert.equal(fs.lstatSync(require("node:path").dirname(__dirname)).isDirectory(), true);
 fs.writeFileSync('self.txt', 'ok');
 assert.equal(fs.readFileSync('self.txt', 'utf8'), 'ok');
 const denied = action => assert.throws(action, err => ['EPERM', 'EACCES'].includes(err.code));
+denied(() => fs.readdirSync(require("node:path").dirname(__dirname)));
+denied(() => fs.lstatSync(vault));
 denied(() => fs.readdirSync(vault));
 denied(() => fs.writeFileSync(vault + '/new', 'blocked'));
 for (const file of [vault + '/.noending-v1', db, peer]) {

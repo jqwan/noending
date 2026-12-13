@@ -131,7 +131,11 @@ pub fn message_identity_hash(
 /// only ever fills an EMPTY slot — it never overwrites anything.
 #[cfg(target_os = "macos")]
 pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathBuf> {
-    let path = std::path::Path::new(conn.path()?);
+    storage_home_root(std::path::Path::new(conn.path()?)).map(|root| root.join("terminal-state"))
+}
+
+#[cfg(target_os = "macos")]
+fn storage_home_root(path: &std::path::Path) -> Option<&std::path::Path> {
     let data = path.parent()?;
     if path.file_name()? != crate::workspace::home::DB_FILE_NAME
         || data.file_name()? != crate::workspace::home::DATA_DIR_NAME
@@ -148,7 +152,7 @@ pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathB
                 && crate::workspace::vault::physical(base, std::path::Path::new("data")) == data
         })
         .unwrap_or(parent);
-    Some(root.join("terminal-state"))
+    Some(root)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,10 +285,18 @@ impl Db {
         // wait, not an error.
         reader.busy_timeout(std::time::Duration::from_secs(5))?;
 
-        Ok(Db {
+        let db = Db {
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
-        })
+        };
+        // Both GUI and standalone CLI/MCP can open the workspace first. Finish
+        // repairing old session links under the open lock, before either can
+        // publish a handle or resolve a caller's authority.
+        #[cfg(target_os = "macos")]
+        if let Some(root) = storage_home_root(path) {
+            crate::workspace::archive_paths::reclassify_vault_sessions(&db, root)?;
+        }
+        Ok(db)
     }
 
     /// A WAL snapshot for query-only work. UI commands run here: a long write

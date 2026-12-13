@@ -11,8 +11,20 @@ use crate::{
 };
 use rusqlite::Connection;
 
+#[cfg(target_os = "macos")]
+mod retired;
+#[cfg(target_os = "macos")]
+pub(crate) use retired::{reclassify_vault_sessions, retired_agent_cwd};
+
 pub(crate) fn observation(policy: &dyn WorkspacePolicy, raw: &str) -> Option<WorkspaceObservation> {
     let path = normalize_path(raw)?;
+    #[cfg(target_os = "macos")]
+    if let Some(obs) = policy
+        .storage_root()
+        .and_then(|root| retired::observe(root.as_ref(), &path))
+    {
+        return Some(obs);
+    }
     if !policy.in_storage_home(&path) {
         return None;
     }
@@ -39,6 +51,13 @@ pub(crate) fn owner(
     policy: &dyn WorkspacePolicy,
     path: &str,
 ) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    if policy
+        .storage_root()
+        .is_some_and(|root| retired_agent_cwd(root.as_ref(), path))
+    {
+        return Ok(None);
+    }
     let mut stmt = conn.prepare(
         "SELECT w.canonical_path,w.project_id FROM workspace_paths w
          JOIN project_agents a ON a.project_id=w.project_id ORDER BY length(w.canonical_path) DESC, w.id",
@@ -131,6 +150,21 @@ pub(super) fn attach(
                     .is_none() =>
             {
                 row.project_id
+            }
+            // A secondary path may have been attached by physical containment.
+            // Never move the registered archive itself, even on a malformed DB.
+            #[cfg(target_os = "macos")]
+            Some(_)
+                if policy
+                    .storage_root()
+                    .is_some_and(|root| retired_agent_cwd(root.as_ref(), &obs.canonical_path))
+                    && crate::storage::agent_profiles::registration_for_path(
+                        conn,
+                        &obs.path_id,
+                    )?
+                    .is_none() =>
+            {
+                super::project::create_project_row(conn, &obs.canonical_path, None, "normal")?.id
             }
             Some(_) => return Err(other("智能体档案路径已变化，请重新核对目录。")),
             None => {

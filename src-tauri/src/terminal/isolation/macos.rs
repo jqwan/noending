@@ -901,22 +901,9 @@ impl Prepared {
                 "subpath",
                 root,
             )?;
-            rule(
-                &mut profile,
-                "allow file-read* file-write* file-map-executable",
-                "literal",
-                root,
-            )?;
-            rule(&mut profile, "deny file-write-unlink", "literal", root)?;
-            // Node checks each ancestor with lstat before loading an entry
-            // in the registered archive. Keep the vault itself unlistable.
-            if let Some(vault) = root.parent().filter(|parent| {
-                !scope.own_archives.is_empty()
-                    && parent.ends_with(crate::workspace::vault::NAME)
-                    && scope.excluded.contains(*parent)
-            }) {
-                rule(&mut profile, "allow file-read-metadata", "literal", vault)?;
-            }
+            // Node checks the ancestors of its entry with lstat. Neither
+            // listing all archives nor writing their parent is needed for it.
+            rule(&mut profile, "allow file-read-metadata", "literal", root)?;
         }
         for root in &scope.own_archives {
             rule(
@@ -1432,7 +1419,7 @@ pub(super) mod tests {
             args: vec!["-c".into(), r#"
                 own=$PWD
                 cd "$1/agents" || exit 11
-                /bin/ls -1 >/dev/null || exit 12
+                if /bin/ls -1 >/dev/null 2>&1; then [ "$3" = yes ] || exit 12; else [ "$3" = no ] || exit 34; fi
                 printf ok > "$1/data-sibling" || exit 13
                 if /bin/ls "$1/data" >/dev/null 2>&1; then [ "$3" = yes ] || exit 21; else [ "$3" = no ] || exit 22; fi
                 if ( printf ok > "$1/data/backups/new-$$" ) 2>/dev/null; then [ "$3" = yes ] || exit 23; else [ "$3" = no ] || exit 24; fi
@@ -1444,12 +1431,9 @@ pub(super) mod tests {
                 probe "$1/data/backups/snapshot.txt" "$3"
                 probe "$1/data-link/snapshot.txt" "$3"
                 probe "$2/probe" "$4"
-                if [ -L "$1/agents" ] && [ "$3" = no ]; then
-                    if /usr/bin/stat -f %HT "$1/vault" >/dev/null 2>&1; then
-                        [ "$5" = yes ] || exit 30
-                    else
-                        [ "$5" = no ] || exit 31
-                    fi
+                if [ "$3" = no ]; then
+                    if /usr/bin/stat -f %HT "$1/vault" >/dev/null 2>&1; then exit 30; fi
+                    if ( : > "$1/agents/new-$$" ) 2>/dev/null; then exit 31; fi
                     if /bin/ls -1 "$1/vault" >/dev/null 2>&1; then exit 32; fi
                     if ( : > "$1/vault/new-$$" ) 2>/dev/null; then exit 33; fi
                 fi
@@ -1903,13 +1887,26 @@ pub(super) mod tests {
             let base = root.path().canonicalize().unwrap();
             let home = NoEndingHome::new(base.join("noending").to_str().unwrap(), None).unwrap();
             home.ensure_dirs().unwrap();
+            crate::workspace::vault::mac::migrate(&home).unwrap();
             let stages = home.root.join("terminal-state");
             fs::create_dir(&stages).unwrap();
             let state = stage_at(stages.join(crate::storage::new_id()), agent);
             let db = Db::open(&home.db_path).unwrap();
-            let cwd = base.join("project");
+            let owner = crate::agent::create_user_profile(
+                &db,
+                &home,
+                &crate::workspace::wiring::WorkspaceLayer::new(&home),
+                &workspace_launch::fixture_roots(&base),
+                crate::agent::AgentProfileInput {
+                    name: "Owner".into(),
+                    soul_md: None,
+                    intro: None,
+                },
+            )
+            .unwrap()
+            .0;
+            let cwd = crate::agent::directory(&home).join(owner.to_string());
             let original = base.join("original-cli-data");
-            fs::create_dir(&cwd).unwrap();
             assert!(Command::new("/usr/bin/git")
                 .arg("init")
                 .current_dir(&cwd)
@@ -1968,6 +1965,13 @@ pub(super) mod tests {
             };
             let relative = fixture(&id, MARKER);
             let neighboring = fixture(&other, "separate-local-fixture");
+            // Simulate an original archive, the short-lived moved layout,
+            // then a cold upgrade. The CLI history is never rewritten.
+            let agents = home.root.join("agents");
+            fs::rename(&agents, home.root.join("vault/agents")).unwrap();
+            std::os::unix::fs::symlink("vault/agents", &agents).unwrap();
+            crate::workspace::vault::mac::migrate(&home).unwrap();
+            assert_eq!(cwd.canonicalize().unwrap(), cwd);
             let stored = db
                 .upsert_logical_session(
                     agent,
@@ -2031,14 +2035,8 @@ trust_level = "trusted"
             let command = crate::adapters::adapter_for(agent)
                 .build_resume_command(&install, &ExecOptions::default(), &id, Some(&cwd), None)
                 .unwrap();
-            let scope = FileScope {
-                project: "probe".into(),
-                agent: None,
-                cwd: cwd.clone(),
-                excluded: BTreeSet::new(),
-                archive_root: None,
-                own_archives: BTreeSet::new(),
-            };
+            let scope = FileScope::resolve(&db, &home, &cwd, None, true).unwrap();
+            assert_eq!(scope.agent, Some(owner));
             let pty = crate::terminal::spawn::PtyPair::open().unwrap();
             let mut command = Prepared::prepare(&command, &scope, &state).unwrap().command;
             for name in [

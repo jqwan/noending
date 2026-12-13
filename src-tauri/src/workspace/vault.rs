@@ -3,9 +3,8 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) const NAME: &str = "vault";
-pub(crate) const PARTS: [(&str, &str); 5] = [
+pub(crate) const PARTS: [(&str, &str); 4] = [
     ("data", "data"),
-    ("agents", "agents"),
     ("teams", "teams"),
     ("role-templates", "role-templates"),
     ("runtime/remote", "remote"),
@@ -21,6 +20,25 @@ fn target(old: &str, name: &str) -> PathBuf {
 }
 
 pub(crate) fn physical(root: &Path, relative: &Path) -> PathBuf {
+    // Only a still-unmoved source Home may have this link. Read it while
+    // copying a pre-upgrade Home, never project the old vault path as an agent.
+    if relative.starts_with("agents")
+        && root.join("agents").read_link().as_deref().ok() == Some(Path::new("vault/agents"))
+        && root
+            .join("vault/.noending-v1")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+        && root
+            .join("vault")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+        && root
+            .join("vault/agents")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+    {
+        return root.join(NAME).join(relative);
+    }
     for (old, name) in PARTS {
         if let Ok(tail) = relative.strip_prefix(old) {
             let vault = root.join(NAME);
@@ -125,6 +143,69 @@ pub(crate) mod mac {
     struct Plan {
         managed: bool,
         work: Vec<(PathBuf, PathBuf, PathBuf)>,
+        archive: ArchiveStep,
+    }
+
+    impl Plan {
+        fn complete(&self) -> bool {
+            self.work.is_empty() && self.archive == ArchiveStep::Ready
+        }
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum ArchiveStep {
+        Ready,
+        Create,
+        Restore,
+        RemoveStagingLink,
+    }
+
+    fn archive_step(root: &Path, managed: bool) -> Result<ArchiveStep> {
+        let agents = root.join("agents");
+        let previous = root.join("vault/agents");
+        match (kind(&agents)?, kind(&previous)?) {
+            (None, None) => Ok(ArchiveStep::Create),
+            (Some(a), None) if a.is_dir() => Ok(ArchiveStep::Ready),
+            (Some(a), Some(v))
+                if managed
+                    && a.is_symlink()
+                    && v.is_dir()
+                    && agents.read_link()? == Path::new("vault/agents") =>
+            {
+                Ok(ArchiveStep::Restore)
+            }
+            // The old forward migration and our recovery both have this
+            // intermediate state. The link is relative to the wrong parent.
+            (Some(a), Some(v))
+                if managed
+                    && a.is_dir()
+                    && v.is_symlink()
+                    && previous.read_link()? == Path::new("vault/agents") =>
+            {
+                Ok(ArchiveStep::RemoveStagingLink)
+            }
+            _ => Err(other("agents 和 vault/agents 位置冲突，未覆盖任何档案。")),
+        }
+    }
+
+    fn restore_archives(root: &Path, action: ArchiveStep) -> Result<()> {
+        let agents = root.join("agents");
+        let previous = root.join("vault/agents");
+        if archive_step(root, true)? != action {
+            return Err(other("智能体目录在迁移期间发生变化，未继续。"));
+        }
+        match action {
+            ArchiveStep::Ready => return Ok(()),
+            ArchiveStep::Create => return Ok(mkdir(&agents)?),
+            ArchiveStep::Restore => swap(&agents, &previous)
+                .map_err(|e| other(format!("无法还原智能体档案目录，原路径仍可用：{e}")))?,
+            ArchiveStep::RemoveStagingLink => {}
+        }
+        if archive_step(root, true)? != ArchiveStep::RemoveStagingLink {
+            return Err(other("智能体档案链接已变化，未移除。"));
+        }
+        fs::remove_file(previous)?;
+        Ok(())
     }
 
     fn inspect(home: &NoEndingHome) -> Result<Plan> {
@@ -177,21 +258,30 @@ pub(crate) mod mac {
         if kind(&home.db_path)?.is_some_and(|t| !t.is_file()) {
             return Err(other("数据库路径不是普通文件，未执行迁移。"));
         }
-        Ok(Plan { managed, work })
+        Ok(Plan {
+            managed,
+            work,
+            archive: archive_step(root, managed)?,
+        })
     }
 
     pub(crate) fn migrate(home: &NoEndingHome) -> Result<Option<&'static str>> {
-        if inspect(home)?.work.is_empty() {
+        if inspect(home)?.complete() {
             return Ok(None);
         }
-        let _lock = match crate::platform::file_lock::exclusive(&home.access_lock_path()?) {
+        // A retiring CLI or a fork about to exec may briefly hold the prior
+        // shared handle. Never exchange paths until we own the lock.
+        let _lock = match crate::platform::file_lock::exclusive_wait(
+            &home.access_lock_path()?,
+            std::time::Duration::from_millis(200),
+        ) {
             Ok(lock) => lock,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 // A resident stdio MCP can hold shared access for its entire
                 // lifetime. Never proceed alongside an exclusive Home mover.
                 let _shared = home.acquire_access()?;
                 let plan = inspect(home)?;
-                if plan.work.is_empty() {
+                if plan.complete() {
                     return Ok(None);
                 }
                 // Only an intact, unmigrated Home can use the old layout.
@@ -209,7 +299,11 @@ pub(crate) mod mac {
             Err(e) => return Err(e.into()),
         };
         // The layout may have changed while obtaining the lock.
-        let Plan { managed, work } = inspect(home)?;
+        let Plan {
+            managed,
+            work,
+            archive,
+        } = inspect(home)?;
         let vault = home.root.join(NAME);
         let marker = vault.join(".noending-v1");
         if !vault.exists() {
@@ -221,6 +315,7 @@ pub(crate) mod mac {
         if !home.runtime_dir.exists() {
             mkdir(&home.runtime_dir)?
         }
+        restore_archives(&home.root, archive)?;
         for (src, dest, alias) in work {
             if kind(&src)?.is_none() {
                 mkdir(&src)?
@@ -276,8 +371,11 @@ mod tests {
             "data"
         );
         drop(access);
-        let moving =
-            crate::platform::file_lock::exclusive(&home.access_lock_path().unwrap()).unwrap();
+        let moving = crate::platform::file_lock::exclusive_wait(
+            &home.access_lock_path().unwrap(),
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
         assert!(mac::migrate(&home).is_err());
         drop(moving);
         assert!(!root.join(NAME).exists());
@@ -285,6 +383,7 @@ mod tests {
         let vault = root.join(NAME);
         fs::create_dir(&vault).unwrap();
         fs::write(vault.join(".noending-v1"), "").unwrap();
+        fs::create_dir_all(root.join("agents")).unwrap();
         std::os::unix::fs::symlink("vault/agents", vault.join("agents")).unwrap();
         let access = home.acquire_access().unwrap();
         assert!(mac::migrate(&home).is_err());
@@ -305,14 +404,51 @@ mod tests {
             fs::read_to_string(root.join("data/desktop-connector/ne")).unwrap(),
             "managed"
         );
-        fs::remove_file(root.join("agents")).unwrap();
-        fs::create_dir(root.join("agents")).unwrap();
+        assert!(root.join("agents").symlink_metadata().unwrap().is_dir());
+        assert!(root.join("vault/agents").symlink_metadata().is_err());
+        fs::create_dir(root.join("vault/agents")).unwrap();
+        fs::write(root.join("vault/agents/sample"), "conflict").unwrap();
         assert!(mac::migrate(&home).is_err());
         assert_eq!(
             fs::read_to_string(root.join("vault/agents/sample")).unwrap(),
-            "agents"
+            "conflict"
         );
     }
+    #[test]
+    fn old_archives_move_back_once_without_forwarding_the_retired_directory() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let public = root.join("agents");
+        let retired = root.join("vault/agents");
+        mac::migrate(&home).unwrap();
+        fs::create_dir_all(public.join("a/personal")).unwrap();
+        fs::write(public.join("a/personal/notes"), "keep").unwrap();
+        let inode = public.metadata().unwrap().ino();
+        fs::rename(&public, &retired).unwrap();
+        symlink("vault/agents", &public).unwrap();
+        let lock = home.acquire_access().unwrap();
+        assert!(mac::migrate(&home).is_err());
+        assert!(public.is_symlink());
+        drop(lock);
+        mac::migrate(&home).unwrap();
+        mac::migrate(&home).unwrap();
+        assert_eq!(public.symlink_metadata().unwrap().ino(), inode);
+        assert_eq!(public.canonicalize().unwrap(), public);
+        assert!(!retired.is_symlink() && !retired.exists());
+        assert_eq!(logical(&root, &retired.join("a")), retired.join("a"));
+        assert_eq!(
+            fs::read_to_string(public.join("a/personal/notes")).unwrap(),
+            "keep"
+        );
+        symlink("../agents", &retired).unwrap();
+        assert!(mac::migrate(&home).is_err());
+        assert_eq!(retired.read_link().unwrap(), Path::new("../agents"));
+        assert_eq!(public.symlink_metadata().unwrap().ino(), inode);
+    }
+
     #[test]
     fn vault_home_move_checks_the_destination_before_materializing_links() {
         use crate::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};

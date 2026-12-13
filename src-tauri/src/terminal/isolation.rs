@@ -587,7 +587,8 @@ mod tests {
                 assert!(!scope.denies(path));
             }
             assert!(scope.denies(&other_archive.canonicalize().unwrap()));
-            assert!(scope.denies(&home.root.join("vault/agents/not-yet-registered")));
+            assert!(scope.denies(&home.root.join("agents/not-yet-registered")));
+            assert!(scope.denies(&home.root.join("vault/not-yet-registered")));
             assert!(scope.denies(&home.db_path));
             assert!(scope.denies(&home.data_dir.join("noending.db-wal")));
             assert!(scope.denies(&home.data_dir));

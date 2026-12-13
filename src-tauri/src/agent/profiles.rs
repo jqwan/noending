@@ -66,9 +66,30 @@ pub(crate) fn session_agent_id_conn(
     conn: &rusqlite::Connection,
     session: &str,
 ) -> Result<Option<uuid::Uuid>> {
-    Ok(conn.query_row(
-        "SELECT a.agent_id FROM sessions s JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id WHERE s.id=?1",
-        [session], |row| repo::read_agent_id(row,0)).optional()?)
+    conn.query_row(
+        "SELECT a.agent_id, s.cwd, w.canonical_path FROM sessions s
+         JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
+         JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
+         WHERE s.id=?1",
+        [session],
+        |row| {
+            // Older writers could fold a vault cwd onto the archive's path
+            // ID. A stale ID must never grant the archive's appointments.
+            #[cfg(target_os = "macos")]
+            if let Some(cwd) = row.get::<_, Option<String>>(1)? {
+                let registered = row.get::<_, String>(2)?;
+                if let Some(root) = Path::new(&registered).parent().and_then(Path::parent) {
+                    if crate::workspace::archive_paths::retired_agent_cwd(root, &cwd) {
+                        return Ok(None);
+                    }
+                }
+            }
+            repo::read_agent_id(row, 0).map(Some)
+        },
+    )
+    .optional()
+    .map(|id| id.flatten())
+    .map_err(Into::into)
 }
 
 pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
