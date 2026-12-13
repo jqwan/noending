@@ -20,6 +20,16 @@ pub(super) struct Instance {
     clients: PathBuf,
 }
 
+// On macOS a forked child may still hold the same open file description
+// until exec. Only this Instance owns the lease; do not let that duplicate
+// defer an immediate quiet restart or a relocation of the old Home.
+#[cfg(target_os = "macos")]
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = self._lease.unlock();
+    }
+}
+
 pub(crate) fn handoff_lock_path(home: &NoEndingHome) -> PathBuf {
     home.root.join(".access/background-handoff-v1.lock")
 }
@@ -651,6 +661,21 @@ mod tests {
         assert!(prepare(&inputs, true).unwrap().is_none());
         assert!(!target.exists());
         assert!(!root.join("runtime").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quiet_restart_does_not_wait_for_a_forked_descriptor_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
+        let first = claim(&home, true).unwrap();
+        // dup shares the underlying flock just like a pre-exec child.
+        let inherited = first._lease.try_clone().unwrap();
+        assert!(claim(&home, true).is_none());
+        drop(first);
+        let _second = claim(&home, true).expect("new owner after shutdown");
+        drop(inherited);
+        assert!(claim(&home, true).is_none());
     }
 
     #[test]
