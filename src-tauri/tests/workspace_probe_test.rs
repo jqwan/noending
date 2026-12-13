@@ -5,8 +5,6 @@
 //! guess past the resolver's three refusal faces. The recent-paths
 //! list must be pure reads over the registry and the Session cwd history.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 mod support;
 
 use noending::domain::{AgentTool, Session};
@@ -21,15 +19,9 @@ use noending_lib as noending;
 
 // fixtures
 
-fn temp_db() -> (PathBuf, Db) {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "noending-probe-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = Db::open(&dir.join("noending.db")).expect("temp db");
+fn temp_db() -> (tempfile::TempDir, Db) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("noending.db")).expect("temp db");
     (dir, db)
 }
 
@@ -106,7 +98,7 @@ fn probe_names_why_a_string_is_not_a_workspace_path() {
 /// fresh observation and predicts a NEW Project with an automatic name.
 #[test]
 fn probe_of_an_unknown_directory_predicts_a_new_project() {
-    let (_dir, db) = temp_db();
+    let (root, db) = temp_db();
     // This fixture is a REAL host directory, so it must be resolved in the
     // host's style — pinning Unix here made the probe normalize to forward
     // slashes while the expectation below used the host's separators, which
@@ -116,7 +108,7 @@ fn probe_of_an_unknown_directory_predicts_a_new_project() {
         &NoEndingHome::new_with_style("/Users/tester/.noending", None, PathStyle::Unix).unwrap(),
     );
 
-    let dir = std::env::temp_dir().join("noending-probe-brand-new");
+    let dir = root.path().join("noending-probe-brand-new");
     std::fs::create_dir_all(&dir).unwrap();
     let probe = probe_workspace_path(&db, &resolver, &policy, &dir.to_string_lossy()).unwrap();
 

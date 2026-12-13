@@ -29,7 +29,7 @@
 
 ## 会话权限
 
-用 `ne session permissions` 或 `session_permissions` 查本会话能力。单个任务或项目可带 `--task ID` 或 `--project ID`，MCP 对应 `task` 或 `project`。查询不会扩大权限。身份失败先核对宿主与会话，`permission_denied` 要核对现职和对象。身份有效但缺工具时检查已加载工具列表，旧连接器可能仍在运行。不要改用独立 shell 冒充会话，或借用户界面提升权限。
+用 `ne session permissions` 或 `session_permissions` 查本会话能力。单个任务或项目可带 `--task ID` 或 `--project ID`，MCP 对应 `task` 或 `project`。查询不会扩大权限。身份失败先核对宿主与会话，`permission_denied` 要核对现职和对象。身份有效但缺工具时，在原连接[查询新增工具](access.md#新增工具)。不要改用独立 shell 冒充会话，或借用户界面提升权限。
 
 内嵌终端不能直接读写工作区数据库或其他智能体档案。本人登记的档案目录可用。迁移由用户授权的外部维护环境执行。不要直接更改受管数据。
 

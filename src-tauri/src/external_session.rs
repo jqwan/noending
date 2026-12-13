@@ -30,7 +30,7 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-pub(crate) const TOOL_REVISION: u32 = 9;
+pub(crate) const TOOL_REVISION: u32 = 10;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -902,6 +902,15 @@ impl ExternalSessions {
         on_mailbox_sent: impl FnOnce(),
         control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) -> CliResult<Value> {
+        // Resolve only after verifying the original host call. The decoded operation
+        // goes through the very same permissions and receipt path as a direct call.
+        let command = match command {
+            Command::Mcp { request } => match request.resolve(request_id)? {
+                crate::mcp::Resolution::Catalog(data) => return Ok(data),
+                crate::mcp::Resolution::Operation(command) => command,
+            },
+            other => other,
+        };
         if let Command::SessionControl { command } = command {
             return crate::session_control::dispatch_verified(
                 home, &self.db, &session, command, request_id, control,
@@ -1037,11 +1046,38 @@ mod tests {
                 revision: before.version.revision.clone(),
             })
         };
+        // Keep the v10 JSON contract fixed while the host catalog evolves.
+        // This connection predates the membership and permissions operations.
+        let legacy = |operation: Value| -> Command {
+            serde_json::from_value(json!({"action":"mcp","request":{
+                "connector_revision":10, "direct":["team_show"], "operation":operation
+            }}))
+            .unwrap()
+        };
+        let permissions =
+            || legacy(json!({"kind":"read","name":"session_permissions","arguments":{}}));
+        let discover = legacy(json!({"kind":"discover","name":"team_remove_member"}));
+        let info = call("chief", discover, None).unwrap();
+        assert_eq!(info["tool"]["via"], "workspace_write");
+        let fields = &info["tool"]["arguments_schema"]["properties"];
+        assert!(fields["agent_id"].is_object() && fields.get("request_id").is_none());
+        let via_bridge = || {
+            legacy(json!({"kind":"write","name":"team_remove_member",
+            "arguments":{"agent_id":member,"revision":before.version.revision}}))
+        };
+        assert_eq!(
+            call("chief", permissions(), None).unwrap()["manage_members"],
+            true
+        );
+        assert_eq!(
+            call("peer", via_bridge(), Some("remove")).unwrap_err().code,
+            "permission_denied"
+        );
         assert_eq!(
             call("peer", remove(), Some("remove")).unwrap_err().code,
             "permission_denied"
         );
-        let receipt = call("chief", remove(), Some("remove")).unwrap();
+        let receipt = call("chief", via_bridge(), Some("remove")).unwrap();
         assert_eq!(receipt["action"], "remove_member");
         assert_eq!(call("chief", remove(), Some("remove")).unwrap(), receipt);
         let after = team();
@@ -1070,6 +1106,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             call("chief", add(), Some("add")).unwrap_err().code,
+            "permission_denied"
+        );
+        assert_eq!(
+            call("chief", permissions(), None).unwrap()["manage_members"],
+            false
+        );
+        assert_eq!(
+            call("chief", via_bridge(), Some("remove"))
+                .unwrap_err()
+                .code,
             "permission_denied"
         );
     }

@@ -10,6 +10,22 @@
 use crate::adapters::AgentToolCommand;
 use crate::error::{other, Result};
 
+/// A new xterm PTY has its own color capabilities. CLI and MCP callers
+/// commonly disable color for their *pipes*, even when TERM is overridden.
+pub(super) fn configure_display(command: &mut portable_pty::CommandBuilder) {
+    for key in [
+        "NO_COLOR",
+        "NODE_DISABLE_COLORS",
+        "FORCE_COLOR",
+        "CLICOLOR",
+        "CLICOLOR_FORCE",
+    ] {
+        command.env_remove(key);
+    }
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+}
+
 /// With INHERIT_CURSOR, OpenConsole asks for the cursor position and then
 /// waits for a primary device attributes (DA1) reply. It may announce window
 /// visibility first. Consume only these startup queries so a later xterm
@@ -289,6 +305,36 @@ pub(crate) fn process_tree_killer(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn embedded_display_drops_parent_color_overrides_only() {
+        let mut cmd = portable_pty::CommandBuilder::new("fixture");
+        cmd.env_clear();
+        for (key, value) in [
+            ("TERM", "dumb"),
+            ("COLORTERM", ""),
+            ("NO_COLOR", "1"),
+            ("CLICOLOR", "0"),
+            ("CLICOLOR_FORCE", "0"),
+            ("FORCE_COLOR", "0"),
+            ("NODE_DISABLE_COLORS", "1"),
+            ("HTTPS_PROXY", "http://127.0.0.1:7880"),
+        ] {
+            cmd.env(key, value);
+        }
+        super::configure_display(&mut cmd);
+        let env = cmd
+            .iter_full_env_as_str()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            env,
+            std::collections::BTreeMap::from([
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("HTTPS_PROXY", "http://127.0.0.1:7880")
+            ])
+        );
+    }
+
     #[test]
     fn strict_launch_stops_when_the_archive_directory_disappears() {
         let directory =

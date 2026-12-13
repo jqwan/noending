@@ -11,7 +11,7 @@ CLI 使用 [access.json](access.json) 中绑定 NoEnding Home 的绝对入口。
 | 本机能否找到运行工具 | `ne runtime list` | `runtime_list {}` |
 | 当前调用者的会话 ID | 内嵌终端用 `ne session identity` | `session_identity {}` |
 
-前三项可在核验会话前查询。身份核验按[当前入口](identity.md)选择工具。受管外部会话核验身份或调用业务工具时会尝试静默启动后台，完全退出后也可立即唤醒。列工具、查状态和运行工具探测不会唤醒。工作区数据、公开名片和业务写入需要同一 Home 的后台逐次核验会话。目录登记、来源与同步、提取配置、归档和永久删除由用户在界面操作。实际参数以 `ne --help`、各命令 `--help` 或当前 MCP 工具定义为准。
+前三项可在核验会话前查询。身份核验按[当前入口](identity.md)选择工具。受管外部会话核验身份或调用业务工具时会尝试静默启动后台，完全退出后也可立即唤醒。原生 `tools/list`、查状态和运行工具探测不会唤醒。工作区数据、公开名片和业务写入需要同一 Home 的后台逐次核验会话。目录登记、来源与同步、提取配置、归档和永久删除由用户在界面操作。实际参数以 `ne --help`、各命令 `--help` 或当前 MCP 工具定义为准。
 
 ## 后台管理
 
@@ -30,7 +30,13 @@ CLI 使用 [access.json](access.json) 中绑定 NoEnding Home 的绝对入口。
 
 - `service_busy` 表示有内嵌终端正在启动或运行等阻碍。保留当前工作，向用户说明原因。本机交互式 CLI 可能提供「打开后台设置」短时链接，只定位到「设置 → 后台运行」。MCP 不返回该链接。不要用「完全退出」绕过保护。
 - 后台操作不使用 `request_id`。遇到 `service_timeout` 或 `service_changed`，先在同一 Home 重查状态，避免重复重启或误停新进程。
-- 外部 MCP 缺少新增工具时，先确认 NoEnding 已更新并在对应 Home 启动过，再让宿主重新加载受管连接器。macOS 受管连接器返回 `desktop_missing` 时，请用户手动打开对应版本的 NoEnding 重新登记主程序。独立 CLI 遇到此错误时，检查是否使用了应用随附的入口。
+- 缺少工具时，先查[新增工具](#新增工具)。macOS 受管连接器返回 `desktop_missing` 时，请用户手动打开对应版本的 NoEnding 重新登记主程序。独立 CLI 遇到此错误时，检查是否使用了应用随附的入口。
+
+## 新增工具
+
+已有专用工具就直接使用。缺少工具时，在原会话用 `workspace_tools {}` 查新版后台新增的工作区工具，可能唤醒后台。用 `workspace_tools {name}` 看说明和 `arguments_schema`，按 `via` 调用 `workspace_read {name, arguments}` 或 `workspace_write {name, arguments, request_id}`。写请求编号只放在最外层。DeepSeek Harness 的三个入口带 `noending_` 前缀，目标名照抄查询结果。
+
+身份和权限仍逐次核验。遇到权限拒绝或宿主禁用工具时停止，不改用其他入口。连接器没有 `workspace_tools` 或同名工具缺少新参数时，确认新版已在本 Home 启动，再由原宿主刷新连接并复核身份。
 
 ## 业务查询与回执
 

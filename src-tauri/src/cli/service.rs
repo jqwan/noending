@@ -43,6 +43,10 @@ pub(crate) struct ObjectFilters {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
+    // Only the host may resolve a connection's forward-compatible MCP request.
+    Mcp {
+        request: crate::mcp::BridgeRequest,
+    },
     ExecuteOnce {
         request_id: String,
         command: Box<Command>,
@@ -301,6 +305,9 @@ impl Command {
     }
 
     pub(crate) fn is_write(&self) -> bool {
+        if let Self::Mcp { request } = self {
+            return request.is_write();
+        }
         if let Self::SessionControl { command } = self {
             return command.is_write();
         }
@@ -516,6 +523,7 @@ impl Service {
 
     fn execute(self: &Arc<Self>, command: Command) -> CliResult<Value> {
         match command {
+            Command::Mcp { .. } => Err(super::access::denied()),
             Command::ExecuteOnce {
                 request_id,
                 command,

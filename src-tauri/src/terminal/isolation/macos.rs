@@ -1806,7 +1806,8 @@ pub(super) mod tests {
             ] {
                 command.env_remove(name);
             }
-            command.env("TERM", "xterm-256color");
+            command.env("NO_COLOR", "1");
+            crate::terminal::spawn::configure_display(&mut command);
             let mut reader = pty.take_reader().unwrap();
             let mut writer = pty.take_writer().unwrap();
             let mut child = pty.spawn_command(&command).unwrap();
@@ -1837,6 +1838,11 @@ pub(super) mod tests {
             child.wait().unwrap();
             reader.join().unwrap();
             let text = String::from_utf8_lossy(&output);
+            let foreground = text.matches("\x1b[38;").count();
+            eprintln!("{agent:?} extended foreground sequences: {foreground}");
+            if agent == AgentTool::Codex {
+                assert!(foreground > 0, "Codex inherited the host's NO_COLOR");
+            }
             eprintln!(
                 "{agent:?} tui: alive={alive} early={early:?} output={}",
                 text.chars()

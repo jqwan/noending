@@ -92,6 +92,63 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         .filter(|n| n.starts_with("service_"))
         .collect();
     assert_eq!(services, ["service_status"]);
+    let entry = |name| {
+        catalog["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|spec| spec["name"] == name)
+            .unwrap()
+    };
+    for (name, read) in [
+        ("workspace_tools", true),
+        ("workspace_read", true),
+        ("workspace_write", false),
+    ] {
+        let spec = entry(name);
+        assert_eq!(spec["annotations"]["readOnlyHint"], read);
+        assert_eq!(
+            spec["inputSchema"]["properties"]["request_id"].is_object(),
+            !read
+        );
+        for field in spec["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .values()
+        {
+            assert!(field.is_object(), "{name}: {field}");
+        }
+    }
+    assert_eq!(
+        entry("workspace_write")["annotations"]["openWorldHint"],
+        true
+    );
+    let additional = chief.ok("workspace_tools", json!({}));
+    assert_eq!(additional["tools"], json!([]));
+    assert_eq!(additional["api_revision"], additional["connector_revision"]);
+    assert_eq!(
+        chief.call("workspace_read", json!({"name":"team_show"}))["error"]["code"],
+        "direct_tool_required"
+    );
+    for name in [
+        "service_stop",
+        "workspace_read",
+        "workspace_write",
+        "workspace_tools",
+        "execute_once",
+    ] {
+        assert_eq!(
+            chief.call("workspace_write", json!({"name":name}))["error"]["code"],
+            "tool_unavailable"
+        );
+    }
+    assert_eq!(
+        chief.call(
+            "workspace_read",
+            json!({"name":"future","direct":[],"threadId":"reply"})
+        )["error"]["code"],
+        "invalid_arguments"
+    );
     assert_eq!(chief.ok("service_status", json!({}))["state"], "running");
     for name in ["service_start", "service_stop", "service_restart"] {
         assert_eq!(
@@ -213,6 +270,9 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
         );
         for (tool, parameters) in [
             ("session_identity", json!({})),
+            ("workspace_tools", json!({})),
+            ("workspace_read", json!({"name":"future"})),
+            ("workspace_write", json!({"name":"future"})),
             ("mailbox_list", json!({"session": root, "state": "all"})),
             (
                 "mailbox_send",
@@ -423,6 +483,9 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
             submit["inputSchema"]["properties"]["reply"]["type"],
             "object"
         );
+        assert!(!tools
+            .iter()
+            .any(|tool| tool["name"].as_str().unwrap().starts_with("workspace_")));
         assert!(!tools.iter().any(|tool| tool["name"] == "summary_update"));
         let retired = client.request(
             "tools/call",
@@ -2663,7 +2726,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     }
     let _cleanup = Cleanup(isolated(&cli));
     assert_eq!(service("start")["window_open"], false);
-    let connector = home.join("data/desktop-connector/v9/ne");
+    let connector = home.join("data/desktop-connector/v10/ne");
     let ready = home.join("runtime/codex-native-desktop.json");
     let end = Instant::now() + Duration::from_secs(15);
     while !connector.is_file() || !ready.is_file() {
@@ -2687,6 +2750,9 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     let tools = listing["result"]["tools"].as_array().unwrap();
     for name in [
         "mailbox_peers",
+        "workspace_tools",
+        "workspace_read",
+        "workspace_write",
         "agent_session_start",
         "team_add_member",
         "team_update",
@@ -2703,6 +2769,17 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
         c.call("session_identity", json!({}))["error"]["code"],
         "session_context_missing"
     );
+    for tool in ["workspace_tools", "workspace_read", "workspace_write"] {
+        let args = if tool == "workspace_tools" {
+            json!({})
+        } else {
+            json!({"name":"future"})
+        };
+        assert_eq!(
+            c.call(tool, args)["error"]["code"],
+            "session_context_missing"
+        );
+    }
     for query in ["runtime_list", "status"] {
         assert_eq!(
             c.call_with_meta(query, json!({}), Some(meta.clone()))["error"]["code"],
@@ -2726,9 +2803,28 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
             "{reply}"
         );
     }
+    for (name, args) in [
+        ("workspace_tools", json!({})),
+        ("workspace_read", json!({"name":"future"})),
+        ("workspace_write", json!({"name":"future"})),
+    ] {
+        assert_eq!(
+            clients[0].call_with_meta(name, args, Some(meta.clone()))["error"]["code"],
+            "session_access_required"
+        );
+    }
     let first = service("status");
     assert_eq!(first["state"], "running");
     assert_eq!(first["window_open"], false);
+    // Keep the MCP clients alive. A direct child of ne would still have
+    // that connector as its parent, even with a separate process group.
+    let parent = Command::new("/bin/ps")
+        .args(["-p", &first["pid"].to_string(), "-o", "ppid="])
+        .output()
+        .unwrap();
+    assert!(parent.status.success());
+    assert_eq!(String::from_utf8_lossy(&parent.stdout).trim(), "1");
+    assert_eq!(first["home"].as_str(), home.to_str());
     for c in &mut clients {
         assert_eq!(
             c.ok("service_status", json!({}))["instance_id"],
@@ -2745,6 +2841,12 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     assert_eq!(second["state"], "running");
     assert_eq!(second["window_open"], false);
     assert_ne!(first["instance_id"], second["instance_id"]);
+    drop(clients);
+    assert_eq!(service("status")["instance_id"], second["instance_id"]);
+    let restarted = service("restart");
+    assert_ne!(restarted["instance_id"], second["instance_id"]);
+    assert_eq!(restarted["window_open"], false);
+    assert_eq!(restarted["home"], first["home"]);
     assert_eq!(service("stop")["state"], "stopped");
 }
 

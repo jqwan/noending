@@ -1,5 +1,7 @@
 //! Connection-scoped stdio MCP server; no desktop runtime or network listener.
+mod bridge;
 mod tools;
+pub(crate) use bridge::{BridgeRequest, Resolution};
 
 use crate::cli::{
     service::{Command, Service},
@@ -347,64 +349,8 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
             let mut tools = tools::catalog();
             if backend.connector().is_some() {
                 tools.retain(|spec| {
-                    matches!(
-                        spec.tool.name.as_ref(),
-                        "session_resume"
-                            | "session_start"
-                            | "agent_session_start"
-                            | "session_terminals"
-                            | "status"
-                            | "runtime_list"
-                            | "agent_list"
-                            | "agent_get"
-                            | "agent_publish"
-                            | "agent_create"
-                            | "freshness"
-                            | "project_resolve"
-                            | "session_resolve"
-                            | "object_list"
-                            | "object_count"
-                            | "session_search"
-                            | "object_get"
-                            | "session_messages"
-                            | "summary_get"
-                            | "summary_search"
-                            | "task_items"
-                            | "task_create"
-                            | "task_update"
-                            | "task_item_create"
-                            | "task_item_update"
-                            | "task_item_note"
-                            | "task_projects_set"
-                            | "project_rename"
-                            | "summary_context"
-                            | "summary_input"
-                            | "summary_submit"
-                            | "room_resolve"
-                            | "room_show"
-                            | "room_messages"
-                            | "room_send"
-                            | "room_stop"
-                            | "agent_self"
-                            | "team_show"
-                            | "team_dismiss"
-                            | "team_transfer"
-                            | "team_update"
-                            | "team_update_position"
-                            | "agent_templates"
-                            | "agent_health"
-                            | "agent_session_status"
-                            | "session_permissions"
-                            | "team_add_member"
-                            | "team_remove_member"
-                            | "team_appoint"
-                            | "mailbox_peers"
-                            | "mailbox_list"
-                            | "mailbox_read"
-                            | "mailbox_send"
-                            | "mailbox_mark"
-                            | "request_get"
-                    )
+                    matches!(spec.tool.name.as_ref(), "status" | "runtime_list")
+                        || tools::workspace_tool(spec)
                 });
             }
             tools.extend(tools::service_tools(
@@ -413,6 +359,7 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
             ));
             if backend.has_verified_identity() {
                 tools.push(tools::verified_identity());
+                tools.extend(bridge::entries(&tools));
             }
             let server = Server {
                 backend: backend.clone(),

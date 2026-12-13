@@ -3,6 +3,10 @@
 //! later launch can recreate it without starting workers or issuing credentials.
 mod instance;
 mod lifecycle;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::LAUNCHED;
 mod restart;
 pub(crate) mod service;
 mod settings_link;
@@ -249,10 +253,18 @@ fn confirm_quit(app: &AppHandle) {
 pub(crate) fn prepare(
     quiet: bool,
 ) -> Result<Option<(crate::workspace::home::StartupOutcome, Runtime)>> {
-    let _ = service::build_id();
     if service::in_terminal() {
         return Err(other(service::terminal_denied()));
     }
+    // Older installed connectors also start this exact executable with
+    // --background. Detach here, before acquiring a lease or starting WebKit.
+    // A staged restart already has an independent owner and needs its pipes.
+    #[cfg(target_os = "macos")]
+    if quiet && std::env::args_os().nth(2).is_none() && !restart::is_child() {
+        macos::launch_background()?;
+        return Ok(None);
+    }
+    let _ = service::build_id();
     let program = restart::Program::capture()?;
     let Some((startup, instance)) = instance::prepare(&StartupInputs::from_environment(), quiet)?
     else {

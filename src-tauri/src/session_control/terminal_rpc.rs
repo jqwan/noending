@@ -317,6 +317,22 @@ impl Backend {
             } => (*command, Some(request_id)),
             command => (command, None),
         };
+        let command = match command {
+            Command::Mcp { request } => {
+                if holder != "mcp" {
+                    return Err(crate::cli::access::denied());
+                }
+                identity
+                    .session_id
+                    .as_ref()
+                    .ok_or_else(super::sender_unbound)?;
+                match request.resolve(request_id.as_deref())? {
+                    crate::mcp::Resolution::Catalog(data) => return Ok(data),
+                    crate::mcp::Resolution::Operation(command) => command,
+                }
+            }
+            other => other,
+        };
         if matches!(&command, Command::RoomJoin { holder: requested, .. } if requested != holder) {
             return Err(CliError::new(
                 "invalid_arguments",

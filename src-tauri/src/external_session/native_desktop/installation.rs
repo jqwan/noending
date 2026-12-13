@@ -362,7 +362,7 @@ mod tests {
             revision,
         };
         let connector = Connector {
-            active: image("v9/ne", 9),
+            active: image("v10/ne", 10),
             previous: vec![
                 image("ne", 2),
                 image("v3/ne", 3),
@@ -371,6 +371,7 @@ mod tests {
                 image("v6/ne", 6),
                 image("v7/ne", 7),
                 image("v8/ne", 8),
+                image("v9/ne", 9),
             ],
         };
         for candidate in std::iter::once(&connector.active).chain(&connector.previous) {
@@ -413,31 +414,28 @@ mod tests {
         };
         let old = seed(&base, 2);
         let newer = seed(&base.join("v3"), 3);
-        let v4 = seed(&base.join("v4"), 4);
-        let v5 = seed(&base.join("v5"), 5);
-        let v6 = seed(&base.join("v6"), 6);
-        let v7 = seed(&base.join("v7"), 7);
+        let legacy: Vec<_> = (4..REVISION)
+            .map(|v| {
+                let name = format!("v{v}/ne");
+                (seed(&base.join(format!("v{v}")), v), name)
+            })
+            .collect();
         for host in ExternalHost::NATIVE {
             let upgraded = install(&home, host).unwrap();
             assert_eq!(upgraded.executable().metadata().unwrap().ino(), inode);
             assert!(upgraded.accepts(&base.join("ne"), hash, false));
-            assert!(upgraded.accepts(&base.join("v4/ne"), hash, true));
-            assert!(upgraded.accepts(&base.join("v5/ne"), hash, true));
-            assert!(upgraded.accepts(&base.join("v6/ne"), hash, true));
-            assert!(upgraded.accepts(&base.join("v7/ne"), hash, true));
+            for (_, name) in &legacy {
+                assert!(upgraded.accepts(&base.join(name), hash, true));
+            }
             assert!(!upgraded.accepts(&base.join("ne"), hash, true));
             if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
                 assert!(upgraded.accepts(&base.join("v3/ne"), hash, true));
             }
         }
-        for (file, name) in [
-            (old, "ne"),
-            (newer, "v3/ne"),
-            (v4, "v4/ne"),
-            (v5, "v5/ne"),
-            (v6, "v6/ne"),
-            (v7, "v7/ne"),
-        ] {
+        for (file, name) in legacy
+            .into_iter()
+            .chain([(old, "ne".into()), (newer, "v3/ne".into())])
+        {
             assert_eq!(
                 file.metadata().unwrap().ino(),
                 base.join(name).metadata().unwrap().ino()

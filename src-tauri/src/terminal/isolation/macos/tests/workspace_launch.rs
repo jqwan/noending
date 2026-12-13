@@ -724,20 +724,18 @@ fn check_codex_prompt(
 
 #[test]
 fn managed_mcp_uses_private_terminal_transport_without_changing_external_config() {
-    for variant in [
-        "ne",
-        "v3/ne",
-        "v4/ne",
-        "v5/ne",
-        "v6/ne",
-        "v7/ne",
-        "v8/ne",
-        "vault/v8/ne",
-        "v9/ne",
-        "vault/v9/ne",
-        "v10/ne",
-        "unmanaged/ne",
-    ] {
+    let rev = crate::external_session::TOOL_REVISION;
+    let future = format!("v{}/ne", rev + 1);
+    for variant in std::iter::once("ne".to_string())
+        .chain((3..=rev).map(|v| format!("v{v}/ne")))
+        .chain([
+            format!("vault/v{}/ne", rev - 1),
+            format!("vault/v{rev}/ne"),
+            future.clone(),
+            "unmanaged/ne".into(),
+        ])
+    {
+        let variant = variant.as_str();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(root.join("ne").to_str().unwrap(), None).unwrap();
@@ -766,7 +764,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending_mailbox"];
-        let managed = !variant.starts_with("unmanaged") && variant != "v10/ne";
+        let managed = !variant.starts_with("unmanaged") && variant != future;
         let expected = if managed { &cli } else { &cmd };
         assert_eq!(entry["command"].as_str(), expected.to_str());
         assert_eq!(entry["enabled"].as_bool(), Some(false));

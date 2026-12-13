@@ -1633,17 +1633,13 @@ fn spawn_embedded_with_management(
             wrapped.env(name, value);
         }
     }
-    // The webview uses xterm; a GUI launch may have no TERM or inherit "dumb",
-    // which makes Codex stop before its lifecycle hooks can run.
     wrapped.env(crate::session_control::CALLER_TERMINAL_ENV, &terminal_id);
     wrapped.env(crate::session_control::SESSION_ACCESS_ENV, &session_access);
     wrapped.env_remove(crate::session_control::TERMINAL_RPC_SOCKET_ENV);
     if let Some(socket) = rpc_socket {
         wrapped.env(crate::session_control::TERMINAL_RPC_SOCKET_ENV, socket);
     }
-    wrapped.env("TERM", "xterm-256color");
-    #[cfg(windows)]
-    wrapped.env("COLORTERM", "truecolor");
+    spawn::configure_display(&mut wrapped);
     // Credential verification waits until the just-started child is registered.
     let identity = target
         .registry
@@ -3217,10 +3213,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn terminal_exports_xterm_and_its_own_id_to_agent_child_processes() {
+    fn terminal_exports_xterm_colors_and_its_own_id_to_agent_child_processes() {
         let registry = registry();
         let outcome = spawn_embedded(
-            &sh(r#"printf 'term=%s;caller=%s' "$TERM" "$(sh -c 'printf %s "$NOENDING_TERMINAL_ID"')""#),
+            &sh(r#"sh -c 'printf "term=%s;color=%s;disabled=%s;caller=%s" "$TERM" "$COLORTERM" "${NO_COLOR-unset}" "$NOENDING_TERMINAL_ID"'"#),
             &target(&registry, "s-term"),
         )
         .unwrap();
@@ -3231,7 +3227,9 @@ mod tests {
                 .decode(snapshot.scrollback)
                 .ok()?;
             String::from_utf8_lossy(&bytes)
-                .contains(&format!("term=xterm-256color;caller={id}"))
+                .contains(&format!(
+                    "term=xterm-256color;color=truecolor;disabled=unset;caller={id}"
+                ))
                 .then_some(())
         });
     }

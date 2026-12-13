@@ -25,6 +25,22 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 可在终端运行 `ne mcp serve --home /absolute/path`，但它会等待 MCP 协议输入，不是交互式命令提示符。`ne mcp --help` 查看启动用法。标准输出仅包含协议消息，启动错误及日志写到标准错误。
 
+### 在 ChatGPT 中检查连接
+
+- 输入 `/mcp` 查看 `noending_mailbox`。本地 [stdio 连接](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)可能显示「不支持身份验证」，这里指宿主管理的登录方式。请在当前会话调用 `session_identity` 核实 NoEnding 会话 ID，用 `session_permissions` 查看可用权限。
+- 升级后，缺少的工作区工具先通过[原连接查询](#在原连接使用新增工具)。需要刷新原生列表时，可在 [ChatGPT 的 MCP 设置](https://learn.chatgpt.com/docs/extend/mcp)中保存服务器配置并选择重启。保留 NoEnding 管理的命令及参数，避免手动重写路径。刷新后复查工具列表和会话 ID。
+- 自行托管 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的客户端可向原实例发送 `config/mcpServer/reload`，再用带 `threadId` 的 `mcpServerStatus/list` 确认该会话的工具。省略 `threadId` 时，即使查询返回了新工具，已打开的会话也可能还在用旧列表。重启 NoEnding 后台、另起一个 App Server 或直接结束连接器均不能代替原宿主刷新。
+
+### 在原连接使用新增工具
+
+从 NoEnding 连接器 v10 起，已核验的桌面、外部终端和内嵌终端 MCP 会话可向同一工作区的新版后台查询新增工具。第一次从 v9 或更早版本升级需要宿主加载一次新版连接器。此后，宿主即使保留旧工具列表，也能通过以下入口调用新增的工作区功能。
+
+1. 用 `workspace_tools {}` 获取当前连接器缺少的工具名和读写入口。响应中的 `connector_revision` 是连接器版本，`api_revision` 是后台接口版本。空列表表示没有可追加的工具。
+2. 用 `workspace_tools {name}` 查看指定工具的说明、`arguments_schema` 和 `via`。发现工具不会授予操作权限。
+3. 按 `via` 调用 `workspace_read {name, arguments}` 或 `workspace_write {name, arguments, request_id}`。业务参数放在 `arguments` 中。写入的 `request_id` 放在最外层，省略时自动生成。重试使用原编号和原参数，切换到专用工具后仍可复用回执。
+
+后台按原会话、当前职位和目标范围逐次校验，拒绝跨身份访问、读写混用和嵌套调用。已有专用工具返回 `direct_tool_required`，请沿用专用入口。若宿主已禁用该工具，请尊重设置。后台进程控制、内部命令和未开放的操作不在补充目录里。若需要同名工具的新参数，仍须刷新宿主的工具列表。
+
 ## 工具
 
 客户端通过协议获取各工具的参数结构、说明和读写提示。
@@ -33,6 +49,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 范围 | 工具 |
 | --- | --- |
+| 原连接查询和调用新增工具 | `workspace_tools`、`workspace_read`、`workspace_write` |
 | 本机后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
@@ -47,7 +64,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 项目 | `project_rename` |
 | 写请求状态 | `request_get` |
 
-四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。仅在用户要求时执行启动、停止或重启。正在运行或启动内嵌终端时，停止和重启会返回 `service_busy`。受管外部会话发起需要身份的请求时可立即唤醒后台。列工具和查状态不会唤醒。详见[后台运行](background.md)。
+四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。仅在用户要求时执行启动、停止或重启。正在运行或启动内嵌终端时，停止和重启会返回 `service_busy`。受管外部会话发起需要身份的请求时可立即唤醒后台。MCP 协议的 `tools/list` 和查状态不会唤醒后台。`workspace_tools` 查询实时目录时要核验身份，可能唤醒后台。详见[后台运行](background.md)。
 
 不提供任意原始终端按键、页面跳转、技能管理、永久删除或直接执行 SQL 的工具。内部摘要提取使用的 `extraction inputs/read/search/submit` 仍是受限的 CLI 通道，不通过这个通用 MCP 暴露。
 
@@ -138,7 +155,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 - 已验证 Codex CLI 0.177.3 和 agy 1.5.30 的根会话。Codex 要求当前轮次、调用及参数能在原生记录末尾 8 MiB 内核对，agy 要求根会话与当前会话一致。分支、缺少记录、工作目录不一致、已撤权或元数据不足时拒绝访问。无交互的命令可能被工具本身取消写操作。
 - Claude Code 2.1.304 和 Pi 1.7.0 的实测 MCP 调用缺少可核验的原生会话 ID。需要会话权限时请使用 NoEnding 内嵌终端。直接从外部 shell 执行 `ne` 也不会获得宿主身份。
-- macOS 升级受管连接器时保留已经运行的旧连接。v2 仅接受桌面核验，v3 起可核验受支持的外部 CLI。若缺少后台管理或公开名片等新增工具，请在宿主内重新加载受管连接器。升级后若系统终端仍加载旧连接器，先让 NoEnding 后台完成启动，再在工具中重新加载受管 MCP 服务，或退出对应 CLI 后用原命令恢复原会话。Codex 的服务名是 `noending_mailbox`，agy 的服务名是 `noending_session_mailbox`。若工具自带常驻服务仍缓存旧配置，请在保存工作后通过工具自己的管理入口重启该服务。无需删除会话、重建 Home 或关闭其他桌面应用。
+- macOS 升级受管连接器时保留已经运行的旧连接。v2 仅接受桌面核验，v3 起可核验受支持的外部 CLI。缺少工作区工具时，先查 `workspace_tools`。若要更新宿主的原生列表，先让 NoEnding 后台完成启动，再在工具中重新加载受管 MCP 服务，或退出对应 CLI 后用原命令恢复原会话。Codex 的服务名是 `noending_mailbox`，agy 的服务名是 `noending_session_mailbox`。若工具自带常驻服务仍缓存旧配置，请在保存工作后通过工具自己的管理入口重启该服务。无需删除会话、重建 Home 或关闭其他桌面应用。
 - 自定义同名配置冲突时后台会保留用户配置。请先核对该服务的命令、Home 和是否启用。不要把其他会话 ID、环境变量或钩子输出当作调用凭证。
 
 #### Codex CLI 报会话核验失败
@@ -161,7 +178,7 @@ macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。N
 
 Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版。从 NoEnding 会话选择「在桌面应用中继续」，再在应用中选定目标会话。如果确认当前只有一个未授权的应用实例，可以选择「直接打开」「重启并授权」或「取消」。ChatGPT 通过已注册的应用入口启动并沿用当前用户的登录配置。Store 更新后，NoEnding 按应用包族识别实际启动的版本，并使用该版本随附的后端核验连接。Qoder 每次冷启动会校验发布者签名的更新清单和运行文件，调用时核对应用实例及两个宿主会话标识。
 
-macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接看不到新增的后台工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
+macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接缺少进程管理工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
 - `mailbox_send {session,message,task_id?,item_id?,request_id?}` 里的 `session` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
@@ -182,11 +199,7 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 #### ChatGPT 中看不到新增工具
 
-如果 `session_identity` 能成功调用，但宿主显示的 `noending_mailbox` 工具列表里没有 `agent_publish`，请先检查已加载的连接器。MCP 服务启动时生成工具列表。单独重启 NoEnding 后台不会更新旧连接的列表。
-
-1. 确认新版 NoEnding 已在原工作区启动。在宿主中重新加载 `noending_mailbox`。若宿主没有重载入口，请先保存工作，完全退出并重新打开该宿主，恢复原会话。
-2. 重新查看工具列表（MCP 的 `tools/list`）。如果仍缺少工具，检查同名配置是否指向当前 Home 的受管连接器，保留自定义配置和原会话。
-3. 工具出现后，先用 `session_identity`、`agent_self` 核对会话和智能体。更新名片前用 `agent_get` 读取最新版本和已有联系人。若工具已列出但调用被拒绝，请按返回的身份或权限错误排查。
+先在原会话调用 `session_identity`。核验通过后，按[新增工具查询流程](#在原连接使用新增工具)检查 `workspace_tools`。若连接里还没有这一入口，请确认新版 NoEnding 已在同一 Home 启动，再由宿主重新加载 `noending_mailbox`。若宿主需要重启，请先保存工作并恢复原会话。刷新后复核工具列表和身份。仅重启 NoEnding 后台不会更新 ChatGPT 的原生工具列表。
 
 ### 智能体身份
 

@@ -18,7 +18,7 @@ pub(super) struct Spec {
     decode: Box<dyn Fn(Value) -> CliResult<Command> + Send + Sync>,
 }
 impl Spec {
-    fn new<T: DeserializeOwned + JsonSchema>(
+    pub(super) fn new<T: DeserializeOwned + JsonSchema>(
         name: &'static str,
         description: &'static str,
         write: bool,
@@ -466,6 +466,67 @@ pub(super) fn service_tools(read_only: bool) -> Vec<Spec> {
             .open_world(false));
         spec
     }).collect()
+}
+
+// Shared by the verified desktop catalog and the fallback for newer workspace
+// operations. Process management, connector metadata and internal tools stay out.
+pub(super) fn workspace_tool(spec: &Spec) -> bool {
+    matches!(
+        spec.tool.name.as_ref(),
+        "session_resume"
+            | "session_start"
+            | "agent_session_start"
+            | "session_terminals"
+            | "agent_list"
+            | "agent_get"
+            | "agent_publish"
+            | "agent_create"
+            | "freshness"
+            | "project_resolve"
+            | "session_resolve"
+            | "object_list"
+            | "object_count"
+            | "session_search"
+            | "object_get"
+            | "session_messages"
+            | "summary_get"
+            | "summary_search"
+            | "task_items"
+            | "task_create"
+            | "task_update"
+            | "task_item_create"
+            | "task_item_update"
+            | "task_item_note"
+            | "task_projects_set"
+            | "project_rename"
+            | "summary_context"
+            | "summary_input"
+            | "summary_submit"
+            | "room_resolve"
+            | "room_show"
+            | "room_messages"
+            | "room_send"
+            | "room_stop"
+            | "agent_self"
+            | "team_show"
+            | "team_dismiss"
+            | "team_transfer"
+            | "team_update"
+            | "team_update_position"
+            | "agent_templates"
+            | "agent_health"
+            | "agent_session_status"
+            | "session_permissions"
+            | "team_add_member"
+            | "team_remove_member"
+            | "team_appoint"
+            | "mailbox_peers"
+            | "mailbox_list"
+            | "mailbox_read"
+            | "mailbox_send"
+            | "mailbox_mark"
+            | "request_get"
+    )
 }
 
 pub(super) fn catalog() -> Vec<Spec> {

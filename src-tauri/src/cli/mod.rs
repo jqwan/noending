@@ -214,6 +214,10 @@ pub fn run_if_requested() -> Option<i32> {
     if !short && (args.is_empty() || args == [crate::platform::login::ARG]) {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if !short && args == [crate::platform::login::ARG, crate::background::LAUNCHED] {
+        return None;
+    }
     if args.first().is_some_and(|a| a == "--cli") {
         args.remove(0);
     }
