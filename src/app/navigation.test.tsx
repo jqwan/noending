@@ -123,13 +123,13 @@ it("keeps auxiliary read failures recoverable inside the destination rather than
 
 it("renders prepared settings immediately and retains their controls during revalidation", async () => {
   vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
-  vi.mocked(api.getWorkspaceSettings).mockResolvedValue({ noending_home: "/tmp/isolated", pending_home: null, restart_required: false, db_path: "/tmp/isolated/noending.db", home_source: "default_home" });
+  vi.mocked(api.getWorkspaceSettings).mockResolvedValue({ noending_home: "/tmp/isolated", db_path: "/tmp/isolated/noending.db", home_source: "default_home" });
   await prepareNavigation({ view: "settings" });
   vi.mocked(api.getExtractionSettings).mockImplementation(pending);
   vi.mocked(api.getWorkspaceSettings).mockImplementation(pending);
   render(<SettingsView />);
   expect(screen.getByText("/tmp/isolated/noending.db")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "更改位置…" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "复制存储根目录路径" })).toBeTruthy();
   expect(screen.getByRole("button", { name: /停用后台提取/ })).toBeTruthy();
   expect(screen.queryByText("正在读取存储配置…")).toBeNull();
 });

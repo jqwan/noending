@@ -69,7 +69,6 @@ fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup
 
 #[test]
 fn conpty_denies_both_retired_homes_after_two_relocations() {
-    use noending_lib::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
     let temp = physical_tempdir();
     let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();
     let old = create("原 Home");
@@ -85,20 +84,22 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
          VALUES('chief','codex','chief','jsonl','chief',?1)", [workspace.id]
     ).unwrap();
     drop(db);
-    for (from, to) in [(&old, &intermediate), (&intermediate, &new)] {
-        let plan = PendingMigration {
-            pointer_path: temp.path().join("bootstrap.json"),
-            from: from.root.clone(),
-            to: to.root.clone(),
-        };
-        BootstrapPointer {
-            current_home: Some(from.root_str()),
-            pending_home: Some(to.root_str()),
+    // Recreate the durable records left by two moves in an older release.
+    for home in [&old, &intermediate, &new] {
+        home.ensure_dirs().unwrap();
+        fs::create_dir_all(home.root.join(".access")).unwrap();
+        fs::File::create(home.root.join(".access/lock")).unwrap();
+        if home.root != old.root {
+            fs::copy(&old.db_path, &home.db_path).unwrap();
         }
-        .save(&plan.pointer_path)
-        .unwrap();
-        migrate_data_root(&plan).unwrap();
     }
+    let grants = new.data_dir.join("project-permissions");
+    fs::create_dir_all(&grants).unwrap();
+    fs::write(
+        grants.join("previous-homes.json"),
+        serde_json::to_vec(&[&old.root, &intermediate.root]).unwrap(),
+    )
+    .unwrap();
     let controls = [&old, &intermediate, &new].map(|home| {
         assert!(home.db_path.is_file());
         let file = home.data_dir.join("private");

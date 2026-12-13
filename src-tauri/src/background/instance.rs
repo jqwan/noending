@@ -171,7 +171,7 @@ pub(super) fn prepare(
     } else {
         Intent::Interactive
     };
-    let (original, mut instance) = loop {
+    let (original, instance) = loop {
         let original = current(inputs)?;
         let mut committed = false;
         let activation = Instance::activate(
@@ -200,7 +200,7 @@ pub(super) fn prepare(
             }
             Err(error) => return Err(error),
         };
-        // A previous owner may have completed a relocation while we waited.
+        // An older owner may have changed the pointer while we waited.
         if current(inputs)?.root == original.root {
             break (original, instance);
         }
@@ -211,18 +211,9 @@ pub(super) fn prepare(
         }
     };
     crate::session_control::DesktopHost::check_legacy_owner(&original)?;
-    let mut target = None;
-    let startup = crate::workspace::home::prepare_home_with(inputs, |home| {
-        // Do not signal an unrelated running Home or wait while holding
-        // the source lease. A busy target defers the move to a later launch.
-        let lease = Instance::claim(home, true, Duration::ZERO)?
-            .ok_or_else(|| other("目标数据目录已有后台正在启动或运行，迁移未执行。"))?;
-        crate::session_control::DesktopHost::check_legacy_owner(home)?;
-        target = Some(lease);
-        Ok(())
-    })?;
+    let startup = crate::workspace::home::prepare_home(inputs)?;
     if !crate::workspace::identity::same_location(&startup.home.root_str(), &original.root_str()) {
-        instance = target.ok_or_else(|| other("启动期间数据目录已变化，请重新启动。"))?;
+        return Err(other("启动期间数据目录已变化，请重新启动。"));
     }
     Ok(Some((startup, instance)))
 }
@@ -242,6 +233,7 @@ fn signal(path: &Path) -> io::Result<()> {
 }
 
 impl Instance {
+    #[cfg(test)]
     fn claim(home: &NoEndingHome, quiet: bool, timeout: Duration) -> Result<Option<Self>> {
         Self::activate(
             home,
@@ -684,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn relocation_waits_for_a_starting_target_and_holds_its_lease_on_success() {
+    fn legacy_plan_never_transfers_the_background_lease() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("original");
         let target = NoEndingHome::new(dir.path().join("next").to_str().unwrap(), None).unwrap();
@@ -706,19 +698,17 @@ mod tests {
         let starting = claim(&target, true).unwrap();
         let (deferred, original) = prepare(&inputs, true).unwrap().unwrap();
         assert_eq!(deferred.home.root, root);
-        assert!(deferred.restart_required);
         assert_eq!(BootstrapPointer::load(&pointer).0, plan);
-        assert!(!target.data_dir.exists());
         assert!(claim(&deferred.home, true).is_none());
         drop((starting, original));
-        let (moved, _owner) = prepare(&inputs, true).unwrap().unwrap();
-        assert_eq!(moved.home, target);
-        assert!(!moved.restart_required);
+        let (again, _owner) = prepare(&inputs, true).unwrap().unwrap();
+        assert_eq!(again.home.root, root);
         assert_eq!(
-            fs::read(target.data_dir.join("payload")).unwrap(),
+            fs::read(again.home.data_dir.join("payload")).unwrap(),
             b"original"
         );
-        assert!(claim(&target, true).is_none());
-        assert!(claim(&deferred.home, true).is_some());
+        assert!(!target.data_dir.exists());
+        assert!(claim(&target, true).is_some());
+        assert!(claim(&again.home, true).is_none());
     }
 }

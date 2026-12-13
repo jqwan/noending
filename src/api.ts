@@ -105,10 +105,6 @@ export const api = {
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */
   openContextExtractionLogs: () => invoke<void>("open_context_extraction_logs"),
-  /** Requests a relocation for the NEXT launch; `restart_required` says so. */
-  setNoendingHome: (newHome: string) =>
-    invoke<WorkspaceSettings>("set_noending_home", { newHome }),
-
   listWorkstreamCards: () => invoke<WorkstreamCardData[]>("list_workstream_cards"),
   createWorkstream: (title: string, description: string, projectIds: string[] = []) =>
     invoke<Workstream>("create_workstream", { title, description, projectIds }),

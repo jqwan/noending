@@ -5,18 +5,8 @@
 //! (`<config_dir>/app.noending.desktop/home.json`) because the database inside
 //! the Home is what it locates.
 //!
-//! Changing the Home is a restart-then-migrate operation:
-//!
-//! ```text
-//! set_noending_home(new)  →  write pending_home only  →  UI: “重启后迁移并生效”
-//! next launch, BEFORE opening the DB:
-//!   prepare and verify a snapshot of managed storage at the new Home
-//!   on success: current_home = pending_home, clear pending_home
-//! ```
-//!
-//! Never switch the live process over to a copied database — that leaves the old
-//! process writing to a diverged file. Legacy workspace files stay in place so
-//! their recorded paths continue to work. A failed move leaves the pointer intact.
+//! The effective location is fixed. Read historical pointers without
+//! publishing, moving or deleting any files from an old migration plan.
 //!
 //! Every entry point takes the resolution inputs explicitly — `explicit`
 //! (`$NOENDING_HOME`), `bootstrap` path, and `home` — because `std::env::set_var`
@@ -42,12 +32,14 @@ pub const RUNTIME_DIR_NAME: &str = "runtime";
 /// Reserved: log output.
 pub const LOGS_DIR_NAME: &str = "logs";
 /// Stored in older Homes and kept at its original path during relocation.
+#[cfg(test)]
 const LEGACY_WORKSPACE_DIR: &str = "workspace";
 pub const DB_FILE_NAME: &str = "noending.db";
 pub const BOOTSTRAP_FILE_NAME: &str = "home.json";
 
 /// What a Home relocation moves. `workspace/` is absent on purpose: it
 /// holds user files, and silently relocating them is data loss with extra steps.
+#[cfg(test)]
 pub const MIGRATABLE_DIRS: [&str; 8] = [
     DATA_DIR_NAME,
     RUNTIME_DIR_NAME,
@@ -217,8 +209,8 @@ impl NoEndingHome {
         Ok(directory.join("lock"))
     }
 
-    /// Held by desktop and standalone CLI while they access this Home. The
-    /// lock lives outside movable directories so Windows can move them later.
+    /// Held by desktop and standalone CLI while they access this Home. Keep
+    /// the original lock location for coordination with older clients.
     pub(crate) fn acquire_access(&self) -> Result<HomeAccess> {
         Ok(HomeAccess {
             _file: crate::platform::file_lock::shared(&self.access_lock_path()?)?,
@@ -402,9 +394,8 @@ pub fn is_reserved_app_path_with(raw: &str, home: &NoEndingHome, opts: Normalize
 /// `<app support>/home.json`: the pointer that survives before the database —
 /// and therefore before the Home — is known.
 ///
-/// `current_home` is what this launch opened; `pending_home` is what the next
-/// launch migrates to. Written only by [`request_relocation`] and
-/// [`apply_relocation`] — never by the DB layer, and never inside the Home.
+/// Only `current_home` selects storage. A legacy pending request is read
+/// solely to detect interrupted moves with a missing source database.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BootstrapPointer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +405,17 @@ pub struct BootstrapPointer {
 }
 
 impl BootstrapPointer {
+    /// Older versions could leave an interrupted move. Never initialize
+    /// an empty database in place of the missing original.
+    pub(crate) fn check_current(&self, home: &NoEndingHome) -> Result<()> {
+        if self.pending_home.is_some() && !home.db_path.try_exists()? {
+            return Err(other(
+                "发现旧版未完成的搬迁记录，原数据库缺失。请核对原目录和目标目录，未创建新数据库。",
+            ));
+        }
+        Ok(())
+    }
+
     /// Read the pointer. A missing, unreadable or malformed file yields an empty
     /// pointer plus a note: resolution then falls back to `~/.noending`, which is
     /// the documented behavior, but the reason must reach the log.
@@ -446,13 +448,15 @@ impl BootstrapPointer {
     /// Atomic-enough write: temp file in the same directory, then rename. A
     /// half-written pointer would lose the user's Home location, which is worse
     /// than a stale one.
+    #[cfg(test)]
     pub fn save(&self, path: &Path) -> Result<()> {
         relocation::connectors::save(self, path, None)
     }
 }
 
-/// The start-up migration handoff: everything needed to move the app-owned data
-/// *before* the database is opened.
+// Test fixtures recreate Homes moved by old releases to exercise
+// historical session identity, connector and permissions compatibility.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMigration {
     pub pointer_path: PathBuf,
@@ -462,47 +466,11 @@ pub struct PendingMigration {
     pub to: PathBuf,
 }
 
-/// Write `pending_home` only — the request to move the Home at next start.
-///
-/// `set_noending_home` must NOT swap the live database: the running process
-/// would keep writing the old file while the new location diverges from it.
-pub fn request_relocation(
-    pointer_path: &Path,
-    new_home: &str,
-    user_home: Option<&str>,
-) -> Result<BootstrapPointer> {
-    request_relocation_with(pointer_path, new_home, user_home, PathStyle::current())
-}
-
-/// Explicit-`style` form of [`request_relocation`], so the
-/// canonical spelling a relocation writes is proven on either runner instead of
-/// meaning whatever platform happened to run the test. Only the target's
-/// spelling is style-dependent: `pointer_path` is a real file on the host.
-pub fn request_relocation_with(
-    pointer_path: &Path,
-    new_home: &str,
-    user_home: Option<&str>,
-    style: PathStyle,
-) -> Result<BootstrapPointer> {
-    let (mut pointer, _) = BootstrapPointer::load(pointer_path);
-    let target = NoEndingHome::new_with_style(new_home, user_home, style)
-        .ok_or_else(|| other(format!("无法规范化新的 NoEnding Home 路径: {new_home}")))?;
-    if let Some(current) = pointer.current_home.as_deref() {
-        // Same *location*, not same spelling: a case-variant on a Windows volume
-        // would pass for a relocation and then move `data/` onto itself.
-        if identity::same_location_with(&target.root_str(), current.trim(), style) {
-            return Err(other("新位置与当前 NoEnding Home 相同，无需迁移"));
-        }
-    }
-    pointer.pending_home = Some(target.root_str());
-    pointer.save(pointer_path)?;
-    Ok(pointer)
-}
-
 /// Clear `pending_home` and point `current_home` at the migration target.
 ///
 /// Only ever called after every movable directory landed, which is what makes
 /// "a failed move leaves `current_home` untouched" true.
+#[cfg(test)]
 fn apply_relocation(migration: &PendingMigration) -> Result<BootstrapPointer> {
     let (mut pointer, _) = BootstrapPointer::load(&migration.pointer_path);
     pointer.current_home = Some(migration.to.to_string_lossy().to_string());
@@ -521,6 +489,7 @@ fn apply_relocation(migration: &PendingMigration) -> Result<BootstrapPointer> {
 /// What happened to one directory during a Home relocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg(test)]
 pub enum DirOutcome {
     /// The source remains available for recovery, including on the same volume.
     Copied,
@@ -530,6 +499,7 @@ pub enum DirOutcome {
 
 /// Per-directory record; `Vec`-shaped so a UI can list it without guessing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub struct MigrationReport {
     pub from: String,
     pub to: String,
@@ -539,6 +509,7 @@ pub struct MigrationReport {
     pub workspace_left_behind: Option<String>,
 }
 
+#[cfg(test)]
 impl MigrationReport {
     fn new(migration: &PendingMigration) -> Self {
         Self {
@@ -552,10 +523,12 @@ impl MigrationReport {
 }
 
 /// Publish a verified snapshot. The running database never changes location.
+#[cfg(test)]
 pub fn migrate_data_root(migration: &PendingMigration) -> Result<MigrationReport> {
     migrate_data_root_with(migration, |_| Ok(()))
 }
 
+#[cfg(test)]
 fn migrate_data_root_with(
     migration: &PendingMigration,
     reserve: impl FnOnce(&NoEndingHome) -> Result<()>,
@@ -626,12 +599,6 @@ pub struct StartupOutcome {
     pub home: NoEndingHome,
     pub source: HomeSource,
     pub pointer_path: Option<PathBuf>,
-    /// Set when a relocation was requested but could not be completed; the app
-    /// keeps running on `current_home`.
-    pub pending_home: Option<String>,
-    pub restart_required: bool,
-    pub reports: Vec<MigrationReport>,
-    pub relocation_error: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -641,9 +608,6 @@ impl StartupOutcome {
     pub fn settings(&self) -> WorkspaceSettings {
         WorkspaceSettings {
             noending_home: self.home.root_str(),
-            pending_home: self.pending_home.clone(),
-            relocation_error: self.relocation_error.clone(),
-            restart_required: self.restart_required,
             db_path: self.home.db_path_str(),
             home_source: self.source.as_str().to_string(),
         }
@@ -654,35 +618,17 @@ impl StartupOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceSettings {
     pub noending_home: String,
-    pub relocation_error: Option<String>,
-    pub pending_home: Option<String>,
-    pub restart_required: bool,
     pub db_path: String,
     pub home_source: String,
 }
 
-/// Resolve the Home, run the pending relocation, and create the directories —
-/// in that order, all before the database is opened.
-///
-/// A failed relocation normally leaves the original Home usable. Never open
-/// a replacement database there once the data directory has already moved.
+/// Resolve the fixed Home before opening the database.
 pub fn prepare_home(inputs: &StartupInputs) -> Result<StartupOutcome> {
-    prepare_home_with(inputs, |_| Ok(()))
-}
-
-pub(crate) fn prepare_home_with(
-    inputs: &StartupInputs,
-    reserve: impl FnOnce(&NoEndingHome) -> Result<()>,
-) -> Result<StartupOutcome> {
     let pointer = inputs.pointer_path.as_deref();
     let (loaded, load_note) = match pointer {
         Some(path) => BootstrapPointer::load(path),
         None => (BootstrapPointer::default(), None),
     };
-    let user_home_str = inputs
-        .user_home
-        .as_deref()
-        .map(|p| p.to_string_lossy().to_string());
     let mut notes = Vec::new();
     if let Some(note) = load_note {
         notes.push(note);
@@ -708,7 +654,7 @@ pub(crate) fn prepare_home_with(
         }
     };
     notes.extend(resolution.notes);
-    let mut home = resolution.home;
+    let home = resolution.home;
 
     // An explicit `$NOENDING_HOME` outranks the pointer for THIS launch only, and
     // is deliberately never persisted: a one-off env var must not silently become
@@ -719,64 +665,16 @@ pub(crate) fn prepare_home_with(
         if let Some(recorded) = loaded.current_home.as_deref() {
             if !identity::same_location(&home.root_str(), recorded.trim()) {
                 notes.push(format!(
-                    "本次启动使用 $NOENDING_HOME={}，指针记录的 {recorded} 未改写；下次启动会回到指针位置（需要长期搬迁请在设置里修改 NoEnding Home）",
+                    "本次启动使用 $NOENDING_HOME={}，指针记录的 {recorded} 未改写",
                     home.root.display()
                 ));
             }
         }
     }
 
-    // 1. The relocation the user asked for last run, if any.
-    let mut reports = Vec::new();
-    let mut relocation_error = None;
-    let mut pending_home = loaded.pending_home.clone();
-    let mut restart_required = pending_home.is_some();
-    // A pending move belongs to the regular Home, never to an isolated
-    // NOENDING_HOME. Keep the plan visible until a normal launch can apply it.
-    let relocation = pending_home
-        .as_deref()
-        .filter(|_| resolution.source != HomeSource::ExplicitEnv);
-    if let (Some(pointer_path), Some(pending)) = (pointer, relocation) {
-        match NoEndingHome::new(pending, user_home_str.as_deref()) {
-            Some(target_home) => {
-                let migration = PendingMigration {
-                    pointer_path: pointer_path.to_path_buf(),
-                    from: home.root.clone(),
-                    to: target_home.root.clone(),
-                };
-                match migrate_data_root_with(&migration, reserve) {
-                    Ok(report) => {
-                        notes.extend(report.notes.clone());
-                        // Only now does this process move over: the pointer and
-                        // the directories agree, so nothing can diverge.
-                        home = target_home;
-                        pending_home = None;
-                        restart_required = false;
-                        reports.push(report);
-                    }
-                    Err(e) => {
-                        // An old mover may have displaced the only database.
-                        // Never let fallback initialize an empty replacement.
-                        if !home.db_path.try_exists()? {
-                            return Err(other(format!(
-                                "迁移尚未完成，原目录已无数据库。保留迁移计划，请解决问题后重试：{e}"
-                            )));
-                        }
-                        relocation_error = Some(e.to_string());
-                        // current_home was NOT flipped, so this run continues
-                        // on the old Home and the next launch retries. The pointer
-                        // is left exactly as the user wrote it.
-                        notes.push(format!(
-                            "NoEnding Home 迁移未完成，本次仍使用 {current}：{e}",
-                            current = home.root.display()
-                        ));
-                    }
-                }
-            }
-            None => notes.push(format!(
-                "pending_home 无法规范化，已忽略并保持当前 Home: {pending}"
-            )),
-        }
+    if loaded.pending_home.is_some() && resolution.source != HomeSource::ExplicitEnv {
+        loaded.check_current(&home)?;
+        notes.push("已忽略旧版待搬迁计划，继续使用原存储目录。".into());
     }
 
     #[cfg(target_os = "macos")]
@@ -794,10 +692,6 @@ pub(crate) fn prepare_home_with(
         home,
         source: resolution.source,
         pointer_path: inputs.pointer_path.clone(),
-        pending_home,
-        restart_required,
-        reports,
-        relocation_error,
         notes,
     })
 }
@@ -808,6 +702,7 @@ fn join_native(base: &str, child: &str, style: PathStyle) -> String {
 }
 
 /// Sibling used for atomic pointer replacement. The desktop owns both names.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn pointer_staging_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
@@ -1091,87 +986,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Pins both platforms' spelling in one run. The expected strings are
-    /// written by hand: deriving them through this module would assert that
-    /// `request_relocation` agrees with itself, which is not the claim.
-    #[test]
-    fn relocation_request_writes_pending_only() {
-        // Unix Home, Unix target.
-        let dir = unique_temp_dir("relocate");
-        let path = dir.join(BOOTSTRAP_FILE_NAME);
-        BootstrapPointer {
-            current_home: Some("/Users/me/.noending".into()),
-            pending_home: None,
-        }
-        .save(&path)
-        .unwrap();
-
-        let after =
-            request_relocation_with(&path, "~/new-home", Some("/Users/me"), PathStyle::Unix)
-                .unwrap();
-        assert_eq!(after.current_home.as_deref(), Some("/Users/me/.noending"));
-        assert_eq!(after.pending_home.as_deref(), Some("/Users/me/new-home"));
-        // The live Home is unchanged on disk: `current_home` still points there.
-        let (reread, _) = BootstrapPointer::load(&path);
-        assert_eq!(reread, after);
-
-        // Asking for the current location is refused rather than scheduled.
-        assert!(request_relocation_with(
-            &path,
-            "/Users/me/.noending",
-            Some("/Users/me"),
-            PathStyle::Unix
-        )
-        .is_err());
-        // On Unix a case difference is a different directory, so it is a real
-        // relocation and must be accepted.
-        assert!(request_relocation_with(
-            &path,
-            "/Users/me/.NoEnding",
-            Some("/Users/me"),
-            PathStyle::Unix
-        )
-        .is_ok());
-        std::fs::remove_dir_all(&dir).ok();
-
-        // Windows Home, Windows target — same runner, same three claims, and the
-        // host's separators are not what the pointer gets.
-        let dir = unique_temp_dir("relocate-win");
-        let path = dir.join(BOOTSTRAP_FILE_NAME);
-        BootstrapPointer {
-            current_home: Some("C:\\Users\\me\\.noending".into()),
-            pending_home: None,
-        }
-        .save(&path)
-        .unwrap();
-
-        let after = request_relocation_with(
-            &path,
-            "~\\new-home",
-            Some("C:\\Users\\me"),
-            PathStyle::Windows,
-        )
-        .unwrap();
-        assert_eq!(
-            after.current_home.as_deref(),
-            Some("C:\\Users\\me\\.noending")
-        );
-        assert_eq!(
-            after.pending_home.as_deref(),
-            Some("C:\\Users\\me\\new-home")
-        );
-        // A case variant of the current Home is the same location, so it must be
-        // refused: scheduled, it would move `data/` onto itself.
-        assert!(request_relocation_with(
-            &path,
-            "c:\\users\\ME\\.NoEnding",
-            Some("C:\\Users\\me"),
-            PathStyle::Windows
-        )
-        .is_err());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
     /// The move happens, `workspace/` does not, and
     /// a retry converges instead of double-applying.
     #[test]
@@ -1249,7 +1063,12 @@ mod tests {
                 from: to.clone(),
                 to: occupied.clone(),
             };
-            request_relocation(&pointer_path, occupied.to_str().unwrap(), None).unwrap();
+            BootstrapPointer {
+                current_home: Some(to.to_string_lossy().into_owned()),
+                pending_home: Some(occupied.to_string_lossy().into_owned()),
+            }
+            .save(&pointer_path)
+            .unwrap();
             let before = BootstrapPointer::load(&pointer_path).0;
             assert!(migrate_data_root(&next).is_err());
             assert_eq!(BootstrapPointer::load(&pointer_path).0, before);
@@ -1275,89 +1094,12 @@ mod tests {
     ///  end to end, with real temp directories and NO env, NO real
     /// `~/.noending`.
     #[test]
-    fn prepare_home_restarts_after_a_pending_relocation() {
-        let base = unique_temp_dir("prepare");
-        let old = base.join("old");
-        let new = base.join("new");
-        std::fs::create_dir_all(old.join(DATA_DIR_NAME)).unwrap();
-        drop(crate::storage::Db::open(&old.join("data/noending.db")).unwrap());
-        std::fs::write(old.join(DATA_DIR_NAME).join("payload"), b"p").unwrap();
-        std::fs::create_dir_all(old.join(LEGACY_WORKSPACE_DIR)).unwrap();
-        std::fs::write(old.join(LEGACY_WORKSPACE_DIR).join("work.txt"), b"w").unwrap();
-        let pointer_path = base.join(BOOTSTRAP_FILE_NAME);
-        BootstrapPointer {
-            current_home: Some(old.to_string_lossy().to_string()),
-            pending_home: Some(new.to_string_lossy().to_string()),
-        }
-        .save(&pointer_path)
-        .unwrap();
-
-        let outcome = prepare_home(&StartupInputs {
-            explicit: None,
-            pointer_path: Some(pointer_path.clone()),
-            user_home: Some(base.clone()),
-        })
-        .unwrap();
-        assert_eq!(outcome.home.root, new);
-        assert_eq!(outcome.source, HomeSource::Bootstrap);
-        assert!(!outcome.restart_required);
-        assert!(outcome.pending_home.is_none());
-        assert_eq!(outcome.reports.len(), 1);
-        assert!(outcome.notes.iter().any(|n| n.contains("workspace")));
-        assert!(!outcome.home.root.join(LEGACY_WORKSPACE_DIR).exists());
-        assert!(outcome.home.logs_dir.is_dir());
-        assert!(new.join(DATA_DIR_NAME).join("payload").is_file());
-        assert!(old.join(LEGACY_WORKSPACE_DIR).join("work.txt").is_file());
-        // The pointer now says the new Home is current.
-        assert_eq!(
-            BootstrapPointer::load(&pointer_path).0.current_home,
-            Some(new.to_string_lossy().to_string())
-        );
-        // `get_workspace_settings` shape, straight off the same resolution.
-        let settings = outcome.settings();
-        assert_eq!(settings.noending_home, new.to_string_lossy());
-        assert_eq!(settings.db_path, outcome.home.db_path_str());
-        assert!(!settings.restart_required);
-        assert!(settings.pending_home.is_none());
-
-        // Now ask for an *impossible* relocation (the target sits inside the
-        // `data/` directory that would have to move) and prove the invariant:
-        // a failed move leaves `current_home` alone and the app keeps working
-        // on the Home it has.
-        let nested = new.join(DATA_DIR_NAME).join("nested");
-        BootstrapPointer {
-            current_home: Some(new.to_string_lossy().to_string()),
-            pending_home: Some(nested.to_string_lossy().to_string()),
-        }
-        .save(&pointer_path)
-        .unwrap();
-        let blocked = prepare_home(&StartupInputs {
-            explicit: None,
-            pointer_path: Some(pointer_path.clone()),
-            user_home: Some(base.clone()),
-        })
-        .unwrap();
-        assert_eq!(blocked.home.root, new, "still the working Home");
-        assert!(blocked.restart_required, "and still asking for a retry");
-        assert!(blocked.settings().relocation_error.is_some());
-        let nested_str = nested.to_string_lossy().to_string();
-        assert_eq!(blocked.pending_home.as_deref(), Some(nested_str.as_str()));
-        assert!(blocked.notes.iter().any(|n| n.contains("迁移未完成")));
-        assert!(blocked.reports.is_empty());
-        assert_eq!(
-            BootstrapPointer::load(&pointer_path).0.current_home,
-            Some(new.to_string_lossy().to_string()),
-            "current_home untouched after a failed move"
-        );
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn a_failed_pointer_update_never_creates_a_second_empty_database() {
-        let base = unique_temp_dir("interrupted");
-        let old = base.join("old");
-        let new = base.join("new");
-        let pointer = base.join("pointer.json");
+    fn legacy_pending_move_never_switches_or_replaces_a_missing_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = root.join("existing");
+        let new = root.join("unused");
+        let pointer = root.join("home.json");
         let plan = BootstrapPointer {
             current_home: Some(old.to_string_lossy().into_owned()),
             pending_home: Some(new.to_string_lossy().into_owned()),
@@ -1366,38 +1108,21 @@ mod tests {
         let inputs = StartupInputs {
             explicit: None,
             pointer_path: Some(pointer.clone()),
-            user_home: Some(base.clone()),
+            user_home: Some(root),
         };
-        std::fs::create_dir_all(old.join("data")).unwrap();
-        let db = crate::storage::Db::open(&old.join("data/noending.db")).unwrap();
-        db.set_setting("sentinel", "original").unwrap();
-        drop(db);
-        let obstruction = base.join(".pointer.json.writing");
-        std::fs::create_dir(&obstruction).unwrap();
+        assert!(prepare_home(&inputs).is_err());
+        assert!(!old.exists() && !new.exists());
+
+        let home = NoEndingHome::new(old.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        drop(crate::storage::Db::open(&home.db_path).unwrap());
         for _ in 0..2 {
-            let deferred = prepare_home(&inputs).unwrap();
-            assert_eq!(deferred.home.root, old);
-            assert!(deferred.restart_required);
+            let startup = prepare_home(&inputs).unwrap();
+            assert_eq!(startup.home, home);
+            assert_eq!(startup.settings().db_path, home.db_path_str());
+            assert!(home.db_path.is_file() && !new.exists());
             assert_eq!(BootstrapPointer::load(&pointer).0, plan);
-            assert!(!new.join("data").exists());
-            let db = crate::storage::Db::open(&deferred.home.db_path).unwrap();
-            assert_eq!(
-                db.get_setting("sentinel").unwrap().as_deref(),
-                Some("original")
-            );
-            db.set_setting("latest", "after failure").unwrap();
         }
-        std::fs::remove_dir(obstruction).unwrap();
-        let resumed = prepare_home(&inputs).unwrap();
-        assert_eq!(resumed.home.root, new);
-        let db = crate::storage::Db::open(&resumed.home.db_path).unwrap();
-        assert_eq!(
-            db.get_setting("latest").unwrap().as_deref(),
-            Some("after failure")
-        );
-        drop(db);
-        assert!(!resumed.restart_required);
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1444,8 +1169,6 @@ mod tests {
         assert_eq!(outcome.home.root, base.join("env-home"));
         assert_eq!(std::fs::read(data.join("payload")).unwrap(), b"isolated");
         assert!(!pending.exists());
-        assert!(outcome.restart_required);
-        assert!(outcome.reports.is_empty());
         assert!(outcome
             .notes
             .iter()

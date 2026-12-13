@@ -136,6 +136,7 @@ pub(crate) mod mac {
 
     /// A cross-Home snapshot reads the physical directories in place, including
     /// when an interrupted in-place exchange has left both layouts in use.
+    #[cfg(test)]
     pub(crate) fn managed_layout(home: &NoEndingHome) -> Result<bool> {
         Ok(inspect(home)?.managed)
     }

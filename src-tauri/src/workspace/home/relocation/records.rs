@@ -1,13 +1,18 @@
 //! Re-key only paths of registered archives. A historical cwd belongs to a
 //! particular native recording and Session, never to the next occupant of a path.
 use super::*;
+#[cfg(test)]
+use crate::storage;
 use crate::{
     domain::{AgentTool, Session},
-    storage::{self, Db},
+    storage::Db,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+#[cfg(test)]
+use rusqlite::OpenFlags;
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
 pub(super) fn database(home: &NoEndingHome) -> Result<Connection> {
     real(&home.db_path, false)?;
     let conn = Connection::open_with_flags(&home.db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -127,6 +132,7 @@ pub(crate) fn previous_homes(home: &NoEndingHome) -> Result<BTreeSet<PathBuf>> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
+#[cfg(test)]
 struct Mapping<'a> {
     from: &'a NoEndingHome,
     staged: &'a NoEndingHome,
@@ -136,6 +142,7 @@ struct Mapping<'a> {
     archives: BTreeMap<PathBuf, String>,
 }
 
+#[cfg(test)]
 impl Mapping<'_> {
     // Fold only the managed aliases inspected by vault, and only in the old Home.
     fn relative(&self, path: &Path) -> Option<PathBuf> {
@@ -295,6 +302,7 @@ impl Mapping<'_> {
     }
 }
 
+#[cfg(test)]
 fn mailbox(
     tx: &Connection,
     from: &NoEndingHome,
@@ -332,6 +340,7 @@ fn mailbox(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn rebind(
     from: &NoEndingHome,
     staged: &NoEndingHome,
@@ -394,6 +403,7 @@ pub(super) fn rebind(
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(test)]
 impl Mapping<'_> {
     fn verify_unreported(
         &self,

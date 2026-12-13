@@ -396,6 +396,7 @@ impl LaunchAuthorization {
 
 /// Keep user revocations without writing old launch tickets or process
 /// approvals to the target, even if staging is interrupted.
+#[cfg(test)]
 pub(crate) fn relocated_authorization(
     home: &NoEndingHome,
     rel: &std::path::Path,

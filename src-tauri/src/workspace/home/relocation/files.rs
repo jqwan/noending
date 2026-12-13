@@ -1,10 +1,12 @@
 //! Only durable, application-owned entries cross the boundary. Walk real
 //! directories only. Recreate Skill links as links, never copy their targets.
 use super::*;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use std::collections::BTreeSet;
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 type SharedFiles = BTreeMap<(u64, u64), Vec<(PathBuf, PathBuf)>>;
 
 pub(super) fn redirect(meta: &fs::Metadata) -> bool {
@@ -17,6 +19,7 @@ pub(super) fn redirect(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
+#[cfg(test)]
 fn children(path: &Path) -> Result<Vec<PathBuf>> {
     let mut entries = fs::read_dir(path)?
         .map(|e| e.map(|v| v.path()))
@@ -46,6 +49,7 @@ pub(super) fn input(path: &Path) -> Result<File> {
     Ok(f)
 }
 
+#[cfg(test)]
 fn hash_entry(path: &Path, hash: &mut Sha256) -> Result<()> {
     let meta = path.symlink_metadata()?;
     hash.update(path.file_name().unwrap().as_encoded_bytes());
@@ -83,6 +87,7 @@ fn hash_entry(path: &Path, hash: &mut Sha256) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn digest(path: &Path) -> Result<String> {
     let mut h = Sha256::new();
     hash_entry(path, &mut h)?;
@@ -91,6 +96,7 @@ pub(super) fn digest(path: &Path) -> Result<String> {
 
 // A terminal's private HOME also contains temporary credentials, trust files,
 // sockets and links to external tool resources. Only retain native histories.
+#[cfg(test)]
 fn persistent(rel: &Path) -> bool {
     if let Ok(tail) = rel.strip_prefix("runtime") {
         return tail.as_os_str().is_empty()
@@ -141,6 +147,7 @@ fn persistent(rel: &Path) -> bool {
     true
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct Snapshot {
     locks: Vec<File>,
@@ -152,6 +159,7 @@ pub(super) struct Snapshot {
     pub(super) unreported: BTreeMap<(u64, u64), Vec<PathBuf>>,
 }
 
+#[cfg(test)]
 impl Snapshot {
     // Raw transcripts and personal files can also have writers outside the
     // app. Detect a change even after copying a file but before publication.
@@ -327,6 +335,7 @@ impl Snapshot {
     }
 }
 
+#[cfg(test)]
 fn unchanged(a: &fs::Metadata, b: &fs::Metadata) -> io::Result<bool> {
     #[cfg(unix)]
     {
@@ -338,6 +347,7 @@ fn unchanged(a: &fs::Metadata, b: &fs::Metadata) -> io::Result<bool> {
     Ok(a.file_type() == b.file_type() && a.len() == b.len() && a.modified()? == b.modified()?)
 }
 
+#[cfg(test)]
 fn copy_file(src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<()> {
     let mut source = input(src)?;
     let mut target = File::create_new(dst)?;
@@ -350,6 +360,7 @@ fn copy_file(src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn copy(
     from: &NoEndingHome,
     staged: &NoEndingHome,

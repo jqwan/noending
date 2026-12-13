@@ -1,8 +1,4 @@
-import DialogActions from "../../components/DialogActions";
-import Notice from "../../components/Notice";
 import { useCallback, useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { api } from "../../api";
 import "./settings.css";
 
 import BackgroundSettings from "./BackgroundSettings";
@@ -11,10 +7,9 @@ import RemoteSettings from "./RemoteSettings";
 import { remoteSettingsClient } from "./remoteSettingsTypes";
 import PageHeader from "../../layout/PageHeader";
 import { workspaceSettingsResource } from "./settingsResources";
-import { Modal, copyToClipboard, openPath, submitsOnEnter } from "../../components/common";
+import { copyToClipboard, openPath } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
-import type { WorkspaceSettings } from "../../types";
 
 /** Settings：设置页合并为统一平铺视图，聚焦于主题外观、摘要提取与本地存储数据。 */
 export default function SettingsView({ backgroundRequest }: { backgroundRequest?: number }) {
@@ -76,11 +71,6 @@ function AppearanceSettings() {
   );
 }
 
-
-/* 数据存储目录（原 NoEnding Home）：
- * `get_workspace_settings` 读取的是启动时解析并管理进应用的存储根目录（NOENDING_HOME）。
- * 修改位置不直接切库，只写启动指针中的 pending_home，在下次启动打开数据库前执行数据搬迁。
- * 因此 restart_required 与 pending_home 必须清晰显示。 */
 
 /** `home_source` 的中文说明。 */
 function homeSourceLabel(source: string | null | undefined): string {
@@ -150,7 +140,6 @@ function CopyButton({ value, title = "复制路径" }: { value: string; title?: 
 function WorkspaceStorageSettings() {
   const settings = workspaceSettingsResource.useValue("settings") ?? null;
   const [failed, setFailed] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(() => {
@@ -169,7 +158,7 @@ function WorkspaceStorageSettings() {
           <div>
             <h3>数据存储目录</h3>
             <p className="muted small" style={{ margin: "4px 0 0" }}>
-              管理数据库、智能体档案与运行日志的存储位置。
+              查看数据库、智能体档案与运行日志的固定存储位置。
             </p>
           </div>
         </div>
@@ -189,10 +178,6 @@ function WorkspaceStorageSettings() {
     );
   }
 
-  const pending = settings.pending_home;
-  const relocationPending = settings.restart_required || pending !== null;
-  const envPinned = settings.home_source === "explicit_env";
-
   return (
     <section className="ui-section">
       <div className="settings-section-header">
@@ -202,7 +187,7 @@ function WorkspaceStorageSettings() {
             <span>数据存储目录</span>
           </h3>
           <p className="muted small" style={{ margin: "4px 0 0" }}>
-            管理数据库、智能体档案与运行日志的存储位置。
+            查看数据库、智能体档案与运行日志的固定存储位置。
           </p>
         </div>
         <button
@@ -223,9 +208,7 @@ function WorkspaceStorageSettings() {
             <span>存储根目录</span>
             <span className="badge" title="系统环境变量标识：NOENDING_HOME">NOENDING_HOME</span>
             <span className="badge" title="路径来源">{homeSourceLabel(settings.home_source)}</span>
-            {relocationPending && <span className="badge warn">{settings.relocation_error ? "迁移未完成" : "待重启生效"}</span>}
           </div>
-          <button className="btn small primary" onClick={() => setEditing(true)}>更改位置…</button>
         </div>
 
         <div className="settings-storage-path-box">
@@ -253,7 +236,7 @@ function WorkspaceStorageSettings() {
             <ClickablePath path={settings.db_path} />
           </div>
           <div className="muted small" style={{ margin: 0 }}>
-            {relocationPending ? "当前仍在写入此位置。完全退出后重新启动时会尝试迁移。" : "本地数据库文件，记录任务图、会话流与配置元数据。"}
+            本地数据库文件，记录任务图、会话流与配置元数据。
           </div>
         </div>
       </div>
@@ -263,180 +246,6 @@ function WorkspaceStorageSettings() {
           重新读取失败，显示的是上一次成功读取的结果。
         </div>
       )}
-
-      {envPinned && (
-        <WarnCallout title="环境变量优先级更高">
-          <div>
-            当前存储目录由环境变量 <span className="mono">NOENDING_HOME</span> 决定，其优先级高于应用内部记录的配置。
-          </div>
-          <div>
-            在取消该环境变量之前，「更改位置」设置的新路径在重启后不会生效。
-          </div>
-        </WarnCallout>
-      )}
-
-      {relocationPending && (
-        <WarnCallout title={settings.relocation_error ? "上次迁移未完成，仍使用原目录" : "搬迁已登记，请完全退出后重新打开"}>
-          {settings.relocation_error && <div>{settings.relocation_error}</div>}
-          <div>
-            {pending ? (
-              <>
-                下次正常启动时 NoEnding 会尝试搬迁至{" "}
-                <ClickablePath path={pending} />
-                ，核验成功后才会切换。
-              </>
-            ) : (
-              <>位置变更已登记，但未读到目标路径。在此之前搬迁不会执行。</>
-            )}
-          </div>
-          <div>当前进程仍在使用并写入上方显示的数据库路径。</div>
-          <RelocationScope />
-        </WarnCallout>
-      )}
-
-      {editing && (
-        <ChangeHomeModal
-          current={settings}
-          onClose={() => setEditing(false)}
-          onSaved={(next) => { workspaceSettingsResource.set("settings", next); setEditing(false); }}
-        />
-      )}
     </section>
-  );
-}
-
-/** 警告提示块。 */
-function WarnCallout({ title, children }: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <Notice tone="warning">
-      <div className="settings-callout-title">{title}</div>
-      <div className="settings-callout-body">{children}</div>
-    </Notice>
-  );
-}
-
-function RelocationScope() {
-  return (
-    <>
-      <div>请选择空目录，并预留一份完整副本的空间。迁移包括数据库、智能体档案、团队任命、信箱图片、内嵌终端历史、配对记录、设置与日志。</div>
-      <div>普通项目、外接目录和 <span className="mono">workspace/</span> 下的用户代码保留在原处。原存储目录也会保留迁移时的副本。</div>
-      <div>请先退出使用该目录的 CLI、MCP 和原生会话。若原生历史需要共享写入，请选择与记录相同的磁盘卷。无法安全迁移时会保留原位置和迁移计划。</div>
-    </>
-  );
-}
-
-function ChangeHomeModal({ current, onClose, onSaved }: {
-  current: WorkspaceSettings;
-  onClose: () => void;
-  onSaved: (next: WorkspaceSettings) => void;
-}) {
-  const [path, setPath] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const trimmed = path.trim();
-  const sameAsCurrent = trimmed !== "" && trimmed === current.noending_home.trim();
-  const canSubmit = trimmed !== "" && !sameAsCurrent && !busy;
-
-  const handleBrowse = async () => {
-    try {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: "选择新的数据存储目录",
-        defaultPath: current.noending_home,
-      });
-      if (picked && typeof picked === "string") {
-        setPath(picked);
-        setError("");
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const submit = async () => {
-    if (!canSubmit) return;
-    setBusy(true);
-    setError("");
-    try {
-      onSaved(await api.setNoendingHome(trimmed));
-      showToast("迁移已安排，完全退出 NoEnding 后重新打开即可生效。");
-    } catch (e) {
-      console.error(e);
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal title="更改数据存储目录" onClose={onClose}>
-      <label className="field">
-        <span>新的存储目录路径</span>
-        <div className="row" style={{ gap: 8 }}>
-          <input
-            type="text"
-            className="mono"
-            style={{ flex: 1 }}
-            value={path}
-            placeholder={current.noending_home}
-            autoFocus
-            onChange={(e) => { setPath(e.target.value); setError(""); }}
-            onKeyDown={(e) => { if (submitsOnEnter(e)) void submit(); }}
-            disabled={busy}
-          />
-          <button
-            type="button"
-            className="btn small"
-            onClick={handleBrowse}
-            disabled={busy}
-          >
-            浏览…
-          </button>
-        </div>
-      </label>
-      <div className="settings-row-hint" style={{ marginBottom: 12, wordBreak: "break-word" }}>
-        当前存储目录：<span className="mono" style={{ wordBreak: "break-all" }}>{current.noending_home}</span>
-        （{homeSourceLabel(current.home_source)}）。支持 <span className="mono">~</span> 开头的写法；
-        相对路径会被拒绝，请提供绝对路径。
-      </div>
-
-      <WarnCallout title="迁移机制说明">
-        <div>
-          此操作仅<strong>登记迁移计划</strong>。请在设置中选择「完全退出」并重新打开 NoEnding。验证副本及会话归属后才会切换到新位置。
-        </div>
-        <RelocationScope />
-        {current.home_source === "explicit_env" && (
-          <div>
-            <strong>注意</strong>：环境变量 <span className="mono">NOENDING_HOME</span> 仍具有更高优先级。在取消该环境变量前，重启仍将优先使用其指定的目录。
-          </div>
-        )}
-      </WarnCallout>
-
-      {sameAsCurrent && (
-        <div className="muted small" style={{ marginTop: 10 }}>
-          这已经是当前位置，无需更改。
-        </div>
-      )}
-      {error && (
-        <div className="badge warn" style={{
-          marginTop: 10, display: "block", padding: "8px 10px", lineHeight: 1.6,
-          wordBreak: "break-word",
-        }}>
-          {error}
-        </div>
-      )}
-
-      <DialogActions>
-        <button className="btn" onClick={onClose} disabled={busy}>取消</button>
-        <button className="btn primary" disabled={!canSubmit} onClick={submit}>
-          {busy ? "登记中…" : "登记并在下次启动迁移"}
-        </button>
-      </DialogActions>
-    </Modal>
   );
 }
