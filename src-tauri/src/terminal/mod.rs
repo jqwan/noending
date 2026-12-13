@@ -223,7 +223,7 @@ pub struct TerminalRegistry {
     /// Always acquired before `records`; never held across a process spawn.
     resume_reservations: Mutex<HashSet<String>>,
     mailbox_frontier: Mutex<i64>,
-    waking_sessions: Mutex<HashSet<String>>,
+    waking_sessions: Mutex<HashMap<String, Vec<String>>>,
     notification_actions: Mutex<()>,
     notification_worker: std::sync::atomic::AtomicBool,
     notification_dirty: std::sync::atomic::AtomicBool,
@@ -284,7 +284,7 @@ impl TerminalRegistry {
             identity_mutations: Mutex::new(()),
             resume_reservations: Mutex::new(HashSet::new()),
             mailbox_frontier: Mutex::new(0),
-            waking_sessions: Mutex::new(HashSet::new()),
+            waking_sessions: Mutex::new(HashMap::new()),
             notification_actions: Mutex::new(()),
             notification_worker: std::sync::atomic::AtomicBool::new(false),
             notification_dirty: std::sync::atomic::AtomicBool::new(false),

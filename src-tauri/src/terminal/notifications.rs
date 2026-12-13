@@ -174,6 +174,42 @@ impl TerminalRegistry {
         self.kick_notifications(id);
         self.notification_state(id)
     }
+    /// Occupied external Codex threads own their next turn. No embedded
+    /// fallback is safe once we may have delivered to that thread.
+    pub(crate) fn notify_external_writer(
+        &self,
+        db: &Db,
+        home: &crate::workspace::home::NoEndingHome,
+        session: &str,
+        arrivals: Option<&[String]>,
+    ) -> Result<bool> {
+        let row = db
+            .get_session(session)?
+            .ok_or_else(|| other("收件会话不存在"))?;
+        let Some(writer) = crate::adapters::codex::inbox::loaded(&row)? else {
+            return Ok(false);
+        };
+        let _reservation = self.reserve_resume(session).map_err(other)?;
+        crate::launcher::availability::validate_resume_session(&row)?;
+        #[cfg(any(target_os = "macos", windows))]
+        super::isolation::FileScope::resolve(
+            db,
+            home,
+            std::path::Path::new(
+                row.cwd
+                    .as_deref()
+                    .ok_or_else(|| other("收件会话缺少工作目录"))?,
+            ),
+            Some(session),
+            false,
+        )?;
+        writer.remind(db, session, || match arrivals {
+            Some(ids) => allows_cold_wake(db, Some(home), session, ids),
+            None => db.mailbox_unread(session).is_ok_and(|n| n > 0),
+        })?;
+        Ok(true)
+    }
+
     pub fn initialize_mailboxes(&self, db: &Db) -> Result<()> {
         *self.mailbox_frontier.lock().unwrap() = db.mailbox_frontier()?;
         Ok(())
@@ -208,6 +244,28 @@ impl TerminalRegistry {
             let _ = app.emit("terminal-notifications-changed", ());
         }
     }
+    // One worker per recipient. The frontier has already advanced, so keep
+    // arrivals that race with a slow CLI request for the next eligibility check.
+    fn enqueue_wake(&self, session: &str, ids: Vec<String>) -> bool {
+        let mut waking = self.waking_sessions.lock().unwrap();
+        if let Some(pending) = waking.get_mut(session) {
+            pending.extend(ids);
+            return false;
+        }
+        waking.insert(session.to_owned(), ids);
+        true
+    }
+
+    fn take_wake(&self, session: &str) -> Option<Vec<String>> {
+        let mut waking = self.waking_sessions.lock().unwrap();
+        let ids = waking.get_mut(session)?;
+        if ids.is_empty() {
+            waking.remove(session);
+            return None;
+        }
+        Some(std::mem::take(ids))
+    }
+
     pub fn check_mailboxes(&self, db: &Db) -> Result<()> {
         let mut arrivals = std::collections::HashMap::<String, Vec<String>>::new();
         loop {
@@ -241,29 +299,32 @@ impl TerminalRegistry {
                 {
                     if let Some(app) = &self.app {
                         let home = crate::commands::noending_home(app);
-                        if allows_cold_wake(db, home.as_ref(), &session, &ids) {
-                            let mut waking = self.waking_sessions.lock().unwrap();
-                            if waking.insert(session.clone()) {
-                                let app = app.clone();
-                                std::thread::spawn(move || {
-                                    let local = app.state::<crate::commands::AppState>();
-                                    let allowed =
-                                        allows_cold_wake(&local.db, home.as_ref(), &session, &ids);
-                                    let result = if allowed {
-                                        crate::commands::wake_mailbox_terminal(&app, &session, true)
-                                    } else {
-                                        Ok(())
-                                    };
-                                    app.state::<TerminalRegistry>()
-                                        .waking_sessions
-                                        .lock()
-                                        .unwrap()
-                                        .remove(&session);
-                                    if let Err(error) = result {
-                                        let _=app.emit("mailbox-notification-error",serde_json::json!({"session_id":session,"error":error.to_string()}));
+                        if allows_cold_wake(db, home.as_ref(), &session, &ids)
+                            && self.enqueue_wake(&session, ids)
+                        {
+                            let app = app.clone();
+                            std::thread::spawn(move || {
+                                let local = app.state::<crate::commands::AppState>();
+                                let registry = app.state::<TerminalRegistry>();
+                                while let Some(ids) = registry.take_wake(&session) {
+                                    if !allows_cold_wake(&local.db, home.as_ref(), &session, &ids) {
+                                        continue;
                                     }
-                                });
-                            }
+                                    if let Err(error) = crate::commands::wake_mailbox_terminal(
+                                        &app,
+                                        &session,
+                                        Some(&ids),
+                                    ) {
+                                        let _ = app.emit(
+                                            "mailbox-notification-error",
+                                            serde_json::json!({
+                                                "session_id": session,
+                                                "error": error.to_string(),
+                                            }),
+                                        );
+                                    }
+                                }
+                            });
                         }
                     }
                 }
@@ -563,5 +624,24 @@ impl TerminalRegistry {
             let _ = app.emit("mailbox-changed", ());
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_arrivals_during_delivery_stay_with_the_same_worker() {
+        let registry = TerminalRegistry::new(None);
+        assert!(registry.enqueue_wake("a", vec!["first".into()]));
+        assert_eq!(registry.take_wake("a").unwrap(), ["first"]);
+        assert!(!registry.enqueue_wake("a", vec!["second".into()]));
+        assert!(registry.enqueue_wake("b", vec!["other".into()]));
+        assert!(!registry.enqueue_wake("a", vec!["third".into()]));
+        assert_eq!(registry.take_wake("a").unwrap(), ["second", "third"]);
+        assert!(registry.take_wake("a").is_none());
+        assert!(registry.enqueue_wake("a", vec!["later".into()]));
+        assert_eq!(registry.take_wake("b").unwrap(), ["other"]);
     }
 }

@@ -294,7 +294,7 @@ fn external_changes(
 fn wake_one(app: &AppHandle, state: &AppState, session_id: &str, wake_method: &str) -> Result<()> {
     match wake_method {
         crate::storage::collaboration::WAKE_TERMINAL => {
-            crate::commands::wake_mailbox_terminal(app, session_id, false)?;
+            crate::commands::wake_mailbox_terminal(app, session_id, None)?;
         }
         crate::storage::collaboration::WAKE_DESKTOP => {
             let route = with_db(state, |db| {

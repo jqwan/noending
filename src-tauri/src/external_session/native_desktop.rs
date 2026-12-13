@@ -76,6 +76,14 @@ pub(super) fn available(host: ExternalHost) -> bool {
         && spec(host).is_some_and(|app| Path::new(app.bundle).join(app.gui.executable).is_file())
 }
 
+/// A desktop-only installation may have no stand-alone Codex CLI in PATH.
+pub(crate) fn bundled_codex_cli() -> Option<PathBuf> {
+    let host = ExternalHost::Codex;
+    let profile = spec(host)?;
+    let bundle = verified_bundle(host, profile).ok()?;
+    Some(bundle.join(profile.workers.first()?.executable))
+}
+
 fn verified_bundle(host: ExternalHost, profile: &AppSpec) -> CliResult<PathBuf> {
     let unsupported = || {
         CliError::new(

@@ -20,6 +20,7 @@
 //! conversation and contributes nothing since the provenance retirement.
 
 mod history;
+pub(crate) mod inbox;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -61,7 +62,6 @@ fn rollout_stem(path: &Path) -> Option<&str> {
 
 /// Match the native pointer when present; otherwise a thread must have one
 /// unambiguous rollout. Looking up a URI target never changes the native index.
-#[cfg(target_os = "macos")]
 pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     let roots = [root.join("sessions"), root.join("archived_sessions")];
     let mut active = history::active_paths(&roots);

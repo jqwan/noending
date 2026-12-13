@@ -4,6 +4,7 @@ import { invalidateTargets, removedTargets } from "./removedTargets";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AppShell from "./AppShell";
+import { showToast } from "../components/Toast";
 import { sessionPages, sessionTerminals } from "../features/sessions/sessionNavigation";
 import type { Route } from "./routes";
 import { api } from "../api";
@@ -132,6 +133,15 @@ it("refreshes visible data when a CLI business operation completes", async () =>
   expect(listener).toBeDefined();
   await act(async () => { listener!({ event: "cli-data-changed", id: 1, payload: null }); });
   expect(screen.getByRole("status", { name: "数据刷新次数" }).textContent).toBe("1");
+});
+
+it("reports reminder delivery separately from mail storage and opening a terminal", async () => {
+  render(<AppShell />);
+  const event = "mailbox-notification-error";
+  const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)?.[1];
+  const payload = { session_id: "s", error: "请在原会话查信" };
+  await act(async () => { listener!({ event, id: 1, payload }); });
+  expect(showToast).toHaveBeenCalledWith("来信已保存，提醒可能未送达。请在原会话查信");
 });
 
 it("keeps icon navigation fixed and allows toggling the session sidebar in any section", async () => {

@@ -528,6 +528,15 @@ impl SessionLauncher {
                         .reserve_resume(session_id)
                         .map_err(other)?
                 };
+                // The embedded tool may use an isolated CODEX_HOME. Check
+                // the native writer again after reserving a new terminal.
+                if embedded.reconnect.is_none()
+                    && crate::adapters::codex::inbox::loaded(&session)?.is_some()
+                {
+                    return Err(other(
+                        "该会话已在外部 Codex 中打开，请先在原处结束会话再续接",
+                    ));
+                }
                 let outcome = (embedded.spawn)(
                     &cmd,
                     &crate::terminal::EmbeddedTarget {

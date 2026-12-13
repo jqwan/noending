@@ -645,7 +645,12 @@ pub fn write_clipboard_for_terminal(text: String) -> Result<()> {
 // detach protocol the frontend terminal subpage speaks. The registry is the
 // source of truth — the subpage is a view, not a process owner.
 
-pub(crate) fn wake_mailbox_terminal(app: &AppHandle, session: &str, automatic: bool) -> Result<()> {
+pub(crate) fn wake_mailbox_terminal(
+    app: &AppHandle,
+    session: &str,
+    arrivals: Option<&[String]>,
+) -> Result<()> {
+    let automatic = arrivals.is_some();
     let state = app.state::<AppState>();
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
     if terminal.for_session(session).is_some() {
@@ -654,6 +659,12 @@ pub(crate) fn wake_mailbox_terminal(app: &AppHandle, session: &str, automatic: b
     let unread = state.db.mailbox_unread(session)?;
     if unread == 0 && automatic {
         return Ok(());
+    }
+    if unread > 0 {
+        let home = noending_home(app).ok_or_else(|| other("NoEnding Home 尚未初始化"))?;
+        if terminal.notify_external_writer(&state.db, &home, session, arrivals)? {
+            return Ok(());
+        }
     }
     resume_in_background(
         app,
