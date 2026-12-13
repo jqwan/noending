@@ -82,55 +82,6 @@ pub async fn delete_agent_template(app: AppHandle, version: AgentTemplateVersion
     run_on_blocking_worker(move || agent::delete_agent_template(&home, version)).await?
 }
 
-#[tauri::command]
-pub fn list_role_templates(app: AppHandle) -> Result<RoleTemplateCatalog> {
-    agent::list_role_templates(&home(&app)?)
-}
-
-#[tauri::command]
-pub async fn get_role_template(app: AppHandle, id: String) -> Result<Option<RoleTemplate>> {
-    let home = home(&app)?;
-    run_on_blocking_worker(move || agent::get_role_template(&home, &id)).await?
-}
-
-#[tauri::command]
-pub async fn role_template_applications(
-    app: AppHandle,
-    version: RoleVersion,
-) -> Result<RoleTemplateApplications> {
-    let home = home(&app)?;
-    run_on_blocking_worker(move || agent::role_template_applications(&home, &version)).await?
-}
-
-#[tauri::command]
-pub async fn save_role_template(
-    app: AppHandle,
-    input: RoleTemplateInput,
-    version: Option<RoleVersion>,
-) -> Result<RoleTemplate> {
-    change_roles(app, move |home| {
-        agent::save_role_template(home, input, version)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn delete_role_template(app: AppHandle, version: RoleVersion) -> Result<()> {
-    change_roles(app, move |home| agent::delete_role_template(home, version)).await
-}
-
-#[tauri::command]
-pub async fn apply_role_template(
-    app: AppHandle,
-    version: RoleVersion,
-    team_roles: Vec<TeamRoleApplicationVersion>,
-) -> Result<RoleTemplateApplyResult> {
-    change_roles(app, move |home| {
-        agent::apply_role_template(home, version, team_roles)
-    })
-    .await
-}
-
 /// A desktop user may inspect a session's effective role sources. This command
 /// returns role metadata, never another session's credential.
 #[tauri::command]
@@ -147,14 +98,12 @@ pub async fn get_session_permissions(
         let agent_id = agent::session_agent_id(&db, &session_id)?;
         let roles = agent::session_positions(&db, &home, &session, agent_id)?;
         let has = |kind| roles.iter().any(|role| role.kind == kind);
-        let workspace = has(TeamPositionKind::Office) || has(TeamPositionKind::Specialist);
-        let history = if workspace { "workspace" }
-            else if has(TeamPositionKind::TaskLead) || has(TeamPositionKind::ProjectLead) { "assigned" }
+        let history = if has(TeamPositionKind::TaskLead) || has(TeamPositionKind::ProjectLead) { "assigned" }
             else if session.project_id.is_some() { "project" } else { "self" };
         let positions: Vec<_> = roles.iter().map(|p| json!({"id":p.role.version.id,
             "kind":p.kind,"name":p.role.content.name,"target_id":p.target_id})).collect();
         Ok(json!({"session_id":session_id,"project_id":session.project_id,"agent_id":agent_id,
-            "history_scope":history, "summary_workspace":workspace || has(TeamPositionKind::Chief),"positions":positions}))
+            "history_scope":history, "summary_workspace":has(TeamPositionKind::Chief),"positions":positions}))
     }).await?
 }
 
@@ -176,8 +125,13 @@ pub(crate) async fn list_agent_board_profiles(
 }
 
 #[tauri::command]
-pub(crate) fn list_team_agents(state: State<AppState>) -> Result<Vec<TeamAgent>> {
-    agent::list_team_agents(&state.db)
+pub(crate) async fn list_team_agents(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<TeamAgent>> {
+    let home = home(&app)?;
+    let db = state.db.clone();
+    run_on_blocking_worker(move || agent::list_team_agents(&db, &home)).await?
 }
 
 #[tauri::command]
@@ -204,14 +158,4 @@ pub async fn change_team(
         run_on_blocking_worker(move || agent::change_team(&db, &home, version, edit)).await??;
     changed(&app);
     Ok(team)
-}
-
-async fn change_roles<T: Send + 'static>(
-    app: AppHandle,
-    change: impl FnOnce(&crate::workspace::home::NoEndingHome) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let home = home(&app)?;
-    let result = run_on_blocking_worker(move || change(&home)).await??;
-    changed(&app);
-    Ok(result)
 }

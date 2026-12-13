@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 mod presets;
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const WORKSPACE_FILE: &str = "workspace.toml";
 const WORKSPACE_TEAM: Uuid = uuid::uuid!("bd83ff7c-43f1-4da7-bb26-788e47d9229d");
 const WORKSPACE_STEWARD: Uuid = uuid::uuid!("8a3dba7a-32d5-4687-ad23-987c5cac81e3");
@@ -45,6 +45,7 @@ pub struct Team {
     pub(crate) version: RoleVersion,
     #[serde(flatten)]
     pub(crate) content: TeamInput,
+    pub(crate) member_ids: Vec<Uuid>,
     pub(crate) positions: Vec<TeamPosition>,
 }
 
@@ -86,10 +87,11 @@ pub enum TeamEdit {
     Update {
         input: TeamInput,
     },
-    CreatePosition {
-        kind: TeamPositionKind,
-        input: RoleContent,
-        template: Option<RoleVersion>,
+    AddMember {
+        agent_id: Uuid,
+    },
+    RemoveMember {
+        agent_id: Uuid,
     },
     UpdatePosition {
         position_id: Uuid,
@@ -98,13 +100,6 @@ pub enum TeamEdit {
     SetPositionPermissions {
         position_id: Uuid,
         file_permissions: ProjectFilePermissions,
-    },
-    RestorePosition {
-        position_id: Uuid,
-        template: RoleVersion,
-    },
-    DeletePosition {
-        position_id: Uuid,
     },
     Appoint {
         agent_id: Uuid,
@@ -121,26 +116,20 @@ pub enum TeamEdit {
     },
 }
 
-#[derive(Serialize)]
-pub struct TeamRoleApplication {
-    team_id: Uuid,
-    team_name: String,
-    role: TeamRole,
-}
-
-#[derive(Deserialize)]
-pub struct TeamRoleApplicationVersion {
-    team_id: Uuid,
-    #[serde(flatten)]
-    role: RoleVersion,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredTeam {
     schema_version: u32,
     id: Uuid,
     team: TeamInput,
+    #[serde(default)]
+    member_ids: Vec<Uuid>,
+    #[serde(default)]
+    preset_members_seeded: bool,
+    // A legacy member can be explicitly removed between an early team
+    // read and the first desktop startup. Consume these choices once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed_before_seed: Vec<Uuid>,
     #[serde(default)]
     preset: Option<presets::Defaults>,
     #[serde(default)]
@@ -176,7 +165,7 @@ impl StoredPosition {
             target_id,
             members: Vec::new(),
             file_permissions: ProjectFilePermissions::default(),
-            role: StoredRole::new(id, content, None),
+            role: StoredRole::new(id, content),
         }
     }
 
@@ -197,13 +186,9 @@ impl StoredPosition {
         correct_kind && self.role.has_valid_name() && self.members.len() <= 1
     }
 
-    fn project(self, home: &NoEndingHome) -> TeamPosition {
-        let template = self
-            .role
-            .template_id
-            .and_then(|id| resolve_template(&home.root, id));
+    fn project(self) -> TeamPosition {
         TeamPosition {
-            role: self.role.project(template),
+            role: self.role.project(),
             kind: self.kind,
             target_id: self.target_id,
             members: self.members,
@@ -216,13 +201,9 @@ impl StoredPosition {
 #[serde(deny_unknown_fields)]
 struct WorkspaceStewardPreset {
     team: TeamInput,
-    position: RoleContent,
     chief: RoleContent,
     project_lead: RoleContent,
     task_lead: RoleContent,
-    development: RoleContent,
-    ux: RoleContent,
-    testing: RoleContent,
 }
 
 struct TeamDocument {
@@ -253,8 +234,9 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
     };
     let stored: StoredTeam = parse(WORKSPACE_FILE, &text)?;
     let mut ids = HashSet::new();
-    // Older builds reject both the new schema number and the top-level
-    // preset field. Never accept v4 grants smuggled into an older document.
+    // Only v5 can specify independent members. Legacy positions are parsed
+    // solely so their occupants can be retained when upgrading.
+    let members: HashSet<_> = stored.member_ids.iter().copied().collect();
     let valid_version = match stored.schema_version {
         3 => {
             stored.preset.is_none()
@@ -264,10 +246,27 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
                     .chain(&stored.previous_project_positions)
                     .any(|p| p.file_permissions.vault)
         }
-        SCHEMA_VERSION => stored.preset.as_ref().is_some_and(presets::Defaults::valid),
+        4 => stored
+            .preset
+            .as_ref()
+            .is_some_and(presets::Defaults::valid_v4),
+        SCHEMA_VERSION => {
+            stored.preset.as_ref().is_some_and(presets::Defaults::valid)
+                && members.len() == stored.member_ids.len()
+                && stored
+                    .positions
+                    .iter()
+                    .all(|p| !p.kind.is_custom() && p.members.iter().all(|id| members.contains(id)))
+                && stored.pending_mora.iter().all(|seat| *seat == CHIEF)
+        }
         _ => false,
     };
     if !valid_version
+        || (stored.schema_version < SCHEMA_VERSION
+            && (!members.is_empty()
+                || stored.preset_members_seeded
+                || !stored.removed_before_seed.is_empty()))
+        || (stored.schema_version == SCHEMA_VERSION && stored.chief_conflict().is_some())
         || stored.id != WORKSPACE_TEAM
         || stored.team.name.trim().is_empty()
         || stored.team.name.contains(['\r', '\n'])
@@ -324,35 +323,28 @@ fn initialize_locked(
     finish_preset: bool,
 ) -> Result<TeamDocument> {
     let root = directory(home);
-    if let Some(mut document) = presets::load_synced(&root)? {
+    if let Some(mut document) = presets::load_synced(db, &root)? {
         if document.stored.pending_mora.is_empty() || (mora.is_none() && !finish_preset) {
             return Ok(document);
         }
-        let chief_available = match mora {
-            Some(id) => !document
-                .effective_positions(&TeamTargets::load(db)?)
+        document.stored.pending_mora.clear();
+        if let Some(id) = mora {
+            let targets = TeamTargets::load(db)?;
+            let available = !document
+                .effective_positions(&targets)
                 .iter()
-                .any(|p| {
-                    !matches!(
-                        p.kind,
-                        TeamPositionKind::Chief | TeamPositionKind::Specialist
-                    ) && p.members.contains(&id)
-                }),
-            None => false,
-        };
-        for seat in std::mem::take(&mut document.stored.pending_mora) {
-            if seat != CHIEF || chief_available {
-                seed_mora(&mut document.stored, seat, mora, true);
+                .any(|p| p.members.contains(&id));
+            if available && !document.stored.removed_before_seed.contains(&id) {
+                document.retire_target_memberships(&targets, id)?;
+                seed_mora(&mut document.stored, Some(id), true);
             }
         }
         document.revision = document.save(&root)?;
         return Ok(document);
     }
-    create_role_directory(&root)?;
+    create_storage_directory(&root)?;
     let mut stored = presets::new_team(&workspace_preset()?);
-    for seat in [CHIEF, WORKSPACE_STEWARD] {
-        seed_mora(&mut stored, seat, mora, finish_preset);
-    }
+    seed_mora(&mut stored, mora, finish_preset);
     let mut document = TeamDocument {
         stored,
         revision: String::new(),
@@ -361,15 +353,38 @@ fn initialize_locked(
     Ok(document)
 }
 
-fn seed_mora(stored: &mut StoredTeam, role_id: Uuid, mora: Option<Uuid>, finish_preset: bool) {
-    if let Some(mora) = mora {
-        if let Some(position) = stored.positions.iter_mut().find(|p| p.role.id == role_id) {
-            if position.members.is_empty() {
-                position.members.push(mora);
+impl StoredTeam {
+    fn chief_conflict(&self) -> Option<Uuid> {
+        let chief = *self
+            .positions
+            .iter()
+            .find(|p| p.kind == TeamPositionKind::Chief)?
+            .members
+            .first()?;
+        self.positions
+            .iter()
+            .any(|p| p.target_id.is_some() && p.members.contains(&chief))
+            .then_some(chief)
+    }
+
+    fn include_member(&mut self, id: Uuid) {
+        self.removed_before_seed.retain(|removed| *removed != id);
+        if !self.member_ids.contains(&id) {
+            self.member_ids.push(id);
+        }
+    }
+}
+
+fn seed_mora(stored: &mut StoredTeam, mora: Option<Uuid>, finish_preset: bool) {
+    if let Some(id) = mora {
+        if let Some(chief) = stored.positions.iter_mut().find(|p| p.role.id == CHIEF) {
+            if chief.members.is_empty() {
+                chief.members.push(id);
+                stored.include_member(id);
             }
         }
     } else if !finish_preset {
-        stored.pending_mora.push(role_id);
+        stored.pending_mora.push(CHIEF);
     }
 }
 
@@ -382,8 +397,31 @@ pub(super) fn prepare_workspace_team_locked(
     Ok(())
 }
 
+/// Called with the agent lock held, after profile creation. Commit both
+/// membership and the one-time marker in the same revision. An early CLI
+/// read may already have created the team without any profiles.
+pub(super) fn seed_team_members_locked(db: &Db, home: &NoEndingHome, ids: &[Uuid]) -> Result<()> {
+    let mut document = workspace_document(db, home)?;
+    if document.stored.preset_members_seeded || ids.is_empty() {
+        return Ok(());
+    }
+    let targets = TeamTargets::load(db)?;
+    for &id in ids {
+        if !targets.agents.contains(&id) {
+            return Err(other("预置成员没有已登记的智能体档案。"));
+        }
+        if !document.stored.removed_before_seed.contains(&id) {
+            document.stored.include_member(id);
+        }
+    }
+    document.stored.removed_before_seed.clear();
+    document.stored.preset_members_seeded = true;
+    document.save(&directory(home))?;
+    Ok(())
+}
+
 fn workspace_document(db: &Db, home: &NoEndingHome) -> Result<TeamDocument> {
-    let document = presets::load_synced(&directory(home))?;
+    let document = presets::load_synced(db, &directory(home))?;
     if let Some(document) = document {
         if document.stored.pending_mora.is_empty() {
             return Ok(document);
@@ -578,9 +616,7 @@ impl TeamDocument {
         self.stored
             .positions
             .iter()
-            .filter(|position| {
-                position.kind.is_custom() || position.kind == TeamPositionKind::Chief
-            })
+            .filter(|position| position.kind == TeamPositionKind::Chief)
             .cloned()
             .map(|mut position| {
                 position.members.retain(|id| targets.agents.contains(id));
@@ -595,11 +631,11 @@ impl TeamDocument {
             .collect()
     }
 
-    fn project(self, home: &NoEndingHome, targets: &TeamTargets) -> Team {
+    fn project(self, targets: &TeamTargets) -> Team {
         let positions = self
             .effective_positions(targets)
             .into_iter()
-            .map(|p| p.project(home))
+            .map(StoredPosition::project)
             .collect();
         Team {
             version: RoleVersion {
@@ -607,11 +643,20 @@ impl TeamDocument {
                 revision: self.revision,
             },
             content: self.stored.team,
+            member_ids: self
+                .stored
+                .member_ids
+                .into_iter()
+                .filter(|id| targets.agents.contains(id))
+                .collect(),
             positions,
         }
     }
 
     fn save(&self, root: &Path) -> Result<String> {
+        if self.stored.chief_conflict().is_some() {
+            return Err(other("总负责人不能兼任项目或任务负责人。"));
+        }
         write_toml(root, WORKSPACE_FILE, Some(&self.revision), &self.stored)
     }
 
@@ -653,11 +698,35 @@ impl TeamDocument {
         }
         positions
             .iter_mut()
-            .find(|position| {
-                position.role.id == id
-                    && (position.kind.is_custom() || position.kind == TeamPositionKind::Chief)
-            })
+            .find(|position| position.role.id == id && position.kind == TeamPositionKind::Chief)
             .ok_or_else(|| other("团队职位已移除，请重新读取。"))
+    }
+
+    // After checking live appointments, retire latent claims too. Materialize
+    // merged vacancies before deleting a claimant: otherwise the other former
+    // lead could silently gain the seat and its file permissions.
+    fn retire_target_memberships(&mut self, targets: &TeamTargets, agent: Uuid) -> Result<()> {
+        let affected: HashSet<_> = self
+            .stored
+            .positions
+            .iter()
+            .filter(|p| p.target_id.is_some() && p.members.contains(&agent))
+            .map(|p| targets.canonical_role_id(p))
+            .collect();
+        if affected.is_empty() {
+            return Ok(());
+        }
+        for target in &targets.positions {
+            if affected.contains(&target.role.id) {
+                self.edit_position(target.role.id, targets)?;
+            }
+        }
+        for seat in &mut self.stored.positions {
+            if seat.target_id.is_some() && seat.members.contains(&agent) {
+                seat.members.clear();
+            }
+        }
+        Ok(())
     }
 
     fn cancel_pending_mora(&mut self, id: Uuid) {
@@ -668,7 +737,7 @@ impl TeamDocument {
 pub(crate) fn list_teams_locked(db: &Db, home: &NoEndingHome) -> Result<TeamCatalog> {
     let document = workspace_document(db, home)?;
     Ok(TeamCatalog {
-        teams: vec![document.project(home, &TeamTargets::load(db)?)],
+        teams: vec![document.project(&TeamTargets::load(db)?)],
         unreadable_teams: Vec::new(),
     })
 }
@@ -676,6 +745,49 @@ pub(crate) fn list_teams_locked(db: &Db, home: &NoEndingHome) -> Result<TeamCata
 pub fn list_teams(db: &Db, home: &NoEndingHome) -> Result<TeamCatalog> {
     let _lock = lock(home)?;
     list_teams_locked(db, home)
+}
+
+/// Resolve a new member session from the registered ID only. Re-read both
+/// sides under the same team lock. Never grant access to a previous session.
+pub(crate) fn member_launch_target(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    target: Uuid,
+) -> Result<Option<(Uuid, String)>> {
+    let _guard = lock(home)?;
+    let Some(actor) = super::session_agent_id(db, session)? else {
+        return Ok(None);
+    };
+    let Some(caller) = db.get_session(session)? else {
+        return Ok(None);
+    };
+    if actor == target || !position_authority_active(db, &caller, actor)? {
+        return Ok(None);
+    }
+    let team = workspace_document(db, home)?.stored;
+    if !team.member_ids.contains(&target)
+        || !team
+            .positions
+            .iter()
+            .any(|p| p.kind == TeamPositionKind::Chief && p.members.contains(&actor))
+    {
+        return Ok(None);
+    }
+    let Some((project, path)) = project_archive_by_id(db, home, target)? else {
+        return Ok(None);
+    };
+    if project.visibility != "normal"
+        || path.project_id != project.id
+        || crate::workspace::path_identity_of(&path.canonical_path).as_deref()
+            != Some(path.id.as_str())
+    {
+        return Ok(None);
+    }
+    let Ok(root) = super::profiles::validate_directory(home, &path) else {
+        return Ok(None);
+    };
+    Ok(root.to_str().map(|cwd| (actor, cwd.to_owned())))
 }
 
 /// File-scope resolution already holds a SQLite snapshot and has verified
@@ -689,7 +801,17 @@ pub(crate) fn position_file_permissions_conn(
     let Some(document) = load(&directory(home))? else {
         return Ok(ProjectFilePermissions::default());
     };
-    let grants = |p: &StoredPosition| p.file_permissions.vault && p.members.contains(&agent_id);
+    let is_chief = document
+        .stored
+        .positions
+        .iter()
+        .any(|p| p.kind == TeamPositionKind::Chief && p.members.contains(&agent_id));
+    let grants = |p: &StoredPosition| {
+        !p.kind.is_custom()
+            && (!is_chief || p.kind == TeamPositionKind::Chief)
+            && p.file_permissions.vault
+            && p.members.contains(&agent_id)
+    };
     if !document.stored.positions.iter().any(grants) || !active_agent(conn, agent_id)? {
         return Ok(ProjectFilePermissions::default());
     }
@@ -869,7 +991,9 @@ pub fn change_team(
     // and publish their single file compare-and-swap.
     let mut writer = matches!(
         &edit,
-        TeamEdit::Appoint { .. }
+        TeamEdit::AddMember { .. }
+            | TeamEdit::RemoveMember { .. }
+            | TeamEdit::Appoint { .. }
             | TeamEdit::Dismiss { .. }
             | TeamEdit::Transfer { .. }
             | TeamEdit::SetPositionPermissions { .. }
@@ -882,38 +1006,12 @@ pub fn change_team(
     let targets = TeamTargets::load(db)?;
     match edit {
         TeamEdit::Update { input } => document.stored.team = input.normalize()?,
-        TeamEdit::CreatePosition {
-            kind,
-            input,
-            template,
-        } => {
-            if !kind.is_custom() {
-                return Err(other("只能新增总务处或专项组职位。"));
-            }
-            let source = template
-                .as_ref()
-                .map(|version| load_current_template(&template_directory(&home.root), version))
-                .transpose()?;
-            document.stored.positions.push(StoredPosition {
-                kind,
-                target_id: None,
-                members: Vec::new(),
-                file_permissions: ProjectFilePermissions::default(),
-                role: StoredRole::new(
-                    Uuid::new_v4(),
-                    input.normalize()?,
-                    source.as_ref().map(|(template, _)| template),
-                ),
-            });
-        }
         TeamEdit::UpdatePosition {
             position_id,
             mut input,
         } => {
             let position = document.edit_position(position_id, &targets)?;
-            if !position.kind.is_custom() {
-                input.name = position.role.content().name;
-            }
+            input.name = position.role.content().name;
             position.role.update(input.normalize()?);
         }
         TeamEdit::SetPositionPermissions {
@@ -924,50 +1022,23 @@ pub fn change_team(
                 .edit_position(position_id, &targets)?
                 .file_permissions = file_permissions;
         }
-        TeamEdit::RestorePosition {
-            position_id,
-            template,
-        } => {
-            let position = document.edit_position(position_id, &targets)?;
-            if !position.kind.is_custom() {
-                return Err(other("固定职位不能从模板恢复。"));
-            }
-            let (template, _) = load_current_template(&template_directory(&home.root), &template)?;
-            position.role.restore(&template)?;
-        }
-        TeamEdit::DeletePosition { position_id } => {
-            let index = document
-                .stored
-                .positions
-                .iter()
-                .position(|position| position.role.id == position_id && position.kind.is_custom())
-                .ok_or_else(|| other("只能删除现有自定义职位。"))?;
-            let position = &document.stored.positions[index];
-            if position
-                .members
-                .iter()
-                .any(|id| targets.agents.contains(id))
-            {
-                return Err(other("请先免去该职位的现任成员。"));
-            }
-            document.stored.positions.remove(index);
-            document.cancel_pending_mora(position_id);
-        }
-        appointment @ (TeamEdit::Appoint { .. }
+        change @ (TeamEdit::AddMember { .. }
+        | TeamEdit::RemoveMember { .. }
+        | TeamEdit::Appoint { .. }
         | TeamEdit::Dismiss { .. }
         | TeamEdit::Transfer { .. }) => {
-            apply_appointment(&mut document, &targets, appointment, None)?;
+            apply_personnel_change(&mut document, &targets, change, None)?;
         }
     }
     document.revision = document.save(&directory(home))?;
-    let team = document.project(home, &targets);
+    let team = document.project(&targets);
     super::profiles::sync_team_cards_locked(db, home, &team);
     Ok(team)
 }
 
 struct AppointmentAuthority {
     chief: bool,
-    office: bool,
+    actor: Uuid,
     project_ids: HashSet<String>,
     task_projects: HashMap<String, Vec<String>>,
 }
@@ -989,22 +1060,13 @@ impl AppointmentAuthority {
             return Err(denied());
         }
         let held = positions.iter().filter(|p| p.members.contains(&agent));
-        let levels: HashSet<_> = held
-            .clone()
-            .map(|p| p.kind)
-            .filter(|kind| *kind != TeamPositionKind::Specialist)
-            .collect();
-        if levels.len() > 1 {
-            return Err(denied());
-        }
-        let chief = levels.contains(&TeamPositionKind::Chief);
-        let office = levels.contains(&TeamPositionKind::Office);
+        let chief = held.clone().any(|p| p.kind == TeamPositionKind::Chief);
         let project_ids: HashSet<_> = held
             .filter(|p| p.kind == TeamPositionKind::ProjectLead)
             .filter_map(|p| p.target_id.clone())
             .collect();
         let mut task_projects = HashMap::<String, Vec<String>>::new();
-        if !chief && !office && !project_ids.is_empty() {
+        if !chief && !project_ids.is_empty() {
             let conn = db.read();
             let mut query =
                 conn.prepare("SELECT workstream_id, project_id FROM workstream_projects")?;
@@ -1016,7 +1078,7 @@ impl AppointmentAuthority {
         }
         Ok(Self {
             chief,
-            office,
+            actor: agent,
             project_ids,
             task_projects,
         })
@@ -1024,9 +1086,6 @@ impl AppointmentAuthority {
 
     fn allows(&self, position: &StoredPosition) -> bool {
         if self.chief {
-            return position.kind != TeamPositionKind::Chief;
-        }
-        if self.office {
             return matches!(
                 position.kind,
                 TeamPositionKind::ProjectLead | TeamPositionKind::TaskLead
@@ -1043,7 +1102,7 @@ impl AppointmentAuthority {
     }
 }
 
-fn apply_appointment(
+fn apply_personnel_change(
     document: &mut TeamDocument,
     targets: &TeamTargets,
     edit: TeamEdit,
@@ -1059,7 +1118,42 @@ fn apply_appointment(
         }
         position.ok_or_else(|| other("团队职位已移除，请重新读取。"))
     };
+    // GUI callers represent the user. Verified sessions must still hold
+    // the chief seat in this locked snapshot, including after CLI preflight.
+    if matches!(
+        &edit,
+        TeamEdit::AddMember { .. } | TeamEdit::RemoveMember { .. }
+    ) && authority.is_some_and(|current| !current.chief)
+    {
+        return Err(other("仅现任总负责人可管理团队成员。"));
+    }
     let (agent, from, to) = match edit {
+        TeamEdit::AddMember { agent_id } => {
+            if !targets.active_agents.contains(&agent_id) {
+                return Err(other("所选智能体已归档或移除，请重新选择。"));
+            }
+            if document.stored.member_ids.contains(&agent_id) {
+                return Err(other("该智能体已是团队成员。"));
+            }
+            document.stored.include_member(agent_id);
+            return Ok(());
+        }
+        TeamEdit::RemoveMember { agent_id } => {
+            if !targets.agents.contains(&agent_id)
+                || !document.stored.member_ids.contains(&agent_id)
+            {
+                return Err(other("所选智能体不是团队成员。"));
+            }
+            if positions.iter().any(|p| p.members.contains(&agent_id)) {
+                return Err(other("请先免去该成员的全部职位。"));
+            }
+            document.retire_target_memberships(targets, agent_id)?;
+            document.stored.member_ids.retain(|id| *id != agent_id);
+            if !document.stored.preset_members_seeded {
+                document.stored.removed_before_seed.push(agent_id);
+            }
+            return Ok(());
+        }
         TeamEdit::Dismiss {
             agent_id,
             position_id,
@@ -1090,9 +1184,12 @@ fn apply_appointment(
             }
             (agent_id, from_position_ids, to_position_id)
         }
-        _ => return Err(other("当前入口仅支持任命、免任或转任。")),
+        _ => return Err(other("当前入口仅支持成员管理和职位任免。")),
     };
     let target = get(to)?;
+    if authority.is_some_and(|caller| caller.actor == agent) {
+        return Err(other("不能通过当前会话为自己任命或调任。"));
+    }
     if !target.members.is_empty() {
         return Err(other("目标职位已有成员，请先免任。"));
     }
@@ -1104,24 +1201,25 @@ fn apply_appointment(
             return Err(other("所选智能体未担任该原职位。"));
         }
     }
-    if target.kind != TeamPositionKind::Specialist
-        && positions.iter().any(|p| {
-            p.kind != TeamPositionKind::Specialist
-                && p.kind != target.kind
-                && p.members.contains(&agent)
-                && !from.contains(&p.role.id)
-        })
-    {
+    if positions.iter().any(|p| {
+        (p.kind == TeamPositionKind::Chief || target.kind == TeamPositionKind::Chief)
+            && p.members.contains(&agent)
+            && !from.contains(&p.role.id)
+    }) {
         return Err(other(
-            "该智能体已在其他层级任职，请明确选择所有冲突的原职位后转任。",
+            "总负责人不能兼任项目或任务负责人，请明确选择所有冲突的原职位后转任。",
         ));
     }
     for id in from {
         document.edit_position(id, targets)?.members.clear();
         document.cancel_pending_mora(id);
     }
+    if to == CHIEF {
+        document.retire_target_memberships(targets, agent)?;
+    }
     let target = document.edit_position(to, targets)?;
     target.members = vec![agent];
+    document.stored.include_member(agent);
     document.cancel_pending_mora(to);
     Ok(())
 }
@@ -1148,9 +1246,9 @@ pub(crate) fn change_appointment_as_session(
         &targets,
         &document.effective_positions(&targets),
     )?;
-    apply_appointment(&mut document, &targets, edit, Some(&authority))?;
+    apply_personnel_change(&mut document, &targets, edit, Some(&authority))?;
     document.save(&directory(home))?;
-    super::profiles::sync_team_cards_locked(db, home, &document.project(home, &targets));
+    super::profiles::sync_team_cards_locked(db, home, &document.project(&targets));
     Ok(())
 }
 
@@ -1168,85 +1266,8 @@ fn appointment_positions_for_session(
     Ok(positions
         .into_iter()
         .filter(|p| authority.allows(p))
-        .map(|p| p.project(home))
+        .map(StoredPosition::project)
         .collect())
-}
-
-pub(super) fn template_applications(
-    home: &NoEndingHome,
-    template_id: Uuid,
-    template: &RoleTemplate,
-) -> (Vec<TeamRoleApplication>, Vec<String>) {
-    let team = match load(&directory(home)) {
-        Ok(Some(team)) => team,
-        Ok(None) => return (vec![], vec![]),
-        Err(error) => return (vec![], vec![error.to_string()]),
-    };
-    let applications = team
-        .stored
-        .positions
-        .into_iter()
-        .filter(|position| {
-            position.kind.is_custom() && position.role.template_id == Some(template_id)
-        })
-        .map(|position| TeamRoleApplication {
-            team_id: team.stored.id,
-            team_name: team.stored.team.name.clone(),
-            role: position.role.project(Some(template.clone())),
-        })
-        .collect();
-    (applications, Vec::new())
-}
-
-pub(super) struct TeamTemplateChanges(Option<TeamDocument>);
-
-pub(super) fn prepare_template_changes(
-    home: &NoEndingHome,
-    template: &StoredTemplate,
-    selections: Vec<TeamRoleApplicationVersion>,
-) -> Result<TeamTemplateChanges> {
-    if selections.is_empty() {
-        return Ok(TeamTemplateChanges(None));
-    }
-    let mut document = load(&directory(home))?.ok_or_else(|| other("工作区团队未初始化。"))?;
-    if document.stored.schema_version != SCHEMA_VERSION {
-        return Err(other("请先打开工作区团队以迁移旧版职位。"));
-    }
-    let mut seen = HashSet::new();
-    for selection in selections {
-        if selection.team_id != WORKSPACE_TEAM {
-            return Err(other("团队已修改，请重新读取。"));
-        }
-        let role_id = team_id(&selection.role.id)?;
-        if !seen.insert(role_id) {
-            return Err(other("同一职位只能选择一次。"));
-        }
-        let role = &mut document
-            .stored
-            .positions
-            .iter_mut()
-            .find(|position| position.kind.is_custom() && position.role.id == role_id)
-            .ok_or_else(|| other("自定义职位已移除，请重新读取。"))?
-            .role;
-        if role.revision() != selection.role.revision {
-            return Err(other("团队职位已修改，请重新读取。"));
-        }
-        role.restore(template)?;
-    }
-    Ok(TeamTemplateChanges(Some(document)))
-}
-
-impl TeamTemplateChanges {
-    pub(super) fn save(self, home: &NoEndingHome) -> Vec<String> {
-        self.0
-            .into_iter()
-            .filter_map(|team| {
-                team.save(&directory(home))
-                    .err()
-                    .map(|error| format!("{} · {error}", team.stored.team.name))
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -1259,7 +1280,7 @@ mod tests {
 
     #[test]
     fn appointment_authority_uses_current_seats_and_all_task_projects_for_an_atomic_transfer() {
-        use TeamEdit::{Appoint, CreatePosition, Dismiss, Transfer};
+        use TeamEdit::{Appoint, Dismiss, Transfer};
 
         let root = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(root.path().to_str().unwrap(), None).unwrap();
@@ -1311,7 +1332,7 @@ mod tests {
             )
         };
         let (chief, chief_session) = actor("chief");
-        let (office, office_session) = actor("office");
+        let (private, _) = actor("private");
         let (leader, leader_session) = actor("lead");
         let (member, member_session) = actor("member");
         for id in ["project-a", "project-b"] {
@@ -1341,29 +1362,10 @@ mod tests {
         let call = |session, edit| {
             change_appointment_as_session(&db, &home, session, &read().version.revision, edit)
         };
-        let role = |kind, name: &str| {
-            let team = gui(CreatePosition {
-                kind,
-                input: RoleContent {
-                    name: name.into(),
-                    description: String::new(),
-                    prompt: String::new(),
-                },
-                template: None,
-            })
-            .unwrap();
-            let role = team
-                .positions
-                .into_iter()
-                .find(|p| p.role.content.name == name)
-                .unwrap();
-            Uuid::parse_str(&role.role.version.id).unwrap()
+        let appoint = |agent_id, position_id| Appoint {
+            agent_id,
+            position_id,
         };
-        let office_a = role(TeamPositionKind::Office, "Office A");
-        let office_b = role(TeamPositionKind::Office, "Office B");
-        let specialist = role(TeamPositionKind::Specialist, "Specialist A");
-        let specialist_b = role(TeamPositionKind::Specialist, "Specialist B");
-        let specialist_c = role(TeamPositionKind::Specialist, "Specialist C");
         let members = |id: Uuid| {
             read()
                 .positions
@@ -1372,80 +1374,36 @@ mod tests {
                 .unwrap()
                 .members
         };
-        let appoint = |agent_id, position_id| Appoint {
-            agent_id,
-            position_id,
-        };
-
         gui(appoint(chief, CHIEF)).unwrap();
-        assert!(call(
-            &chief_session,
-            TeamEdit::SetPositionPermissions {
-                position_id: CHIEF,
-                file_permissions: ProjectFilePermissions { vault: true },
-            }
-        )
-        .is_err());
-        assert!(
-            !position_file_permissions_conn(&db.read(), &home, chief)
-                .unwrap()
-                .vault
-        );
-        let view = crate::cli::team::show(&db, &home, &chief_session).unwrap();
-        let seats = view["positions"].as_array().unwrap();
-        assert!(seats
-            .iter()
-            .all(|s| s["file_permissions"]["vault"].is_boolean()));
-        assert_eq!(
-            seats
-                .iter()
-                .filter(|s| s["file_permissions"]["vault"] == true)
-                .count(),
-            1
-        );
-        call(&chief_session, appoint(office, office_a)).unwrap();
-        call(&chief_session, appoint(office, office_b)).unwrap();
-        call(&chief_session, appoint(chief, specialist)).unwrap();
-        call(&chief_session, appoint(chief, specialist_b)).unwrap();
-        assert!(call(
-            &chief_session,
-            Dismiss {
-                agent_id: chief,
-                position_id: CHIEF
-            }
-        )
-        .is_err());
-        assert!(call(&office_session, appoint(member, specialist)).is_err());
-        assert!(call(
-            &office_session,
-            Dismiss {
-                agent_id: office,
-                position_id: office_a
-            }
-        )
-        .is_err());
-        call(&chief_session, appoint(member, specialist_c)).unwrap();
-        assert!(call(&member_session, appoint(member, solo)).is_err());
-        assert!(call(
-            &office_session,
-            Transfer {
-                agent_id: member,
-                from_position_ids: vec![specialist_c],
-                to_position_id: solo,
-            }
-        )
-        .is_err());
-        assert_eq!(members(specialist_c), vec![member]);
-        assert!(members(solo).is_empty());
-
-        call(&office_session, appoint(leader, a)).unwrap();
+        assert_eq!(read().member_ids, [chief]);
+        assert!(gui(appoint(chief, a)).is_err());
+        call(&chief_session, appoint(leader, a)).unwrap();
+        assert!(call(&leader_session, appoint(leader, solo)).is_err());
         assert!(call(&leader_session, appoint(member, cross)).is_err());
         assert!(call(&leader_session, appoint(member, independent)).is_err());
         call(&leader_session, appoint(member, solo)).unwrap();
-        assert!(gui(appoint(leader, solo)).is_err());
-        assert_eq!(members(solo), vec![member]);
-        call(&office_session, appoint(leader, b)).unwrap();
+        assert!(call(&member_session, appoint(private, b)).is_err());
+        let transfer = || Transfer {
+            agent_id: member,
+            from_position_ids: vec![solo],
+            to_position_id: cross,
+        };
+        let before = read().version.revision;
+        assert!(call(&leader_session, transfer()).is_err());
+        assert_eq!(members(solo), [member]);
+        assert_eq!(read().version.revision, before);
+        call(&chief_session, appoint(leader, b)).unwrap();
+        assert!(
+            change_appointment_as_session(&db, &home, &leader_session, &before, transfer())
+                .is_err()
+        );
+        call(&leader_session, transfer()).unwrap();
+        assert!(members(solo).is_empty());
+        assert_eq!(members(cross), [member]);
 
+        // A project lead can also deliver a task, but only another
+        // authorized caller can grant it. Their project authority remains.
+        call(&chief_session, appoint(leader, solo)).unwrap();
         let visible: HashSet<_> = appointment_positions_for_session(&db, &home, &leader_session)
             .unwrap()
             .into_iter()
@@ -1455,60 +1413,35 @@ mod tests {
             visible,
             HashSet::from([solo.to_string(), cross.to_string()])
         );
-        let before = read().version.revision;
-        assert!(call(
-            &office_session,
-            Transfer {
-                agent_id: leader,
-                from_position_ids: vec![a],
-                to_position_id: cross
-            }
-        )
+        assert!(!read().member_ids.contains(&private));
+        let dismiss = |agent_id, position_id| Dismiss {
+            agent_id,
+            position_id,
+        };
+        call(&leader_session, dismiss(member, cross)).unwrap();
+        assert!(read().member_ids.contains(&member));
+        assert!(call(&leader_session, dismiss(chief, CHIEF)).is_err());
+        assert!(call(&chief_session, dismiss(chief, CHIEF)).is_err());
+        gui(dismiss(chief, CHIEF)).unwrap();
+        assert!(call(&leader_session, appoint(member, CHIEF)).is_err());
+        assert!(gui(appoint(leader, CHIEF)).is_err());
+        assert!(gui(Transfer {
+            agent_id: leader,
+            from_position_ids: vec![a, b],
+            to_position_id: CHIEF
+        })
         .is_err());
-        assert_eq!(read().version.revision, before);
-        assert_eq!(members(a), vec![leader]);
-        assert_eq!(members(b), vec![leader]);
-        assert!(members(cross).is_empty());
-        call(
-            &office_session,
-            Transfer {
-                agent_id: leader,
-                from_position_ids: vec![a, b],
-                to_position_id: cross,
-            },
-        )
+        assert_eq!(members(a), [leader]);
+        assert!(call(&chief_session, appoint(member, independent)).is_err());
+        crate::lifecycle::archive_session(&db, &leader_session).unwrap();
+        assert!(call(&leader_session, appoint(member, cross)).is_err());
+        gui(Transfer {
+            agent_id: leader,
+            from_position_ids: vec![a, b, solo],
+            to_position_id: CHIEF,
+        })
         .unwrap();
-        assert!(members(a).is_empty());
-        assert!(members(b).is_empty());
-        assert_eq!(members(cross), vec![leader]);
-        assert!(call(
-            &leader_session,
-            Dismiss {
-                agent_id: member,
-                position_id: solo
-            }
-        )
-        .is_err());
-        assert!(change_appointment_as_session(
-            &db,
-            &home,
-            &office_session,
-            &before,
-            Dismiss {
-                agent_id: leader,
-                position_id: cross
-            }
-        )
-        .is_err());
-        crate::lifecycle::archive_session(&db, &office_session).unwrap();
-        assert!(call(
-            &office_session,
-            Dismiss {
-                agent_id: leader,
-                position_id: cross
-            }
-        )
-        .is_err());
-        assert_eq!(members(cross), vec![leader]);
+        assert_eq!(members(CHIEF), [leader]);
+        assert!(members(a).is_empty() && members(b).is_empty() && members(solo).is_empty());
     }
 }

@@ -1,4 +1,5 @@
 .agent-intro-body { overflow-wrap: anywhere; }
+.agent-template-guide { grid-column: 1 / -1; }
 
 .agent-detail-sections:not([hidden]) {
   display: flex;

@@ -199,11 +199,11 @@ mod tests {
         let caller = Access::load(&db, &home, &moved).unwrap();
         assert_eq!(caller.agent_id, None);
         assert!(!caller.session_read(&original));
-        assert!(!caller.is_office());
+        assert!(!caller.is_chief());
         assert_eq!(caller.own_project, before.project_id);
         let owner = Access::load(&db, &home, &original).unwrap();
         assert_eq!(owner.agent_id, Some(id));
-        assert!(owner.is_office());
+        assert!(owner.is_chief());
         assert_ne!(owner.own_project, before.project_id);
         {
             use crate::cli::service::{Command, Service};
@@ -215,28 +215,45 @@ mod tests {
             let owner = Service::from_verified_host(&home, db.clone(), original.clone()).unwrap();
             owner.dispatch(Command::AgentSelf).unwrap();
         }
-        let steward = team
+        let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
+        let project_lead = team
             .positions
             .iter()
-            .find(|p| p.kind == agent::TeamPositionKind::Specialist && p.members.contains(&id))
+            .find(|p| {
+                p.kind == agent::TeamPositionKind::ProjectLead && p.target_id == before.project_id
+            })
             .unwrap();
-        assert!(agent::change_appointment_as_session(
-            &db,
-            &home,
-            &moved,
-            &team.version.revision,
-            agent::TeamEdit::Dismiss {
-                agent_id: id,
-                position_id: steward.role.version.id.parse().unwrap()
-            }
-        )
-        .is_err());
+        let member = team
+            .member_ids
+            .iter()
+            .copied()
+            .find(|other| *other != id)
+            .unwrap();
+        let appoint = |session: &str| {
+            agent::change_appointment_as_session(
+                &db,
+                &home,
+                session,
+                &team.version.revision,
+                agent::TeamEdit::Appoint {
+                    agent_id: member,
+                    position_id: project_lead.role.version.id.parse().unwrap(),
+                },
+            )
+        };
+        assert!(appoint(&moved).is_err());
         assert_eq!(
             team.version.revision,
             agent::list_teams(&db, &home).unwrap().teams[0]
                 .version
                 .revision
         );
+        // An identical request from the real archive session must succeed.
+        appoint(&original).unwrap();
+        assert!(agent::list_teams(&db, &home).unwrap().teams[0]
+            .positions
+            .iter()
+            .any(|p| p.role.version.id == project_lead.role.version.id && p.members == [member]));
         assert_eq!(
             db.mailbox_read(&moved, &letter.id).unwrap().body,
             "local fixture"

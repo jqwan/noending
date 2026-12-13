@@ -39,6 +39,7 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
       {template && <DetailLayout panel={
         <DetailSection sectionId="properties" label="模板属性" title={<><Icon name="info" />属性</>}>
           <DetailFields>
+            {template.documents.specialty && <Field label="职业专长">{template.documents.specialty}</Field>}
             <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>
           </DetailFields>
         </DetailSection>

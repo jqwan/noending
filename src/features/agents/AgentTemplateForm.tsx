@@ -1,7 +1,8 @@
 import { useId, useState } from "react";
 import DialogActions from "../../components/DialogActions";
-import type { AgentTemplateInput } from "../../types";
+import type { AgentTemplateDocuments, AgentTemplateInput } from "../../types";
 import { agentDocuments, introLimit } from "./agentTemplates";
+import SpecialtyField, { validSpecialty } from "./SpecialtyField";
 
 export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
   initial?: AgentTemplateInput;
@@ -11,39 +12,52 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
 }) {
   const id = useId();
   const [name, setName] = useState(initial?.name ?? "");
-  const [documents, setDocuments] = useState(initial?.documents ?? {
-    agents: null, soul: null, heartbeat: null, user: null, intro: null,
+  const [documents, setDocuments] = useState<AgentTemplateDocuments>(initial?.documents ?? {
+    agents: null, soul: null, heartbeat: null, user: null, peers: null, intro: null,
   });
   const introLength = Array.from(documents.intro?.trim() ?? "").length;
+  const valid = Boolean(name.trim()) && introLength <= introLimit && validSpecialty(documents.specialty ?? "");
 
   return <form className="ui-form" onSubmit={event => {
     event.preventDefault();
-    if (!busy && name.trim() && introLength <= introLimit) onSave({ name: name.trim(), documents });
+    if (!busy && valid) onSave({ name: name.trim(), documents: { ...documents, specialty: documents.specialty?.trim() || null } });
   }}>
-    <div className="dialog-field">
-      <label className="label bold" htmlFor={`${id}-name`}>模板名称</label>
-      <input id={`${id}-name`} className="input" type="text" value={name} disabled={busy} data-dialog-autofocus required
-        onChange={event => setName(event.target.value)} />
-    </div>
-    <p className="dialog-confirm-copy small">新建时只复制模板中已填写的文档。</p>
     <div className="dialog-form-columns">
-      {agentDocuments.map(({ file, filename }) => (
-        <div className="dialog-field" key={file}>
+      <div className="dialog-field">
+        <label className="label bold" htmlFor={`${id}-name`}>模板名称</label>
+        <input id={`${id}-name`} className="input" type="text" value={name} disabled={busy} data-dialog-autofocus required
+          onChange={event => setName(event.target.value)} />
+      </div>
+      <SpecialtyField value={documents.specialty ?? ""} disabled={busy}
+        onChange={specialty => setDocuments(current => ({ ...current, specialty }))} />
+    </div>
+    <div className="dialog-field">
+      <div className="agent-card-form-row">
+        <label className="label bold" htmlFor={`${id}-intro`}>名片简介</label>
+        <span id={`${id}-intro-length`} className="muted small">{introLength} / {introLimit} 字</span>
+      </div>
+      <textarea id={`${id}-intro`} className="input textarea" rows={2} value={documents.intro ?? ""} disabled={busy}
+        aria-invalid={introLength > introLimit} aria-describedby={`${id}-intro-length`}
+        onChange={event => {
+          const value = event.target.value;
+          setDocuments(current => ({ ...current, intro: value.trim() ? value : null }));
+        }} />
+    </div>
+    <div className="dialog-form-columns">
+      {agentDocuments.filter(({ file }) => file !== "intro").map(({ file, filename }) => (
+        <div className={file === "agents" ? "dialog-field agent-template-guide" : "dialog-field"} key={file}>
           <label className="label bold" htmlFor={`${id}-${file}`}>{filename}</label>
-          <textarea id={`${id}-${file}`} className="input textarea" rows={4} value={documents[file] ?? ""} disabled={busy}
-            aria-invalid={file === "intro" && introLength > introLimit}
-            aria-describedby={file === "intro" ? `${id}-intro-length` : undefined}
+          <textarea id={`${id}-${file}`} className="input textarea" rows={3} value={documents[file] ?? ""} disabled={busy}
             onChange={event => {
               const value = event.target.value;
               setDocuments(current => ({ ...current, [file]: value.trim() ? value : null }));
             }} />
-          {file === "intro" && <span id={`${id}-intro-length`} className="muted small">{introLength} / {introLimit} 字</span>}
         </div>
       ))}
     </div>
     <DialogActions>
       <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>取消</button>
-      <button type="submit" className="btn primary" disabled={busy || !name.trim() || introLength > introLimit}>保存</button>
+      <button type="submit" className="btn primary" disabled={busy || !valid}>保存</button>
     </DialogActions>
   </form>;
 }

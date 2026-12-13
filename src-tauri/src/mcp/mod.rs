@@ -351,6 +351,7 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
                         spec.tool.name.as_ref(),
                         "session_resume"
                             | "session_start"
+                            | "agent_session_start"
                             | "session_terminals"
                             | "status"
                             | "runtime_list"
@@ -388,6 +389,8 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
                             | "team_show"
                             | "team_dismiss"
                             | "team_transfer"
+                            | "team_add_member"
+                            | "team_remove_member"
                             | "team_appoint"
                             | "mailbox_peers"
                             | "mailbox_list"

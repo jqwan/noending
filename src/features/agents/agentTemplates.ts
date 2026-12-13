@@ -7,6 +7,7 @@ export const agentDocuments: { file: AgentFileName; filename: string }[] = [
   { file: "soul", filename: "SOUL.md" },
   { file: "heartbeat", filename: "HEARTBEAT.md" },
   { file: "user", filename: "USER.md" },
+  { file: "peers", filename: "PEERS.md" },
   { file: "intro", filename: "名片简介" },
 ];
 

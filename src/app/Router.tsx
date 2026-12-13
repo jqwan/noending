@@ -41,7 +41,6 @@ const modules = {
   "team": deferredRoute(() => import("../features/teams/TeamDetailView")),
   "schedule-template": deferredRoute(() => import("../features/schedules/ScheduleTemplateDetailView")),
   "agent-template": deferredRoute(() => import("../features/agents/AgentTemplateDetailView")),
-  "role-template": deferredRoute(() => import("../features/teams/RoleTemplateDetailView")),
   "project": deferredRoute(() => import("../features/projects/ProjectDetail")),
   "settings": deferredRoute(() => import("../features/settings/SettingsView")),
   "agent-tools": deferredRoute(() => import("../features/agent-tools/AgentToolsView")),
@@ -60,7 +59,6 @@ const SessionTerminalView = modules["terminal"].View;
 const ProjectsView = modules["projects"].View;
 const TeamsRolesView = modules["team-roles"].View;
 const TeamDetailView = modules.team.View;
-const RoleTemplateDetailView = modules["role-template"].View;
 const ProjectDetail = modules["project"].View;
 const SettingsView = modules["settings"].View;
 const AgentToolsView = modules["agent-tools"].View;
@@ -178,8 +176,6 @@ function renderRoute(
       const View = modules["agent-template"].View;
       return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;
     }
-    case "role-template":
-      return <RoleTemplateDetailView key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} navigate={navigate} />;
     case "project":
       return <ProjectDetail key={route.projectId} projectId={route.projectId} initialTitle={route.initialTitle ?? projectDetailCache.get(route.projectId)?.project.name} navigate={navigate} entry={route.entry} fromAgents={route.fromAgents} />;
     case "agent-tools":

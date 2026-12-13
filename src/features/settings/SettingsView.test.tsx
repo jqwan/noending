@@ -68,7 +68,7 @@ it("opens modal to change data storage directory and can submit new path", async
 
   fireEvent.click(screen.getByRole("button", { name: "更改位置…" }));
   expect(screen.getByText("更改数据存储目录")).toBeTruthy();
-  expect(screen.getByText(/智能体档案、团队任命、职位模板/)).toBeTruthy();
+  expect(screen.getByText(/智能体档案、团队任命/)).toBeTruthy();
   expect(screen.getByText(/与记录相同的磁盘卷/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "浏览…" })).toBeTruthy();
 

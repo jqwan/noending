@@ -788,13 +788,13 @@ mod tests {
             .unwrap()
             .path
             .project_id;
-        let mut team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        let owner = team
+        let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
+        let chief = team
             .positions
             .iter()
             .find(|p| p.kind == agent::TeamPositionKind::Chief)
-            .unwrap()
-            .members[0];
+            .unwrap();
+        let owner = chief.members[0];
         let cwd = agent::directory(&home).join(owner.to_string());
         let path = crate::workspace::path_identity(cwd.to_str().unwrap());
         let id = Uuid::new_v4().to_string();
@@ -847,22 +847,67 @@ mod tests {
             }
         };
         verify(true);
-        for kind in [
-            agent::TeamPositionKind::Chief,
-            agent::TeamPositionKind::Specialist,
-        ] {
-            let role = team.positions.iter().find(|p| p.kind == kind).unwrap();
-            let position_id = Uuid::parse_str(&role.role.version.id).unwrap();
-            team = agent::change_team(
-                &db,
-                &home,
-                team.version,
-                agent::TeamEdit::Dismiss {
-                    agent_id: owner,
-                    position_id,
-                },
-            )
+        let team = agent::change_team(
+            &db,
+            &home,
+            team.version,
+            agent::TeamEdit::Dismiss {
+                agent_id: owner,
+                position_id: chief.role.version.id.parse().unwrap(),
+            },
+        )
+        .unwrap();
+        // Membership survives dismissal but cannot keep project access alive.
+        assert!(team.member_ids.contains(&owner));
+        verify(false);
+        // Execution by task ID remains available on all three transports.
+        // Replaying the same request on another entry must not duplicate it.
+        use crate::workspace::{task_items, workstream};
+        let task =
+            workstream::create_workstream(&db, "known task", "", std::slice::from_ref(&project))
+                .unwrap();
+        let item = task_items::create(
+            &db,
+            &task.id,
+            task_items::CreateItem {
+                title: "review".into(),
+                description: None,
+            },
+        )
+        .unwrap();
+        let note = |text: &str| Command::AppendTaskItemNote {
+            task: task.id.clone(),
+            item_id: item.id.clone(),
+            text: text.into(),
+        };
+        embedded
+            .dispatch(Command::ExecuteOnce {
+                request_id: "embedded".into(),
+                command: Box::new(note("embedded")),
+            })
             .unwrap();
+        for (cli, entry) in [(false, "embedded"), (false, "desktop"), (true, "external")] {
+            let s = external
+                .resolve_native_session(ExternalHost::Codex, id.clone(), cli)
+                .unwrap();
+            external
+                .dispatch(
+                    &home,
+                    s.id,
+                    note(entry),
+                    Some(entry),
+                    || {},
+                    &|_| unreachable!(),
+                )
+                .unwrap();
+        }
+        let saved = task_items::list(&db, &task.id).unwrap().pop().unwrap();
+        assert_eq!(saved.details.len(), 3);
+        for (entry, detail) in ["embedded", "desktop", "external"]
+            .iter()
+            .zip(saved.details)
+        {
+            assert!(detail.contains(&sid) && detail.ends_with(entry), "{detail}");
         }
         verify(false);
         assert!(external

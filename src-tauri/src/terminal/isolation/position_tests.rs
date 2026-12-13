@@ -19,7 +19,9 @@ struct Workspace {
     archive: PathBuf,
     other: PathBuf,
     session: String,
-    steward: Uuid,
+    chief: Uuid,
+    project_lead: Uuid,
+    task_lead: Uuid,
     _tmp: tempfile::TempDir,
 }
 
@@ -50,6 +52,7 @@ impl Workspace {
                     name: name.into(),
                     soul_md: None,
                     intro: None,
+                    specialty: Some("档案管理员".into()),
                 },
             )
             .unwrap()
@@ -58,15 +61,24 @@ impl Workspace {
         let archive = agent::directory(&home).join(actor.to_string());
         let other = agent::directory(&home).join(create("其他智能体").0.to_string());
         let session = Self::add_session(&db, &archive);
+        let sample = crate::domain::Project {
+            id: "ordinary".into(),
+            name: "档案管理员".into(),
+            git_id: None,
+            name_customized: true,
+            visibility: "normal".into(),
+            created_at: "now".into(),
+            updated_at: "now".into(),
+        };
+        db.upsert_project(&sample).unwrap();
+        crate::workspace::workstream::create_workstream(&db, "one", "", &[sample.id]).unwrap();
         let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        let default = team
-            .positions
-            .iter()
-            .find(|p| p.role.content.name == "档案管理员")
-            .unwrap();
-        assert!(default.file_permissions.vault);
-        assert!(default.members.is_empty());
-        let steward = default.role.version.id.parse().unwrap();
+        let seat = |kind| {
+            let position = team.positions.iter().find(|p| p.kind == kind).unwrap();
+            assert!(!position.file_permissions.vault);
+            assert!(position.members.is_empty());
+            position.role.version.id.parse().unwrap()
+        };
         Self {
             db,
             home,
@@ -75,7 +87,9 @@ impl Workspace {
             archive,
             other,
             session,
-            steward,
+            chief: seat(TeamPositionKind::Chief),
+            project_lead: seat(TeamPositionKind::ProjectLead),
+            task_lead: seat(TeamPositionKind::TaskLead),
             _tmp: tmp,
         }
     }
@@ -175,26 +189,17 @@ impl Workspace {
 #[test]
 fn only_live_appointments_grant_and_the_last_revocation_invalidates_the_scope() {
     let w = Workspace::new();
-    let team = w.edit(TeamEdit::CreatePosition {
-        kind: TeamPositionKind::Specialist,
-        input: agent::RoleContent {
-            name: "档案管理员".into(),
-            description: String::new(),
-            prompt: String::new(),
-        },
-        template: None,
-    });
-    let named = team
-        .positions
+    // Neither the public specialty nor the project name grants archive access.
+    w.appoint(w.project_lead);
+    assert!(agent::board_profiles(&w.db, &w.home)
+        .unwrap()
         .iter()
-        .find(|p| p.role.content.name == "档案管理员" && p.role.version.id != w.steward.to_string())
-        .unwrap();
-    let custom = named.role.version.id.parse().unwrap();
-    w.appoint(custom);
+        .any(|p| p.id == w.actor && p.specialty == "档案管理员"));
+    w.set(w.task_lead, true);
     w.verify(false);
     let limited = w.scope();
     let stamp_before = stamp(&limited, &w.db, &w.home).unwrap();
-    w.appoint(w.steward);
+    w.appoint(w.task_lead);
     assert_ne!(stamp_before, stamp(&limited, &w.db, &w.home).unwrap());
     w.verify(true);
     let full = w.scope();
@@ -211,48 +216,121 @@ fn only_live_appointments_grant_and_the_last_revocation_invalidates_the_scope() 
                 .vault
         );
     }
-    w.set(custom, true);
-    w.dismiss(w.steward);
+    w.set(w.project_lead, true);
+    w.dismiss(w.task_lead);
     assert!(full.retains(&w.scope()));
-    w.set(custom, false);
+    w.set(w.project_lead, false);
     assert!(!full.retains(&w.scope()));
     w.verify(false);
-    w.set(custom, true);
+    w.set(w.project_lead, true);
     w.project_grant(true);
-    w.dismiss(custom);
+    w.dismiss(w.project_lead);
     assert!(full.retains(&w.scope()));
     w.project_grant(false);
     assert!(!full.retains(&w.scope()));
 }
 
 #[test]
-fn transfers_recompute_the_grant_for_each_position_kind() {
-    use TeamPositionKind::{Chief, Office, ProjectLead, TaskLead};
+fn dispatch_uses_only_the_recipients_scope_and_cannot_replay_after_removal() {
+    use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
+    use serde_json::json;
     let w = Workspace::new();
-    let sample = crate::domain::Project {
-        id: "ordinary".into(),
-        name: "ordinary".into(),
-        git_id: None,
-        name_customized: true,
-        visibility: "normal".into(),
-        created_at: "now".into(),
-        updated_at: "now".into(),
-    };
-    w.db.upsert_project(&sample).unwrap();
-    crate::workspace::workstream::create_workstream(&w.db, "one", "", &[sample.id]).unwrap();
-    let team = agent::list_teams(&w.db, &w.home)
+    let target: Uuid = w
+        .other
+        .file_name()
         .unwrap()
-        .teams
-        .pop()
+        .to_str()
+        .unwrap()
+        .parse()
         .unwrap();
+    w.appoint(w.chief);
+    w.set(w.chief, true);
+    assert!(!w.scope().denies(&w.home.db_path));
+    let spec = StartAgentSession {
+        agent_id: target.to_string(),
+        tool: "codex".into(),
+        message: "核对交付范围".into(),
+    };
+    let call = |request: &str| {
+        dispatch_verified(
+            &w.home,
+            &w.db,
+            &w.session,
+            ControlCommand::StartAgent(spec.clone()),
+            Some(request),
+            |command| {
+                let ControlCommand::Start(options) = command else {
+                    panic!("unresolved request")
+                };
+                let path = Path::new(&options.cwd);
+                assert_eq!(path, w.other.canonicalize().unwrap());
+                let scope = FileScope::resolve(&w.db, &w.home, path, None, false).unwrap();
+                assert_eq!(scope.agent, Some(target));
+                assert!(!scope.denies(path));
+                assert!(scope.denies(&w.home.db_path));
+                assert!(scope.denies(&w.archive));
+                #[cfg(target_os = "macos")]
+                macos::tests::check_project_files(&scope, &w.home, &w.archive, false, false);
+                let mut ordinary = serde_json::to_value(&options).unwrap();
+                assert!(ordinary.get("member_origin").is_none());
+                ordinary["member_origin"] =
+                    json!({"sender":w.session, "chief":w.actor, "recipient":target});
+                assert!(
+                    serde_json::from_value::<crate::session_control::StartSession>(ordinary)
+                        .is_err()
+                );
+                Ok(
+                    json!({"launch":{"terminal_id":"new-pty"},"binding":"pending","session_id":null}),
+                )
+            },
+        )
+    };
+    assert_eq!(call("not-a-member").unwrap_err().code, "permission_denied");
+    w.edit(TeamEdit::AddMember { agent_id: target });
+    assert_eq!(call("member").unwrap()["launch"]["terminal_id"], "new-pty");
+    let assigned = spec.prepare(&w.db, &w.home, &w.session).unwrap();
+    let mut raw = serde_json::to_value(&assigned).unwrap();
+    raw["action"] = json!("start");
+    let replay = serde_json::from_value(raw).unwrap();
+    assert_eq!(
+        dispatch_verified(
+            &w.home,
+            &w.db,
+            &w.session,
+            replay,
+            Some("plain"),
+            |_| panic!("ordinary start crossed into an archive")
+        )
+        .unwrap_err()
+        .code,
+        "permission_denied"
+    );
+    w.edit(TeamEdit::RemoveMember { agent_id: target });
+    assert_eq!(call("member").unwrap_err().code, "permission_denied");
+    w.edit(TeamEdit::AddMember { agent_id: target });
+    #[cfg(unix)]
+    {
+        let saved = w.other.with_extension("saved");
+        std::fs::rename(&w.other, &saved).unwrap();
+        std::os::unix::fs::symlink(&w.archive, &w.other).unwrap();
+        assert_eq!(call("redirected").unwrap_err().code, "permission_denied");
+        std::fs::remove_file(&w.other).unwrap();
+        std::fs::rename(&saved, &w.other).unwrap();
+    }
+    w.db.write()
+        .execute(
+            "UPDATE sessions SET archived_at='now' WHERE id=?",
+            [&w.session],
+        )
+        .unwrap();
+    assert_eq!(call("member").unwrap_err().code, "permission_denied");
+}
+
+#[test]
+fn transfers_recompute_the_grant_for_each_position_kind() {
+    let w = Workspace::new();
     let mut previous = None;
-    for kind in [Chief, Office, ProjectLead, TaskLead] {
-        let seat = team
-            .positions
-            .iter()
-            .find(|seat| seat.kind == kind)
-            .unwrap();
-        let id = seat.role.version.id.parse().unwrap();
+    for id in [w.chief, w.project_lead, w.task_lead] {
         if let Some(from) = previous {
             w.edit(TeamEdit::Transfer {
                 agent_id: w.actor,
@@ -262,9 +340,9 @@ fn transfers_recompute_the_grant_for_each_position_kind() {
         } else {
             w.appoint(id)
         }
-        assert!(w.scope().denies(&w.home.db_path), "{kind:?}");
+        assert!(w.scope().denies(&w.home.db_path), "{id}");
         w.set(id, true);
-        assert!(!w.scope().denies(&w.home.db_path), "{kind:?}");
+        assert!(!w.scope().denies(&w.home.db_path), "{id}");
         previous = Some(id);
     }
 }
@@ -272,8 +350,10 @@ fn transfers_recompute_the_grant_for_each_position_kind() {
 #[test]
 fn attached_paths_overlaps_and_archived_identities_never_borrow_positions() {
     let w = Workspace::new();
-    w.appoint(w.steward);
+    w.set(w.chief, true);
+    w.appoint(w.chief);
     let full = w.scope();
+    assert!(!full.denies(&w.home.db_path));
     let sibling = w.home.root.join("attached");
     std::fs::create_dir(&sibling).unwrap();
     for path in [&sibling, &w.home.root] {
@@ -349,7 +429,8 @@ fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
     };
     use std::time::{Duration, Instant};
     let w = Workspace::new();
-    w.appoint(w.steward);
+    w.set(w.chief, true);
+    w.appoint(w.chief);
     let scope = w.scope();
     let id = crate::storage::new_id();
     let state = macos::tests::stage_at(
@@ -431,13 +512,13 @@ fn dismissing_the_last_grant_terminates_the_live_sandboxed_pty() {
             )
         });
         w.project_grant(true);
-        w.dismiss(w.steward);
+        w.dismiss(w.chief);
         std::thread::sleep(Duration::from_millis(700));
         assert!(registry.for_session(&w.session).is_some());
-        w.appoint(w.steward);
+        w.appoint(w.chief);
         w.project_grant(false);
         assert!(scope.retains(&w.scope()));
-        w.dismiss(w.steward);
+        w.dismiss(w.chief);
         let stopped = wait(&|| registry.attach(&id).is_err());
         if !stopped {
             registry.close(&id);

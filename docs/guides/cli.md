@@ -149,7 +149,7 @@ ne task project list <任务id>
 ne task project set <任务id> --project <项目id1> --project <项目id2>
 ```
 
-总负责人、总务处可管理普通项目及任务。项目负责人能管理全部关联项目均由自己负责的任务。任务负责人可更新所负责任务的内容与事项。任务创建可重复传入 `--project` 关联多个已有项目。
+总负责人可管理普通项目及任务。项目负责人能管理全部关联项目均由自己负责的任务。任务负责人可更新所负责任务的内容与事项。任务创建可重复传入 `--project` 关联多个已有项目。
 
 task update 只更改提供的字段，保留归档状态及关联。至少提供 title 或 description，可同时提供；标题不能为空，`--description ""` 清空说明。任务及项目改名同步更新搜索索引，项目名称会标记为用户自定义，不被后续自动命名覆盖。
 
@@ -159,7 +159,7 @@ task update 只更改提供的字段，保留归档状态及关联。至少提�
 
 ## 会话终端控制
 
-总负责人和总务处可在已登记的普通项目目录启动会话，也可续接已有会话。项目负责人限自己负责的项目。向已运行终端直接输入由用户在界面操作。
+总负责人可在已登记的普通项目目录启动会话，也可续接已有会话。项目负责人限自己负责的项目。向已运行终端直接输入由用户在界面操作。
 
 ```sh
 ne session new --tool codex --cwd /absolute/project --message "开始工作"
@@ -212,7 +212,7 @@ ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
 
 ## 智能体名录与身份
 
-新建内嵌终端必须指定项目工作目录；CLI 使用 `--cwd`，MCP 使用 `cwd`。续接终端使用会话记录的原目录。桌面端「新建会话」优先沿用指定的项目或上次选择。首次使用时默认选中预置 Mora 的档案目录。若 Mora 已归档或删除，可选择其他项目或新增项目。也可在「智能体」看板打开 Mora，直接从其档案目录新建会话。Mora 可以解答产品用法、查询工作区、接续工作、整理摘要，以及设计和调校智能体与团队。桌面端为每个 Home 初始化一次 Mora 的档案。
+新工作区预置 Mora、Ned、Tet、Iris 和 Quinn，由 Mora 担任总负责人。用户可以在桌面端「智能体」看板选中任一档案并新建会话。普通项目会话使用 `ne session new --cwd`。为团队成员新开会话使用 `ne agent start`。
 
 ```sh
 ne agent create --name "交付协调员"
@@ -220,6 +220,7 @@ ne agent create --file profile.json --request-id create-reviewer
 ne agent list
 ne agent list --name "协调"
 ne agent show AGENT_ID
+ne agent start AGENT_ID --tool codex --message "请复核这次交付，完成后回信。" --request-id start-review
 ne agent self
 ne agent publish --file card.json --request-id publish-card
 ```
@@ -230,11 +231,13 @@ ne agent publish --file card.json --request-id publish-card
 {"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。"}
 ```
 
-总负责人和总务处可按用户要求创建智能体，仅名称必填。公开介绍 `intro` 最多 200 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。新档案使用默认运行指南和 NoEnding Skill。
+总负责人可按用户要求创建智能体，仅名称必填。`specialty` 为单行职业专长，最多 80 字。公开介绍 `intro` 最多 200 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。新档案使用默认运行指南和 NoEnding Skill。
 
 `ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片向每个已核验的会话开放。名片会列出可见职位及公开联系会话，按分工将信发给对应的 `session_id`。
 
-在自己的档案会话里，用 `ne agent show` 返回的最新 `revision`、简介和完整联系会话列表填写 `card.json`。每条联系会话必须属于该档案且未归档。仅公布可供协作的名称和分工。传空数组会撤下全部联系方式。
+**团队调度**　总负责人可为其他在册、未归档的成员新建独立会话。`ne agent start` 需要指定成员 ID、运行工具和任务内容。长消息可用 `--file FILE` 替代 `--message TEXT`。NoEnding 自动定位成员档案，标明发起智能体和发起会话。不能指定目录、历史会话或覆盖对方运行参数。`binding: pending` 表示终端已启动，等待真实会话绑定。重试用原请求号。后续通过信箱沟通。
+
+在自己的档案会话里，用 `ne agent show` 返回的最新 `revision`、简介和完整联系会话列表填写 `card.json`。每条联系会话必须属于该档案且未归档。仅公布可供协作的名称和分工。传空数组会撤下全部联系方式。省略 `specialty` 保留原专长，传空字符串可清除。
 
 ```json
 {"revision":"名片版本","intro":"负责验收。","contacts":[{"session_id":"会话 ID","label":"交付复验","responsibility":"核对验收记录","is_default":true}]}
@@ -246,16 +249,18 @@ ne agent publish --file card.json --request-id publish-card
 
 ## 工作区团队与任免
 
-`ne team show` 返回团队协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。任命或调任前请核对 `file_permissions.vault`，开启时该席位会授予任职者[档案权限](agent-roles.md#终端文件权限)。仅可在桌面界面修改这一设置。
+`ne team show` 返回成员 ID 列表 `member_ids`、团队协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。任命或调任前请核对 `file_permissions.vault`，开启时该席位会授予任职者[档案权限](agent-roles.md#终端文件权限)。仅可在桌面界面修改这一设置。
 
 ```sh
 ne team show
+ne team add-member AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
+ne team remove-member AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
 ne team appoint POSITION_ID --agent AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
 ne team dismiss POSITION_ID --agent AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
 ne team transfer TO_POSITION_ID --from-position FROM_ID_1 --from-position FROM_ID_2 --agent AGENT_ID --revision TEAM_REV --request-id REQUEST_ID
 ```
 
-在用户授权的范围内调用。任命要求席位空缺，罢免须指定现任者；调任将列明的一人从一个或多个原席位迁入一个空缺席位。后端按已验证调用者的当前职位核验每个涉及席位、成员、层级互斥和团队版本，并一次保存。重试用相同参数和请求编号查询或重放回执。职责和任免层级见[工作区团队](agent-roles.md#工作区团队)。
+总负责人按用户授权增减成员。任职者自动入队，卸任后保留成员身份，移出前须全部卸任。任命要求席位空缺，罢免须指定现任者；调任将列明的一人从一个或多个原席位迁入一个空缺席位。后端按已验证调用者的当前职位核验每个涉及席位、成员、兼任关系和团队版本，并一次保存。重试用相同参数和请求编号查询或重放回执。职责和任免层级见[工作区团队](agent-roles.md#工作区团队)。
 
 ## 协作室
 
@@ -301,7 +306,9 @@ ne project summary <id> --item 1 --revision 2
 
 任务描述仍为一个可由用户编辑的文本字段，按“目标：”“现状：”两段组织，每段通常一两句，整体建议不超过 300 字符。目标说明问题和预期结果，必要的范围与验收要求融入其中；现状说明已核实的整体阶段、主要缺口或关键阻碍。会话按用户明确要求调整目标，在重要阶段变化时融合更新现状，保留用户确定的要求，不逐轮追加。任务事项保存实际进展、验证结果和待解决的问题。协作摘要保存该任务协作室的重要共识、原因、依赖和交接背景。任务事项仅作提取背景，保持独立存储，摘要提取不会改变它们或成员已读位置。需要长期稳定保留的执行要求写入描述或任务事项。
 
-追加单条进展使用 `task item note`，无需读取后重写全部细则，也无需 revision。后端在当前值上事务性追加，保留已有细则并递增事项版本。重试沿用同一 request_id，避免重复追加；需要融合、修正或精简整份进展时，读取最新细则和 revision 后用 update 替换。追加不自动整理重复内容，不将一条新记录误作完整细则提交。
+任何已核验的有效会话都可凭未归档任务 ID 用 `ne task show` 查看说明、用 `ne task item list` 查看事项。可见范围外的任务详情只返回 ID、标题和描述。执行权不增加列表、项目、摘要或历史可见范围。
+
+用 `task item note` 追加进展，无需 revision。只传正文，NoEnding 自动标记当前会话，保留已有细则并递增版本。重试沿用同一请求编号。任务归档后停止执行。要重写事项，须有管理权并携带最新 revision。
 
 ```sh
 ne task item list TASK_ID

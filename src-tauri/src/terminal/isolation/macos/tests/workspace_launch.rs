@@ -50,6 +50,7 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
             name: "Resume".into(),
             soul_md: None,
             intro: None,
+            specialty: None,
         },
     )
     .unwrap();
@@ -484,13 +485,6 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         );
         let id =
             super::codex_pages::seed_paginated_session(&db, &home, &host.codex, &scope, &state);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let config=format!("model='offline-local'\nmodel_provider='offline_fixture'\n[model_providers.offline_fixture]\nname='Offline test'\nbase_url='http://127.0.0.1:{port}/v1'\nwire_api='responses'\n");
-        fs::write(host.codex.join("config.toml"), config).unwrap();
-        workspace_trust::stage(agent, &host, &scope.cwd, &state.user_home, &state.tool_home)
-            .unwrap();
         let cmd = adapter_for(agent)
             .build_resume_message_command(
                 &install,
@@ -501,120 +495,230 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 Some(prompt),
             )
             .unwrap();
-        let pty = crate::terminal::spawn::PtyPair::open().unwrap();
-        let mut command = Prepared::prepare(&cmd, &scope, &state).unwrap().command;
-        for name in [
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-        ] {
-            command.env_remove(name);
-        }
-        command.env("NO_PROXY", "127.0.0.1,localhost");
-        command.env("TERM", "xterm-256color");
-        let mut reader = pty.take_reader().unwrap();
-        let mut writer = pty.take_writer().unwrap();
-        let mut child = pty.spawn_command(&command).unwrap();
-        let group = ProcessGroup::start(child.process_id()).unwrap();
-        let _master = pty.into_master();
-        let (tx, rx) = mpsc::channel();
-        let output = thread::spawn(move || {
-            let mut buf = [0; 8192];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        let end = Instant::now() + Duration::from_secs(15);
-        let mut screen = Vec::new();
-        let mut delivered = false;
-        while !delivered && Instant::now() < end {
-            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(40)) {
-                // Terminal protocol only. Never send a keystroke or confirm a dialog.
-                if chunk.windows(4).any(|q| q == b"\x1b[6n") {
-                    let _ = writer.write_all(b"\x1b[1;1R");
-                }
-                screen.extend(chunk);
-            }
-            if let Ok((mut socket, _)) = listener.accept() {
-                socket
-                    .set_read_timeout(Some(Duration::from_millis(500)))
-                    .unwrap();
-                let mut data = Vec::new();
-                let mut buf = [0; 8192];
-                while let Ok(n) = socket.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    data.extend_from_slice(&buf[..n]);
-                    if let Some(split) = data.windows(4).position(|s| s == b"\r\n\r\n") {
-                        let header = String::from_utf8_lossy(&data[..split]).to_ascii_lowercase();
-                        let length = header
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length:"))
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                            .unwrap_or(0);
-                        if data.len() >= split + 4 + length {
-                            if header.starts_with("post /v1/responses ") {
-                                if let Ok(body) =
-                                    serde_json::from_slice::<Value>(&data[split + 4..])
-                                {
-                                    let texts: Vec<_> = body["input"]
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .flat_map(|i| i["content"].as_array().into_iter().flatten())
-                                        .filter_map(|c| c["text"].as_str())
-                                        .collect();
-                                    // Paginated Codex may only render its newest page. Verify
-                                    // every inherited turn directly at the local provider.
-                                    let selected: Vec<_> = texts
-                                        .iter()
-                                        .copied()
-                                        .filter(|t| t.ends_with("-page-text") || *t == prompt)
-                                        .collect();
-                                    delivered = selected
-                                        == [
-                                            "first-page-text",
-                                            "second-page-text",
-                                            "current-page-text",
-                                            prompt,
-                                        ];
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-                let _ = socket.write_all(
-                    b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                );
-            }
-        }
-        let _ = group.kill_group();
-        let _ = child.wait();
-        output.join().unwrap();
-        assert!(
-            delivered,
-            "{case} did not reach the loopback fixture: {}",
-            String::from_utf8_lossy(&screen)
-                .chars()
-                .rev()
-                .take(1600)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
-        );
-        eprintln!(
-            "Codex {case}: synthetic wake reached the loopback provider without keyboard input"
+        check_codex_prompt(
+            &host,
+            &scope,
+            &state,
+            cmd,
+            case,
+            &[
+                "first-page-text",
+                "second-page-text",
+                "current-page-text",
+                prompt,
+            ],
         );
     }
+}
+
+#[test]
+#[ignore = "requires installed NE_TEST_CODEX and a loopback-only test provider"]
+fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
+    use crate::{
+        adapters::{adapter_for, ExecOptions},
+        agent,
+        platform::exec_resolver::AgentToolInstallation,
+        session_control::{dispatch_verified, ControlCommand, StartAgentSession},
+        workspace::wiring::WorkspaceLayer,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let home = NoEndingHome::new(root.join("workspace").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &host).unwrap();
+    let chief = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let path = agent::directory(&home).join(&chief);
+    let caller = db
+        .upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            "synthetic-chief",
+            None,
+            path.to_str(),
+            Some(&crate::workspace::path_identity(path.to_str().unwrap())),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    for key in ["iris", "quinn"] {
+        let target = db
+            .get_setting(&format!("agent.preset.{key}.id"))
+            .unwrap()
+            .unwrap();
+        let assignment = format!("请核对 {key} 的团队分工");
+        let command = ControlCommand::StartAgent(StartAgentSession {
+            agent_id: target.clone(),
+            tool: "codex".into(),
+            message: assignment.clone(),
+        });
+        dispatch_verified(&home, &db, &caller, command, Some(key), |command| {
+            let ControlCommand::Start(start) = command else {
+                panic!("expected a new session")
+            };
+            let cwd = Path::new(&start.cwd);
+            assert_eq!(cwd, agent::directory(&home).join(&target));
+            let prompt = start.message.unwrap();
+            assert!(
+                prompt.contains(&caller)
+                    && prompt.contains(&chief)
+                    && prompt.ends_with(&assignment)
+            );
+            let scope = FileScope::resolve(&db, &home, cwd, None, false).unwrap();
+            assert_eq!(scope.agent.unwrap().to_string(), target);
+            let state = stage_at(
+                home.root
+                    .join("terminal-state")
+                    .join(crate::storage::new_id()),
+                AgentTool::Codex,
+            );
+            let install = AgentToolInstallation {
+                agent: AgentTool::Codex,
+                executable_path: std::env::var("NE_TEST_CODEX").unwrap(),
+                version: None,
+            };
+            let opts = ExecOptions {
+                initial_message: Some(prompt.clone()),
+                ..Default::default()
+            };
+            let cmd = adapter_for(AgentTool::Codex)
+                .build_new_command(&install, &opts, Some(cwd))
+                .unwrap();
+            check_codex_prompt(&host, &scope, &state, cmd, key, &[&prompt]);
+            Ok(json!({"binding":"pending","session_id":null}))
+        })
+        .unwrap();
+    }
+}
+
+fn check_codex_prompt(
+    host: &crate::skills::Roots,
+    scope: &FileScope,
+    state: &NativeState,
+    cmd: AgentToolCommand,
+    case: &str,
+    expected: &[&str],
+) {
+    let prompt = *expected.last().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config=format!("model='offline-local'\nmodel_provider='offline_fixture'\n[model_providers.offline_fixture]\nname='Offline test'\nbase_url='http://127.0.0.1:{port}/v1'\nwire_api='responses'\n");
+    fs::write(host.codex.join("config.toml"), config).unwrap();
+    workspace_trust::stage(
+        AgentTool::Codex,
+        host,
+        &scope.cwd,
+        &state.user_home,
+        &state.tool_home,
+    )
+    .unwrap();
+    let pty = crate::terminal::spawn::PtyPair::open().unwrap();
+    let mut command = Prepared::prepare(&cmd, scope, state).unwrap().command;
+    for name in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ] {
+        command.env_remove(name);
+    }
+    command.env("NO_PROXY", "127.0.0.1,localhost");
+    command.env("TERM", "xterm-256color");
+    let mut reader = pty.take_reader().unwrap();
+    let mut writer = pty.take_writer().unwrap();
+    let mut child = pty.spawn_command(&command).unwrap();
+    let group = ProcessGroup::start(child.process_id()).unwrap();
+    let _master = pty.into_master();
+    let (tx, rx) = mpsc::channel();
+    let output = thread::spawn(move || {
+        let mut buf = [0; 8192];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(15);
+    let mut screen = Vec::new();
+    let mut delivered = false;
+    while !delivered && Instant::now() < end {
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(40)) {
+            // Terminal protocol only. Never send a keystroke or confirm a dialog.
+            if chunk.windows(4).any(|q| q == b"\x1b[6n") {
+                let _ = writer.write_all(b"\x1b[1;1R");
+            }
+            screen.extend(chunk);
+        }
+        if let Ok((mut socket, _)) = listener.accept() {
+            socket
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0; 8192];
+            while let Ok(n) = socket.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buf[..n]);
+                if let Some(split) = data.windows(4).position(|s| s == b"\r\n\r\n") {
+                    let header = String::from_utf8_lossy(&data[..split]).to_ascii_lowercase();
+                    let length = header
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if data.len() >= split + 4 + length {
+                        if header.starts_with("post /v1/responses ") {
+                            if let Ok(body) = serde_json::from_slice::<Value>(&data[split + 4..]) {
+                                let texts: Vec<_> = body["input"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .flat_map(|i| i["content"].as_array().into_iter().flatten())
+                                    .filter_map(|c| c["text"].as_str())
+                                    .collect();
+                                // Check the turns delivered to the model rather than the visible TUI page.
+                                let selected: Vec<_> = texts
+                                    .iter()
+                                    .copied()
+                                    .filter(|t| t.ends_with("-page-text") || *t == prompt)
+                                    .collect();
+                                delivered = selected == expected;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            let _ = socket.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            );
+        }
+    }
+    let _ = group.kill_group();
+    let _ = child.wait();
+    output.join().unwrap();
+    assert!(
+        delivered,
+        "{case} did not reach the loopback fixture: {}",
+        String::from_utf8_lossy(&screen)
+            .chars()
+            .rev()
+            .take(1600)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>()
+    );
+    eprintln!(
+        "Codex {case}: synthetic message reached the loopback provider without keyboard input"
+    );
 }
 
 #[test]

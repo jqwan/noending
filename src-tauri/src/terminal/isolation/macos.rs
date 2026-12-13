@@ -1901,6 +1901,7 @@ pub(super) mod tests {
                     name: "Owner".into(),
                     soul_md: None,
                     intro: None,
+                    specialty: None,
                 },
             )
             .unwrap()

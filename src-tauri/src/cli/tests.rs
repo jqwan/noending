@@ -575,7 +575,7 @@ fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
 
 #[test]
 fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
-    let f = Fixture::managed();
+    let mut f = Fixture::managed();
     let directory = f.root.join("project");
     std::fs::create_dir_all(&directory).unwrap();
     let path = f.register(&directory);
@@ -621,6 +621,9 @@ fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
         directory.to_str().unwrap()
     );
     f.ingest(&sid, "projectquery unique", "m2", 100);
+    // Full text is available to a project session. The chief can see
+    // summaries and metadata but has no blanket access to conversation text.
+    f.actor = sid.clone().into();
     let hits = f
         .call(&[
             "search",
@@ -780,7 +783,7 @@ fn cli_global_search_filters_before_paging_and_excludes_retired_messages() {
 
 #[test]
 fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
-    let f = Fixture::managed();
+    let mut f = Fixture::managed();
     let task = f
         .call(&[
             "task",
@@ -832,6 +835,11 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     crate::workspace::workstream::restore_workstream(f.db(), tid).unwrap();
     assert_eq!(f.call(&["task", "list"]).unwrap()["items"][0]["id"], tid);
 
+    assert_eq!(
+        f.call(&["session", "messages", &sid]).unwrap_err().code,
+        "permission_denied"
+    );
+    f.actor = f.session().into();
     let original_messages = f.call(&["session", "messages", &sid]).unwrap();
     let original_summary = f.call(&["session", "summary", &sid]).unwrap();
     let archive = [
@@ -1190,6 +1198,61 @@ fn cli_summary_item_ids_locate_renamed_items_after_reordering_and_guard_stale_ve
 }
 
 #[test]
+fn concurrent_session_notes_keep_both_authors_and_recheck_archival_on_write() {
+    use crate::workspace::{task_items, workstream};
+    use service::{Command, Service};
+    let f = Fixture::new();
+    let actors = [f.session(), f.session()];
+    let task = workstream::create_workstream(f.db(), "复验", "", &[]).unwrap();
+    let item = task_items::create(
+        f.db(),
+        &task.id,
+        task_items::CreateItem {
+            title: "验收".into(),
+            description: None,
+        },
+    )
+    .unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let workers = actors.each_ref().map(|actor| {
+        let db = Arc::new(Db::open(&f.home.db_path).unwrap());
+        let service = Service::from_verified_host(&f.home, db, actor.clone()).unwrap();
+        let command = Command::ExecuteOnce {
+            request_id: "verify".into(),
+            command: Box::new(Command::AppendTaskItemNote {
+                task: task.id.clone(),
+                item_id: item.id.clone(),
+                text: "完成".into(),
+            }),
+        };
+        let ready = barrier.clone();
+        std::thread::spawn(move || {
+            ready.wait();
+            service.dispatch(command).unwrap()
+        })
+    });
+    let mut revisions = workers.map(|worker| worker.join().unwrap()["revision"].as_i64().unwrap());
+    revisions.sort();
+    assert_eq!(revisions, [2, 3]);
+    // Simulate an archive after authorization, before the append transaction.
+    assert!(task_items::can_execute(&f.db().read(), &task.id, &actors[0]).unwrap());
+    crate::lifecycle::archive_session(f.db(), &actors[0]).unwrap();
+    assert!(
+        task_items::append_from_session(f.db(), &task.id, &item.id, "迟到", &actors[0]).is_err()
+    );
+    workstream::archive_workstream(f.db(), &task.id).unwrap();
+    assert!(
+        task_items::append_from_session(f.db(), &task.id, &item.id, "迟到", &actors[1]).is_err()
+    );
+    let mut stored = task_items::list(f.db(), &task.id).unwrap().remove(0);
+    assert_eq!(stored.revision, 3);
+    stored.details.sort();
+    let mut expected = actors.map(|actor| format!("【会话 {actor}】 完成"));
+    expected.sort();
+    assert_eq!(stored.details, expected);
+}
+
+#[test]
 fn cli_work_items_use_independent_revisions_and_receipts_without_rewriting_summaries() {
     let f = Fixture::managed();
     let task = f.call(&["task", "create", "--title", "工作事项"]).unwrap()["task"]["id"]
@@ -1244,7 +1307,10 @@ fn cli_work_items_use_independent_revisions_and_receipts_without_rewriting_summa
         ])
         .unwrap();
     assert_eq!(noted["revision"], 3);
-    assert_eq!(noted["details"], json!(["验证通过", "Windows 待验证"]));
+    assert_eq!(
+        noted["details"],
+        json!(["验证通过", "【会话 manager】 Windows 待验证"])
+    );
     std::fs::write(&file, r#"{"description":"旧草稿"}"#).unwrap();
     assert_eq!(
         f.call(&[

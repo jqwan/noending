@@ -14,7 +14,6 @@ use std::{
 use uuid::Uuid;
 
 const FORMAT_VERSION: u32 = 1;
-const MORA_TEMPLATE_ID: Uuid = Uuid::from_u128(0xd1d885db_10e2_43f8_9763_755353ba767f);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,11 +22,16 @@ pub struct AgentTemplateDocuments {
     pub soul: Option<String>,
     pub heartbeat: Option<String>,
     pub user: Option<String>,
+    pub peers: Option<String>,
     pub intro: Option<String>,
+    pub specialty: Option<String>,
 }
 
 impl AgentTemplateDocuments {
     fn validate(&self) -> Result<()> {
+        if let Some(specialty) = &self.specialty {
+            super::card::validate_specialty(specialty)?;
+        }
         if let Some(intro) = &self.intro {
             files::validate_intro(intro)?;
         }
@@ -149,7 +153,7 @@ pub fn save_agent_template(
     let _lock = lock(home)?;
     input.name = roles::name(&input.name, "模板名称")?;
     let root = directory(home);
-    roles::create_role_directory(&root)?;
+    roles::create_storage_directory(&root)?;
     if let Some(version) = &version {
         load_current(home, version)?;
     }
@@ -186,25 +190,27 @@ pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
     let root = directory(home);
-    roles::create_role_directory(&root)?;
-    refresh_mora_template(&root)
+    roles::create_storage_directory(&root)?;
+    for member in preset::MEMBERS {
+        refresh_template(&root, member)?;
+    }
+    Ok(())
 }
 
-const RECEIPT: &str = ".mora-initialized";
-
-fn refresh_mora_template(root: &Path) -> Result<()> {
-    let initialized = files::read_document(root, RECEIPT)?;
+fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
+    let receipt_name = format!(".{}-initialized", member.key);
+    let initialized = files::read_document(root, &receipt_name)?;
     let marker = initialized.as_ref().map(|(text, _)| text.trim());
     let mut installed: BTreeMap<String, String> = match marker {
         None | Some("1" | "2" | "3") => BTreeMap::new(),
         Some(text) => serde_json::from_str(text)?,
     };
-    let (mut input, revision) = match load(root, MORA_TEMPLATE_ID)? {
+    let (mut input, revision) = match load(root, member.template_id)? {
         Some(template) => (template.input, Some(template.version.revision)),
         None if initialized.is_some() => return Ok(()), // Deleted by the user.
         None => (
             AgentTemplateInput {
-                name: "Mora".into(),
+                name: member.name.into(),
                 documents: AgentTemplateDocuments::default(),
             },
             None,
@@ -219,15 +225,12 @@ fn refresh_mora_template(root: &Path) -> Result<()> {
             &mut documents.heartbeat,
             files::STANDARD_HEARTBEAT,
         ),
+        (preset::ProfileSoul, &mut documents.soul, member.soul),
+        (preset::Intro, &mut documents.intro, member.intro),
         (
-            preset::MoraSoul,
-            &mut documents.soul,
-            include_str!("templates/mora/SOUL.md"),
-        ),
-        (
-            preset::Intro,
-            &mut documents.intro,
-            super::profiles::MORA_INTRO,
+            preset::Specialty,
+            &mut documents.specialty,
+            member.specialty,
         ),
     ] {
         let current = value.as_deref().map(preset::fingerprint);
@@ -236,7 +239,11 @@ fn refresh_mora_template(root: &Path) -> Result<()> {
             let follows = match current.as_deref() {
                 Some(hash) => field.follows(hash, installed.get(field.name()).map(String::as_str)),
                 // Version 1 did not have a guide. Later empty fields are intentional.
-                None => revision.is_none() || (marker == Some("1") && field == preset::Guide),
+                None => {
+                    revision.is_none()
+                        || (marker == Some("1") && field == preset::Guide)
+                        || (field == preset::Specialty && !installed.contains_key(field.name()))
+                }
             };
             if !follows {
                 // An omitted or edited field must never be mistaken for a
@@ -250,7 +257,7 @@ fn refresh_mora_template(root: &Path) -> Result<()> {
         installed.insert(field.name().into(), desired);
     }
     if changed {
-        store(root, MORA_TEMPLATE_ID, input, revision.as_deref())?;
+        store(root, member.template_id, input, revision.as_deref())?;
     }
     // Publish the receipt only after the template CAS succeeds. If interrupted
     // after publication, the next start recognizes the new values in place.
@@ -258,7 +265,7 @@ fn refresh_mora_template(root: &Path) -> Result<()> {
     if marker != Some(&receipt) {
         files::write_document(
             root,
-            RECEIPT,
+            &receipt_name,
             initialized.as_ref().map(|(_, rev)| rev.as_str()),
             &receipt,
         )?;
@@ -282,20 +289,24 @@ mod tests {
     fn v2_template_keeps_cleared_fields_and_only_advances_recorded_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let member = &preset::MORA;
+        let receipt = root.join(".mora-initialized");
         let input = AgentTemplateInput {
             name: "已改名".into(),
             documents: AgentTemplateDocuments {
                 agents: None,
+                specialty: Some("本地专长".into()),
                 heartbeat: Some("old heartbeat\r\n".into()),
                 soul: Some("自定义性格".into()),
                 intro: Some(String::new()),
                 user: Some("保留用户印象".into()),
+                peers: Some("保留协作者印象".into()),
             },
         };
-        let initial = store(root, MORA_TEMPLATE_ID, input, None).unwrap();
-        fs::write(root.join(RECEIPT), "2\n").unwrap();
-        refresh_mora_template(root).unwrap();
-        let current = || load(root, MORA_TEMPLATE_ID).unwrap().unwrap();
+        let initial = store(root, member.template_id, input, None).unwrap();
+        fs::write(&receipt, "2\n").unwrap();
+        refresh_template(root, member).unwrap();
+        let current = || load(root, member.template_id).unwrap().unwrap();
         assert_eq!(current().version.revision, initial.version.revision);
 
         let receipts = serde_json::json!({
@@ -304,17 +315,19 @@ mod tests {
             "INTRO.md": preset::fingerprint("old intro"),
             "AGENTS.md": preset::fingerprint("old guide"),
         });
-        fs::write(root.join(RECEIPT), receipts.to_string()).unwrap();
-        refresh_mora_template(root).unwrap();
+        fs::write(&receipt, receipts.to_string()).unwrap();
+        refresh_template(root, member).unwrap();
         let updated = current();
         let docs = &updated.input.documents;
         assert_eq!(updated.input.name, "已改名");
         assert_eq!(docs.heartbeat.as_deref(), Some(files::STANDARD_HEARTBEAT));
         assert_eq!(docs.soul.as_deref(), Some("自定义性格"));
+        assert_eq!(docs.specialty.as_deref(), Some("本地专长"));
         assert_eq!(docs.user.as_deref(), Some("保留用户印象"));
+        assert_eq!(docs.peers.as_deref(), Some("保留协作者印象"));
         assert!(docs.agents.is_none());
         assert_eq!(docs.intro.as_deref(), Some(""));
-        refresh_mora_template(root).unwrap();
+        refresh_template(root, member).unwrap();
         assert_eq!(current().version.revision, updated.version.revision);
     }
 }

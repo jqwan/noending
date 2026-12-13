@@ -175,8 +175,8 @@ it("loads candidates only from the dialog and retries when the read fails", asyn
 
 it("lists only related active leads and ordinary projects as filters while retaining selections across filters", async () => {
   const team = {
-    id: "release", revision: "1", name: "发布组", description: "", guidelines: "",
-    positions: [{ kind: "project_lead" as const, target_id: "p1", id: "review", revision: "1", name: "验收", description: "", prompt: "", customized: false, template: null, members: ["reviewer"] }],
+    id: "release", revision: "1", name: "发布组", description: "", guidelines: "", member_ids: ["reviewer", "other", "archived"],
+    positions: [{ kind: "project_lead" as const, target_id: "p1", id: "review", revision: "1", name: "验收", description: "", prompt: "", members: ["reviewer"] }],
   };
   vi.mocked(api.listTeams).mockResolvedValue({
     teams: [{ ...team, positions: [...team.positions,

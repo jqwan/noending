@@ -25,6 +25,7 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
                 name: name.into(),
                 soul_md: None,
                 intro: None,
+                specialty: None,
             },
         )
         .unwrap()
@@ -155,6 +156,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                         name: "Pi".into(),
                         soul_md: None,
                         intro: None,
+                        specialty: None,
                     },
                 )
                 .unwrap();

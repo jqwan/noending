@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { api } from "../../api";
 import { ActionDialog } from "../../components/ActionDialog";
-import { copyToClipboard } from "../../components/common";
+import { copyToClipboard, Field } from "../../components/common";
 import CustomSelect from "../../components/CustomSelect";
-import { DetailContent, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailContent, DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
@@ -13,6 +13,7 @@ import { MailboxComposer } from "../sessions/MailboxMessages";
 import { agentDisplayLabel, sessionDisplayTitle } from "../sessions/sessionDisplay";
 import { introLimit } from "./agentTemplates";
 import { AgentMarkdown, RestoreAgentDocument } from "./ProjectAgentSection";
+import SpecialtyField, { validSpecialty } from "./SpecialtyField";
 
 type Props = {
   agent: ProjectAgent & { id: string; workspace_path_id: string };
@@ -71,6 +72,7 @@ export default function AgentPublicCard({ agent, projectId, name, archived, sess
         <div className="agent-card-name"><strong>{name}</strong><CopyId id={agent.id} label="智能体 ID" /></div>
         {!!agent.positions?.length && <div className="row detail-field-badges">{agent.positions.map((title, i) =>
           <span className="badge accent" key={i}>{title}</span>)}</div>}
+        {agent.specialty && <DetailFields><Field label="职业专长">{agent.specialty}</Field></DetailFields>}
         {excerpt.trim() ? <AgentMarkdown label="名片简介" content={excerpt} /> : <p className="detail-empty">尚未填写简介</p>}
         {!archived && <div className="agent-card-contacts">
           <div className="small muted">联系会话</div>
@@ -99,10 +101,11 @@ function CardEditor({ profile, sessions, changed, onClose, save }: {
   save: (patch: AgentPatch) => Promise<void>;
 }) {
   const [intro, setIntro] = useState(profile.intro.content);
+  const [specialty, setSpecialty] = useState(profile.specialty ?? "");
   const [contacts, setContacts] = useState<AgentContact[]>(profile.contacts ?? []);
   const remaining = sessions.filter(s => !contacts.some(c => c.session_id === s.id));
   const length = Array.from(intro.trim()).length;
-  const valid = length <= introLimit && contacts.every(c => c.label.trim() && !c.label.trim().endsWith("（默认）")
+  const valid = validSpecialty(specialty) && length <= introLimit && contacts.every(c => c.label.trim() && !c.label.trim().endsWith("（默认）")
     && c.responsibility.trim() && sessions.some(s => s.id === c.session_id));
   const sessionLabel = (s: SessionListItem) => `${sessionDisplayTitle(s.title)} · ${agentDisplayLabel(s.agent)} · ${s.id.slice(0, 8)}`;
   function update(id: string, fields: Partial<AgentContact>) {
@@ -117,12 +120,14 @@ function CardEditor({ profile, sessions, changed, onClose, save }: {
     {({ busy, onCancel, run }) => <form className="ui-form" onSubmit={event => {
       event.preventDefault();
       if (busy || !valid || changed) return;
-      run(() => save({ file: "card", content: intro, contacts }));
+      run(() => save({ file: "card", content: intro, contacts,
+        ...(specialty.trim() !== (profile.specialty ?? "") && { specialty: specialty.trim() }) }));
     }}>
+      <SpecialtyField value={specialty} onChange={setSpecialty} disabled={busy} />
       <label className="dialog-field">
         <span className="agent-card-form-row"><span className="label bold">简介</span>
           <span className="muted small">{length} / {introLimit} 字</span></span>
-        <textarea autoFocus className="input textarea" aria-label="名片简介" rows={4} disabled={busy}
+        <textarea className="input textarea" aria-label="名片简介" rows={4} disabled={busy}
           value={intro} aria-invalid={length > introLimit} onChange={e => setIntro(e.target.value)} />
       </label>
       <div className="dialog-field">

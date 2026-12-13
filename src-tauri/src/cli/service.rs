@@ -66,6 +66,8 @@ pub(crate) enum Command {
     },
     AgentSelf,
     TeamShow,
+    TeamAddMember(super::team::Membership),
+    TeamRemoveMember(super::team::Membership),
     TeamAppoint(super::team::Appointment),
     TeamDismiss(super::team::Appointment),
     TeamTransfer(super::team::Transfer),
@@ -254,6 +256,8 @@ impl Command {
                 | AgentGet { .. }
                 | AgentCreate(_)
                 | AgentPublish(_)
+                | TeamAddMember(_)
+                | TeamRemoveMember(_)
                 | Freshness { .. }
                 | ResolveProject { .. }
                 | ResolveSession { .. }
@@ -294,6 +298,8 @@ impl Command {
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
                 | Self::AgentPublish(_)
+                | Self::TeamAddMember(_)
+                | Self::TeamRemoveMember(_)
                 | Self::TeamAppoint(_)
                 | Self::TeamDismiss(_)
                 | Self::TeamTransfer(_)
@@ -502,7 +508,7 @@ impl Service {
             } => self.execute_once(&request_id, *command),
             Command::Receipt { id } => {
                 let session = self.verified_session(None)?;
-                super::receipts::show_for(&self.home, &id, Some(&session))
+                super::receipts::show_for(&self.db, &self.home, &id, &session)
             }
             Command::SessionControl { command } => {
                 if command.is_write() {
@@ -578,9 +584,14 @@ impl Service {
             Command::TeamShow => {
                 super::team::show(&self.db, &self.home, &self.verified_session(None)?)
             }
-            Command::TeamAppoint(_) | Command::TeamDismiss(_) | Command::TeamTransfer(_) => {
-                Err(CliError::new("invalid_arguments", "任免操作需要请求编号"))
-            }
+            Command::TeamAddMember(_)
+            | Command::TeamRemoveMember(_)
+            | Command::TeamAppoint(_)
+            | Command::TeamDismiss(_)
+            | Command::TeamTransfer(_) => Err(CliError::new(
+                "invalid_arguments",
+                "成员管理和任免操作需要请求编号",
+            )),
             Command::AgentSelf => {
                 let agent_id = self.verified_profile()?;
                 let identity = crate::agent::agent_identity(&self.db, &self.home, agent_id)?
@@ -940,9 +951,7 @@ impl Service {
                     Kind::Session => Ok(session_value(
                         &self.db.get_session(&id)?.ok_or_else(missing)?,
                     )),
-                    Kind::Task => Ok(
-                        json!({"task":self.db.get_workstream(&id)?.ok_or_else(missing)?,"responsible_agent":target_lead(&self.db,&self.home,TeamPositionKind::TaskLead,&id)?,"projects":self.visible_task_projects(&id)?}),
-                    ),
+                    Kind::Task => self.read_task(&id, false),
                     Kind::Project => {
                         let project = self.db.get_project(&id)?.ok_or_else(missing)?;
                         let paths = self.db.list_workspace_paths_for_project(&id)?;
@@ -1020,9 +1029,7 @@ impl Service {
                     limit,
                 )
             }
-            Command::TaskItems { task } => {
-                Ok(json!({"items": crate::workspace::task_items::list(&self.db, &task)?}))
-            }
+            Command::TaskItems { task } => self.read_task(&task, true),
             Command::CreateTaskItem { task, content } => Ok(serde_json::to_value(
                 crate::workspace::task_items::create(&self.db, &task, content)?,
             )?),
@@ -1031,15 +1038,23 @@ impl Service {
                 item_id,
                 revision,
                 patch,
-            } => Ok(serde_json::to_value(crate::workspace::task_items::update(
-                &self.db, &task, &item_id, revision, patch,
-            )?)?),
+            } => Ok(serde_json::to_value(
+                crate::workspace::task_items::update_from_session(
+                    &self.db, &task, &item_id, revision, patch,
+                )?,
+            )?),
             Command::AppendTaskItemNote {
                 task,
                 item_id,
                 text,
             } => Ok(serde_json::to_value(
-                crate::workspace::task_items::append_note(&self.db, &task, &item_id, &text)?,
+                crate::workspace::task_items::append_from_session(
+                    &self.db,
+                    &task,
+                    &item_id,
+                    &text,
+                    &self.verified_session(None)?,
+                )?,
             )?),
             Command::DeleteTaskItem {
                 task,
@@ -1128,6 +1143,37 @@ impl Service {
             }
         }
     }
+    fn read_task(&self, id: &str, items: bool) -> CliResult<Value> {
+        use crate::{
+            agent::{target_lead, TeamPositionKind},
+            workspace::task_items,
+        };
+        let access = self.access()?;
+        let scoped = access.task_read(id);
+        let task = {
+            let conn = self.db.read();
+            let tx = conn.unchecked_transaction()?;
+            if !scoped {
+                access.require(task_items::can_execute(&tx, id, &access.session)?)?;
+            }
+            if items {
+                return Ok(json!({"items":task_items::list_conn(&tx, id)?}));
+            }
+            crate::storage::get_workstream_conn(&tx, id)?
+                .ok_or_else(|| CliError::new("not_found", format!("task {id} 不存在")))?
+        };
+        if !scoped {
+            // Do not add the task to the caller's visible set, even temporarily:
+            // summaries, project links, rooms and team positions use that set.
+            return Ok(
+                json!({"task":{"id":task.id,"title":task.title,"description":task.description}}),
+            );
+        }
+        Ok(
+            json!({"task":task,"responsible_agent":target_lead(&self.db,&self.home,TeamPositionKind::TaskLead,id)?,"projects":self.visible_task_projects(id)?}),
+        )
+    }
+
     fn visible_task_projects(
         &self,
         id: &str,
@@ -1179,7 +1225,9 @@ impl Service {
                 let session = self.verified_session(None)?;
                 return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
             }
-            command @ (Command::TeamAppoint(_)
+            command @ (Command::TeamAddMember(_)
+            | Command::TeamRemoveMember(_)
+            | Command::TeamAppoint(_)
             | Command::TeamDismiss(_)
             | Command::TeamTransfer(_)) => {
                 let session = self.verified_session(None)?;

@@ -411,16 +411,6 @@ export const api = {
     invoke<import("./types").AgentTemplate>("save_agent_template", { input, version: version ?? null }),
   deleteAgentTemplate: (version: import("./types").AgentTemplateVersion) =>
     invoke<void>("delete_agent_template", { version }),
-  listRoleTemplates: () => invoke<import("./types").RoleTemplateCatalog>("list_role_templates"),
-  getRoleTemplate: (id: string) => invoke<import("./types").RoleTemplate | null>("get_role_template", { id }),
-  roleTemplateApplications: (version: import("./types").RoleVersion) =>
-    invoke<import("./types").RoleTemplateApplications>("role_template_applications", { version }),
-  saveRoleTemplate: (input: { template_name: string; content: import("./types").RoleContent }, version?: import("./types").RoleVersion) =>
-    invoke<import("./types").RoleTemplate>("save_role_template", { input, version: version ?? null }),
-  deleteRoleTemplate: (version: import("./types").RoleVersion) =>
-    invoke<void>("delete_role_template", { version }),
-  applyRoleTemplate: (version: import("./types").RoleVersion, teamRoles: import("./types").TeamRoleApplicationVersion[]) =>
-    invoke<import("./types").RoleTemplateApplyResult>("apply_role_template", { version, teamRoles }),
   listTeams: () => invoke<import("./types").TeamCatalog>("list_teams"),
   listAgentBoardProfiles: () => invoke<import("./types").AgentBoardProfile[]>("list_agent_board_profiles"),
   listTeamAgents: () => invoke<import("./types").TeamAgent[]>("list_team_agents"),

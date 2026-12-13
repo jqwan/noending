@@ -15,8 +15,6 @@ pub(crate) struct Access {
     pub(crate) agent_id: Option<uuid::Uuid>,
     pub(crate) own_project: Option<String>,
     chief: bool,
-    office: bool,
-    specialist: bool,
     project_leads: Ids,
     task_leads: Ids,
     raw_projects: Ids,
@@ -47,8 +45,6 @@ impl Access {
             agent_id,
             own_project: actor.project_id,
             chief: false,
-            office: false,
-            specialist: false,
             project_leads: Ids::new(),
             task_leads: Ids::new(),
             raw_projects: Ids::new(),
@@ -60,8 +56,6 @@ impl Access {
         for position in roles {
             match (position.kind, position.target_id) {
                 (Chief, _) => access.chief = true,
-                (Office, _) => access.office = true,
-                (Specialist, _) => access.specialist = true,
                 (ProjectLead, Some(id)) => {
                     access.project_leads.insert(id);
                 }
@@ -81,13 +75,12 @@ impl Access {
         let projects = "SELECT p.id FROM projects p LEFT JOIN project_agents a ON a.project_id=p.id
               WHERE (a.agent_id=?1 AND p.id=?2) OR (a.project_id IS NULL AND
                 (p.id=?2 OR ?3 OR p.id IN (SELECT value FROM json_each(?4))))";
-        let all_raw = access.specialist || access.office;
         access.raw_projects = ids(
             &tx,
             projects,
-            params![agent, access.own_project, all_raw, project_leads],
+            params![agent, access.own_project, false, project_leads],
         )?;
-        access.projects = if access.chief && !all_raw {
+        access.projects = if access.chief {
             ids(
                 &tx,
                 projects,
@@ -131,12 +124,12 @@ impl Access {
              OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id IN (SELECT value FROM json_each(?2)))
              OR (?3 AND NOT EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id))
              OR EXISTS(SELECT 1 FROM collaboration_rooms r JOIN json_each(r.selected_members) m WHERE r.task_id=w.id AND json_extract(m.value,'$.session_id')=?4)",
-            params![task_leads,serde_json::to_string(&access.projects)?,access.is_office() || access.specialist,session])?;
+            params![task_leads,serde_json::to_string(&access.projects)?,access.chief,session])?;
         tx.commit()?;
         Ok(access)
     }
-    pub(crate) fn is_office(&self) -> bool {
-        self.chief || self.office
+    pub(crate) fn is_chief(&self) -> bool {
+        self.chief
     }
     pub(crate) fn responsible_agent_id(&self) -> Option<uuid::Uuid> {
         self.agent_id
@@ -194,7 +187,6 @@ impl Access {
                 self.summary_read(*kind, id)
             }
             Command::Messages(r) => self.session_read(&r.id),
-            Command::TaskItems { task } => self.task_read(task),
             Command::TaskProjects { id } => self.task_read(id),
             Command::Freshness {
                 kind: Some(kind),
@@ -234,23 +226,23 @@ impl Access {
         match kind {
             Kind::Project => self.project_raw_read(id),
             Kind::Session => self.session_read(id),
-            Kind::Task => self.leads_task(id) || (self.is_office() && self.task_read(id)),
+            Kind::Task => self.leads_task(id) || (self.chief && self.task_read(id)),
         }
     }
     pub(crate) fn can_save_summary(&self, db: &Db, kind: Kind, id: &str) -> CliResult<bool> {
         Ok(match kind {
             Kind::Project => {
                 self.project_raw_read(id)
-                    && (self.is_office()
+                    && (self.chief
                         || self.leads_project(id)
                         || (self.agent_id.is_some() && self.own_project.as_deref() == Some(id)))
             }
-            Kind::Task => self.leads_task(id) || (self.is_office() && self.task_read(id)),
+            Kind::Task => self.leads_task(id) || (self.chief && self.task_read(id)),
             Kind::Session => {
                 let project = db.get_session(id)?.and_then(|s| s.project_id);
                 self.session_read(id)
                     && (id == self.session
-                        || self.is_office()
+                        || self.chief
                         || project.as_deref().is_some_and(|p| {
                             self.leads_project(p)
                                 || (self.agent_id.is_some()

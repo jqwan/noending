@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    agent::{self, RoleContent, RoleTemplateInput, TeamEdit, TeamPositionKind},
+    agent::{self, RoleContent, TeamEdit, TeamPositionKind},
     domain::AgentTool,
     storage::Db,
     workspace::{file_permissions as grants, home::migrate_data_root, wiring::WorkspaceLayer},
@@ -174,7 +174,6 @@ fn move_profile(destination: &Path, managed: bool) {
     let db = Db::open(&old.db_path).unwrap();
     let layer = WorkspaceLayer::new(&old);
     agent::prepare_preset_profiles(&db, &old, &layer, &roots).unwrap();
-    let team = agent::list_teams(&db, &old).unwrap().teams.remove(0);
     let (owner, project) = agent::create_user_profile(
         &db,
         &old,
@@ -184,45 +183,43 @@ fn move_profile(destination: &Path, managed: bool) {
             name: "Owner".into(),
             soul_md: None,
             intro: None,
+            specialty: None,
         },
     )
     .unwrap();
-    let role = RoleContent {
-        name: "Operations".into(),
-        description: "Workspace".into(),
-        prompt: "Check".into(),
-    };
-    let template = agent::save_role_template(
-        &old,
-        RoleTemplateInput {
-            template_name: "Operations team".into(),
-            content: role.clone(),
-        },
-        None,
-    )
-    .unwrap();
-    let team = agent::change_team(
-        &db,
-        &old,
-        team.version,
-        TeamEdit::CreatePosition {
-            kind: TeamPositionKind::Office,
-            input: role,
-            template: Some(template.version.clone()),
-        },
-    )
-    .unwrap();
+    let task = crate::workspace::workstream::create_workstream(&db, "Operations", "", &[]).unwrap();
+    let team = agent::list_teams(&db, &old).unwrap().teams.remove(0);
+    assert!(!team.member_ids.contains(&owner));
     let position_id = team
         .positions
         .iter()
-        .find(|p| p.kind == TeamPositionKind::Office)
+        .find(|p| p.kind == TeamPositionKind::TaskLead && p.target_id.as_ref() == Some(&task.id))
         .unwrap()
         .role
         .version
         .id
         .parse()
         .unwrap();
-    let assigned = agent::change_team(
+    let role = RoleContent {
+        name: "Operations".into(),
+        description: "Workspace".into(),
+        prompt: "Check".into(),
+    };
+    // Existing user files survive a move even after their editor was retired.
+    let legacy = old.root.join("role-templates");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("local.toml"), "local content").unwrap();
+    let team = agent::change_team(
+        &db,
+        &old,
+        team.version,
+        TeamEdit::UpdatePosition {
+            position_id,
+            input: role,
+        },
+    )
+    .unwrap();
+    let team = agent::change_team(
         &db,
         &old,
         team.version,
@@ -233,6 +230,17 @@ fn move_profile(destination: &Path, managed: bool) {
     )
     .unwrap();
     let permissions = grants::ProjectFilePermissions { vault: true };
+    let assigned = agent::change_team(
+        &db,
+        &old,
+        team.version,
+        TeamEdit::SetPositionPermissions {
+            position_id,
+            file_permissions: permissions,
+        },
+    )
+    .unwrap();
+    assert!(assigned.member_ids.contains(&owner));
     grants::save(&db, &old, &project.id, Default::default(), permissions).unwrap();
     let rel = PathBuf::from("agents").join(owner.to_string());
     let archive = old.root.join(&rel);
@@ -348,17 +356,19 @@ fn move_profile(destination: &Path, managed: bool) {
     agent::prepare_preset_profiles(&db, &new, &layer, &roots).unwrap();
     let team = agent::list_teams(&db, &new).unwrap().teams.remove(0);
     assert_eq!(team.version.revision, assigned.version.revision);
-    assert!(team
+    assert_eq!(team.member_ids, assigned.member_ids);
+    let moved_seat = team
         .positions
         .iter()
-        .any(|p| p.role.version.id == position_id.to_string() && p.members == [owner]));
+        .find(|p| p.role.version.id == position_id.to_string())
+        .unwrap();
+    assert_eq!(moved_seat.members, [owner]);
+    assert_eq!(moved_seat.target_id.as_ref(), Some(&task.id));
+    assert_eq!(moved_seat.role.content.prompt, "Check");
+    assert_eq!(moved_seat.file_permissions, permissions);
     assert_eq!(
-        agent::get_role_template(&new, &template.version.id)
-            .unwrap()
-            .unwrap()
-            .version
-            .revision,
-        template.version.revision
+        std::fs::read_to_string(new.root.join("role-templates/local.toml")).unwrap(),
+        "local content"
     );
     assert_eq!(grants::load(&new, &project).unwrap(), permissions);
     assert_eq!(db.mailbox_unread(&sid).unwrap(), 1);

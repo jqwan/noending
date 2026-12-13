@@ -1,5 +1,4 @@
 //! Track the last shipped value of each field in the same CAS as the team.
-//! Missing positions with a known key were removed or superseded by the user.
 //! Appointments, template bindings and file grants are never text defaults.
 use super::*;
 use crate::agent::preset::{fingerprint, matches};
@@ -47,13 +46,13 @@ fn follow(value: &mut String, previous: &str, desired: &str) {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(super) struct Defaults(BTreeMap<String, Fields>);
 
 impl Defaults {
     pub(super) fn valid(&self) -> bool {
-        ["team", "chief", "position", "project_lead", "task_lead"]
+        ["team", "chief", "project_lead", "task_lead"]
             .iter()
             .all(|key| self.0.contains_key(*key))
             && self.0.values().all(|fields| {
@@ -63,78 +62,22 @@ impl Defaults {
             })
     }
 
+    pub(super) fn valid_v4(&self) -> bool {
+        self.valid() && self.0.contains_key("position")
+    }
+
     fn shipped(preset: &WorkspaceStewardPreset) -> Self {
         let team = &preset.team;
-        let mut fields = BTreeMap::from([
+        Self(BTreeMap::from([
             (
                 "team".into(),
                 Fields::new(&team.name, &team.description, &team.guidelines),
             ),
             ("project_lead".into(), Fields::role(&preset.project_lead)),
             ("task_lead".into(), Fields::role(&preset.task_lead)),
-        ]);
-        for spec in positions(preset) {
-            fields.insert(spec.key.into(), Fields::role(spec.content));
-        }
-        Self(fields)
+            ("chief".into(), Fields::role(&preset.chief)),
+        ]))
     }
-}
-
-struct Position<'a> {
-    key: &'static str,
-    id: Uuid,
-    kind: TeamPositionKind,
-    content: &'a RoleContent,
-    vault: bool,
-}
-
-impl Position<'_> {
-    fn build(&self) -> StoredPosition {
-        let mut position = StoredPosition::fixed(self.kind, self.id, None, self.content.clone());
-        position.file_permissions.vault = self.vault;
-        position
-    }
-
-    fn equivalent(&self, position: &StoredPosition) -> bool {
-        let name = |s: &str| {
-            s.split_whitespace()
-                .collect::<String>()
-                .to_ascii_lowercase()
-        };
-        position.role.id == self.id
-            || (position.kind == self.kind
-                && name(&position.role.content().name) == name(&self.content.name))
-    }
-}
-
-// Keys are persistent identities, independent of localized display names.
-fn positions(preset: &WorkspaceStewardPreset) -> [Position<'_>; 5] {
-    let office = |key: &'static str, content| Position {
-        key,
-        id: stable_position_id(b"office\0", key.as_bytes()),
-        kind: TeamPositionKind::Office,
-        content,
-        vault: false,
-    };
-    [
-        Position {
-            key: "chief",
-            id: CHIEF,
-            kind: TeamPositionKind::Chief,
-            content: &preset.chief,
-            vault: false,
-        },
-        Position {
-            key: "position",
-            id: WORKSPACE_STEWARD,
-            kind: TeamPositionKind::Specialist,
-            content: &preset.position,
-            vault: true,
-        },
-        office("development", &preset.development),
-        office("ux", &preset.ux),
-        office("testing", &preset.testing),
-    ]
 }
 
 pub(super) fn new_team(preset: &WorkspaceStewardPreset) -> StoredTeam {
@@ -143,7 +86,15 @@ pub(super) fn new_team(preset: &WorkspaceStewardPreset) -> StoredTeam {
         id: WORKSPACE_TEAM,
         team: preset.team.clone(),
         preset: Some(Defaults::shipped(preset)),
-        positions: positions(preset).iter().map(Position::build).collect(),
+        member_ids: Vec::new(),
+        preset_members_seeded: false,
+        removed_before_seed: Vec::new(),
+        positions: vec![StoredPosition::fixed(
+            TeamPositionKind::Chief,
+            CHIEF,
+            None,
+            preset.chief.clone(),
+        )],
         previous_project_positions: Vec::new(),
         pending_mora: Vec::new(),
     }
@@ -151,22 +102,31 @@ pub(super) fn new_team(preset: &WorkspaceStewardPreset) -> StoredTeam {
 
 fn refresh(stored: &mut StoredTeam, preset: &WorkspaceStewardPreset) -> Result<bool> {
     let shipped = Defaults::shipped(preset);
-    let bootstrap = stored.schema_version == 3;
-    let mut previous = match stored.preset.take() {
+    let previous = match stored.preset.take() {
         Some(old) => old,
-        None if bootstrap => parse("团队初始基线", include_str!("defaults-v3.toml"))?,
+        None if stored.schema_version == 3 => {
+            parse("团队初始基线", include_str!("defaults-v3.toml"))?
+        }
         None => return Err(other("工作区团队缺少预置基线。")),
     };
-    if !bootstrap
-        && shipped
-            .0
-            .iter()
-            .all(|(key, value)| previous.0.get(key) == Some(value))
-    {
+    if stored.schema_version == SCHEMA_VERSION && shipped == previous {
         stored.preset = Some(previous);
         return Ok(false);
     }
 
+    if stored.schema_version < SCHEMA_VERSION {
+        // Keep explicit appointments only. Names, templates, merged-seat
+        // history and unrelated personal profiles do not confer membership.
+        let mut seen = HashSet::new();
+        stored.member_ids = stored
+            .positions
+            .iter()
+            .flat_map(|p| p.members.iter().copied())
+            .filter(|id| seen.insert(*id))
+            .collect();
+        stored.positions.retain(|p| !p.kind.is_custom());
+        stored.pending_mora.retain(|id| *id == CHIEF);
+    }
     let old = &previous.0["team"];
     follow(&mut stored.team.name, &old.name, &preset.team.name);
     follow(
@@ -180,56 +140,27 @@ fn refresh(stored: &mut StoredTeam, preset: &WorkspaceStewardPreset) -> Result<b
         &preset.team.guidelines,
     );
 
-    let specs = positions(preset);
     for position in &mut stored.positions {
-        if position.role.template_id.is_some() {
+        if position.role.legacy_source.is_some() {
             continue;
         }
         let (key, content) = match position.kind {
             TeamPositionKind::ProjectLead => ("project_lead", &preset.project_lead),
             TeamPositionKind::TaskLead => ("task_lead", &preset.task_lead),
-            _ => {
-                let Some(spec) = specs
-                    .iter()
-                    .find(|s| s.id == position.role.id && s.kind == position.kind)
-                else {
-                    continue;
-                };
-                // A renamed seat may have been repurposed. Never infer a grant
-                // from a matching title or apply it again after a revocation.
-                if bootstrap
-                    && spec.id == WORKSPACE_STEWARD
-                    && matches(
-                        &fingerprint(&position.role.content().name),
-                        &previous.0[spec.key].name,
-                    )
-                {
-                    position.file_permissions.vault = spec.vault;
-                }
-                (spec.key, spec.content)
-            }
+            TeamPositionKind::Chief => ("chief", &preset.chief),
+            TeamPositionKind::Office | TeamPositionKind::Specialist => continue,
         };
         if let Some(fields) = previous.0.get(key) {
             fields.refresh(&mut position.role, content, position.target_id.is_some());
         }
     }
-    for spec in specs {
-        if !previous.0.contains_key(spec.key)
-            && !stored.positions.iter().any(|p| spec.equivalent(p))
-        {
-            stored.positions.push(spec.build());
-        }
-    }
-
-    // Keep keys even for temporarily retired presets and user-deleted seats.
-    previous.0.extend(shipped.0);
-    stored.preset = Some(previous);
+    stored.preset = Some(shipped);
     stored.schema_version = SCHEMA_VERSION;
     Ok(true)
 }
 
-fn backup_v3(root: &Path, expected: &str) -> Result<()> {
-    let name = format!("workspace.v3-{expected}.toml");
+fn backup(root: &Path, version: u32, expected: &str) -> Result<()> {
+    let name = format!("workspace.v{version}-{expected}.toml");
     if let Some((_, revision)) = files::read_document(root, &name)? {
         return if revision == expected {
             Ok(())
@@ -243,14 +174,17 @@ fn backup_v3(root: &Path, expected: &str) -> Result<()> {
     files::write_document(root, &name, None, &text)
 }
 
-pub(super) fn load_synced(root: &Path) -> Result<Option<TeamDocument>> {
+pub(super) fn load_synced(db: &Db, root: &Path) -> Result<Option<TeamDocument>> {
     let Some(mut document) = load(root)? else {
         return Ok(None);
     };
-    let backup = document.stored.schema_version == 3;
+    let version = document.stored.schema_version;
     if refresh(&mut document.stored, &workspace_preset()?)? {
-        if backup {
-            backup_v3(root, &document.revision)?;
+        if version < SCHEMA_VERSION {
+            if let Some(chief) = document.stored.chief_conflict() {
+                document.retire_target_memberships(&TeamTargets::load(db)?, chief)?;
+            }
+            backup(root, version, &document.revision)?;
         }
         document.revision = document.save(root)?;
     }

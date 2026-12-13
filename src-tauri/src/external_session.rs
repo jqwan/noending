@@ -951,7 +951,7 @@ impl ExternalSessions {
                 })?;
                 Ok(serde_json::to_value(identity)?)
             }
-            Command::Receipt { id } => receipts::show_for(home, &id, Some(&session)),
+            Command::Receipt { id } => receipts::show_for(db, home, &id, &session),
             command if command.available_to_external_session() => {
                 let service =
                     crate::cli::service::Service::from_verified_host(home, db.clone(), session)?;
@@ -973,6 +973,254 @@ impl ExternalSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    fn external_team_home(root: &Path) -> (NoEndingHome, Arc<Db>, String, String) {
+        use crate::{agent, workspace::wiring::WorkspaceLayer};
+        let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Arc::new(Db::open(&home.db_path).unwrap());
+        let roots = crate::skills::Roots {
+            home: root.join("user"),
+            codex: root.join("codex"),
+            claude: root.join("claude"),
+            pi: root.join("pi"),
+            dsh: root.join("dsh"),
+        };
+        agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &roots).unwrap();
+        let chief = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+        let member = db.get_setting("agent.preset.ned.id").unwrap().unwrap();
+        let archive = crate::workspace::path_identity(
+            home.root.join("agents").join(&chief).to_str().unwrap(),
+        );
+        for (native, path) in [("chief", Some(archive.as_str())), ("peer", None)] {
+            db.upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                native,
+                None,
+                None,
+                path,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        (home, db, chief, member)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_membership_commands_recheck_the_resolved_session_before_replay() {
+        use crate::{agent, cli::team::Membership};
+        let root = tempfile::tempdir().unwrap();
+        let (home, db, chief, member) = external_team_home(root.path());
+        let sessions = ExternalSessions::new(db.clone(), home.clone());
+        let call = |native: &str, command, request| {
+            let session =
+                sessions.resolve_native_session(ExternalHost::Codex, native.into(), false)?;
+            sessions.dispatch(
+                &home,
+                session.id,
+                command,
+                request,
+                || unreachable!(),
+                &|_| unreachable!(),
+            )
+        };
+        let team = || agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
+        let before = team();
+        let remove = || {
+            Command::TeamRemoveMember(Membership {
+                agent_id: member.clone(),
+                revision: before.version.revision.clone(),
+            })
+        };
+        assert_eq!(
+            call("peer", remove(), Some("remove")).unwrap_err().code,
+            "permission_denied"
+        );
+        let receipt = call("chief", remove(), Some("remove")).unwrap();
+        assert_eq!(receipt["action"], "remove_member");
+        assert_eq!(call("chief", remove(), Some("remove")).unwrap(), receipt);
+        let after = team();
+        assert!(!after.member_ids.contains(&member.parse().unwrap()));
+        let add = || {
+            Command::TeamAddMember(Membership {
+                agent_id: member.clone(),
+                revision: after.version.revision.clone(),
+            })
+        };
+        assert_eq!(
+            call("chief", add(), Some("add")).unwrap()["action"],
+            "add_member"
+        );
+        let current = team();
+        assert!(current.member_ids.contains(&member.parse().unwrap()));
+        agent::change_team(
+            &db,
+            &home,
+            current.version,
+            agent::TeamEdit::Dismiss {
+                agent_id: chief.parse().unwrap(),
+                position_id: current.positions[0].role.version.id.parse().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            call("chief", add(), Some("add")).unwrap_err().code,
+            "permission_denied"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_agent_starts_use_the_current_chief_and_the_members_registered_directory() {
+        use crate::{agent, session_control::StartAgentSession};
+        let root = tempfile::tempdir().unwrap();
+        let (home, db, chief, member) = external_team_home(&root.path().canonicalize().unwrap());
+        let successor = db.get_setting("agent.preset.tet.id").unwrap().unwrap();
+        let path = agent::archive_path_id(&home, successor.parse().unwrap()).unwrap();
+        let next_id = db
+            .upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                "next",
+                None,
+                None,
+                Some(&path),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .0;
+        let chief_id = db
+            .find_session_by_root_native_id(AgentTool::Codex, "chief")
+            .unwrap()
+            .unwrap()
+            .id;
+        let sessions = ExternalSessions::new(db.clone(), home.clone());
+        let target = agent::directory(&home)
+            .join(&member)
+            .canonicalize()
+            .unwrap();
+        let body = "请核对构建记录，并反馈结果。";
+        let start = || {
+            ControlCommand::StartAgent(StartAgentSession {
+                agent_id: member.clone(),
+                tool: "codex".into(),
+                message: body.into(),
+            })
+        };
+        let pending =
+            json!({"launch":{"terminal_id":"demo"},"binding":"pending","session_id":null});
+        let launched = std::cell::RefCell::new(Vec::new());
+        // Enter after native transport verification. Resolve the native
+        // thread on every call and replace only the final terminal launch.
+        let call = |native: &str, command, request: &str| {
+            let resolved =
+                sessions.resolve_native_session(ExternalHost::Codex, native.into(), false)?;
+            sessions.dispatch(
+                &home,
+                resolved.id,
+                Command::SessionControl { command },
+                Some(request),
+                || unreachable!(),
+                &|control| {
+                    let ControlCommand::Start(options) = control else {
+                        panic!("expected a resolved terminal launch");
+                    };
+                    launched.borrow_mut().push(options);
+                    Ok(pending.clone())
+                },
+            )
+        };
+        let check_launch = |index: usize, actor: &str, session: &str| {
+            let calls = launched.borrow();
+            assert_eq!(calls.len(), index + 1);
+            let options = &calls[index];
+            assert_eq!(Path::new(&options.cwd), target);
+            assert_eq!(options.tool, "codex");
+            assert!(options.runtime.is_none());
+            let message = options.message.as_deref().unwrap();
+            let header = message.strip_suffix(body).expect("assignment body");
+            assert!(header.contains(actor) && header.contains(session) && header.contains(&member));
+            assert!(options.member_origin.is_some());
+        };
+        // The command can designate a recipient, never a sender or a cwd.
+        for (key, value) in [
+            ("session_id", &chief_id),
+            ("sender_agent_id", &chief),
+            ("cwd", &member),
+        ] {
+            let mut forged = serde_json::to_value(start()).unwrap();
+            forged[key] = json!(value);
+            assert!(
+                serde_json::from_value::<ControlCommand>(forged).is_err(),
+                "{key}"
+            );
+        }
+        assert_eq!(call("chief", start(), "launch").unwrap(), pending);
+        assert_eq!(call("chief", start(), "launch").unwrap(), pending);
+        for peer in ["peer", "next"] {
+            assert_eq!(
+                call(peer, start(), "launch").unwrap_err().code,
+                "permission_denied"
+            );
+        }
+        check_launch(0, &chief, &chief_id);
+        // Even the chief cannot replay a serialized Start as an archive launch.
+        let direct = ControlCommand::Start(launched.borrow()[0].clone());
+        let mut wire = serde_json::to_value(direct).unwrap();
+        assert!(wire.get("member_origin").is_none());
+        let copied = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            call("chief", copied, "direct").unwrap_err().code,
+            "permission_denied"
+        );
+        wire["member_origin"] = json!({"sender": chief_id, "chief": chief, "recipient":member});
+        assert!(serde_json::from_value::<ControlCommand>(wire).is_err());
+        let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
+        let position_id = team
+            .positions
+            .iter()
+            .find(|p| p.kind == agent::TeamPositionKind::Chief)
+            .unwrap()
+            .role
+            .version
+            .id
+            .parse()
+            .unwrap();
+        let vacant = agent::change_team(
+            &db,
+            &home,
+            team.version,
+            agent::TeamEdit::Dismiss {
+                agent_id: chief.parse().unwrap(),
+                position_id,
+            },
+        )
+        .unwrap();
+        for request in ["launch", "new-request"] {
+            assert_eq!(
+                call("chief", start(), request).unwrap_err().code,
+                "permission_denied"
+            );
+        }
+        agent::change_team(
+            &db,
+            &home,
+            vacant.version,
+            agent::TeamEdit::Appoint {
+                agent_id: successor.parse().unwrap(),
+                position_id,
+            },
+        )
+        .unwrap();
+        // The same request ID is independent for the newly appointed caller.
+        assert_eq!(call("next", start(), "launch").unwrap(), pending);
+        check_launch(1, &successor, &next_id);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

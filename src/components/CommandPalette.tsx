@@ -33,7 +33,6 @@ const KINDS: Record<NavigationItem["kind"], { label: string; icon: IconName }> =
   skill: { label: "技能", icon: "skill" },
   agent: { label: "智能体", icon: "spark" },
   team: { label: "团队", icon: "team" },
-  role_template: { label: "职位模板", icon: "file" },
   schedule_template: { label: "指令模板", icon: "clock" },
   package: { label: "插件包", icon: "puzzle" },
 };
@@ -63,7 +62,6 @@ function destination(item: NavigationItem): Route | null {
     case "agent_tool": return item.agent ? { view: "agent-tools", agent: item.agent } : null;
     case "agent": return { view: "project", projectId: item.ref_id, initialTitle: item.title, entry: "agent", fromAgents: true };
     case "team": return { view: "team", teamId: item.ref_id, initialTitle: item.title };
-    case "role_template": return { view: "role-template", templateId: item.ref_id, initialTitle: item.title };
     case "schedule_template": return { view: "schedule-template", templateId: item.ref_id, initialTitle: item.title };
     case "package": return { view: "package", packageId: item.ref_id, initialTitle: item.title };
     case "skill": return { view: "skill", resourceId: item.ref_id, initialTitle: item.title };
@@ -91,7 +89,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
   const waitingForQuery = mode !== "objects" && query === "";
   const busy = !waitingForQuery && !result && !failed;
   const showLoading = useLoadingDelay(busy, 300);
-  const items = result?.items ?? [];
+  const items = result?.items.filter(item => !("kind" in item) || Object.prototype.hasOwnProperty.call(KINDS, item.kind)) ?? [];
   const modes: SearchMode[] = sessionId ? ["history", "mailbox"] : ["objects", "history"];
   const title = sessionId ? "搜索当前会话" : "全局搜索";
   const terms = new Set([query, ...(query.match(/[\p{L}\p{N}]+/gu) ?? [])].map(normalizeMatch));

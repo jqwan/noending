@@ -2,7 +2,7 @@
 //! user authority. A request from a session cannot assume that authority.
 use super::{
     access::Access,
-    service::{Command, Service},
+    service::{Command, Kind, Service},
     CliError, CliResult,
 };
 use crate::{session_control::ControlCommand, storage::Db, workspace::home::NoEndingHome};
@@ -20,11 +20,11 @@ fn require(allowed: bool) -> CliResult<()> {
 
 fn manages_projects(db: &Db, access: &Access, projects: &[String]) -> CliResult<bool> {
     if projects.is_empty() {
-        return Ok(access.is_office());
+        return Ok(access.is_chief());
     }
     let conn = db.read();
     for id in projects {
-        if !(access.is_office() || access.leads_project(id))
+        if !(access.is_chief() || access.leads_project(id))
             || crate::storage::agent_profiles::path_for_project(&conn, id)?.is_some()
         {
             return Ok(false);
@@ -37,7 +37,7 @@ fn manages_task(db: &Db, access: &Access, task: &str) -> CliResult<bool> {
     if !access.task_read(task) {
         return Ok(false);
     }
-    if access.leads_task(task) || access.is_office() {
+    if access.leads_task(task) || access.is_chief() {
         return Ok(true);
     }
     let projects =
@@ -132,6 +132,12 @@ impl Service {
                 command: ControlCommand::Identity { .. },
             } => return Ok(()),
             ExecuteOnce { .. } => return Err(CliError::new("invalid_arguments", "不能嵌套写请求")),
+            // read_task binds the caller and checks the restricted projection
+            // in the same snapshot as the task or item data.
+            Show {
+                kind: Kind::Task, ..
+            }
+            | TaskItems { .. } => return Ok(()),
             // These operations already bind their own session (including wakes and waits).
             MailboxPeers
             | MailboxList(_)
@@ -151,13 +157,18 @@ impl Service {
         let access = self.access()?;
         access.check_read(&self.db, &self.home, command)?;
         match command {
-            AgentCreate(_) => require(access.is_office()),
+            AgentCreate(_) | TeamAddMember(_) | TeamRemoveMember(_) => require(access.is_chief()),
             AgentPublish(_) => require(access.agent_id.is_some()),
             CreateTask { projects, .. } => require(manages_projects(&self.db, &access, projects)?),
             UpdateTask { id, .. }
             | CreateTaskItem { task: id, .. }
-            | UpdateTaskItem { task: id, .. }
-            | AppendTaskItemNote { task: id, .. } => require(manages_task(&self.db, &access, id)?),
+            | UpdateTaskItem { task: id, .. } => require(manages_task(&self.db, &access, id)?),
+            // Recheck before replaying a receipt, not just at the UPDATE.
+            AppendTaskItemNote { task, .. } => require(crate::workspace::task_items::can_execute(
+                &self.db.read(),
+                task,
+                &access.session,
+            )?),
             SetTaskProjects { id, projects } => {
                 let current = crate::storage::workstream_projects::project_ids_for_workstream(
                     &self.db.read(),
@@ -183,6 +194,14 @@ impl Service {
             SessionControl {
                 command: ControlCommand::Resume { session },
             } => check_resume(&self.db, &self.home, &access, session),
+            SessionControl {
+                command: ControlCommand::StartAgent(start),
+            } => {
+                require(access.is_chief())?;
+                start
+                    .prepare(&self.db, &self.home, &access.session)
+                    .map(|_| ())
+            }
             SessionControl {
                 command: ControlCommand::Start(start),
             } => authorized_launch_directory(&self.db, &self.home, &access, &start.cwd).map(|_| ()),
@@ -215,7 +234,6 @@ impl Service {
             | Messages(_)
             | Summary { .. }
             | SearchSummaries { .. }
-            | TaskItems { .. }
             | TaskProjects { .. } => Ok(()),
             _ => Err(super::access::denied()),
         }

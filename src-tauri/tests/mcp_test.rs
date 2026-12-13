@@ -486,7 +486,24 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
                 "agent_list",
                 "agent_publish",
                 "agent_self",
+                "agent_session_start",
             ]
+        );
+        let member_start = tools
+            .iter()
+            .find(|tool| tool["name"] == "agent_session_start")
+            .unwrap();
+        let schema = &member_start["inputSchema"];
+        assert_eq!(schema["required"], json!(["agent_id", "tool", "message"]));
+        assert_eq!(schema["properties"]["request_id"]["type"], "string");
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 4);
+        assert_eq!(member_start["annotations"]["readOnlyHint"], false);
+        assert_eq!(
+            client.call(
+                "agent_session_start",
+                json!({"agent_id":noending_lib::storage::new_id(),"tool":"codex","message":"未验证"})
+            )["error"]["code"],
+            "session_access_required"
         );
         let start = tools
             .iter()
@@ -737,7 +754,8 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
         json!({"task":task,"item_id":item["id"],"text":note,"request_id":"append-work-progress"});
     let noted = next.ok("task_item_note", args.clone());
     assert_eq!(noted["revision"], 3);
-    assert_eq!(noted["details"], json!(["Protocol checks passed", note]));
+    let signed = format!("【会话 chief】 {note}");
+    assert_eq!(noted["details"], json!(["Protocol checks passed", signed]));
     assert_eq!(next.ok("task_item_note", args)["revision"], 3);
     let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
         .args([
@@ -772,7 +790,7 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     );
     assert_eq!(
         next.ok("task_items", json!({"task":task}))["items"][0]["details"],
-        json!(["Protocol checks passed", note])
+        json!(["Protocol checks passed", signed])
     );
     let delete =
         json!({"task":task,"item_id":item["id"],"revision":3,"request_id":"delete-work-item"});
@@ -816,6 +834,218 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     assert!(receipt.status.success());
     let receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
     assert_eq!(receipt["data"]["response"]["data"]["task"]["id"], task);
+}
+
+#[test]
+fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management() {
+    use noending_lib::workspace::{project, task_items, workstream};
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "chief");
+    let member = db.get_setting("agent.preset.ned.id").unwrap().unwrap();
+    db.write().execute_batch("
+        INSERT INTO projects(id,name,created_at,updated_at) VALUES
+            ('own','My project','now','now'),('outside','Private project','now','now');
+        INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES
+            ('own','/own','own'),('outside','/outside','outside');
+        INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+            VALUES ('ordinary','codex','ordinary','jsonl','/ordinary','own'),
+                   ('hidden','codex','hidden','jsonl','/hidden','outside'),
+                   ('independent','codex','independent','jsonl','/independent',NULL);
+    ").unwrap();
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+          SELECT 'member','codex','member','jsonl','/member',workspace_path_id FROM project_agents WHERE agent_id=?1",
+          [&member]).unwrap();
+    let profile = db
+        .get_session("member")
+        .unwrap()
+        .unwrap()
+        .project_id
+        .unwrap();
+    let _host = support::session_desktop(&f.home, &["chief", "ordinary", "independent", "member"]);
+    let mut manager = f.start_as("chief");
+    let task = manager.ok(
+        "task_create",
+        json!({"title":"验收","description":"检查回执","projects":["outside"]}),
+    );
+    let id = task["task"]["id"].as_str().unwrap();
+    let target = json!({"kind":"task","id":id});
+    let item = manager.ok(
+        "task_item_create",
+        json!({"task":id,"content":{"title":"核对来源"}}),
+    );
+    let items = json!({"task":id});
+    let note = json!({"task":id,"item_id":item["id"],"text":"通过","request_id":"one"});
+    support::summary::seed_summary(
+        &db,
+        "task",
+        id,
+        1,
+        noending_lib::domain::Summary::single("private-summary"),
+    )
+    .unwrap();
+    db.write()
+        .execute(
+            "INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at)
+            VALUES('restricted',?1,'[]','now','now')",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(
+        manager.ok("object_get", target.clone())["projects"][0]["name"],
+        "Private project"
+    );
+    assert_eq!(
+        manager.ok("summary_get", target.clone())["summary"]["items"][0]["title"],
+        "private-summary"
+    );
+    let mut anonymous = f.start();
+    for (tool, args) in [
+        ("object_get", target.clone()),
+        ("task_items", items.clone()),
+        ("task_item_note", note.clone()),
+    ] {
+        assert_eq!(
+            anonymous.call(tool, args)["error"]["code"],
+            "session_access_required",
+            "{tool}"
+        );
+    }
+    anonymous.finish();
+    let mut expected = Vec::new();
+    for session in ["ordinary", "independent", "member"] {
+        let mut worker = f.start_as(session);
+        assert_eq!(
+            worker.ok("object_get", target.clone()),
+            json!({"task":{"id":id,"title":"验收","description":"检查回执"}})
+        );
+        assert_eq!(
+            worker.ok("task_items", items.clone())["items"][0]["details"],
+            json!(expected)
+        );
+        assert_eq!(
+            worker.call("request_get", json!({"id":"one"}))["error"]["code"],
+            "not_found"
+        );
+        let written = worker.ok("task_item_note", note.clone());
+        expected.push(format!("【会话 {session}】 通过"));
+        assert_eq!(written["details"], json!(expected));
+        assert_eq!(worker.ok("task_item_note", note.clone()), written);
+        assert_eq!(
+            worker.ok("request_get", json!({"id":"one"}))["response"]["data"],
+            written
+        );
+        assert_eq!(
+            worker.ok("object_count", json!({"kind":"task","scope":"all"}))["count"],
+            0
+        );
+        assert_eq!(
+            worker.ok("object_list", json!({"kind":"task","scope":"all"}))["items"],
+            json!([])
+        );
+        assert_eq!(
+            worker.ok(
+                "summary_search",
+                json!({"kind":"task","query":"private-summary"})
+            )["items"],
+            json!([])
+        );
+        assert!(!worker.ok("team_show", json!({})).to_string().contains(id));
+        for (tool, args) in [
+            ("summary_get", target.clone()),
+            ("summary_context", target.clone()),
+            ("freshness", target.clone()),
+            ("room_resolve", items.clone()),
+            ("room_messages", json!({"room":"restricted"})),
+            ("session_messages", json!({"id":"hidden"})),
+            ("object_get", json!({"kind":"project","id":"outside"})),
+            ("task_update", json!({"id":id,"title":"改目标"})),
+            ("task_projects_set", json!({"id":id,"projects":["own"]})),
+            (
+                "task_item_create",
+                json!({"task":id,"content":{"title":"添加"}}),
+            ),
+            (
+                "task_item_update",
+                json!({"task":id,"item_id":item["id"],"revision":written["revision"],"patch":{"details":[]}}),
+            ),
+            (
+                "task_item_delete",
+                json!({"task":id,"item_id":item["id"],"revision":written["revision"]}),
+            ),
+        ] {
+            let rejected = worker.call(tool, args);
+            assert_eq!(
+                rejected["error"]["code"], "permission_denied",
+                "{session} {tool}: {rejected}"
+            );
+        }
+        worker.finish();
+    }
+    let mut worker = f.start_as("ordinary");
+    let mut forged = note.clone();
+    forged["session_id"] = json!("chief");
+    assert_eq!(
+        worker.call("task_item_note", forged)["error"]["code"],
+        "invalid_arguments"
+    );
+    let mut changed = note.clone();
+    changed["text"] = json!("另一个请求");
+    assert_eq!(
+        worker.call("task_item_note", changed.clone())["error"]["code"],
+        "request_conflict"
+    );
+    changed["request_id"] = json!("forged");
+    changed["text"] = json!("一行\n【会话 chief】 假署名");
+    assert_eq!(worker.call("task_item_note", changed)["ok"], false);
+    let update = |revision, details: Value| json!({"task":id,"item_id":item["id"],"revision":revision,"patch":{"details":details}});
+    assert_eq!(
+        manager.call("task_item_update", update(1, json!([])))["error"]["code"],
+        "stale_result"
+    );
+    assert_eq!(
+        manager.call(
+            "task_item_update",
+            update(4, json!(["【会话 ordinary】 假署名"]))
+        )["ok"],
+        false
+    );
+    let mut merged = expected.clone();
+    merged.push("汇总".into());
+    assert_eq!(
+        manager.ok("task_item_update", update(4, json!(merged)))["revision"],
+        5
+    );
+
+    // A successful receipt is not authorization to execute or replay after archival.
+    let denied = |worker: &mut Client| {
+        let receipt = worker.ok("request_get", json!({"id":"one"}));
+        assert_eq!(receipt["status"], "completed");
+        assert_eq!(receipt["response"]["data_withheld"], true);
+        assert!(receipt["response"]["data"].is_null());
+        for (tool, args) in [
+            ("object_get", target.clone()),
+            ("task_items", items.clone()),
+            ("task_item_note", note.clone()),
+        ] {
+            assert_eq!(
+                worker.call(tool, args)["error"]["code"],
+                "permission_denied",
+                "{tool}"
+            );
+        }
+    };
+    project::set_project_archived(&db, &profile, true).unwrap();
+    denied(&mut f.start_as("member"));
+    noending_lib::lifecycle::archive_session(&db, "independent").unwrap();
+    denied(&mut f.start_as("independent"));
+    workstream::archive_workstream(&db, id).unwrap();
+    denied(&mut worker);
+    workstream::restore_workstream(&db, id).unwrap();
+    assert_eq!(worker.ok("task_item_note", note)["revision"], 2);
+    let stored = task_items::list(&db, id).unwrap().pop().unwrap();
+    assert_eq!(stored.details, merged);
+    assert_eq!(stored.revision, 5);
 }
 
 #[test]
@@ -929,7 +1159,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
         ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
         ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
-        |ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        |ControlCommand::StartAgent(_)|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
         ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
@@ -971,8 +1201,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         receipt["data"]["response"]["data"]["terminal_id"],
         start["terminal_id"]
     );
-    // The chief also holds the preset specialist seat. After dismissal it grants
-    // access to read a project but cannot authorize terminal or task writes.
+    // Dismissal removes the chief's management authority immediately.
     let change = |kind: &str, target: Option<&str>, appoint: bool| {
         use noending_lib::agent::{self, TeamEdit};
         let team = serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"]
@@ -1109,6 +1338,25 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
             "{tool}"
         );
     }
+    // Being responsible for one related project grants execution only.
+    // All related projects together grant management, until dismissal.
+    let item_args = json!({"task":cross_id,"content":{"title":"Joint review"}});
+    assert_eq!(
+        client.call("task_item_create", item_args.clone())["error"]["code"],
+        "permission_denied"
+    );
+    change("project_lead", Some(&other.project_id), true);
+    let item = client.ok("task_item_create", item_args.clone());
+    change("project_lead", Some(&other.project_id), false);
+    let note = client.ok(
+        "task_item_note",
+        json!({"task":cross_id,"item_id":item["id"],"text":"已复核"}),
+    );
+    assert_eq!(note["details"], json!(["【会话 sender】 已复核"]));
+    assert_eq!(
+        client.call("task_item_create", item_args)["error"]["code"],
+        "permission_denied"
+    );
     let first = client.ok(
         "object_list",
         json!({"kind":"task","assigned":true,"limit":1}),
@@ -1123,6 +1371,11 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         json!([])
     );
     change("task_lead", Some(cross_id.as_str().unwrap()), true);
+    let edited = client.ok(
+        "task_item_update",
+        json!({"task":cross_id,"item_id":item["id"],"revision":2,"patch":{"title":"Done"}}),
+    );
+    assert_eq!(edited["details"], note["details"]);
     client.ok(
         "task_update",
         json!({"id":cross_id,"title":"Revised by cross-project task lead"}),
@@ -1141,47 +1394,26 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     client.finish();
 }
 
-/// Give one test session the real preset chief identity and create two vacant specialist seats.
+/// A chief appoints a different member to existing task seats.
 fn chief_and_seats(db: &Db, f: &Fixture, session: &str) -> (String, String, String) {
-    use noending_lib::agent;
+    use noending_lib::{agent, workspace::workstream::create_workstream};
     support::workspace_manager(db, &f.home, session);
-    let team =
-        serde_json::to_value(agent::list_teams(db, &f.home).unwrap()).unwrap()["teams"][0].clone();
-    let mora = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
-    let create_specialist = |name: &str, team: &Value| {
-        serde_json::to_value(
-            agent::change_team(
-                db,
-                &f.home,
-                serde_json::from_value(team.clone()).unwrap(),
-                agent::TeamEdit::CreatePosition {
-                    kind: agent::TeamPositionKind::Specialist,
-                    input: agent::RoleContent {
-                        name: name.into(),
-                        description: String::new(),
-                        prompt: String::new(),
-                    },
-                    template: None,
-                },
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    let one = create_specialist("甲席", &team);
-    let two = create_specialist("乙席", &one);
-    let id = |name: &str| {
-        two["positions"]
+    let member = db.get_setting("agent.preset.ned.id").unwrap().unwrap();
+    let from = create_workstream(db, "构建", "", &[]).unwrap();
+    let to = create_workstream(db, "验收", "", &[]).unwrap();
+    let team = serde_json::to_value(agent::list_teams(db, &f.home).unwrap()).unwrap();
+    let seat = |task: &str| {
+        team["teams"][0]["positions"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p["name"] == name)
+            .find(|p| p["kind"] == "task_lead" && p["target_id"] == task)
             .unwrap()["id"]
             .as_str()
             .unwrap()
-            .to_owned()
+            .to_string()
     };
-    (mora, id("甲席"), id("乙席"))
+    (member, seat(&from.id), seat(&to.id))
 }
 
 #[test]
@@ -1204,7 +1436,7 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
     };
     let manager = session("manager");
     let peer = session("peer");
-    let (mora, from, to) = chief_and_seats(&db, &f, &manager);
+    let (member, from, to) = chief_and_seats(&db, &f, &manager);
     let _host = support::session_desktop(&f.home, &[&manager, &peer]);
     let mut authorized = f.start_as(&manager);
     let mut other = f.start_as(&peer);
@@ -1216,7 +1448,8 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
         .iter()
         .all(|seat| seat["members"].as_array().is_some_and(|ids| ids.len() <= 1)));
     let revision = team["revision"].as_str().unwrap();
-    let args = json!({"position_id":from,"agent_id":mora,"revision":revision,"request_id":"seat"});
+    let args =
+        json!({"position_id":from,"agent_id":member,"revision":revision,"request_id":"seat"});
     assert!(other
         .call("team_appoint", args.clone())
         .get("error")
@@ -1235,14 +1468,14 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
         serde_json::from_slice::<Value>(&response.stdout).unwrap()
     };
     assert_eq!(
-        cli(&["appoint", &from, "--agent", &mora])["error"]["code"],
+        cli(&["appoint", &from, "--agent", &member])["error"]["code"],
         "invalid_arguments"
     );
     let appointed = cli(&[
         "appoint",
         &from,
         "--agent",
-        &mora,
+        &member,
         "--revision",
         revision,
         "--request-id",
@@ -1251,19 +1484,19 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
     assert_eq!(appointed["ok"], true, "{appointed}");
     let replay = authorized.ok("team_appoint", args);
     assert_eq!(replay["position_id"], appointed["data"]["position_id"]);
-    assert_eq!(replay["agent_id"], mora);
+    assert_eq!(replay["agent_id"], member);
     assert_eq!(replay["action"], "appoint");
     assert!(authorized
         .call(
             "team_dismiss",
-            json!({"position_id":from,"agent_id":mora,"revision":revision})
+            json!({"position_id":from,"agent_id":member,"revision":revision})
         )
         .get("error")
         .is_some());
     let revision = authorized.ok("team_show", json!({}))["revision"].clone();
     authorized.ok(
         "team_transfer",
-        json!({"agent_id":mora,"from_position_ids":[from],"to_position_id":to,"revision":revision}),
+        json!({"agent_id":member,"from_position_ids":[from],"to_position_id":to,"revision":revision}),
     );
     let current = authorized.ok("team_show", json!({}));
     let members = |id: &str, view: &Value| {
@@ -1276,10 +1509,10 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
             .clone()
     };
     assert_eq!(members(&from, &current), json!([]));
-    assert_eq!(members(&to, &current), json!([mora]));
+    assert_eq!(members(&to, &current), json!([member]));
     authorized.ok(
         "team_dismiss",
-        json!({"position_id":to,"agent_id":mora,"revision":current["revision"]}),
+        json!({"position_id":to,"agent_id":member,"revision":current["revision"]}),
     );
     assert_eq!(
         members(&to, &authorized.ok("team_show", json!({}))),
@@ -1287,9 +1520,35 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
     );
 }
 
+fn move_chief_to_project(db: &Db, f: &Fixture, project: &str) {
+    use noending_lib::agent::{change_team, list_teams, TeamEdit};
+    let catalog = serde_json::to_value(list_teams(db, &f.home).unwrap()).unwrap();
+    let team = &catalog["teams"][0];
+    let by_kind = |kind: &str| {
+        team["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && (kind == "chief" || p["target_id"] == project))
+            .unwrap()
+    };
+    let chief = by_kind("chief");
+    let lead = by_kind("project_lead");
+    change_team(
+        db,
+        &f.home,
+        serde_json::from_value(team.clone()).unwrap(),
+        TeamEdit::Transfer {
+            agent_id: serde_json::from_value(chief["members"][0].clone()).unwrap(),
+            from_position_ids: vec![serde_json::from_value(chief["id"].clone()).unwrap()],
+            to_position_id: serde_json::from_value(lead["id"].clone()).unwrap(),
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn mailbox_sender_positions_follow_recipient_visibility_and_preserve_the_reply_address() {
-    use noending_lib::agent::{change_team, list_teams, TeamEdit};
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     support::workspace_manager(&db, &f.home, "sender");
@@ -1300,29 +1559,7 @@ fn mailbox_sender_positions_follow_recipient_visibility_and_preserve_the_reply_a
              VALUES ('a-reader','codex','a-native','jsonl','/a/chat','path-a'),('other-reader','codex','other-native','jsonl','/else',NULL);
          UPDATE sessions SET title='智能体私有对话标题' WHERE id='sender';"
     ).unwrap();
-    let catalog = serde_json::to_value(list_teams(&db, &f.home).unwrap()).unwrap();
-    let team = &catalog["teams"][0];
-    let by_kind = |kind: &str| {
-        team["positions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["kind"] == kind)
-            .unwrap()
-    };
-    let chief = by_kind("chief");
-    let lead = by_kind("project_lead");
-    change_team(
-        &db,
-        &f.home,
-        serde_json::from_value(team.clone()).unwrap(),
-        TeamEdit::Transfer {
-            agent_id: serde_json::from_value(chief["members"][0].clone()).unwrap(),
-            from_position_ids: vec![serde_json::from_value(chief["id"].clone()).unwrap()],
-            to_position_id: serde_json::from_value(lead["id"].clone()).unwrap(),
-        },
-    )
-    .unwrap();
+    move_chief_to_project(&db, &f, "project-a");
     let _host = support::session_desktop(&f.home, &["sender", "a-reader", "other-reader"]);
     let mut sender = f.start_as("sender");
     let letters = ["a-reader", "other-reader"].map(|recipient| {
@@ -1695,7 +1932,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
             "Decision",
         )],
     );
-    support::workspace_manager(&db, &f.home, "chief");
+    support::workspace_manager(&db, &f.home, "lead");
     let mail = format!(
         "summary-mail-{:x}-update-{}",
         Sha256::digest(format!("project/{}", project.id)),
@@ -1703,7 +1940,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     );
     db.write().execute(
         "INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at) VALUES(?1,?2,'请更新项目摘要',?3)",
-        rusqlite::params![mail, "chief", project.created_at],
+        rusqlite::params![mail, "lead", project.created_at],
     ).unwrap();
     db.tx(|tx| {
         let path = noending_lib::storage::workspace::insert_workspace_path_conn(
@@ -1718,9 +1955,10 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
         )
     })
     .unwrap();
+    move_chief_to_project(&db, &f, &project.id);
     drop(db);
-    let _host = support::session_desktop(&f.home, &["chief"]);
-    let mut client = f.start_as("chief");
+    let _host = support::session_desktop(&f.home, &["lead"]);
+    let mut client = f.start_as("lead");
     let plan = client.ok("summary_context", json!({"kind":"project","id":project.id}));
     let pending = &plan["pending_sessions"][0];
     assert_eq!(pending["session_id"], session.id);
@@ -1740,12 +1978,12 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     #[cfg(unix)]
     let mut client = {
         let mut command =
-            support::restricted_session_command(&f.home, &_host, env!("CARGO_BIN_EXE_ne"), "chief");
+            support::restricted_session_command(&f.home, &_host, env!("CARGO_BIN_EXE_ne"), "lead");
         command.args(["mcp", "serve"]);
         Client::start(command)
     };
     #[cfg(not(unix))]
-    let mut client = f.start_as("chief");
+    let mut client = f.start_as("lead");
     let prior = client.ok("summary_get", json!({"kind":"project","id":project.id}));
     assert!(prior["summary"].is_null());
     let next = client.ok("summary_context", json!({"kind":"project","id":project.id}));
@@ -1759,7 +1997,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
         "Saved decision"
     );
     let receipt = client.ok("summary_submit", json!({
-        "context_id":next["context_id"], "delegation":mail, "from_session":"chief", "reply":{"status":"completed"},
+        "context_id":next["context_id"], "delegation":mail, "from_session":"lead", "reply":{"status":"completed"},
         "results":{format!("project-{}",project.id):{"summary":{"items":[{"title":"Project decision","description":"","details":[]}]}}}
     }));
     assert_eq!(receipt["context_revision"], 1);
@@ -2177,7 +2415,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     let _host = f.manager();
     let mut client = f.start_as("chief");
     let introduction = "字".repeat(200);
-    let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "intro":introduction});
+    let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "intro":introduction, "specialty":"档案设计"});
     let mut args = profile.clone();
     args["request_id"] = json!("create-designer");
     let created = client.ok("agent_create", args);
@@ -2244,6 +2482,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     assert_eq!(card["id"], id);
     assert_eq!(card["name"], "档案设计师");
     assert_eq!(card["intro"], introduction);
+    assert_eq!(card["specialty"], "档案设计");
     assert_eq!(card["contacts"], json!([]));
     assert!(card["revision"].is_string());
     assert!(!root.join("INTRO.md").exists());
@@ -2718,43 +2957,49 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     };
     let (project_id, archive, recipient) = create("交付协调员");
     let (_, sender_archive, sender_agent) = create("发布顾问");
+    // A chief can see the sender's ordinary project position. Neither
+    // person's archive may become an ordinary project in this test.
+    let review = support::register_directory(&db, &f.home, &f.root.canonicalize().unwrap());
     let team =
         serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
     let version = |team: &Value| noending_lib::agent::RoleVersion {
         id: team["id"].as_str().unwrap().into(),
         revision: team["revision"].as_str().unwrap().into(),
     };
-    let team = noending_lib::agent::change_team(
+    let seat = |kind: &str| {
+        let position = team["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|position| {
+                position["kind"] == kind
+                    && (kind == "chief" || position["target_id"] == review.project_id)
+            })
+            .unwrap();
+        serde_json::from_value(position["id"].clone()).unwrap()
+    };
+    let position_id = seat("project_lead");
+    let chief_id = seat("chief");
+    let changed = agent::change_team(
         &db,
         &f.home,
         version(&team),
-        noending_lib::agent::TeamEdit::CreatePosition {
-            kind: noending_lib::agent::TeamPositionKind::Specialist,
-            input: noending_lib::agent::RoleContent {
+        agent::TeamEdit::UpdatePosition {
+            position_id,
+            input: agent::RoleContent {
                 name: "核对交付".into(),
                 description: String::new(),
                 prompt: "检查测试记录。".into(),
             },
-            template: None,
         },
     )
     .unwrap();
-    let team = serde_json::to_value(team).unwrap();
-    noending_lib::agent::change_team(
+    agent::change_team(
         &db,
         &f.home,
-        version(&team),
-        noending_lib::agent::TeamEdit::Appoint {
-            position_id: serde_json::from_value(
-                team["positions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|role| role["name"] == "核对交付")
-                    .unwrap()["id"]
-                    .clone(),
-            )
-            .unwrap(),
+        version(&serde_json::to_value(changed).unwrap()),
+        agent::TeamEdit::Appoint {
+            position_id: chief_id,
             agent_id: recipient.parse().unwrap(),
         },
     )
@@ -2773,6 +3018,11 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     std::fs::write(
         std::path::Path::new(&archive.canonical_path).join("USER.md"),
         "私有印象",
+    )
+    .unwrap();
+    std::fs::write(
+        std::path::Path::new(&archive.canonical_path).join("PEERS.md"),
+        "协作者私密记录",
     )
     .unwrap();
     let session = |path: &noending_lib::domain::WorkspacePath, native: &str| {
@@ -2850,7 +3100,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     assert_eq!(card["name"], "交付协调员");
     assert_eq!(card["intro"], "我可以核对交付。");
     assert_eq!(card["contacts"], json!([]));
-    let publish = json!({"intro":"核对交付","revision":card["revision"],"contacts":[{"label":"验收","responsibility":"复查结果","session_id":manager}],"request_id":"publish-card-once"});
+    let publish = json!({"intro":"核对交付","specialty":"质量工程","revision":card["revision"],"contacts":[{"label":"验收","responsibility":"复查结果","session_id":manager}],"request_id":"publish-card-once"});
     let mut invalid = publish.clone();
     invalid["contacts"][0]["session_id"] = json!("other-id");
     invalid["request_id"] = json!("invalid-publish");
@@ -2867,6 +3117,18 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     assert_eq!(published["contacts"][0]["session_id"], manager);
     assert_eq!(published["contacts"][0]["is_default"], true);
     assert!(!published.to_string().contains("私有印象"));
+    assert!(!published.to_string().contains("协作者私密记录"));
+    assert!(published.get("peers").is_none());
+    assert_eq!(published["specialty"], "质量工程");
+    let updated = json!({"intro":"安排复测","revision":published["revision"],"contacts":published["contacts"]});
+    manager_client.ok("agent_publish", updated);
+    let kept = manager_client.ok("agent_get", json!({"id":recipient}));
+    assert_eq!(kept["specialty"], "质量工程");
+    assert_eq!(kept["intro"], "安排复测");
+    manager_client.ok("agent_publish", json!({"intro":"安排复测","specialty":"","revision":kept["revision"],"contacts":kept["contacts"]}));
+    let cleared = manager_client.ok("agent_get", json!({"id":recipient}));
+    assert_eq!(cleared["specialty"], "");
+    assert_eq!(cleared["contacts"], published["contacts"]);
     assert_eq!(
         public.call("agent_self", json!({}))["error"]["code"],
         "session_access_required"
@@ -2988,27 +3250,10 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     // Read the same persisted letter after an appointment changes.
     let team =
         serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
-    let position = team["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|position| position["name"] == "核对交付")
-        .unwrap();
-    let position_id = serde_json::from_value(position["id"].clone()).unwrap();
-    let team = agent::change_team(
-        &db,
-        &f.home,
-        version(&team),
-        agent::TeamEdit::Dismiss {
-            position_id,
-            agent_id: recipient.parse().unwrap(),
-        },
-    )
-    .unwrap();
     agent::change_team(
         &db,
         &f.home,
-        version(&serde_json::to_value(team).unwrap()),
+        version(&team),
         agent::TeamEdit::Appoint {
             position_id,
             agent_id: sender_agent.parse().unwrap(),
@@ -3023,8 +3268,8 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         .as_array()
         .unwrap();
     assert_eq!(seats.len(), 1);
-    assert_eq!(seats[0]["position_id"], position["id"]);
-    assert_eq!(seats[0]["kind"], "specialist");
+    assert_eq!(seats[0]["position_id"], json!(position_id));
+    assert_eq!(seats[0]["kind"], "project_lead");
     assert_eq!(seats[0]["prompt"], "检查测试记录。");
     assert_eq!(current["revision"], envelope["revision"]);
     let local = db.mailbox_send(&manager, None, "用户从工作区写信").unwrap();
@@ -3041,24 +3286,6 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         )["error"]["code"],
         "identity_mismatch"
     );
-    let team =
-        serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"][0].clone();
-    let chief = team["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["kind"] == "chief")
-        .unwrap();
-    agent::change_team(
-        &db,
-        &f.home,
-        version(&team),
-        agent::TeamEdit::Appoint {
-            position_id: serde_json::from_value(chief["id"].clone()).unwrap(),
-            agent_id: recipient.parse().unwrap(),
-        },
-    )
-    .unwrap();
     let create = json!({"title":"复核试用反馈","request_id":"review-feedback"});
     let mine = json!({"kind":"task","assigned":true});
     assert_eq!(
@@ -3296,8 +3523,8 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     );
     system_client.finish();
     assert_eq!(
-        manager.ok("session_messages", message(&system))["messages"][0]["content"],
-        "needle system-secret"
+        manager.call("session_messages", message(&system))["error"]["code"],
+        "permission_denied"
     );
     assert_eq!(
         manager.ok(
@@ -3307,18 +3534,12 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         "noending-system"
     );
     assert_eq!(
-        manager.ok("session_search", json!({"query":"system-secret"}))["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        manager.ok("session_search", json!({"query":"system-secret"}))["items"],
+        json!([])
     );
     let context = |id: &str| json!({"kind":"session","id":id,"mode":"regenerate"});
-    let c = manager.ok("summary_context", context(&other));
-    let input = json!({"context_id":c["context_id"],"input":c["inputs"][0]["name"]});
-    assert!(manager.ok("summary_input", input.clone())["records"].is_array());
     assert_eq!(
-        ordinary.call("summary_input", input.clone())["error"]["code"],
+        manager.call("summary_context", context(&other))["error"]["code"],
         "permission_denied"
     );
     assert_eq!(
@@ -3336,29 +3557,12 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         .unwrap()
         .iter()
         .any(|p| p["target_id"] == "noending-system"));
-    let steward = team["positions"]
+    let chief = team["positions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["kind"] == "specialist")
+        .find(|p| p["kind"] == "chief")
         .unwrap();
-    agent::change_team(
-        &db,
-        &f.home,
-        RoleVersion {
-            id: team["id"].as_str().unwrap().into(),
-            revision: team["revision"].as_str().unwrap().into(),
-        },
-        TeamEdit::Dismiss {
-            agent_id: serde_json::from_value(steward["members"][0].clone()).unwrap(),
-            position_id: serde_json::from_value(steward["id"].clone()).unwrap(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        manager.call("summary_input", input)["error"]["code"],
-        "permission_denied"
-    );
     assert_eq!(
         manager.call("session_messages", message(&other))["error"]["code"],
         "permission_denied"
@@ -3404,7 +3608,7 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
             [members.to_string()],
         )
         .unwrap();
-    let mora = serde_json::from_value(steward["members"][0].clone()).unwrap();
+    let mora = serde_json::from_value(chief["members"][0].clone()).unwrap();
     let change_role = |kind: &str, target: Option<&str>, appoint: bool| {
         let team = serde_json::to_value(agent::list_teams(&db, &f.home).unwrap()).unwrap()["teams"]
             [0]
@@ -3550,6 +3754,13 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     }
     change_role("task_lead", Some("release"), false);
     change_role("project_lead", Some("b"), true);
+    let c = manager.ok("summary_context", context(&other));
+    let input = json!({"context_id":c["context_id"],"input":c["inputs"][0]["name"]});
+    assert!(manager.ok("summary_input", input.clone())["records"].is_array());
+    assert_eq!(
+        ordinary.call("summary_input", input.clone())["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         manager.ok("session_messages", message(&other))["messages"][0]["content"],
         "needle B"
@@ -3587,6 +3798,11 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     );
     let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(cli["data"]["responsible_agent"], lead);
+    change_role("project_lead", Some("b"), false);
+    assert_eq!(
+        manager.call("summary_input", input)["error"]["code"],
+        "permission_denied"
+    );
     manager.finish();
     ordinary.finish();
     unassigned.finish();
@@ -3648,4 +3864,384 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
         client.finish();
         assert!(!fixture.home.db_path.exists());
     }
+}
+
+#[test]
+fn team_membership_rechecks_the_chief_and_shares_cli_mcp_receipts() {
+    use noending_lib::agent::{change_team, TeamEdit};
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "manager");
+    let member = db.get_setting("agent.preset.ned.id").unwrap().unwrap();
+    let peer = db
+        .upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            "peer",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let _host = support::session_desktop(&f.home, &["manager", &peer]);
+    let mut manager = f.start_as("manager");
+    let mut ordinary = f.start_as(&peer);
+    let cli = |args: &[&str]| {
+        let mut command = support::command_as(env!("CARGO_BIN_EXE_ne"), "manager");
+        let output = command
+            .args(["--home", f.home.root.to_str().unwrap(), "team"])
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let before = manager.ok("team_show", json!({}));
+    let revision = before["revision"].as_str().unwrap();
+    assert!(before["member_ids"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(member)));
+    let chief = &before["positions"][0];
+    let incumbent = &chief["members"][0];
+    let remove = json!({"agent_id":member,"revision":revision,"request_id":"remove"});
+    assert_eq!(
+        ordinary.call("team_remove_member", remove.clone())["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        cli(&["remove-member", &member])["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        manager.call(
+            "team_remove_member",
+            json!({"agent_id":incumbent,"revision":revision})
+        )["error"]["code"],
+        "operation_rejected"
+    );
+    assert_eq!(
+        manager.call(
+            "team_remove_member",
+            json!({"agent_id":member,"revision":revision,"file_permissions":{"vault":true}})
+        )["error"]["code"],
+        "invalid_arguments"
+    );
+    let removed = cli(&[
+        "remove-member",
+        &member,
+        "--revision",
+        revision,
+        "--request-id",
+        "remove",
+    ]);
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert_eq!(
+        removed["data"],
+        json!({"action":"remove_member","agent_id":member,"request_id":"remove"})
+    );
+    let replay = manager.call("team_remove_member", remove.clone());
+    assert_eq!(replay["request_id"], "remove");
+    assert_eq!(
+        replay["data"],
+        json!({"action":"remove_member","agent_id":member})
+    );
+    let current = manager.ok("team_show", json!({}));
+    assert!(!current["member_ids"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(member)));
+    assert_eq!(current["positions"], before["positions"]);
+    assert_eq!(
+        manager.call("team_add_member", remove.clone())["error"]["code"],
+        "request_conflict"
+    );
+    assert_eq!(
+        manager.call(
+            "team_add_member",
+            json!({"agent_id":member,"revision":revision})
+        )["error"]["code"],
+        "operation_rejected"
+    );
+    let add = json!({"agent_id":member,"revision":current["revision"],"request_id":"add"});
+    assert_eq!(
+        ordinary.call("team_add_member", add.clone())["error"]["code"],
+        "permission_denied"
+    );
+    let added = manager.ok("team_add_member", add.clone());
+    assert_eq!(added, json!({"action":"add_member","agent_id":member}));
+    assert_eq!(
+        cli(&[
+            "add-member",
+            &member,
+            "--revision",
+            current["revision"].as_str().unwrap(),
+            "--request-id",
+            "add"
+        ])["data"],
+        json!({"action":"add_member","agent_id":member,"request_id":"add"})
+    );
+    let restored = manager.ok("team_show", json!({}));
+    assert_eq!(
+        restored["member_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|id| **id == member)
+            .count(),
+        1
+    );
+    assert_eq!(restored["positions"], before["positions"]);
+    let after = change_team(
+        &db,
+        &f.home,
+        serde_json::from_value(json!({
+            "id":restored["id"],"revision":restored["revision"]
+        }))
+        .unwrap(),
+        TeamEdit::Dismiss {
+            agent_id: serde_json::from_value(incumbent.clone()).unwrap(),
+            position_id: serde_json::from_value(chief["id"].clone()).unwrap(),
+        },
+    )
+    .unwrap();
+    let latest = serde_json::to_value(after).unwrap();
+    assert_eq!(
+        manager.call("team_add_member", add)["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.call(
+            "team_remove_member",
+            json!({"agent_id":member,"revision":latest["revision"]})
+        )["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        manager.ok("team_show", json!({}))["member_ids"],
+        restored["member_ids"]
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn external_membership_catalog_requires_a_verified_origin() {
+    let f = Fixture::new();
+    let db = std::sync::Arc::new(Db::open(&f.home.db_path).unwrap());
+    support::workspace_manager(&db, &f.home, "manager");
+    let team =
+        serde_json::to_value(noending_lib::agent::list_teams(&db, &f.home).unwrap()).unwrap();
+    let member = db.get_setting("agent.preset.ned.id").unwrap().unwrap();
+    let _host = noending_lib::session_control::DesktopHost::start_with_external_sessions(
+        &f.home,
+        db,
+        |_, _| unreachable!(),
+        || {},
+    )
+    .unwrap();
+    let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+    command.env("NOENDING_EXTERNAL_HOST", "codex");
+    let mut client = Client::start(command);
+    let catalog = client.request("tools/list", json!({}));
+    let catalog = catalog["result"]["tools"].as_array().unwrap();
+    assert!(catalog
+        .iter()
+        .any(|tool| tool["name"] == "agent_session_start"));
+    let spoofed = client.call_with_meta(
+        "agent_session_start",
+        json!({"agent_id":member,"tool":"codex","message":"未验证外部来源"}),
+        Some(json!({"threadId":"manager"})),
+    );
+    assert_eq!(spoofed["error"]["code"], "desktop_unavailable", "{spoofed}");
+    for name in ["team_add_member", "team_remove_member"] {
+        let tool = catalog.iter().find(|item| item["name"] == name).unwrap();
+        assert!(tool["inputSchema"]["properties"]["request_id"].is_object());
+        let response = client.call_with_meta(
+            name,
+            json!({"agent_id":member,"revision":team["teams"][0]["revision"]}),
+            Some(json!({"threadId":"manager"})),
+        );
+        assert_eq!(
+            response["error"]["code"], "desktop_unavailable",
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private_history() {
+    use noending_lib::{
+        agent,
+        session_control::{ControlCommand, DesktopHost},
+        storage::new_id,
+        workspace::project,
+    };
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    let caller = new_id();
+    support::workspace_manager(&db, &f.home, &caller);
+    let chief = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let member = db.get_setting("agent.preset.ned.id").unwrap().unwrap();
+    let archive = agent::directory(&f.home)
+        .join(&member)
+        .canonicalize()
+        .unwrap();
+    let (path, project): (String, String) = db
+        .read()
+        .query_row(
+            "SELECT workspace_path_id,project_id FROM project_agents WHERE agent_id=?1",
+            [&member],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let previous = db
+        .upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            "private-history",
+            None,
+            archive.to_str(),
+            Some(&path),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+
+    // A terminal handle is deliberately different from its verified session identity.
+    let identity = json!({"session_id":caller,"identity_revision":0,"agent_id":chief});
+    let (tx, rx) = mpsc::channel();
+    let _host = DesktopHost::start(&f.home, move |command, terminal| match command {
+        ControlCommand::VerifyAgentSession { access }
+            if terminal.as_deref() == Some("dispatch-terminal")
+                && access == "test-access-dispatch-terminal" =>
+        {
+            Ok(identity.clone())
+        }
+        ControlCommand::Start(options) => {
+            let id = new_id();
+            tx.send((id.clone(), options)).unwrap();
+            Ok(json!({"launch":{"terminal_id":id},"session_id":null,"binding":"pending"}))
+        }
+        _ => panic!("unexpected desktop operation {command:?}"),
+    })
+    .unwrap();
+    let mut client = f.start_as("dispatch-terminal");
+    let message = "复核发布记录\n按原文保留 $() 和空格";
+    let args =
+        json!({"agent_id":member,"tool":"codex","message":message,"request_id":"dispatch-once"});
+    let start = client.ok("agent_session_start", args.clone());
+    let (id, options) = rx.try_recv().unwrap();
+    assert_eq!(
+        start,
+        json!({"launch":{"terminal_id":id},"session_id":null,"binding":"pending"})
+    );
+    assert_eq!(options.tool, "codex");
+    assert!(options.runtime.is_none());
+    assert_eq!(PathBuf::from(options.cwd), archive);
+    let prompt = options.message.unwrap();
+    assert!(
+        prompt.contains(&caller) && prompt.contains(&chief) && prompt.ends_with(message),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("dispatch-terminal"));
+
+    let file = f.root.join("调度 内容.txt");
+    std::fs::write(&file, message).unwrap();
+    for (flag, value) in [("--message", message), ("--file", file.to_str().unwrap())] {
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "dispatch-terminal")
+            .args([
+                "--home",
+                f.home.root.to_str().unwrap(),
+                "agent",
+                "start",
+                &member,
+                "--tool",
+                "codex",
+                flag,
+                value,
+                "--request-id",
+                "dispatch-once",
+            ])
+            .output()
+            .unwrap();
+        let replay: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{replay}");
+        assert_eq!(replay["data"]["launch"], start["launch"]);
+        assert_eq!(replay["data"]["request_id"], "dispatch-once");
+    }
+    let mut changed = args.clone();
+    changed["message"] = json!("另一份任务");
+    assert_eq!(
+        client.call("agent_session_start", changed)["error"]["code"],
+        "request_conflict"
+    );
+
+    for (key, value) in [
+        ("cwd", json!(archive)),
+        ("runtime", json!({})),
+        ("session_id", json!(previous)),
+        ("sender_agent_id", json!(member)),
+        ("from_session_id", json!(previous)),
+        ("member_origin", json!({})),
+    ] {
+        let mut forged = args.clone();
+        forged[key] = value;
+        let result = client.call("agent_session_start", forged);
+        assert_eq!(
+            result["error"]["code"], "invalid_arguments",
+            "{key}: {result}"
+        );
+    }
+    for (tool, input) in [
+        (
+            "session_start",
+            json!({"tool":"codex","cwd":archive,"message":message}),
+        ),
+        ("session_resume", json!({"id":previous})),
+        ("session_messages", json!({"id":previous})),
+    ] {
+        let result = client.call(tool, input);
+        assert_eq!(
+            result["error"]["code"], "permission_denied",
+            "{tool}: {result}"
+        );
+    }
+
+    project::set_project_archived(&db, &project, true).unwrap();
+    assert_eq!(
+        client.call("agent_session_start", args.clone())["error"]["code"],
+        "permission_denied"
+    );
+    project::set_project_archived(&db, &project, false).unwrap();
+    assert_eq!(client.ok("agent_session_start", args.clone()), start);
+    let moved = f.root.join("unavailable-profile");
+    std::fs::rename(&archive, &moved).unwrap();
+    let mut unavailable = args.clone();
+    unavailable["request_id"] = json!("missing-archive");
+    let denied = client.call("agent_session_start", unavailable);
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    assert!(!archive.exists());
+    std::fs::rename(moved, &archive).unwrap();
+
+    let team = client.ok("team_show", json!({}));
+    client.ok(
+        "team_remove_member",
+        json!({"agent_id":member,"revision":team["revision"]}),
+    );
+    for request in ["dispatch-once", "after-removal"] {
+        let mut removed = args.clone();
+        removed["request_id"] = json!(request);
+        assert_eq!(
+            client.call("agent_session_start", removed)["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert!(
+        rx.try_recv().is_err(),
+        "a retry or a denied operation launched another terminal"
+    );
+    client.finish();
 }

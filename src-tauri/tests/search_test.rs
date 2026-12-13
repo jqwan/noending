@@ -882,7 +882,7 @@ fn navigation_lookup_with_context_discovers_disk_skills() {
 
 #[test]
 fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
-    use noending::agent::{self, RoleContent, RoleTemplateInput};
+    use noending::agent;
     use noending::search::{
         navigation::lookup_with_context,
         objects::{matching_ids, ObjectKind},
@@ -900,19 +900,12 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     ))
     .unwrap();
 
-    let role = agent::save_role_template(
-        &home,
-        RoleTemplateInput {
-            template_name: "Release Role".into(),
-            content: RoleContent {
-                name: "Reviewer".into(),
-                description: String::new(),
-                prompt: String::new(),
-            },
-        },
-        None,
-    )
-    .unwrap();
+    let retired_id = uuid::Uuid::new_v4().to_string();
+    let retired_root = home.root.join("role-templates");
+    std::fs::create_dir_all(&retired_root).unwrap();
+    let retired_file = retired_root.join(format!("{retired_id}.toml"));
+    let source = format!("schema_version = 1\nid = \"{retired_id}\"\ntemplate_name = \"Release Role\"\nname = \"Reviewer\"\n");
+    std::fs::write(&retired_file, &source).unwrap();
     let agent_id = uuid::Uuid::new_v4();
     let project_id = "registered-agent-project";
     db.upsert_project(&support::project(project_id.into(), "Release Agent"))
@@ -947,6 +940,40 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     )
     .unwrap();
     let lookup = |query| lookup_with_context(&db, query, Some(&roots), Some(&home)).unwrap();
+    let finds_team = || {
+        lookup("Release Agent")
+            .items
+            .iter()
+            .any(|item| item.kind == ObjectKind::Team)
+    };
+    assert!(!finds_team());
+    let team = agent::change_team(
+        &db,
+        &home,
+        serde_json::from_value(
+            serde_json::json!({"id":team_id,"revision":catalog["teams"][0]["revision"]}),
+        )
+        .unwrap(),
+        agent::TeamEdit::AddMember { agent_id },
+    )
+    .unwrap();
+    assert!(finds_team());
+    let current = serde_json::to_value(team).unwrap();
+    agent::change_team(
+        &db,
+        &home,
+        serde_json::from_value(serde_json::json!({"id":team_id,"revision":current["revision"]}))
+            .unwrap(),
+        agent::TeamEdit::RemoveMember { agent_id },
+    )
+    .unwrap();
+    assert!(!finds_team());
+    assert!(!lookup(&retired_id)
+        .items
+        .iter()
+        .any(|item| item.ref_id == retired_id));
+    assert!(lookup("Release Role").items.is_empty());
+    assert_eq!(std::fs::read_to_string(retired_file).unwrap(), source);
     let task_matches = lookup("Singular Verification Task").items;
     assert!(task_matches.iter().any(|item| item.ref_id == "unique-task"));
     assert!(task_matches
@@ -987,11 +1014,6 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
         (project_id, ObjectKind::Agent, project_id),
         ("ordinary-project", ObjectKind::Project, "ordinary-project"),
         (team_id.as_str(), ObjectKind::Team, team_id.as_str()),
-        (
-            role.version.id.as_str(),
-            ObjectKind::RoleTemplate,
-            role.version.id.as_str(),
-        ),
         (
             schedule_id.as_str(),
             ObjectKind::ScheduleTemplate,

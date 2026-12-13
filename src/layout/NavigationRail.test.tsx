@@ -29,7 +29,7 @@ it("highlights the section that owns the route and returns to its board when cli
     [{ view: "project", projectId: "p1", fromAgents: true }, "智能体", { view: "projects", agentOnly: true }],
     [{ view: "team-roles" }, "团队与模板", { view: "team-roles" }],
     [{ view: "team", teamId: "release" }, "团队与模板", { view: "team-roles" }],
-    [{ view: "role-template", templateId: "review" }, "团队与模板", { view: "team-roles", tab: "templates" }],
+    [{ view: "agent-template", templateId: "review" }, "团队与模板", { view: "team-roles", tab: "agent-templates" }],
     [{ view: "team-roles", tab: "schedule-templates" }, "团队与模板", { view: "team-roles", tab: "schedule-templates" }],
     [{ view: "schedule-template", templateId: "heartbeat" }, "团队与模板", { view: "team-roles", tab: "schedule-templates" }],
     [{ view: "skill", resourceId: "skill1" }, "技能", { view: "skills" }],

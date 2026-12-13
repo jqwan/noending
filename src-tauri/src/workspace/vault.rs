@@ -240,6 +240,9 @@ pub(crate) mod mac {
                 {
                     continue
                 }
+                // Keep protecting and relocating old files without creating
+                // an unused directory or alias on a new workspace.
+                (None, None) if old == "role-templates" => continue,
                 (s, None) if s.is_none_or(|t| t.is_dir()) => {}
                 (Some(s), Some(d))
                     if managed && s.is_dir() && d.is_symlink() && dest.read_link()? == alias => {}
@@ -338,6 +341,20 @@ mod tests {
     use super::*;
     use crate::workspace::home::NoEndingHome;
     use std::fs;
+
+    #[test]
+    fn new_workspace_does_not_create_retired_template_storage() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        for _ in 0..2 {
+            mac::migrate(&home).unwrap();
+            assert!(root.join("teams").is_dir());
+            assert!(root.join("role-templates").symlink_metadata().is_err());
+            assert!(!root.join("vault/role-templates").exists());
+        }
+    }
 
     #[test]
     fn vault_preserves_legacy_cwd_and_connector_and_refuses_conflicts() {
@@ -548,6 +565,9 @@ mod tests {
         let layer = WorkspaceLayer::new(&home);
         agent::prepare_preset_profiles(&db, &home, &layer, &roots).unwrap();
         let first = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
+        assert_eq!(first.member_ids.len(), 5);
+        let paths_before = db.list_workspace_paths().unwrap().len();
+        assert_eq!(paths_before, first.member_ids.len());
         let id = first
             .positions
             .iter()
@@ -581,6 +601,8 @@ mod tests {
         );
         let current = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
         assert_eq!(first.version.revision, current.version.revision);
+        assert_eq!(current.member_ids, first.member_ids);
+        assert_eq!(db.list_workspace_paths().unwrap().len(), paths_before);
         assert_eq!(agent::session_agent_id(&db, &session).unwrap(), Some(id));
         let native = path.canonicalize().unwrap();
         assert_eq!(
@@ -606,6 +628,6 @@ mod tests {
         )
         .unwrap();
         assert_ne!(second.id, project);
-        assert_eq!(db.list_workspace_paths().unwrap().len(), 2);
+        assert_eq!(db.list_workspace_paths().unwrap().len(), paths_before + 1);
     }
 }

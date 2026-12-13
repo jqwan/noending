@@ -130,10 +130,10 @@ afterEach(cleanup);
 it("edits project lead duties, assigns one agent and clears the same seat", async () => {
   const seat: TeamPosition = {
     id: "project-lead", kind: "project_lead", target_id: "p1", name: "Test Project", revision: "1",
-    description: "", prompt: "", template: null, customized: false, members: [],
+    description: "", prompt: "", members: [],
   };
   let team: Team = {
-    id: "release", name: "发布组", revision: "1", description: "", guidelines: "",
+    id: "release", name: "发布组", revision: "1", description: "", guidelines: "", member_ids: ["other"],
     positions: [{ ...seat, id: "other-lead", target_id: "p2", name: "其他项目", members: ["other"] }, seat],
   };
   vi.mocked(api.listTeams).mockImplementation(async () => ({ teams: [team], unreadable_teams: [] }));
@@ -258,6 +258,7 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
     soul: { content: "价值观", revision: "soul-hash", state: "current" },
     heartbeat: { content: "- 复查跟进任务。", revision: "heartbeat-hash", state: "current" },
     user: { content: "", revision: null, state: "missing" },
+    peers: { content: "", revision: null, state: "missing" },
     intro: { content: "", revision: null, state: "missing" },
     workspace_path_id: "wp-linked",
   } };
@@ -414,13 +415,14 @@ describe("ProjectDetail", () => {
 
   it("publishes only chosen profile sessions and addresses their mailbox from the public card", async () => {
     const detail = agentProject();
+    const specialty = "跨平台回归、用户体验测试";
     detail.agent.intro = { content: "可以找我做验收", revision: "first", state: "current" };
     detail.sessions.push({ ...detail.sessions[1], id: "archived", title: "已归档会话", archived_at: "2026-10-01T00:00:00Z" });
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     const contact = { session_id: "archive-session", label: "交付验收", responsibility: "安排复测", is_default: true };
     vi.mocked(api.updateAgentProfile).mockImplementationOnce(async () => {
       const agent = { ...detail.agent, intro: { ...detail.agent.intro, revision: "second" },
-        positions: ["测试总监"], contacts: [contact], identity: "# Test Project\n\n## 联系会话" };
+        specialty, positions: ["任务负责人 · 合并验收"], contacts: [contact], identity: "# Test Project\n\n## 联系会话" };
       vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent });
       return agent;
     });
@@ -435,10 +437,15 @@ describe("ProjectDetail", () => {
     expect(submit).toHaveProperty("disabled", true);
     fireEvent.change(edit.getByLabelText("公开名称 1"), { target: { value: contact.label } });
     fireEvent.change(edit.getByLabelText("会话分工 1"), { target: { value: contact.responsibility } });
+    const expertise = edit.getByRole("textbox", { name: "职业专长" });
+    fireEvent.change(expertise, { target: { value: "字".repeat(81) } });
+    expect(submit).toHaveProperty("disabled", true);
+    fireEvent.change(expertise, { target: { value: specialty } });
     fireEvent.click(submit);
     await card.findByText("安排复测");
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "first", { file: "card", content: detail.agent.intro.content, contacts: [contact] });
-    expect(card.getByText("测试总监")).toBeTruthy();
+    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "first", { file: "card", content: detail.agent.intro.content, specialty, contacts: [contact] });
+    expect(card.getByText(specialty)).toBeTruthy();
+    expect(card.getByText("任务负责人 · 合并验收")).toBeTruthy();
     expect(card.getByTitle("交付验收会话 ID · archive-session")).toBeTruthy();
     fireEvent.click(card.getByRole("button", { name: "查看 IDENTITY.md" }));
     expect(card.getByText(/## 联系会话/)).toBeTruthy();
@@ -527,11 +534,60 @@ describe("ProjectDetail", () => {
     expect(section.getByRole("textbox", { name: "USER.md" })).toHaveProperty("value", user.content);
   });
 
+  it("keeps PEERS.md edits and template restores separate from USER.md and the public card", async () => {
+    const detail = agentProject();
+    detail.agent.user = { content: "用户偏好短答", revision: "user-hash", state: "current" };
+    const peersText = "Ned · 1234：关注并发一致性";
+    const templateText = "按名称与 ID 记录印象";
+    const documents = { agents: null, soul: null, heartbeat: null, user: "模板中的用户印象", intro: null };
+    vi.mocked(api.listAgentTemplates).mockResolvedValue({
+      templates: [
+        { id: "legacy", revision: "v1", name: "仅用户印象", documents },
+        { id: "review", revision: "v1", name: "协作模板", documents: { ...documents, peers: templateText } },
+      ],
+      unreadable_templates: [],
+    });
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.updateAgentProfile).mockImplementation(async (_id, revision, patch) => {
+      const peers = { content: patch.content, revision: revision ? "restored" : "peers-hash", state: "current" } as const;
+      const saved = { ...detail.agent, peers };
+      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
+      return saved;
+    });
+    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+
+    const section = within(await screen.findByRole("region", { name: "PEERS.md" }));
+    fireEvent.click(section.getByRole("button", { name: "PEERS.md" }));
+    expect(section.getByText("合作后可按名称和智能体 ID 记录对其他智能体的印象。")).toBeTruthy();
+    fireEvent.click(section.getByRole("button", { name: "编辑 PEERS.md" }));
+    const editor = section.getByRole("textbox", { name: "PEERS.md" });
+    expect(editor).toHaveProperty("value", "");
+    fireEvent.change(editor, { target: { value: peersText } });
+    fireEvent.click(section.getByRole("button", { name: "保存修改" }));
+    await section.findByText(peersText);
+    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", null, { file: "peers", content: peersText });
+    const publicCard = screen.getByRole("region", { name: "公开名片" });
+    expect(publicCard.textContent).not.toContain(peersText);
+    expect(publicCard.textContent).not.toContain(detail.agent.user.content);
+    fireEvent.click(section.getByRole("button", { name: "从模板恢复 PEERS.md" }));
+    const restore = within(screen.getByRole("dialog", { name: "从模板恢复 PEERS.md" }));
+    fireEvent.click(await restore.findByRole("button", { name: "智能体模板：选择模板" }));
+    expect(screen.queryByRole("option", { name: "仅用户印象" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "协作模板" }));
+    expect(restore.getByText(templateText)).toBeTruthy();
+    fireEvent.click(restore.getByRole("button", { name: "确认恢复" }));
+    await section.findByText(templateText);
+    expect(api.updateAgentProfile).toHaveBeenLastCalledWith("p1", "peers-hash", { file: "peers", content: templateText });
+    const user = within(screen.getByRole("region", { name: "USER.md" }));
+    fireEvent.click(user.getByRole("button", { name: "USER.md" }));
+    expect(user.getByText(detail.agent.user.content)).toBeTruthy();
+  });
+
   it("shows individual file-named archive cards only on the agent subpage", async () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
     const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
     await screen.findByRole("button", { name: "智能体详情" });
-    const filenames = ["SOUL.md", "HEARTBEAT.md", "USER.md", "AGENTS.md"];
+    const filenames = ["SOUL.md", "HEARTBEAT.md", "USER.md", "PEERS.md", "AGENTS.md"];
     for (const filename of filenames) {
       expect(screen.queryByRole("region", { name: filename })).toBeNull();
     }

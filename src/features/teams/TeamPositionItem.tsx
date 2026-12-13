@@ -26,7 +26,7 @@ export default function TeamPositionItem({ team, position, agents, navigate, ope
     title={`NoEnding 档案权限 · ${vault ? "已开启" : "未开启"}`}
     onClick={() => open({ mode: "permissions", position })}><Icon name={vault ? "shieldCheck" : "shield"} /></button>;
   const holder = <>
-    {name ? <span className="truncate" title={name}>{name}</span> : <span className="badge warn">空缺</span>}
+    {name ? <span className="truncate" title={name}>{name}</span> : <span className="small muted">空缺</span>}
     {conflict && <span className="badge warn">任命冲突</span>}
   </>;
   const appointment = member
@@ -53,6 +53,5 @@ export default function TeamPositionItem({ team, position, agents, navigate, ope
         title={targetLabel} onClick={() => navigate(target)}><Icon name="arrowRight" /></button>}
       {permissions}{appointment}
     </>}
-    onEdit={edit}
-    onOpenTemplate={template => navigate({ view: "role-template", templateId: template.id, initialTitle: template.template_name })} />;
+    onEdit={edit} />;
 }

@@ -177,9 +177,6 @@ pub fn run() {
                 {
                     eprintln!("[noending] NoEnding skill unavailable: {error}");
                 }
-                if let Err(error) = agent::retire_builtin_role_templates(&home) {
-                    eprintln!("[noending] could not retire built-in role templates: {error}");
-                }
                 if let Err(error) = agent::prepare_preset_agent_templates(&home) {
                     eprintln!("[noending] could not prepare preset agent templates: {error}");
                 }
@@ -411,12 +408,6 @@ pub fn run() {
             commands::agent::list_agent_templates,
             commands::agent::save_agent_template,
             commands::agent::delete_agent_template,
-            commands::agent::list_role_templates,
-            commands::agent::get_role_template,
-            commands::agent::role_template_applications,
-            commands::agent::save_role_template,
-            commands::agent::delete_role_template,
-            commands::agent::apply_role_template,
             commands::agent::list_teams,
             commands::agent::get_session_permissions,
             commands::agent::list_agent_board_profiles,

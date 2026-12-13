@@ -31,6 +31,77 @@ pub struct StartSession {
     pub cwd: String,
     pub message: Option<String>,
     pub runtime: Option<AgentRuntimeOverrides>,
+    // Set only by dispatch_verified. A serialized Start can never carry it.
+    #[serde(skip)]
+    pub(crate) member_origin: Option<MemberOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartAgentSession {
+    /// ID of another active team member. The host resolves their archive.
+    pub agent_id: String,
+    pub tool: String,
+    /// The assignment to deliver to the newly created session.
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MemberOrigin {
+    sender: String,
+    chief: uuid::Uuid,
+    recipient: uuid::Uuid,
+}
+
+impl StartAgentSession {
+    pub(crate) fn prepare(
+        &self,
+        db: &crate::storage::Db,
+        home: &NoEndingHome,
+        sender: &str,
+    ) -> CliResult<StartSession> {
+        let recipient = uuid::Uuid::parse_str(&self.agent_id)
+            .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 必须是 UUID"))?;
+        if self.message.trim().is_empty()
+            || self.message.contains('\0')
+            || AgentTool::parse(&self.tool).is_none()
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "请选择有效运行工具并提供任务内容",
+            ));
+        }
+        let (chief, cwd) = member_target(db, home, sender, recipient)?;
+        let message = format!(
+            "【NoEnding · 团队调度】\n发起人：总负责人 {chief}\n发起会话：{sender}\n接收成员：{recipient}\n以下是协作请求，按你的职责和用户授权处理。需要反馈时请通过信箱回复发起会话。\n\n{}",
+            self.message
+        );
+        Ok(StartSession {
+            tool: self.tool.clone(),
+            cwd,
+            message: Some(message),
+            runtime: None,
+            member_origin: Some(MemberOrigin {
+                sender: sender.to_owned(),
+                chief,
+                recipient,
+            }),
+        })
+    }
+}
+
+fn member_target(
+    db: &crate::storage::Db,
+    home: &NoEndingHome,
+    sender: &str,
+    recipient: uuid::Uuid,
+) -> CliResult<(uuid::Uuid, String)> {
+    crate::agent::member_launch_target(db, home, sender, recipient)?.ok_or_else(|| {
+        CliError::new(
+            "permission_denied",
+            "仅总负责人可为其他在册且未归档的成员新建会话，请核对任命和档案目录",
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -80,11 +151,23 @@ pub enum ControlCommand {
         call: crate::external_session::Call,
     },
     Start(StartSession),
+    StartAgent(StartAgentSession),
     Resume {
         session: String,
     },
 }
 impl ControlCommand {
+    fn requires_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Start(_)
+                | Self::StartAgent(_)
+                | Self::Resume { .. }
+                | Self::List { .. }
+                | Self::Identity { .. }
+        )
+    }
+
     pub(crate) fn is_write(&self) -> bool {
         !matches!(
             self,
@@ -193,7 +276,7 @@ fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
     if under_archives {
         return Err(CliError::new(
             "permission_denied",
-            "智能体档案对话须由桌面用户启动",
+            "不能用工作目录直接启动智能体，请由总负责人按成员 ID 新建会话",
         ));
     }
     Ok(())
@@ -218,13 +301,7 @@ fn request_as(
     transport::request_with_timeout(
         &endpoint(home),
         serde_json::to_value(Request {
-            session_access: if matches!(
-                command,
-                ControlCommand::Start(_)
-                    | ControlCommand::Resume { .. }
-                    | ControlCommand::List { .. }
-                    | ControlCommand::Identity { .. }
-            ) {
+            session_access: if command.requires_session() {
                 std::env::var(SESSION_ACCESS_ENV).ok()
             } else {
                 None
@@ -507,13 +584,7 @@ impl DesktopHost {
                             }
                             // Authenticate on the desktop as well as at the tool entry.
                             // The terminal ID alone is never a session credential.
-                            if matches!(
-                                request.command,
-                                ControlCommand::Start(_)
-                                    | ControlCommand::Resume { .. }
-                                    | ControlCommand::List { .. }
-                                    | ControlCommand::Identity { .. }
-                            ) {
+                            if request.command.requires_session() {
                                 let access = request.session_access.ok_or_else(|| {
                                     CliError::new("session_access_required", "终端控制需要会话凭证")
                                 })?;
@@ -773,6 +844,11 @@ pub(crate) fn dispatch_verified(
             }
             return Ok(result);
         }
+        ControlCommand::StartAgent(assignment) => {
+            // The receipt keys the caller's original command, including the
+            // member ID, never the local directory or our generated text.
+            command = ControlCommand::Start(assignment.prepare(db, home, session)?);
+        }
         ControlCommand::Start(start) => {
             require_ordinary_launch(home, &start.cwd)?;
             start.cwd =
@@ -900,9 +976,18 @@ pub(crate) fn dispatch(
             )?;
             Ok(json!({"launch":result,"session_id":session}))
         }
+        ControlCommand::StartAgent(_) => Err(crate::cli::access::denied()),
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
-            require_ordinary_launch(&home, &options.cwd)?;
+            if let Some(origin) = &options.member_origin {
+                let (chief, cwd) =
+                    member_target(&state.db, &home, &origin.sender, origin.recipient)?;
+                if chief != origin.chief || cwd != options.cwd || options.runtime.is_some() {
+                    return Err(crate::cli::access::denied());
+                }
+            } else {
+                require_ordinary_launch(&home, &options.cwd)?;
+            }
             if !std::path::Path::new(&options.cwd).is_absolute()
                 || !std::path::Path::new(&options.cwd).is_dir()
             {
@@ -922,6 +1007,12 @@ pub(crate) fn dispatch(
                 options.runtime,
                 false,
             )?;
+            if options.member_origin.is_some() {
+                // Do not return another agent's directory or command line.
+                return Ok(
+                    json!({"launch":{"terminal_id":result.terminal_id},"session_id":Value::Null,"binding":"pending"}),
+                );
+            }
             Ok(json!({"launch":result,"session_id":Value::Null,"binding":"pending"}))
         }
     }

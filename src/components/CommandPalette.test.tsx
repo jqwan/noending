@@ -23,7 +23,6 @@ const cases: { entry: NavigationItem; route: Route }[] = [
   { entry: item({ kind: "skill", ref_id: "review", title: "Review Skill", hint: "Code review helper", agent: null }), route: { view: "skill", resourceId: "review", initialTitle: "Review Skill" } },
   { entry: item({ kind: "agent", ref_id: "ap", title: "Mom", agent: null }), route: { view: "project", projectId: "ap", initialTitle: "Mom", entry: "agent", fromAgents: true } },
   { entry: item({ kind: "team", ref_id: "team", title: "Release Team", agent: null }), route: { view: "team", teamId: "team", initialTitle: "Release Team" } },
-  { entry: item({ kind: "role_template", ref_id: "role", title: "Reviewer", agent: null }), route: { view: "role-template", templateId: "role", initialTitle: "Reviewer" } },
   { entry: item({ kind: "schedule_template", ref_id: "schedule", title: "Heartbeat", agent: null }), route: { view: "schedule-template", templateId: "schedule", initialTitle: "Heartbeat" } },
   { entry: item({ kind: "package", ref_id: "package", title: "Toolkit", agent: null }), route: { view: "package", packageId: "package", initialTitle: "Toolkit" } },
 ];
@@ -39,6 +38,17 @@ it("opens the appropriate detail for each kind in a mixed result list", async ()
     expect(navigate).toHaveBeenLastCalledWith(route);
   }
   expect(onClose).toHaveBeenCalledTimes(cases.length);
+});
+
+it("ignores obsolete object kinds while keeping current results keyboard-accessible", async () => {
+  const removed = item({ kind: "obsolete" as NavigationItem["kind"], title: "旧收藏" });
+  vi.mocked(api.lookupNavigation).mockResolvedValue({ items: [removed, item()], has_more: false });
+  const navigate = vi.fn();
+  render(<CommandPalette navigate={navigate} onClose={vi.fn()} />);
+  await screen.findByRole("option", { name: /Codex/ });
+  expect(screen.queryByText("旧收藏")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  expect(navigate).toHaveBeenCalledWith({ view: "agent-tools", agent: "codex" });
 });
 
 it("discards superseded lookup responses and never opens a stale result while typing", async () => {

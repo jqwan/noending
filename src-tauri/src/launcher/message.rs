@@ -18,7 +18,7 @@ pub fn prepare(message: &str) -> Result<PreparedMessage> {
     let file = RuntimeFile::create(message.as_bytes(), "txt")
         .map_err(|e| other(format!("保存长消息失败：{e}")))?;
     let text = format!(
-        "请读取以下 UTF-8 文本文件，将文件全文作为本次用户消息处理：\n{}",
+        "请读取以下 UTF-8 文本文件，按原文注明的来源和权限处理整条消息。\n{}",
         file.path().display()
     );
     if text.encode_utf16().count() > INLINE_MESSAGE_LIMIT {
@@ -45,6 +45,7 @@ mod tests {
             let path = file.path().to_owned();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             assert!(prepared.text.contains(path.to_str().unwrap()));
+            assert!(!prepared.text.contains("用户消息"));
             assert!(prepared.text.encode_utf16().count() <= 2000);
             drop(file);
             assert!(!path.exists());

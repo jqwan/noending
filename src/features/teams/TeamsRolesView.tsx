@@ -11,9 +11,8 @@ import { useViewPreference, useViewScroll, useViewState } from "../../hooks/useV
 import PageHeader from "../../layout/PageHeader";
 import { FileWarnings } from "./RoleControls";
 import ScheduleTemplatesBoard from "../schedules/ScheduleTemplatesBoard";
-import { TemplateForm } from "./TeamForms";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
-import { rememberRoleTemplate, roleTemplateCatalogResource, useWorkspaceTeam } from "./teamResources";
+import { useTeamAgents, useWorkspaceTeam } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { DetailLoading } from "../../components/DetailSection";
 import { TeamActions, TeamOverview } from "./TeamDetailView";
@@ -24,25 +23,13 @@ type BoardEntry = { id: string; name: string; description: string; meta?: string
 type BoardMode = "cards" | "list";
 const boardTabs: { tab: TeamRolesTab; label: string; icon: IconName }[] = [
   { tab: "teams", label: "团队", icon: "team" },
-  { tab: "templates", label: "职位模板", icon: "file" },
   { tab: "schedule-templates", label: "指令模板", icon: "clock" },
   { tab: "agent-templates", label: "智能体模板", icon: "spark" },
 ];
 
-const boardFilters = {
-  templates: {
-    label: "提示词",
-    options: [
-      { value: "all", label: "全部" }, { value: "written", label: "已填写" }, { value: "blank", label: "未填写" },
-    ],
-  },
-  "agent-templates": {
-    label: "档案文档",
-    options: [
-      { value: "all", label: "全部" }, { value: "written", label: "已填写" }, { value: "blank", label: "未填写" },
-    ],
-  },
-};
+const documentFilters = [
+  { value: "all", label: "全部" }, { value: "written", label: "已填写" }, { value: "blank", label: "未填写" },
+];
 
 export default function TeamsRolesView({ tab = "teams", navigate }: {
   tab?: TeamRolesTab; navigate: (route: Route) => void;
@@ -54,7 +41,8 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
   const schedules = tab === "schedule-templates";
   const agents = tab === "agent-templates";
   const team = useWorkspaceTeam(teams);
-  const action = schedules ? "新建指令模板" : agents ? "新建智能体模板" : "新建职位模板";
+  const roster = useTeamAgents(teams && Boolean(team.team));
+  const action = schedules ? "新建指令模板" : "新建智能体模板";
   const content = <div className={teams ? "main detail-page" : "main board-page"}>
     <PageHeader title={(teams && team.team?.name) || "团队与模板"} icon={<Icon name="team" />} navigation={
       <div className="settings-seg icon-seg" role="group" aria-label="团队与模板子页">
@@ -64,83 +52,57 @@ export default function TeamsRolesView({ tab = "teams", navigate }: {
           <Icon name={item.icon} />
         </button>)}
       </div>
-    } actions={teams ? team.team && <TeamActions team={team.team} retry={team.retry} /> : <button type="button" className="btn ghost icon-button" aria-label={action} title={action}
+    } actions={teams ? team.team && <TeamActions team={team.team} retry={() => { team.retry(); roster.retry(); }} /> : <button type="button" className="btn ghost icon-button" aria-label={action} title={action}
       onClick={() => setCreatingTab(tab)}><Icon name="plus" /></button>} />
     {teams && <>
       {team.error && <ReadFailure message={`读取团队失败。${team.error}`} retry={team.retry} />}
       <FileWarnings failures={team.value?.unreadable_teams ?? []} message="读取团队配置时发现问题。" />
       {!team.value && !team.error && <DetailLoading>正在读取团队…</DetailLoading>}
       {team.value && !team.team && <EmptyState title="当前团队不可用。" />}
-      {team.team && <TeamOverview team={team.team} navigate={navigate} />}
+      {team.team && <TeamOverview team={team.team} agents={roster} navigate={navigate} />}
     </>}
-    {tab === "templates" && <TemplatesBoard navigate={navigate} />}
     {schedules && <ScheduleTemplatesBoard navigate={navigate} creating={creating} onCloseCreate={closeCreate} />}
     {agents && <AgentTemplatesBoard navigate={navigate} />}
-    {creating && !schedules && <ActionDialog key={tab} wide title={action} onClose={closeCreate}>
-      {({ busy, onCancel, run }) => agents ? <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
-          const template = await api.saveAgentTemplate(input);
-          changeAgentTemplateCatalog(template.id, template);
-          navigate({ view: "agent-template", templateId: template.id, initialTitle: template.name });
-        })} />
-        : <TemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
-          const template = await api.saveRoleTemplate(input);
-          rememberRoleTemplate(template);
-          navigate({ view: "role-template", templateId: template.id, initialTitle: template.template_name });
-        })} />}
+    {creating && agents && <ActionDialog wide title={action} onClose={closeCreate}>
+      {({ busy, onCancel, run }) => <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
+        const template = await api.saveAgentTemplate(input);
+        changeAgentTemplateCatalog(template.id, template);
+        navigate({ view: "agent-template", templateId: template.id, initialTitle: template.name });
+      })} />}
     </ActionDialog>}
   </div>;
   return <DetailPanelProvider kind="team" enabled={teams && Boolean(team.team)}>{content}</DetailPanelProvider>;
-}
-
-function TemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
-  const { value, error, retry } = useResourceRead(roleTemplateCatalogResource, "catalog");
-  const entries = value?.templates.map((template): BoardEntry => ({
-    id: template.id, name: template.template_name, description: template.description, meta: template.name,
-    category: template.prompt.trim() ? "written" : "blank",
-    search: [template.template_name, template.name, template.description, template.prompt],
-    route: { view: "role-template", templateId: template.id, initialTitle: template.template_name },
-  }));
-  return <DirectoryBoard tab="templates" label="职位模板" icon="file" entries={entries} navigate={navigate}
-    warnings={value?.unreadable_templates} error={error} retry={retry} searchHint="名称、简介、提示词或 ID" />;
 }
 
 function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
   const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
   const entries = value?.templates.map((template): BoardEntry => {
     const documents = agentDocuments.filter(({ file }) => template.documents[file] != null);
+    const specialty = template.documents.specialty?.trim() ?? "";
     return {
-      id: template.id, name: template.name, description: documents.map(({ filename }) => filename).join(" · "),
+      id: template.id, name: template.name, description: specialty || documents.map(({ filename }) => filename).join(" · "),
       meta: `${documents.length} 份文档`, category: documents.length ? "written" : "blank",
-      search: [template.name, ...documents.map(({ filename }) => filename)],
+      search: [template.name, specialty, ...documents.map(({ filename }) => filename)],
       route: { view: "agent-template", templateId: template.id, initialTitle: template.name },
     };
   });
-  return <DirectoryBoard tab="agent-templates" label="智能体模板" icon="spark" entries={entries} navigate={navigate}
-    warnings={value?.unreadable_templates} error={error} retry={retry} searchHint="名称、文件名或 ID" />;
-}
-
-function DirectoryBoard({ tab, label, icon, entries, searchHint, navigate, warnings, error, retry }: {
-  tab: keyof typeof boardFilters; label: string; icon: IconName; entries?: BoardEntry[]; searchHint: string;
-  navigate: (route: Route) => void; warnings?: string[]; error: string; retry: () => void;
-}) {
-  const key = `team-roles.${tab}`;
+  const key = "team-roles.agent-templates";
   const [query, setQuery] = useViewState(`${key}.query`, "");
   const [mode, setMode] = useViewPreference<BoardMode>(`${key}.mode`, "cards", (value): value is BoardMode => value === "cards" || value === "list");
   const scrollRef = useViewScroll(`${key}.scroll`, entries !== undefined);
-  const { label: filterLabel, options } = boardFilters[tab];
   const [category, setCategory] = useViewPreference(`${key}.category`, "all",
-    (value): value is string => options.some(option => option.value === value));
+    (value): value is string => documentFilters.some(option => option.value === value));
   const term = query.trim().toLocaleLowerCase();
   const filtered = Boolean(term) || category !== "all";
   const rows = entries?.filter(entry => (category === "all" || entry.category === category)
     && (entry.id.toLocaleLowerCase() === term || entry.search.some(value => value.toLocaleLowerCase().includes(term))));
   return <div className="board-scroll" ref={scrollRef}>
-    <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索${label}…（${searchHint}）`} query={query} onQueryChange={setQuery}>
+    <BoardToolbar searchLabel="搜索智能体模板" placeholder="搜索智能体模板…（名称、专长、文件名或 ID）" query={query} onQueryChange={setQuery}>
       <div className="toolbar ws-controls">
         <div className="ws-controls-group">
           <div className="ws-control">
-            <span className="muted small">{filterLabel}</span>
-            <CustomSelect ariaLabel={filterLabel} value={category} onChange={setCategory} options={options} />
+            <span className="muted small">档案文档</span>
+            <CustomSelect ariaLabel="档案文档" value={category} onChange={setCategory} options={documentFilters} />
           </div>
           {(query || category !== "all") && <button type="button" className="btn ghost icon-button small" aria-label="清除筛选" title="清除筛选"
             onClick={() => { setQuery(""); setCategory("all"); }}><Icon name="close" /></button>}
@@ -156,23 +118,23 @@ function DirectoryBoard({ tab, label, icon, entries, searchHint, navigate, warni
         </div>
       </div>
     </BoardToolbar>
-    {error && <ReadFailure message={`读取${label}失败。${error}`} retry={retry} />}
-    <FileWarnings failures={warnings ?? []} message={`以下${label}无法读取。`} />
+    {error && <ReadFailure message={`读取智能体模板失败。${error}`} retry={retry} />}
+    <FileWarnings failures={value?.unreadable_templates ?? []} message="以下智能体模板无法读取。" />
     <BoardLoading loading={entries === undefined && !error} viewMode={mode} />
-    {rows?.length === 0 && <EmptyState title={filtered ? `没有匹配的${label}` : `还没有${label}。`} />}
-    {!!rows?.length && <section key={mode} className={mode === "cards" ? "ws-grid board-grid" : "board-list"} aria-label={`${label}列表`}>
+    {rows?.length === 0 && <EmptyState title={filtered ? "没有匹配的智能体模板" : "还没有智能体模板。"} />}
+    {!!rows?.length && <section key={mode} className={mode === "cards" ? "ws-grid board-grid" : "board-list"} aria-label="智能体模板列表">
       {rows.map(entry => mode === "cards"
         ? <article key={entry.id} className="ws-card full" onClick={event => {
           if (event.target instanceof Element && !event.target.closest("button, a")) navigate(entry.route);
         }}>
           <div className="ws-card-head"><button type="button" className="ws-card-title board-card-open" title={entry.name}
-            onClick={() => navigate(entry.route)}><Icon name={icon} /><span className="truncate">{entry.name}</span></button></div>
+            onClick={() => navigate(entry.route)}><Icon name="spark" /><span className="truncate">{entry.name}</span></button></div>
           <div className="ws-card-body">{entry.description && <p className="ws-card-desc" title={entry.description}>{entry.description}</p>}</div>
           <div className="ws-card-meta"><span className="muted small">{entry.meta}</span></div>
         </article>
         : <article key={entry.id} className="board-list-row">
           <button type="button" className="board-row-open" aria-label={entry.name} onClick={() => navigate(entry.route)}>
-            <span className="board-list-title" title={entry.name}><Icon name={icon} /><span>{entry.name}</span></span>
+            <span className="board-list-title" title={entry.name}><Icon name="spark" /><span>{entry.name}</span></span>
             <span className="board-list-meta">
               {entry.meta && <span>{entry.meta}</span>}
               {entry.description && <span className="board-list-description" title={entry.description}>{entry.description}</span>}

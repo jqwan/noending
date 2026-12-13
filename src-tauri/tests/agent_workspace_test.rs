@@ -128,7 +128,9 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
             soul: Some("只基于证据作判断。\n".into()),
             heartbeat: Some("复查到期的验收。\n".into()),
             user: Some("用户喜欢先看验收结果。\n".into()),
+            peers: Some("和宁协作时，先核对复现条件。\n".into()),
             intro: Some("我可以帮助复查交付。\n".into()),
+            specialty: Some("发布验收".into()),
         },
     };
     let template = agent::save_agent_template(&f.home, input.clone(), None).unwrap();
@@ -136,6 +138,7 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     let listed = &listed.templates[0];
     assert_eq!(listed.version.revision, template.version.revision);
     assert_eq!(listed.input.documents.user, input.documents.user);
+    assert_eq!(listed.input.documents.peers, input.documents.peers);
 
     let create = |version| {
         agent::create_profile_with_roots(
@@ -160,6 +163,7 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
         ("SOUL.md", input.documents.soul),
         ("HEARTBEAT.md", input.documents.heartbeat),
         ("USER.md", input.documents.user),
+        ("PEERS.md", input.documents.peers),
     ] {
         assert_eq!(
             std::fs::read_to_string(root.join(filename)).unwrap(),
@@ -170,6 +174,12 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     assert!(identity.contains(&profile.id.to_string()));
     assert!(identity.contains("验收员"));
     assert!(identity.contains(input.documents.intro.as_deref().unwrap()));
+    assert!(identity.contains("- 职业专长：发布验收\n"));
+    assert_eq!(profile.files.specialty, "发布验收");
+    assert_eq!(
+        agent::board_profiles(f.db(), &f.home).unwrap()[0].specialty,
+        "发布验收"
+    );
     assert!(!root.join("INTRO.md").exists());
 
     let mut edited = listed.input.clone();
@@ -222,10 +232,12 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     )
     .unwrap();
     assert_eq!(restored.intro.content, replacement);
+    assert_eq!(restored.specialty, "发布验收");
     assert_eq!(restored.agents.revision, current.agents.revision);
     assert_eq!(restored.heartbeat.revision, current.heartbeat.revision);
     assert_eq!(restored.soul.revision, current.soul.revision);
     assert_eq!(restored.user.revision, current.user.revision);
+    assert_eq!(restored.peers.revision, current.peers.revision);
     assert!(agent::delete_agent_template(&f.home, listed.version.clone()).is_err());
     agent::delete_agent_template(&f.home, updated.version).unwrap();
     agent::delete_agent_template(&f.home, other.version.clone()).unwrap();
@@ -240,14 +252,42 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
 }
 
 #[test]
-fn mora_template_is_seeded_once_from_shipped_archive_without_user_impressions() {
+fn five_templates_are_seeded_once_from_shipped_archive_without_private_impressions() {
     let f = Fixture::new();
     let prepare = || agent::prepare_preset_agent_templates(&f.home).unwrap();
     prepare();
-    let mut catalog = agent::list_agent_templates(&f.home).unwrap();
-    let template = catalog.templates.pop().unwrap();
-    assert!(catalog.templates.is_empty());
-    assert_eq!(template.input.name, "Mora");
+    let catalog = agent::list_agent_templates(&f.home).unwrap();
+    assert_eq!(
+        catalog
+            .templates
+            .iter()
+            .map(|t| t.input.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Iris", "Mora", "Ned", "Quinn", "Tet"]
+    );
+    for template in &catalog.templates {
+        let docs = &template.input.documents;
+        assert!(docs
+            .intro
+            .as_deref()
+            .is_some_and(|i| !i.is_empty() && i.chars().count() <= 200));
+        assert!(docs.specialty.as_deref().is_some_and(|s| !s.is_empty()));
+        let soul = docs.soul.as_deref().unwrap();
+        assert!(
+            soul.contains("# 性格") && soul.contains("# 兴趣和偏好") && soul.contains("# 交流方式")
+        );
+        assert!(docs.user.is_none());
+        assert!(docs.peers.is_none());
+    }
+    let mora = || {
+        agent::list_agent_templates(&f.home)
+            .unwrap()
+            .templates
+            .into_iter()
+            .find(|t| t.input.name == "Mora")
+            .unwrap()
+    };
+    let template = mora();
     let default_guide = include_str!("../src/agent/templates/AGENTS.md");
     assert_eq!(
         template.input.documents.agents.as_deref(),
@@ -259,7 +299,7 @@ fn mora_template_is_seeded_once_from_shipped_archive_without_user_impressions() 
     );
     assert_eq!(
         template.input.documents.intro.as_deref(),
-        Some("我负责协调项目进度和团队分工，也帮你设计智能体。遇到跨项目的难题，或还没想好一件事该交给谁，可以先找我。\n")
+        Some("我擅长把模糊的想法理成可以动手的事。还没想好从哪儿开始，或是几件事撞在了一起，都可以来找我聊聊。")
     );
     assert_eq!(
         template.input.documents.heartbeat.as_deref(),
@@ -274,11 +314,7 @@ fn mora_template_is_seeded_once_from_shipped_archive_without_user_impressions() 
     let marker = f.home.data_dir.join("agent-templates/.mora-initialized");
     std::fs::write(&marker, "1\n").unwrap();
     prepare();
-    let current = agent::list_agent_templates(&f.home)
-        .unwrap()
-        .templates
-        .pop()
-        .unwrap();
+    let current = mora();
     assert_eq!(
         current.input.documents.agents.as_deref(),
         Some(default_guide)
@@ -286,87 +322,120 @@ fn mora_template_is_seeded_once_from_shipped_archive_without_user_impressions() 
     assert_eq!(current.input.documents.soul, edited.input.documents.soul);
     let mut input = current.input;
     input.documents.agents = None;
+    input.documents.specialty = None;
     let cleared = agent::save_agent_template(&f.home, input, Some(current.version)).unwrap();
     prepare();
-    let current = agent::list_agent_templates(&f.home)
-        .unwrap()
-        .templates
-        .pop()
-        .unwrap();
+    let current = mora();
     assert_eq!(current.version.revision, cleared.version.revision);
     assert!(current.input.documents.agents.is_none());
+    assert!(current.input.documents.specialty.is_none());
     agent::delete_agent_template(&f.home, current.version).unwrap();
     std::fs::write(&marker, "1\n").unwrap();
     prepare();
-    assert!(agent::list_agent_templates(&f.home)
-        .unwrap()
-        .templates
-        .is_empty());
+    let survivors = agent::list_agent_templates(&f.home).unwrap().templates;
+    assert_eq!(survivors.len(), 4);
+    assert!(survivors.iter().all(|t| t.input.name != "Mora"));
 }
 
 #[test]
-fn retiring_templates_preserves_edited_and_same_named_local_templates() {
+fn starter_adoption_preserves_existing_ids_contacts_and_unrelated_namesakes() {
     let f = Fixture::new();
-    let custom = agent::save_role_template(
+    let roots = profile_roots(&f);
+    let engineer = create_profile(&f, "Ned");
+    let unrelated = create_profile(&f, "Iris");
+    let other = create_profile(&f, "另一个朋友");
+    let contact = profile_session(&f, &engineer, "previous");
+    let old_intro = "我负责推进 NoEnding 项目。需求怎么拆、开发进展如何、过去为什么做了某个决定，都可以找我核对。遇到具体问题，带上复现步骤会更快。\n";
+    agent::update_profile(
+        f.db(),
         &f.home,
-        agent::RoleTemplateInput {
-            template_name: "项目推进与交接".into(),
-            content: role_input("协调员", "保留自定义内容"),
+        &engineer.project.id,
+        engineer.files.intro.revision.as_deref(),
+        agent::AgentPatch::Card {
+            content: old_intro.into(),
+            specialty: None,
+            contacts: vec![agent::CardContact {
+                session_id: contact.clone(),
+                label: "开发".into(),
+                responsibility: "联调".into(),
+                is_default: true,
+            }],
         },
-        None,
     )
     .unwrap();
-    let edited_id = "e21e922f-c6cd-4bd0-84a2-5419f80011ae";
-    std::fs::write(f.home.root.join(format!("role-templates/{edited_id}.toml")), format!(
-        "schema_version = 1\nid = \"{edited_id}\"\ntemplate_name = \"本组交接\"\nname = \"协调员\"\nprompt = \"先查交接清单\"\n",
-    )).unwrap();
-    agent::retire_builtin_role_templates(&f.home).unwrap();
-
-    let catalog = agent::list_role_templates(&f.home).unwrap();
-    assert!(catalog.unreadable_templates.is_empty());
-    assert_eq!(catalog.templates.len(), 2);
-    assert!(catalog
-        .templates
-        .iter()
-        .any(|template| template.version.revision == custom.version.revision));
-    let edited = catalog
-        .templates
-        .iter()
-        .find(|template| template.version.id == edited_id)
-        .unwrap();
-    assert_eq!(edited.content.prompt, "先查交接清单");
+    let read = |p: &Profile| f.project_detail(&p.project.id).unwrap().agent.unwrap();
+    let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer, &roots).unwrap();
+    prepare();
+    let adopted = read(&engineer);
+    assert_eq!(adopted.id, engineer.id);
+    assert_eq!(adopted.files.contacts[0].session_id, contact);
+    assert_eq!(adopted.files.soul.content, engineer.files.soul.content);
+    assert!(adopted.files.specialty.contains("软件工程"));
+    assert_ne!(adopted.files.intro.content, old_intro);
+    let team = workspace_team(&f);
+    let members = team["member_ids"].as_array().unwrap();
+    assert_eq!(members.len(), 4);
+    assert!(members.contains(&serde_json::json!(engineer.id)));
+    assert!(!members.contains(&serde_json::json!(unrelated.id)));
+    assert!(!members.contains(&serde_json::json!(other.id)));
+    assert_eq!(
+        read(&unrelated).files.intro.revision,
+        unrelated.files.intro.revision
+    );
+    agent::update_profile(
+        f.db(),
+        &f.home,
+        &engineer.project.id,
+        adopted.files.intro.revision.as_deref(),
+        agent::AgentPatch::Card {
+            content: "自己的名片".into(),
+            specialty: Some(String::new()),
+            contacts: adopted.files.contacts,
+        },
+    )
+    .unwrap();
+    project::rename_project(f.db(), &f.home, &engineer.project.id, "换了名字").unwrap();
+    project::rename_project(f.db(), &f.home, &unrelated.project.id, "改名后也保留").unwrap();
+    prepare();
+    let next = read(&engineer);
+    assert_eq!(next.files.intro.content, "自己的名片");
+    assert!(next.files.specialty.is_empty());
+    assert_eq!(next.files.contacts[0].session_id, contact);
+    assert_eq!(workspace_team(&f)["member_ids"], team["member_ids"]);
+    assert_eq!(f.db().list_projects().unwrap().len(), 6);
 }
 
 #[test]
-fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() {
+fn preset_members_keep_their_identity_and_respect_dismissal_and_deletion() {
     let f = Fixture::new();
     let roots = profile_roots(&f);
     let same_name = create_profile(&f, "Mora");
     // An early CLI-style read must not mistake a same-name profile for the preset.
     let early = workspace_team(&f);
     assert_eq!(early["positions"][0]["members"], serde_json::json!([]));
-    assert_eq!(early["positions"][1]["members"], serde_json::json!([]));
+    assert_eq!(early["member_ids"], serde_json::json!([]));
     let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer, &roots).unwrap();
     std::thread::scope(|scope| {
         scope.spawn(&prepare);
         prepare();
     });
     let projects = f.db().list_projects().unwrap();
-    assert_eq!(projects.len(), 2);
+    assert_eq!(projects.len(), 6);
     let preset = projects
         .iter()
-        .find(|p| p.id != same_name.project.id)
+        .find(|p| p.name == "Mora" && p.id != same_name.project.id)
         .unwrap();
     assert_eq!(preset.name, "Mora");
     let detail = f.project_detail(&preset.id).unwrap();
     let profile = detail.agent.unwrap();
-    assert!(profile.files.intro.content.starts_with("我负责协调"));
+    assert!(profile.files.intro.content.starts_with("我擅长"));
     assert!(profile.files.intro.content.trim().chars().count() <= 200);
     assert_eq!(
         profile.files.soul.content,
         include_str!("../src/agent/templates/mora/SOUL.md")
     );
     assert_eq!(profile.files.user.state, "missing");
+    assert_eq!(profile.files.peers.state, "missing");
     assert!(profile
         .files
         .heartbeat
@@ -401,21 +470,15 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(team["name"], "工作区团队");
     assert!(team.get("project_ids").is_none());
     let positions = team["positions"].as_array().unwrap();
-    assert_eq!(positions.len(), 5);
+    assert_eq!(positions.len(), 1);
     assert_eq!(positions[0]["kind"], "chief");
     assert_eq!(positions[0]["name"], "总负责人");
     assert_eq!(positions[0]["members"], serde_json::json!([profile.id]));
-    assert_eq!(positions[1]["kind"], "specialist");
-    assert_eq!(positions[1]["members"], serde_json::json!([profile.id]));
-    assert_eq!(positions[1]["name"], "档案管理员");
-    assert_eq!(positions[1]["file_permissions"]["vault"], true);
-    for title in ["开发总监", "UX 总监", "测试总监"] {
-        let seat = positions.iter().find(|p| p["name"] == title).unwrap();
-        assert_eq!(seat["kind"], "office");
-        assert_eq!(seat["members"], serde_json::json!([]));
-        assert_eq!(seat["file_permissions"]["vault"], false);
-    }
-    assert_eq!(positions[1]["template"], serde_json::Value::Null);
+    let members = team["member_ids"].as_array().unwrap();
+    assert_eq!(members.len(), 5);
+    assert!(members.contains(&serde_json::json!(profile.id)));
+    assert!(!members.contains(&serde_json::json!(same_name.id)));
+    assert_eq!(positions[0]["file_permissions"]["vault"], false);
     let team_preset = include_str!("../src/agent/templates/teams/workspace-steward.toml")
         .parse::<toml_edit::Document>()
         .unwrap();
@@ -424,14 +487,13 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     }
     for field in ["description", "prompt"] {
         assert_eq!(
-            positions[1][field].as_str(),
-            team_preset["position"][field].as_str()
+            positions[0][field].as_str(),
+            team_preset["chief"][field].as_str()
         );
     }
-    assert!(agent::list_role_templates(&f.home)
-        .unwrap()
-        .templates
-        .is_empty());
+    assert!(positions[0].get("template").is_none());
+    assert!(positions[0].get("customized").is_none());
+    assert!(!f.home.root.join("role-templates").exists());
 
     let chief_id = serde_json::from_value(positions[0]["id"].clone()).unwrap();
     agent::change_team(
@@ -449,10 +511,7 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
         workspace_team(&f)["positions"][0]["members"],
         serde_json::json!([])
     );
-    assert_eq!(
-        workspace_team(&f)["positions"][1]["members"],
-        serde_json::json!([profile.id])
-    );
+    assert_eq!(workspace_team(&f)["member_ids"], team["member_ids"]);
 
     let previous_default = "A default from an earlier build.\n";
     let previous_revision = format!("{:x}", Sha256::digest(previous_default));
@@ -480,6 +539,7 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     let reopened = Db::open(&f.home.db_path).unwrap();
     agent::prepare_preset_profiles(&reopened, &f.home, &f.layer, &roots).unwrap();
     let archived = reopened.get_project(&merged.survivor).unwrap().unwrap();
+    assert!(default_targets().is_empty());
     assert_eq!(archived.name, "工作区助手");
     assert_eq!(archived.visibility, "archived");
     let retained = f.project_detail(&merged.survivor).unwrap().agent.unwrap();
@@ -501,22 +561,21 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     prepare();
     assert!(default_targets().is_empty());
     let remaining = f.db().list_projects().unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].id, same_name.project.id);
+    assert_eq!(remaining.len(), 5);
+    assert!(remaining.iter().any(|p| p.id == same_name.project.id));
     let surviving_team = workspace_team(&f);
     assert_eq!(surviving_team["id"], team["id"]);
     assert_eq!(
         surviving_team["positions"][0]["members"],
         serde_json::json!([])
     );
-    assert_eq!(
-        surviving_team["positions"][1]["members"],
-        serde_json::json!([])
-    );
+    let members = surviving_team["member_ids"].as_array().unwrap();
+    assert_eq!(members.len(), 4);
+    assert!(!members.contains(&serde_json::json!(profile.id)));
 }
 
 #[test]
-fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() {
+fn former_mom_becomes_mora_without_adopting_a_namesake() {
     let f = Fixture::new();
     let roots = profile_roots(&f);
     let old = create_profile(&f, "mom");
@@ -542,9 +601,7 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     let team_id = "bd83ff7c-43f1-4da7-bb26-788e47d9229d";
     let teams_dir = f.home.root.join("teams");
     std::fs::create_dir(&teams_dir).unwrap();
-    let steward =
-        include_str!("../src/agent/templates/teams/workspace-steward.toml").replace("\r\n", "\n");
-    let (_, role) = steward.split_once("\n[position]\n").unwrap();
+    let role = r#"name = "工作区管家""#;
     std::fs::write(
         teams_dir.join(format!("{team_id}.toml")),
         format!(
@@ -558,14 +615,21 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer, &roots).unwrap();
     prepare();
     let projects = f.db().list_projects().unwrap();
-    assert_eq!(projects.len(), 2);
-    assert!(projects.iter().all(|project| project.name == "Mora"));
+    assert_eq!(projects.len(), 6);
+    assert_eq!(
+        projects
+            .iter()
+            .filter(|project| project.name == "Mora")
+            .count(),
+        2
+    );
     let identity = std::fs::read_to_string(archive.join("IDENTITY.md")).unwrap();
     assert!(identity.starts_with("# Mora\n") && identity.contains(&id.to_string()));
     assert_eq!(
         std::fs::read_to_string(archive.join("USER.md")).unwrap(),
         "保留现有印象"
     );
+    assert!(!archive.join("PEERS.md").exists());
     let migrated = f
         .project_detail(&old.project.id)
         .unwrap()
@@ -573,7 +637,7 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
         .unwrap()
         .files;
     assert_eq!(migrated.soul.content, old.files.soul.content);
-    assert!(migrated.intro.content.starts_with("我负责协调"));
+    assert!(migrated.intro.content.starts_with("我擅长"));
     let teams = serde_json::to_value(agent::list_teams(f.db(), &f.home).unwrap()).unwrap();
     assert_eq!(teams["teams"].as_array().unwrap().len(), 1);
     assert_eq!(teams["teams"][0]["id"], team_id);
@@ -581,13 +645,12 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     let rules = teams["teams"][0]["guidelines"].as_str().unwrap();
     assert_eq!(rules, workspace_preset_rules());
     assert_eq!(
-        teams["teams"][0]["positions"][1]["template"],
-        serde_json::Value::Null
-    );
-    assert_eq!(
-        teams["teams"][0]["positions"][1]["members"],
+        teams["teams"][0]["positions"][0]["members"],
         serde_json::json!([id])
     );
+    let members = teams["teams"][0]["member_ids"].as_array().unwrap();
+    assert_eq!(members.len(), 5);
+    assert!(!members.contains(&serde_json::json!(namesake.id)));
 
     project::rename_project(f.db(), &f.home, &old.project.id, "Mom").unwrap();
     prepare();
@@ -733,6 +796,7 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
     let repair = || agent::prepare_profile_files(f.db(), &f.home, &owner.project.id).unwrap();
     let old = repair();
     assert_eq!(old.intro.content, text);
+    assert!(old.specialty.is_empty());
     assert!(old.contacts.is_empty());
     assert!(!root.join("INTRO.md").exists());
     assert_eq!(old.intro.revision, repair().intro.revision);
@@ -744,6 +808,7 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
             old.intro.revision.as_deref(),
             agent::AgentPatch::Card {
                 content: "新的简介\n\n## 联系会话\n\n仍是简介".into(),
+                specialty: Some("  跨平台测试  ".into()),
                 contacts: vec![
                     agent::CardContact {
                         session_id: one.clone(),
@@ -766,12 +831,14 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
     assert!(update(&foreign, false).is_err());
     assert!(update("missing", false).is_err());
     let ready = update(&two, false).unwrap();
+    assert_eq!(ready.specialty, "跨平台测试");
     assert_eq!(ready.contacts[0].session_id, two);
     assert!(ready.contacts[0].is_default);
     assert!(update(&two, false).is_err());
     project::rename_project(f.db(), &f.home, &owner.project.id, "新名字").unwrap();
     let next = repair();
     assert!(next.identity.starts_with("# 新名字"));
+    assert_eq!(next.specialty, "跨平台测试");
     assert_eq!(next.intro.content, ready.intro.content);
     assert_eq!(next.contacts.len(), 2);
     assert!(!next.identity.contains("Manager"));
@@ -801,6 +868,7 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
         hidden.intro.revision.as_deref(),
         agent::AgentPatch::Card {
             content: "坏更新".into(),
+            specialty: None,
             contacts: ready.contacts
         }
     )
@@ -1050,6 +1118,65 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
         std::fs::read_to_string(&heartbeat_path).unwrap(),
         external_heartbeat
     );
+}
+
+#[test]
+fn peer_impressions_are_private_and_revisioned_independently_from_user_impressions() {
+    let f = Fixture::new();
+    let profile = create_profile(&f, "Curator");
+    let project = &profile.project.id;
+    let root = PathBuf::from(&profile.workspace_path.canonical_path);
+    let user = root.join("USER.md");
+    let peers = root.join("PEERS.md");
+    let user_text = "# 用户印象\r\n\r\n请先给出验收结论。\r\n";
+    std::fs::write(&user, user_text).unwrap();
+    let repair = || agent::prepare_profile_files(f.db(), &f.home, project).unwrap();
+    let initial = repair();
+    assert_eq!(initial.peers.state, "missing");
+    assert!(!peers.exists());
+    let write = |revision: Option<&str>, content: &str| {
+        agent::update_profile(
+            f.db(),
+            &f.home,
+            project,
+            revision,
+            serde_json::from_value(serde_json::json!({"file": "peers", "content": content}))
+                .unwrap(),
+        )
+    };
+    let first = write(None, "待核对的观察").unwrap();
+    assert_eq!(first.peers.state, "current");
+    assert_eq!(first.user.revision, initial.user.revision);
+    let revision = first.peers.revision.as_deref().unwrap();
+    let edited = write(Some(revision), "协作时请先准备复现步骤。").unwrap();
+    assert_ne!(edited.peers.revision, first.peers.revision);
+    for stale in [None, Some(revision), initial.user.revision.as_deref()] {
+        let error = write(stale, "过期草稿").unwrap_err();
+        assert!(error.to_string().contains("PEERS.md 已变化"));
+    }
+    let current = repair();
+    assert_eq!(current.peers.revision, edited.peers.revision);
+    assert_eq!(current.peers.content, "协作时请先准备复现步骤。");
+    assert_eq!(
+        std::fs::read_to_string(&peers).unwrap(),
+        current.peers.content
+    );
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), user_text);
+    assert_eq!(current.user.revision, initial.user.revision);
+    assert_eq!(current.intro.revision, initial.intro.revision);
+    assert!(!current.identity.contains(&current.peers.content));
+    let board = serde_json::to_string(&agent::board_profiles(f.db(), &f.home).unwrap()).unwrap();
+    assert!(!board.contains(&current.peers.content));
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&peers).unwrap();
+        std::os::unix::fs::symlink(&user, &peers).unwrap();
+        assert_eq!(repair().peers.state, "unavailable");
+        assert!(write(initial.user.revision.as_deref(), "链接目标").is_err());
+        assert!(peers.is_symlink());
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), user_text);
+    }
 }
 
 #[test]
@@ -1494,8 +1621,8 @@ fn team_version(team: &serde_json::Value) -> agent::RoleVersion {
 }
 
 #[test]
-fn team_positions_persist_members_and_apply_templates_only_on_request() {
-    use agent::{TeamEdit::*, TeamPositionKind};
+fn team_members_persist_after_dismissal_and_retired_roles_cannot_be_created() {
+    use agent::TeamEdit::*;
     use serde_json::{json, to_value, Value};
 
     let f = Fixture::new();
@@ -1519,150 +1646,61 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
     .unwrap();
     let team_id = team["id"].as_str().unwrap();
     let read = || to_value(agent::get_team(f.db(), &f.home, team_id).unwrap().unwrap()).unwrap();
-    let initial = agent::save_role_template(
-        &f.home,
-        agent::RoleTemplateInput {
-            template_name: "交付模板".into(),
-            content: role_input("默认验收", "核对第一版"),
-        },
-        None,
-    )
-    .unwrap();
-
-    assert!(change(
-        &team,
-        CreatePosition {
-            kind: TeamPositionKind::Chief,
-            input: role_input("重复负责人", ""),
-            template: None,
-        }
-    )
+    assert_eq!(team["member_ids"], json!([]));
+    assert_eq!(team["name"], "发布组");
+    for action in ["create_position", "delete_position", "restore_position"] {
+        assert!(serde_json::from_value::<agent::TeamEdit>(
+            json!({"action":action,"position_id":uuid::Uuid::new_v4()})
+        )
+        .is_err());
+    }
+    assert!(serde_json::from_value::<agent::TeamEdit>(json!({
+        "action":"create_position","kind":"office","input":{"name":"验收员"}
+    }))
     .is_err());
-    change(
-        &team,
-        CreatePosition {
-            kind: TeamPositionKind::Office,
-            input: role_input("本地验收", "核对第一版"),
-            template: Some(initial.version.clone()),
-        },
-    )
-    .unwrap();
-    let office = |team: &Value| {
-        team["positions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|position| position["kind"] == "office" && position["name"] == "本地验收")
-            .unwrap()
-            .clone()
-    };
-    // Obsolete seat metadata in a current workspace must not grant an appointment
-    // or prevent the rest of the team from loading.
-    let file = f.home.root.join("teams/workspace.toml");
-    let mut saved = std::fs::read_to_string(&file)
-        .unwrap()
-        .parse::<toml_edit::Document>()
-        .unwrap();
-    let seats = saved["positions"].as_array_of_tables_mut().unwrap();
-    let saved_office = seats
-        .iter_mut()
-        .find(|p| p["role"]["name"].as_str() == Some("本地验收"))
-        .unwrap();
-    let mut old_candidates = toml_edit::Array::new();
-    old_candidates.push(member.to_string());
-    saved_office["pending_members"] = toml_edit::value(old_candidates);
-    std::fs::write(file, saved.to_string()).unwrap();
-    let first = read();
-    let role = office(&first);
-    assert!(role.get("pending_members").is_none());
-    let position_id = serde_json::from_value(role["id"].clone()).unwrap();
-    assert_eq!(first["name"], "发布组");
-    assert_eq!(role["members"], json!([]));
-    assert!(change(&team, DeletePosition { position_id }).is_err());
+    let position_id = serde_json::from_value(team["positions"][0]["id"].clone()).unwrap();
     assert!(change(
-        &first,
-        Appoint {
-            position_id,
+        &team,
+        AddMember {
             agent_id: uuid::Uuid::new_v4()
         }
     )
     .is_err());
+    let add: agent::TeamEdit =
+        serde_json::from_value(json!({"action":"add_member","agent_id":member})).unwrap();
+    change(&team, add).unwrap();
+    assert_eq!(read()["member_ids"], json!([member]));
+    assert!(change(&team, RemoveMember { agent_id: member }).is_err());
+    assert!(change(&read(), AddMember { agent_id: member }).is_err());
     change(
-        &first,
-        Appoint {
-            position_id,
-            agent_id: member,
-        },
-    )
-    .unwrap();
-    assert!(change(
         &read(),
         Appoint {
             position_id,
+            agent_id: other_member,
+        },
+    )
+    .unwrap();
+    assert_eq!(read()["member_ids"], json!([member, other_member]));
+    assert!(change(
+        &read(),
+        RemoveMember {
             agent_id: other_member
         }
     )
     .is_err());
-    assert!(change(&read(), DeletePosition { position_id }).is_err());
-
-    let added = to_value(
-        change(
-            &read(),
-            CreatePosition {
-                kind: TeamPositionKind::Specialist,
-                input: role_input("交接记录", ""),
-                template: None,
-            },
-        )
-        .unwrap(),
+    assert!(change(
+        &read(),
+        Appoint {
+            position_id,
+            agent_id: member
+        }
     )
-    .unwrap();
-    let direct = added["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|role| role["name"] == "交接记录")
-        .unwrap();
-    assert_eq!(direct["kind"], "specialist");
-    assert_eq!(direct["template"], Value::Null);
-
-    let updated = agent::save_role_template(
-        &f.home,
-        agent::RoleTemplateInput {
-            template_name: initial.template_name,
-            content: role_input("默认验收", "核对第二版"),
-        },
-        Some(initial.version),
-    )
-    .unwrap();
-    assert_eq!(office(&read())["prompt"], "核对第一版");
-    let associations = agent::role_template_applications(&f.home, &updated.version).unwrap();
-    let associations = to_value(associations).unwrap();
-    let role = &associations["team_applications"][0]["role"];
-    assert_eq!(role["customized"], false);
-    let selection = json!({
-        "team_id": team_id, "id": role["id"], "revision": role["revision"],
-    });
-    let result = agent::apply_role_template(
-        &f.home,
-        updated.version.clone(),
-        vec![serde_json::from_value(selection).unwrap()],
-    )
-    .unwrap();
-    assert!(result.write_failures.is_empty());
-    let restored = office(&read());
-    assert_eq!(restored["prompt"], "核对第二版");
-    assert_eq!(restored["name"], "本地验收");
-    assert_eq!(restored["members"], json!([member]));
-
-    agent::delete_role_template(&f.home, updated.version).unwrap();
-    assert_eq!(office(&read())["template"], Value::Null);
-    assert_eq!(office(&read())["prompt"], "核对第二版");
+    .is_err());
     assert!(change(
         &read(),
         Dismiss {
             position_id,
-            agent_id: other_member
+            agent_id: member
         }
     )
     .is_err());
@@ -1670,18 +1708,23 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
         &read(),
         Dismiss {
             position_id,
-            agent_id: member,
+            agent_id: other_member,
         },
     )
     .unwrap();
-    change(&read(), DeletePosition { position_id }).unwrap();
-    let remaining = read();
-    assert!(!remaining["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|role| role["name"] == "本地验收"));
-    assert_eq!(remaining["id"], team_id);
+    assert_eq!(read()["member_ids"], json!([member, other_member]));
+    let remove =
+        serde_json::from_value(json!({"action":"remove_member","agent_id":member})).unwrap();
+    change(&read(), remove).unwrap();
+    let reopened = Db::open(&f.home.db_path).unwrap();
+    let result = to_value(
+        agent::get_team(&reopened, &f.home, team_id)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["member_ids"], json!([other_member]));
+    assert_eq!(result["positions"][0]["members"], json!([]));
     assert!(f.project_detail(&profile.project.id).is_some());
 }
 
@@ -1758,10 +1801,6 @@ fn assignments_drive_agent_tasks_through_project_merge_and_dismissal() {
     assert_eq!(task_slot["members"], json!([]));
     assert_eq!(winner["members"], json!([]));
 
-    assert!(change(DeletePosition {
-        position_id: id(&task_slot)
-    })
-    .is_err());
     change(UpdatePosition {
         position_id: id(&task_slot),
         input: role_input("此名称由任务决定", "核对联动"),

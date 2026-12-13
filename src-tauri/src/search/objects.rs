@@ -17,7 +17,6 @@ pub enum ObjectKind {
     Skill,
     Agent,
     Team,
-    RoleTemplate,
     ScheduleTemplate,
     Package,
 }

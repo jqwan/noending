@@ -120,7 +120,7 @@ pub fn restricted_session_command(
 }
 
 /// Register the preset's actual archive and attach an ordinary verified terminal to it.
-/// Its general manager and specialist appointments come from the production initializer.
+/// Its chief appointment comes from the production initializer.
 pub fn workspace_manager(
     db: &noending::storage::Db,
     home: &noending::workspace::home::NoEndingHome,

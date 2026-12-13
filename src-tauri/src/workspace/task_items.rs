@@ -62,8 +62,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskItem> {
 const SELECT: &str =
     "SELECT id,task_id,title,description,details,revision,created_at,updated_at FROM task_items";
 pub fn list(db: &Db, task: &str) -> Result<Vec<TaskItem>> {
-    let conn = db.read();
-    require_task(&conn, task)?;
+    list_conn(&db.read(), task)
+}
+pub(crate) fn list_conn(conn: &Connection, task: &str) -> Result<Vec<TaskItem>> {
+    require_task(conn, task)?;
     let mut stmt = conn.prepare(&format!("{SELECT} WHERE task_id=?1 ORDER BY created_at,id"))?;
     let items = stmt
         .query_map([task], row)?
@@ -126,6 +128,27 @@ fn current(conn: &Connection, task: &str, id: &str, revision: i64) -> Result<Tas
     Ok(item)
 }
 pub fn update(db: &Db, task: &str, id: &str, revision: i64, patch: ItemPatch) -> Result<TaskItem> {
+    update_item(db, task, id, revision, patch, false)
+}
+
+pub(crate) fn update_from_session(
+    db: &Db,
+    task: &str,
+    id: &str,
+    revision: i64,
+    patch: ItemPatch,
+) -> Result<TaskItem> {
+    update_item(db, task, id, revision, patch, true)
+}
+
+fn update_item(
+    db: &Db,
+    task: &str,
+    id: &str,
+    revision: i64,
+    patch: ItemPatch,
+    from_session: bool,
+) -> Result<TaskItem> {
     if patch.title.is_none() && patch.description.is_none() && patch.details.is_none() {
         return Err(other("至少提供一个需要更新的字段"));
     }
@@ -138,6 +161,17 @@ pub fn update(db: &Db, task: &str, id: &str, revision: i64, patch: ItemPatch) ->
             item.description = description;
         }
         if let Some(details) = patch.details {
+            if from_session {
+                // Managers may consolidate progress, but only note can create
+                // an attributed entry. Kept entries must match verbatim, once.
+                let mut previous = std::mem::take(&mut item.details);
+                for detail in details.iter().filter(|d| d.contains(NOTE_PREFIX)) {
+                    let Some(index) = previous.iter().position(|d| d == detail.trim()) else {
+                        return Err(other("不能代写会话署名，请用 note 追加进展"));
+                    };
+                    previous.swap_remove(index);
+                }
+            }
             item.details = details;
         }
         validate(&mut item)?;
@@ -160,17 +194,57 @@ pub fn update(db: &Db, task: &str, id: &str, revision: i64, patch: ItemPatch) ->
     })
 }
 
-/// Append against the stored value so concurrent notes never replace each
-/// other's progress. Full edits still require the latest item revision.
+// Execution by known ID never grants discovery. Only archive profiles carry
+// an additional lifecycle restriction; sessions need no project or appointment.
+const EXECUTABLE: &str = "EXISTS (
+    SELECT 1 FROM workstreams w JOIN sessions s ON s.id=?2
+    LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
+    LEFT JOIN projects p ON p.id=a.project_id
+    WHERE w.id=?1 AND w.visibility='normal' AND s.archived_at IS NULL
+      AND (a.agent_id IS NULL OR p.visibility='normal')
+)";
+
+pub(crate) fn can_execute(conn: &Connection, task: &str, session: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!("SELECT {EXECUTABLE}"),
+        params![task, session],
+        |r| r.get(0),
+    )?)
+}
+
+const NOTE_PREFIX: &str = "【会话 ";
+
 pub fn append_note(db: &Db, task: &str, id: &str, text: &str) -> Result<TaskItem> {
+    append(db, task, id, text, None)
+}
+
+pub(crate) fn append_from_session(
+    db: &Db,
+    task: &str,
+    id: &str,
+    text: &str,
+    session: &str,
+) -> Result<TaskItem> {
+    append(db, task, id, text, Some(session))
+}
+
+/// Check both lifecycles in the UPDATE, the first statement of the write
+/// transaction. Concurrent appends cannot replace each other's progress.
+fn append(db: &Db, task: &str, id: &str, text: &str, session: Option<&str>) -> Result<TaskItem> {
     let text = text.trim();
     if text.is_empty() {
         return Err(other("进展内容不能为空"));
     }
+    let note = match session {
+        Some(_) if text.contains(NOTE_PREFIX) => return Err(other("进展署名由服务端填写")),
+        Some(session) => format!("{NOTE_PREFIX}{session}】 {text}"),
+        None => text.to_owned(),
+    };
     db.tx(|tx| {
         let changed = tx.execute(
-            "UPDATE task_items SET details=json_insert(details,'$[#]',?3),revision=revision+1,updated_at=?4 WHERE task_id=?1 AND id=?2",
-            params![task, id, text, now()],
+            &format!("UPDATE task_items SET details=json_insert(details,'$[#]',?4),revision=revision+1,updated_at=?5
+                      WHERE task_id=?1 AND id=?3 AND (?2 IS NULL OR {EXECUTABLE})"),
+            params![task, session, id, note, now()],
         )?;
         if changed == 0 {
             return Err(other("该任务中不存在此任务事项"));

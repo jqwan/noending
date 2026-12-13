@@ -20,6 +20,7 @@ pub(crate) struct TeamAgent {
     pub agent: Agent,
     pub project_id: String,
     pub archived: bool,
+    pub specialty: String,
 }
 
 #[derive(Serialize)]
@@ -27,6 +28,7 @@ pub struct AgentBoardProfile {
     pub id: uuid::Uuid,
     pub project_id: String,
     pub intro: String,
+    pub specialty: String,
     pub warning: Option<String>,
 }
 
@@ -35,6 +37,7 @@ pub(crate) struct AgentCard {
     #[serde(flatten)]
     pub agent: Agent,
     pub intro: String,
+    pub specialty: String,
     pub revision: Option<String>,
     pub contacts: Vec<CardContact>,
     pub positions: Vec<String>,
@@ -58,6 +61,9 @@ pub(crate) struct PublishCard {
     /// Current revision from agent_get. Send the full public introduction and contacts.
     pub revision: String,
     pub intro: String,
+    /// Public professional specialty, one line, up to 80 characters. Omit to keep, use "" to clear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialty: Option<String>,
     pub contacts: Vec<CardContact>,
 }
 
@@ -67,7 +73,9 @@ pub struct ProjectAgent {
     pub soul: AgentFile,
     pub heartbeat: AgentFile,
     pub user: AgentFile,
+    pub peers: AgentFile,
     pub intro: AgentFile,
+    pub specialty: String,
     pub contacts: Vec<CardContact>,
     pub positions: Vec<String>,
     pub identity: String,
@@ -98,6 +106,9 @@ pub(crate) struct AgentProfileInput {
     pub soul_md: Option<String>,
     /// Optional introduction in IDENTITY.md, the agent’s public profile for people and other agents. At most 200 characters.
     pub intro: Option<String>,
+    /// Optional public professional specialty in IDENTITY.md, one line, up to 80 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialty: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,11 +126,15 @@ pub enum AgentPatch {
     User {
         content: String,
     },
+    Peers {
+        content: String,
+    },
     Intro {
         content: String,
     },
     Card {
         content: String,
+        specialty: Option<String>,
         contacts: Vec<CardContact>,
     },
 }

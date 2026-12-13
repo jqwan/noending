@@ -11,6 +11,7 @@ use std::{
 const AGENTS: &str = "AGENTS.md";
 const SOUL: &str = "SOUL.md";
 const USER: &str = "USER.md";
+const PEERS: &str = "PEERS.md";
 const STANDARD_SOUL: &str = include_str!("templates/SOUL.md");
 const HEARTBEAT: &str = "HEARTBEAT.md";
 const CLAUDE: &str = "CLAUDE.md";
@@ -39,6 +40,9 @@ pub(super) fn initialize_profile(root: &Path, documents: &AgentTemplateDocuments
     if let Some(content) = &documents.user {
         create_document(root, USER, content)?;
     }
+    if let Some(content) = &documents.peers {
+        create_document(root, PEERS, content)?;
+    }
     if let Some(content) = &documents.heartbeat {
         create_document(root, HEARTBEAT, content)?;
     }
@@ -60,7 +64,7 @@ pub(super) fn record_created_defaults(
     tx: &rusqlite::Transaction<'_>,
     id: uuid::Uuid,
     documents: &AgentTemplateDocuments,
-    mora: bool,
+    is_preset: bool,
 ) -> Result<()> {
     let record = |field: preset::Field, supplied: Option<&str>, default: &str| -> Result<()> {
         let desired = preset::fingerprint(default);
@@ -82,11 +86,16 @@ pub(super) fn record_created_defaults(
         documents.heartbeat.as_deref(),
         STANDARD_HEARTBEAT,
     )?;
-    if mora {
+    if is_preset {
         record(
-            preset::MoraSoul,
+            preset::ProfileSoul,
             None,
             documents.soul.as_deref().unwrap_or_default(),
+        )?;
+        record(
+            preset::Specialty,
+            None,
+            documents.specialty.as_deref().unwrap_or_default(),
         )?;
         record(
             preset::Intro,
@@ -103,26 +112,26 @@ pub(super) fn refresh_defaults(
     db: &crate::storage::Db,
     id: uuid::Uuid,
     root: &Path,
-    mora: bool,
+    is_preset: bool,
 ) -> Result<()> {
     create_entry_points(root, STANDARD_ENTRY)?;
     seed_heartbeat(root)?;
     refresh_document(db, id, root, preset::Guide, STANDARD_ENTRY)?;
     refresh_document(db, id, root, preset::Heartbeat, STANDARD_HEARTBEAT)?;
-    if !mora {
+    if !is_preset {
         refresh_document(db, id, root, preset::Soul, STANDARD_SOUL)?;
     }
     Ok(())
 }
 
-pub(super) fn refresh_mora_defaults(
+pub(super) fn refresh_profile_defaults(
     db: &crate::storage::Db,
     id: uuid::Uuid,
     root: &Path,
     soul: &str,
     intro: &str,
 ) -> Result<()> {
-    refresh_document(db, id, root, preset::MoraSoul, soul)?;
+    refresh_document(db, id, root, preset::ProfileSoul, soul)?;
     if !super::card::refresh_preset(db, id, root, intro)? {
         refresh_document(db, id, root, preset::Intro, intro)?;
     }
@@ -205,13 +214,15 @@ pub(crate) fn read_document(root: &Path, name: &str) -> Result<Option<(String, S
 }
 
 pub fn inspect(root: &Path) -> ProjectAgent {
-    let (intro, contacts) = super::card::inspect(root);
+    let (intro, specialty, contacts) = super::card::inspect(root);
     ProjectAgent {
         agents: inspect_document(root, AGENTS),
         soul: inspect_document(root, SOUL),
         heartbeat: inspect_document(root, HEARTBEAT),
         user: inspect_document(root, USER),
+        peers: inspect_document(root, PEERS),
         intro,
+        specialty,
         contacts,
         positions: Vec::new(),
         identity: String::new(),
@@ -303,6 +314,7 @@ pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Re
         AgentPatch::Soul { content } => (SOUL, content),
         AgentPatch::Heartbeat { content } => (HEARTBEAT, content),
         AgentPatch::User { content } => (USER, content),
+        AgentPatch::Peers { content } => (PEERS, content),
         AgentPatch::Intro { .. } | AgentPatch::Card { .. } => {
             return Err(other("名片必须通过智能体身份更新"))
         }

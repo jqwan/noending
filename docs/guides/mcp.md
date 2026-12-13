@@ -38,7 +38,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
 | 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish` |
-| 工作区团队与任免 | `team_show`、`team_appoint`、`team_dismiss`、`team_transfer` |
+| 团队调度和任免 | `team_show`、`team_add_member`、`team_remove_member`、`agent_session_start`、`team_appoint`、`team_dismiss`、`team_transfer` |
 | 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
 | 历史与证据 | `session_search`、`session_messages` |
@@ -82,18 +82,18 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 后台启停和重启不使用写入回执，结果不确定时用 `service_status` 复查。业务写入工具接受可选 `request_id`：1～128 个 ASCII 字母、数字、短横线或下划线。省略时服务生成并返回。可能需要重试的调用建议预先提供编号；重试必须沿用**同一编号及相同参数**。回执与 CLI 共用，同一会话的请求可以跨连接核对；不同参数复用编号返回 `request_conflict`。
 
-超时或断开后，先用 `request_get` 查询原编号。`running` 表示仍在执行；`completed` 含最终响应；`interrupted` 表示无法确认完成，应核对业务状态，不换编号盲目重复写入。回执位于 Home 的 `runtime/cli-requests/`，清理该目录会丢失去重记录。
+超时或断开后，先用 `request_get` 查询原编号。`running` 表示仍在执行；`completed` 含最终响应；若失去原事项的访问权限，`data_withheld=true` 表示仅提供完成状态。`interrupted` 表示无法确认完成，应核对业务状态，不换编号盲目重复写入。回执位于 Home 的 `runtime/cli-requests/`，清理该目录会丢失去重记录。
 
 当前会话通过 `summary_context` 和 `summary_input` 读取材料，自行提取后通过 `summary_submit` 提交。`summary_get` 可整份读取，也可按 item_id／序号与当前摘要版本读取一项。摘要提取不改变独立任务事项。
 
-任务事项独立于摘要。
+任务事项独立于摘要。所有已核验的有效会话可凭未归档任务的 ID 读取说明、查看事项和追加进展。超出原有可见范围时，`object_get {kind:"task",id}` 只返回任务 ID、标题和描述。执行权不扩大列表、搜索、摘要、项目、协作室或历史可见范围。只有管理者可以新建或重写事项。
 
 | 工具 | 参数与语义 |
 | --- | --- |
 | `task_items` | `{task}`，返回全部任务事项及每项版本 |
 | `task_item_create` | `{task, content:{title,description?}}`，新增事项，进展为空 |
 | `task_item_update` | `{task,item_id,revision,patch:{title?,description?,details?}}`，省略字段保持不变；details 替换该项全部进展 |
-| `task_item_note` | `{task,item_id,text}`，在当前细则末尾追加一条进展，保留原内容并递增版本；无需 revision，重试沿用 request_id；融合整理仍使用带版本的 update |
+| `task_item_note` | `{task,item_id,text}`，在当前细则末尾追加进展，保留原内容并递增版本。只传正文，后端添加会话署名。无需 revision，重试沿用 request_id |
 
 写入返回变更后的任务事项及新版本。任务事项的 revision 与摘要无关，始终按稳定 ID 定位。描述表达目标与验收要求，细则表达真实进展、结果、阻碍和验证依据，不是待办子项。协作摘要提取可把事项标题和描述作为背景。各写操作支持 request_id 去重，版本冲突重读，不影响其他事项或提取进度，也不启动会话或发送通知。
 
@@ -109,7 +109,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ## 会话控制与信箱
 
-总负责人、总务处或本项目负责人可用 `session_start` 在已登记的普通项目目录新建会话，用 `session_resume {id}` 恢复项目内已有会话。直接输入由用户在界面操作。新建时用 `cwd` 指定目录。启动时传入运行工具 `tool` 和运行参数，返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
+总负责人或本项目负责人可用 `session_start` 在已登记的普通项目目录新建会话，用 `session_resume {id}` 恢复项目内已有会话。直接输入由用户在界面操作。新建时用 `cwd` 指定目录。启动时传入运行工具 `tool` 和运行参数，返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
 
 在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。已授权桌面会话通过宿主连接器调用 `session_identity` 核验当前会话。信箱使用经过桌面授权的连接。
 
@@ -190,19 +190,19 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 ### 智能体身份
 
-总负责人和总务处使用 `agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md` 和最多 200 字的公开介绍 `intro`。返回公开 ID 和名称。
+总负责人使用 `agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md`、单行职业专长 `specialty`（最多 80 字）和最多 200 字的公开介绍 `intro`。返回公开 ID 和名称。
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，团队任命用 `team_show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、职业专长 `specialty`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，团队任命用 `team_show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 | 工具 | 参数 |
 | --- | --- |
-| `agent_create` | `{name,soul_md?,intro?,request_id?}` |
+| `agent_create` | `{name,soul_md?,specialty?,intro?,request_id?}` |
 | `agent_list` | `{name?}` |
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
-| `agent_publish` | `{revision,intro,contacts,request_id?}` |
+| `agent_publish` | `{revision,intro,contacts,specialty?,request_id?}` |
 
-仅可用已核验的档案会话更新自己的名片。先读 `agent_get`，提交最新版本、简介和**完整**联系会话列表。每项包含档案下未归档的 `session_id`、公开名称 `label`（1 至 32 字）、`responsibility`（1 至 120 字）和可选的 `is_default`。仅一条可设为默认，未指定时用首条。空数组撤下全部联系方式。
+仅可用已核验的档案会话更新自己的名片。省略 `specialty` 保留原专长，传空字符串可清除。先读 `agent_get`，提交最新版本、简介和**完整**联系会话列表。每项包含档案下未归档的 `session_id`、公开名称 `label`（1 至 32 字）、`responsibility`（1 至 120 字）和可选的 `is_default`。仅一条可设为默认，未指定时用首条。空数组撤下全部联系方式。
 
 受信宿主从 NoEnding 内嵌终端启动 stdio MCP。macOS 上的 `ne mcp serve` 需继承 `NOENDING_TERMINAL_ID`、`NOENDING_SESSION_ACCESS` 和 `NOENDING_TERMINAL_RPC_SOCKET`，通过桌面端代理访问工作区。不要把这些变量的值写入配置或转发给其他服务。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
@@ -212,10 +212,15 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 | 工具 | 用法 |
 | --- | --- |
-| `team_show` | 查询工作区团队、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者。任命前检查 `file_permissions.vault` 是否会授予[档案权限](agent-roles.md#终端文件权限)，此项仅可在桌面界面修改。 |
+| `team_show` | 查询工作区团队、成员列表 `member_ids`、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者。任命前检查 `file_permissions.vault` 是否会授予[档案权限](agent-roles.md#终端文件权限)，此项仅可在桌面界面修改。 |
+| `team_add_member` | `{agent_id,revision,request_id?}`，总负责人添加有效智能体为成员。 |
+| `team_remove_member` | `{agent_id,revision,request_id?}`，总负责人移出已卸任成员，保留档案。 |
+| `agent_session_start` | `{agent_id,tool,message,request_id?}`，总负责人为其他在册、未归档成员新开独立会话。使用成员本人的目录和运行配置。 |
 | `team_appoint` | `{position_id,agent_id,revision,request_id?}`，经用户授权给空缺职位任命一人。 |
 | `team_dismiss` | `{position_id,agent_id,revision,request_id?}`，解除指定人在此席位上的任命。 |
 | `team_transfer` | `{to_position_id,from_position_ids,agent_id,revision,request_id?}`，将该人从列出的全部原席位调入一个空缺席位。 |
+
+团队调度优先使用名片上已有的联系会话。`agent_session_start` 只接受目标 ID、工具、分工消息和可选请求编号。NoEnding 自动附上发起智能体和发起会话，返回 `launch.terminal_id` 及 `binding: pending`。终端 ID 不能充当会话 ID。此操作不会授予读取、续接或直接控制其他智能体已有会话的权限。
 
 办理前核对用户明确给出的授权，包括仍有效的持续授权。NoEnding 根据已验证会话的当前职位核查每个原席位和目标席位的任免权。写入响应不确定时使用同一请求编号和相同参数重试。
 

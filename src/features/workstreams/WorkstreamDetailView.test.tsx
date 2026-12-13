@@ -150,17 +150,19 @@ it("appoints the task lead from task detail and updates the team view", async ()
   const { default: TeamsRolesView } = await import("../teams/TeamsRolesView");
   const seat: TeamPosition = {
     id: "lead", kind: "task_lead", target_id: "w1", name: "接口设计", revision: "1",
-    description: "", prompt: "", template: null, customized: false, members: [],
+    description: "", prompt: "", members: [],
   };
   const lead = { id: "lead-agent", name: "负责人小安", project_id: "a2", archived: false };
-  const team: Team = { id: "team", revision: "1", name: "团队", description: "", guidelines: "", positions: [seat] };
+  const team: Team = { id: "team", revision: "1", name: "团队", description: "", guidelines: "", member_ids: [], positions: [seat] };
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [team], unreadable_teams: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([lead]);
-  vi.mocked(api.changeTeam).mockResolvedValue({ ...team, revision: "2", positions: [{ ...seat, members: [lead.id] }] });
+  vi.mocked(api.changeTeam).mockResolvedValue({ ...team, revision: "2", member_ids: [lead.id], positions: [{ ...seat, members: [lead.id] }] });
 
   render(<><WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />
     <TeamsRolesView navigate={vi.fn()} /></>);
   const detail = within(await screen.findByRole("region", { name: "任务负责人席位" }));
+  const section = await screen.findByRole("button", { name: "任务负责人", expanded: false });
+  fireEvent.click(section);
   const overview = within(await screen.findByRole("region", { name: "任务负责人列表" }));
   expect(overview.getByText("空缺")).toBeTruthy();
 
@@ -189,9 +191,9 @@ it("shows project session candidates and opens the chosen session's details", as
 it("allows choosing two sessions of the task lead even with no linked projects", async () => {
   vi.mocked(api.getWorkstreamContext).mockResolvedValue({ ...context(), projects: [] });
   vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
-    id: "team", revision: "1", name: "团队", description: "", guidelines: "", positions: [{
+    id: "team", revision: "1", name: "团队", description: "", guidelines: "", member_ids: ["mom"], positions: [{
       id: "lead", kind: "task_lead", target_id: "w1", name: "接口设计", revision: "1",
-      description: "", prompt: "", template: null, customized: false, members: ["mom"],
+      description: "", prompt: "", members: ["mom"],
     }],
   }], unreadable_teams: [] });
   vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "mom", project_id: "mom-project", name: "Mom", archived: false }]);

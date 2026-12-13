@@ -12,6 +12,7 @@ import { api } from "../../api";
 
 import PageHeader from "../../layout/PageHeader";
 import AgentBoardSummary, { type AgentBoardDetails } from "../agents/AgentBoardSummary";
+import { positionLabel } from "../teams/positionRules";
 import { teamCatalogResource } from "../teams/teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { ReadFailure } from "../../components/ActionDialog";
@@ -84,16 +85,15 @@ function AgentsBoard(props: BoardProps) {
       byProject.set(profile.project_id, detail);
     }
     for (const team of teams.value?.teams ?? []) {
-      const positions = new Map<string, string[]>();
+      const positions = new Map<string, string[]>(team.member_ids.map(id => [id, []]));
       for (const position of team.positions) {
         for (const member of position.members) {
           const names = positions.get(member);
-          if (names) names.push(position.name);
-          else positions.set(member, [position.name]);
+          if (names) names.push(positionLabel(position));
         }
       }
       for (const [member, names] of positions) {
-        byAgent.get(member)?.teams.push({ id: team.id, label: `${team.name} · ${names.join("、")}` });
+        byAgent.get(member)?.teams.push({ id: team.id, label: [team.name, ...names].join(" · ") });
       }
     }
     return byProject;
@@ -206,10 +206,11 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
   const search = useObjectMatches("project", query, cards, candidateIds);
   const list = useMemo(() => {
     if (!candidates || search.pending || search.error) return null;
+    const term = query.trim().toLocaleLowerCase();
     return candidates
-      .filter((c) => !search.ids || search.ids.has(c.id))
+      .filter(c => !search.ids || search.ids.has(c.id) || agentDetails?.get(c.id)?.profile.specialty?.toLocaleLowerCase().includes(term))
       .sort(SORTERS[sort]);
-  }, [candidates, search, sort]);
+  }, [candidates, search, sort, query, agentDetails]);
 
   const handleDeleteTarget = async (p: LifecycleProject) => {
     if (deleteBusy) return;
@@ -260,7 +261,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
       />
 
       <div className="board-scroll" ref={scrollRef}>
-        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
+        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "专长、档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
             {agentOnly ? teamControl : <>

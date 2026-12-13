@@ -12,9 +12,12 @@ export default function AgentBoardSummary({ details }: { details?: AgentBoardDet
   const { profile, teams } = details;
   const assignments = teams.map(team => team.label).join("；");
   return <>
+    {profile.specialty && <span className="agent-board-line" title={`职业专长：${profile.specialty}`}>
+      <Icon name="spark" /><span className="sr-only">职业专长：</span><span className="truncate">{profile.specialty}</span>
+    </span>}
     {profile.intro && <span className="ws-card-desc" title={profile.intro}>{profile.intro}</span>}
-    {assignments && <span className="agent-board-line" title={`团队任职：${assignments}`}>
-      <Icon name="team" /><span className="sr-only">团队任职：</span><span className="truncate">{assignments}</span>
+    {assignments && <span className="agent-board-line" title={`团队与分工：${assignments}`}>
+      <Icon name="team" /><span className="sr-only">团队与分工：</span><span className="truncate">{assignments}</span>
     </span>}
     {profile.warning && <span className="agent-board-line"><span className="badge warn">{profile.warning}</span></span>}
   </>;

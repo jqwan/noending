@@ -207,14 +207,14 @@ it("reads session permissions on demand and shows their current sources and scop
   expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "release", initialTitle: "发布项目" });
 
   vi.mocked(api.getSessionPermissions).mockResolvedValue({
-    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", history_scope: "workspace", summary_workspace: true,
-    positions: [{ id: "specialist", kind: "specialist", name: "质量验证", target_id: null }],
+    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", history_scope: "project", summary_workspace: true,
+    positions: [{ id: "chief", kind: "chief", name: "总负责人", target_id: null }],
   });
   fireEvent.click(permissions.getByRole("button", { name: "刷新会话权限" }));
-  expect(await permissions.findByText("工作区内的普通项目")).toBeTruthy();
+  expect(await permissions.findByText("总负责人")).toBeTruthy();
   expect(permissions.getByText("可查阅普通项目摘要")).toBeTruthy();
   expect(permissions.queryByText("项目负责人 · 发布项目")).toBeNull();
-  expect(permissions.getByText("专项组职位 · 质量验证")).toBeTruthy();
+  expect(permissions.getByText(/追加署名进展/)).toBeTruthy();
   expect(api.getSessionPermissions).toHaveBeenLastCalledWith("s1");
 });
 

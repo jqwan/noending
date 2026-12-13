@@ -62,7 +62,7 @@ export default function CreateAgentModal({
             className="input"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="例如：项目经理、架构顾问"
+            placeholder="如 Atlas、林澈"
             data-dialog-autofocus
             required
             disabled={busy}
@@ -77,8 +77,10 @@ export default function CreateAgentModal({
           {templatesError && <ReadFailure message={templatesError} retry={retry} />}
           {!value && !templatesError && <span className="muted small">正在读取智能体模板…</span>}
           {value && !templates.length && <span className="muted small">可在「团队与模板」中创建智能体模板。</span>}
-          {template && <span className="muted small">{documentNames.length
-            ? `写入 ${documentNames.join("、")}` : "此模板还没有填写文档。"}</span>}
+          {template?.documents.specialty && <span className="agent-card-duty small">职业专长　{template.documents.specialty}</span>}
+          {!!documentNames.length && <span className="muted small">写入 {documentNames.join("、")}</span>}
+          {template && !documentNames.length && !template.documents.specialty &&
+            <span className="muted small">此模板还没有填写内容。</span>}
           {templateId && !template && <span className="muted small">此模板已移除，请重新选择。</span>}
         </div>
 

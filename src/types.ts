@@ -271,7 +271,7 @@ export interface WorkstreamCardData {
 /** Global lookup opens existing objects; it never returns message/summary content. */
 export interface NavigationItem {
   kind: "project" | "workstream" | "session" | "agent_tool" | "skill"
-    | "agent" | "team" | "role_template" | "schedule_template" | "package";
+    | "agent" | "team" | "schedule_template" | "package";
   ref_id: string;
   title: string;
   hint: string;
@@ -556,7 +556,7 @@ export interface SessionPermissions {
   agent_id: string | null;
   project_id: string | null;
   positions: Pick<TeamPosition, "id" | "kind" | "name" | "target_id">[];
-  history_scope: "workspace" | "assigned" | "project" | "self";
+  history_scope: "assigned" | "project" | "self";
   summary_workspace: boolean;
 }
 
@@ -947,11 +947,14 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "intro";
+export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "peers" | "intro";
 export type AgentContact = { session_id: string; label: string; responsibility: string; is_default: boolean };
-export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; content: string; contacts: AgentContact[] };
+export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; content: string; specialty?: string; contacts: AgentContact[] };
 
-export type AgentTemplateDocuments = Record<AgentFileName, string | null>;
+export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, string | null> & {
+  peers?: string | null;
+  specialty?: string | null;
+};
 export type AgentTemplateVersion = { id: string; revision: string };
 export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };
 export type AgentTemplate = AgentTemplateVersion & AgentTemplateInput;
@@ -962,7 +965,9 @@ export interface ProjectAgent {
   soul: AgentFile;
   heartbeat: AgentFile;
   user: AgentFile;
+  peers: AgentFile;
   intro: AgentFile;
+  specialty?: string;
   contacts?: AgentContact[];
   identity?: string;
   positions?: string[];
@@ -976,53 +981,32 @@ export interface RoleContent {
 
 export interface RoleVersion { id: string; revision: string }
 
-export interface RoleTemplate extends RoleContent, RoleVersion { template_name: string }
-
-export interface TeamRole extends RoleContent, RoleVersion {
-  template: RoleTemplate | null;
-  customized: boolean;
-}
-
-export interface TeamRoleApplication { team_id: string; team_name: string; role: TeamRole }
-export interface RoleTemplateApplications {
-  team_applications: TeamRoleApplication[];
-  unreadable_teams: string[];
-}
-export interface RoleTemplateCatalog { templates: RoleTemplate[]; unreadable_templates: string[] }
-export interface TeamRoleApplicationVersion extends RoleVersion { team_id: string }
-
 export interface TeamInput { name: string; description: string; guidelines: string }
 export interface AgentBoardProfile {
   id: string;
   project_id: string;
   intro: string;
+  specialty?: string;
   warning: string | null;
 }
-export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean }
-export type TeamPositionKind = "chief" | "office" | "specialist" | "project_lead" | "task_lead";
-export type CustomTeamPositionKind = Extract<TeamPositionKind, "office" | "specialist">;
+export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean; specialty?: string }
+export type TeamPositionKind = "chief" | "project_lead" | "task_lead";
 export type TargetTeamPositionKind = Extract<TeamPositionKind, "project_lead" | "task_lead">;
-export interface TeamPosition extends TeamRole {
+export interface TeamPosition extends RoleContent, RoleVersion {
   kind: TeamPositionKind;
   target_id: string | null;
   members: string[];
   file_permissions?: ProjectFilePermissions;
 }
-export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[] }
+export interface Team extends TeamInput, RoleVersion { member_ids: string[]; positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
 export type TeamEdit =
   | { action: "update"; input: TeamInput }
-  | { action: "create_position"; kind: CustomTeamPositionKind; input: RoleContent; template: RoleVersion | null }
+  | { action: "add_member" | "remove_member"; agent_id: string }
   | { action: "update_position"; position_id: string; input: RoleContent }
   | { action: "set_position_permissions"; position_id: string; file_permissions: ProjectFilePermissions }
-  | { action: "restore_position"; position_id: string; template: RoleVersion }
-  | { action: "delete_position"; position_id: string }
   | { action: "appoint" | "dismiss"; position_id: string; agent_id: string }
   | { action: "transfer"; agent_id: string; from_position_ids: string[]; to_position_id: string };
-
-export interface RoleTemplateApplyResult {
-  write_failures: string[];
-}
 
 export type ScheduleFrequency =
   | { kind: "custom"; rule: string; start: number }

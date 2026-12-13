@@ -33,6 +33,7 @@ function PermissionDetails({ detail, navigate }: { detail: SessionDetail; naviga
         <Field label="会话智能体" copyValue={value.agent_id ?? undefined}>
           {value.agent_id ? <code>{value.agent_id}</code> : "未绑定智能体"}
         </Field>
+        <Field label="任务执行">已核验的有效会话可凭任务 ID 查看未归档任务的说明和事项，追加署名进展。</Field>
         <Field label="历史原文范围">{historyScope(value, detail, navigate)}</Field>
         <Field label="全工作区摘要">{value.summary_workspace ? "可查阅普通项目摘要" : "无全工作区摘要权限"}</Field>
       </DetailFields>
@@ -50,7 +51,6 @@ function PermissionDetails({ detail, navigate }: { detail: SessionDetail; naviga
 
 function historyScope(permissions: SessionPermissions, detail: SessionDetail, navigate: (route: Route) => void) {
   switch (permissions.history_scope) {
-    case "workspace": return "工作区内的普通项目";
     case "assigned": return "已任职的项目和任务协作会话，以及本会话的基础范围";
     case "self": return "当前会话";
     case "project": {

@@ -13,8 +13,6 @@ use std::{
 
 pub(crate) const MORA_PRESET_ID: &str = "agent.preset.mora.id";
 const PREVIOUS_MORA_PRESET_ID: &str = "agent.preset.mom.id";
-const MORA_SOUL: &str = include_str!("templates/mora/SOUL.md");
-pub(super) const MORA_INTRO: &str = "我负责协调项目进度和团队分工，也帮你设计智能体。遇到跨项目的难题，或还没想好一件事该交给谁，可以先找我。\n";
 
 pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
     fs::create_dir_all(&home.runtime_dir)?;
@@ -104,8 +102,9 @@ pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agen
         .collect())
 }
 
-pub(crate) fn list_team_agents(db: &Db) -> Result<Vec<TeamAgent>> {
-    Ok(repo::registered_agents(&db.read(), true)?
+pub(crate) fn list_team_agents(db: &Db, home: &NoEndingHome) -> Result<Vec<TeamAgent>> {
+    let rows = repo::registered_agents(&db.read(), true)?;
+    Ok(rows
         .into_iter()
         .map(|row| TeamAgent {
             agent: Agent {
@@ -114,6 +113,9 @@ pub(crate) fn list_team_agents(db: &Db) -> Result<Vec<TeamAgent>> {
             },
             project_id: row.project_id,
             archived: row.archived,
+            specialty: validated_archive_root(home, Path::new(&row.path))
+                .map(|root| card::inspect(&root).1)
+                .unwrap_or_default(),
         })
         .collect())
 }
@@ -127,11 +129,14 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
                 id: row.id,
                 project_id: row.project_id,
                 intro: String::new(),
+                specialty: String::new(),
                 warning: None,
             };
             match validated_archive_root(home, Path::new(&row.path)) {
                 Ok(root) => {
-                    let intro = card::read_intro(&root);
+                    let (intro, specialty, _) = card::inspect(&root);
+                    profile.specialty = specialty;
+                    let intro = files::excerpt(&intro.content);
                     let lines = || intro.lines().map(str::trim).filter(|line| !line.is_empty());
                     let excerpt = lines()
                         .find(|line| !line.starts_with('#'))
@@ -170,6 +175,7 @@ pub(crate) fn public_card(
                     name: project.name,
                 },
                 intro: String::new(),
+                specialty: String::new(),
                 revision: None,
                 positions: Vec::new(),
                 contacts: Vec::new(),
@@ -384,13 +390,15 @@ pub(crate) fn create_user_profile(
         AgentTemplateDocuments {
             soul: input.soul_md,
             intro: input.intro,
+            specialty: input.specialty,
             ..Default::default()
         },
         None,
     )
 }
 
-/// Initialize the workspace steward once while retaining the earlier preset's identity.
+/// Install each starter once. Saved IDs survive name changes, removal from
+/// the team, archiving and deletion. A new workspace only appoints Mora.
 pub fn prepare_preset_profiles(
     db: &Db,
     home: &NoEndingHome,
@@ -399,12 +407,104 @@ pub fn prepare_preset_profiles(
 ) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    let parse_id =
-        |value: &str| uuid::Uuid::parse_str(value).map_err(|_| other("预置智能体 ID 无效"));
-    let id = if let Some(id) = db.get_setting(MORA_PRESET_ID)? {
-        parse_id(&id)?
-    } else if let Some(previous_id) = db.get_setting(PREVIOUS_MORA_PRESET_ID)? {
-        let id = parse_id(&previous_id)?;
+    migrate_mom(db, home)?;
+    let mut members = Vec::new();
+    let mut chief = None;
+    for member in preset::MEMBERS {
+        let key = member.setting();
+        let id = match db.get_setting(&key)? {
+            Some(receipt) if receipt.is_empty() => continue,
+            Some(receipt) => parse_preset_id(&receipt)?,
+            None => {
+                let Some(id) = install_member(db, home, layer, roots, member, &key)? else {
+                    continue;
+                };
+                id
+            }
+        };
+        let Some((project, _)) = project_archive_by_id(db, home, id)? else {
+            continue;
+        };
+        if member.key == preset::MORA.key {
+            chief = Some(id);
+        }
+        members.push(id);
+        let archive = registered_archive(&db.read(), home, &project.id)?;
+        if let Some((_, root)) = archive {
+            // Only the original starter cards predate the specialty field.
+            // Subsequent releases follow the per-field receipts, including clears.
+            if db.get_setting(&preset::Specialty.key(id))?.is_none()
+                && preset::fingerprint(&card::inspect(&root).0.content) == member.previous_intro
+            {
+                db.set_setting(&preset::Intro.key(id), member.previous_intro)?;
+            }
+            files::refresh_profile_defaults(db, id, &root, member.soul, member.intro)?;
+            card::refresh_specialty(db, id, &root, member.specialty)?;
+        }
+    }
+    super::teams::prepare_workspace_team_locked(db, home, chief)?;
+    super::teams::seed_team_members_locked(db, home, &members)
+}
+
+fn parse_preset_id(value: &str) -> Result<uuid::Uuid> {
+    uuid::Uuid::parse_str(value).map_err(|_| other("预置智能体 ID 无效"))
+}
+
+fn install_member(
+    db: &Db,
+    home: &NoEndingHome,
+    layer: &WorkspaceLayer,
+    roots: &crate::skills::Roots,
+    member: &preset::Member,
+    key: &str,
+) -> Result<Option<uuid::Uuid>> {
+    // Mora has always been identified by its own installation receipt.
+    // The other four starters could previously have been set up manually.
+    if member.key != preset::MORA.key {
+        let agents = repo::registered_agents(&db.read(), true)?;
+        let mut matches = agents
+            .iter()
+            .filter(|a| a.name.eq_ignore_ascii_case(member.name));
+        if let Some(agent) = matches.next() {
+            let original = !agent.archived
+                && matches.next().is_none()
+                && registered_archive(&db.read(), home, &agent.project_id)?.is_some_and(
+                    |(id, root)| {
+                        id == agent.id
+                            && preset::fingerprint(&card::inspect(&root).0.content)
+                                == member.previous_intro
+                    },
+                );
+            // An empty receipt reserves a conflicting name without adopting
+            // that identity or resurrecting a starter after a later rename.
+            let id = original.then_some(agent.id);
+            db.set_setting(key, &id.map(|id| id.to_string()).unwrap_or_default())?;
+            return Ok(id);
+        }
+    }
+    create_profile_locked(
+        db,
+        home,
+        layer,
+        roots,
+        member.name,
+        AgentTemplateDocuments {
+            soul: Some(member.soul.into()),
+            intro: Some(member.intro.into()),
+            specialty: Some(member.specialty.into()),
+            ..Default::default()
+        },
+        Some(key),
+    )
+    .map(|(id, _)| Some(id))
+}
+
+fn migrate_mom(db: &Db, home: &NoEndingHome) -> Result<()> {
+    if db.get_setting(MORA_PRESET_ID)?.is_some() {
+        return Ok(());
+    }
+    if let Some(previous_id) = db.get_setting(PREVIOUS_MORA_PRESET_ID)? {
+        let id = parse_preset_id(&previous_id)?;
         if let Some((project, _)) = project_archive_by_id(db, home, id)? {
             if project.name.eq_ignore_ascii_case("Mom") {
                 project::rename_project_locked(db, home, &project.id, "Mora")?;
@@ -421,32 +521,8 @@ pub fn prepare_preset_profiles(
             )?;
             Ok(())
         })?;
-        id
-    } else {
-        let (id, _) = create_profile_locked(
-            db,
-            home,
-            layer,
-            roots,
-            "Mora",
-            AgentTemplateDocuments {
-                soul: Some(MORA_SOUL.into()),
-                intro: Some(MORA_INTRO.into()),
-                ..Default::default()
-            },
-            Some(MORA_PRESET_ID),
-        )?;
-        id
-    };
-    let project = project_archive_by_id(db, home, id)?;
-    if let Some((project, _)) = &project {
-        let archive = registered_archive(&db.read(), home, &project.id)?;
-        if let Some((_, root)) = archive {
-            files::refresh_mora_defaults(db, id, &root, MORA_SOUL, MORA_INTRO)?;
-        }
     }
-    let member = project.map(|_| id);
-    super::teams::prepare_workspace_team_locked(db, home, member)
+    Ok(())
 }
 
 fn create_profile_locked(
@@ -472,6 +548,7 @@ fn create_profile_locked(
             agent_id,
             name.trim(),
             documents.intro.as_deref().unwrap_or_default(),
+            documents.specialty.as_deref().unwrap_or_default(),
         )?;
         prepare_default_skill(db, home, roots, &staging)
     })();
@@ -551,13 +628,22 @@ pub fn update_profile(
     let project = db
         .get_project(project_id)?
         .ok_or_else(|| other("智能体项目不存在"))?;
+    let edit = |patch| card::edit(db, home, &root, id, revision, patch, None);
     match patch {
-        AgentPatch::Card { content, contacts } => {
-            card::edit(db, home, &root, id, revision, content, Some(contacts), None)?
-        }
-        AgentPatch::Intro { content } => {
-            card::edit(db, home, &root, id, revision, content, None, None)?
-        }
+        AgentPatch::Card {
+            content,
+            specialty,
+            contacts,
+        } => edit(card::Edit {
+            intro: content,
+            specialty,
+            contacts: Some(contacts),
+        })?,
+        AgentPatch::Intro { content } => edit(card::Edit {
+            intro: content,
+            specialty: None,
+            contacts: None,
+        })?,
         patch => files::save(&root, revision, patch)?,
     }
     card::inspect_project(db, home, &root, id, &project.name)
@@ -693,8 +779,11 @@ pub(crate) fn publish_as_session(
         &root,
         id,
         Some(&input.revision),
-        input.intro,
-        Some(input.contacts),
+        card::Edit {
+            intro: input.intro,
+            specialty: input.specialty,
+            contacts: Some(input.contacts),
+        },
         Some(session),
     )
 }
@@ -703,9 +792,14 @@ pub(crate) fn publish_as_session(
 pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let teams = list_teams_locked(db, home)?;
-    let mora = db
-        .get_setting(MORA_PRESET_ID)?
-        .and_then(|value| uuid::Uuid::parse_str(&value).ok());
+    let mut presets = std::collections::HashSet::new();
+    for member in preset::MEMBERS {
+        if let Some(value) = db.get_setting(&member.setting())? {
+            if let Ok(id) = uuid::Uuid::parse_str(&value) {
+                presets.insert(id);
+            }
+        }
+    }
     let project_ids = {
         let conn = db.read();
         let mut stmt = conn.prepare("SELECT project_id FROM project_agents")?;
@@ -725,7 +819,7 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                         Some(card::positions(&teams.teams, id)),
                         &db.read(),
                     )?;
-                    files::refresh_defaults(db, id, &root, mora == Some(id))?;
+                    files::refresh_defaults(db, id, &root, presets.contains(&id))?;
                     files::seed_personal_space(&root)?;
                 }
                 Ok::<(), AppError>(())

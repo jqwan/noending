@@ -87,7 +87,6 @@ describe("Projects Board", () => {
     render(<ProjectsView navigate={navigate} agentOnly />);
     expect(await screen.findByRole("heading", { name: "智能体" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "打开 Ned" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "职位模板管理" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: /^Ned/ }));
     expect(screen.queryByText("NoEnding")).toBeNull();
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, entry: "agent", fromAgents: true });
@@ -106,20 +105,20 @@ describe("Projects Board", () => {
       card({ id: "one", name: "验收员", is_agent: true }), card({ id: "two", name: "记录员", is_agent: true }),
     ]);
     vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([
-      { id: "archive-a", project_id: "one", intro: "核对交付记录。", warning: null },
+      { id: "archive-a", project_id: "one", specialty: "质量验证", intro: "核对交付记录。", warning: null },
       { id: "archive-b", project_id: "two", intro: "", warning: null },
     ]);
     vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
       id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
-      positions: [{ id: "p", name: "验收", revision: "1", description: "", prompt: "", template: null,
-        customized: false, kind: "specialist", target_id: null, members: ["archive-a"] }],
+      member_ids: ["archive-a"], positions: [],
     }], unreadable_teams: [] });
     render(<ProjectsView navigate={navigate} agentOnly />);
     await screen.findByText("验收员");
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
       const agent = within((await screen.findByText("核对交付记录。")).closest("article")!);
-      expect(agent.getByText("发布组 · 验收")).toBeTruthy();
+      expect(agent.getByText("质量验证")).toBeTruthy();
+      expect(agent.getByText("发布组")).toBeTruthy();
       expect(agent.queryByText(/目录|3 任务/)).toBeNull();
     }
     expect(screen.queryByRole("button", { name: /^项目类型：/ })).toBeNull();
@@ -136,12 +135,15 @@ describe("Projects Board", () => {
     expect(screen.queryByText("验收员")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
     expect(screen.getByText("共 2 项")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "质量" } });
+    expect(await screen.findByText("验收员")).toBeTruthy();
+    expect(screen.queryByText("记录员")).toBeNull();
   });
 
   it("creates agents from a selected template or the default empty template and opens their projects", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
-      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null, intro: null } }],
+      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null, intro: null, specialty: "工程验收" } }],
       unreadable_templates: [],
     });
     const stamp = "2026-11-19T00:00:00Z";
@@ -155,6 +157,7 @@ describe("Projects Board", () => {
     fireEvent.click(screen.getByRole("button", { name: "智能体模板：空模板" }));
     fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
     expect(screen.getByText("写入 AGENTS.md、SOUL.md")).toBeTruthy();
+    expect(screen.getByText(/职业专长\s+工程验收/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
     expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, template: { id: "review", revision: "v1" } });

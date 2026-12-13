@@ -1090,6 +1090,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }
         }
         ControlCommand::Resume { .. }
+        | ControlCommand::StartAgent(_)
         | ControlCommand::Handoff { .. }
         | ControlCommand::Service { .. }
         | ControlCommand::VerifyAgentProfile { .. }
@@ -1806,8 +1807,16 @@ fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() 
 
 #[test]
 fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existing_progress() {
-    let f = Fixture::managed();
+    let mut f = Fixture::new();
     let db = f.db.as_ref().unwrap();
+    db.write()
+        .execute_batch(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+         VALUES ('worker','codex','worker','jsonl','/worker')",
+        )
+        .unwrap();
+    f.host = Some(support::session_desktop(&f.home, &["worker"]));
+    f.actor = Some("worker".into());
     let task =
         noending::workspace::workstream::create_workstream(db, "CLI notes", "goal", &[]).unwrap();
     let item = noending::workspace::task_items::create(
@@ -1822,6 +1831,43 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
     noending::workspace::task_items::append_note(db, &task.id, &item.id, "先前已核实的成果")
         .unwrap();
     let text = "--literal \"引号\" $(保留文字)\n验证边界";
+    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let (ok, brief) = f.run(exe, &["task", "show", &task.id]);
+    assert!(ok, "{brief}");
+    assert_eq!(
+        brief["data"],
+        serde_json::json!({"task":{"id":task.id,"title":"CLI notes","description":"goal"}})
+    );
+    let (ok, list) = f.run(exe, &["task", "list", "--scope", "all"]);
+    assert!(ok, "{list}");
+    assert_eq!(list["data"]["items"], serde_json::json!([]));
+    for args in [
+        vec!["task", "project", "list", &task.id],
+        vec!["task", "summary", &task.id],
+        vec!["task", "update", &task.id, "--title", "改目标"],
+    ] {
+        let (ok, response) = f.run(exe, &args);
+        assert!(!ok, "{response}");
+        assert_eq!(response["error"]["code"], "permission_denied");
+    }
+    let signed = format!("【会话 worker】 {text}");
+    let (ok, forged) = f.run(
+        exe,
+        &[
+            "task",
+            "item",
+            "note",
+            &task.id,
+            "--item-id",
+            &item.id,
+            "--text",
+            "代写",
+            "--author",
+            "chief",
+        ],
+    );
+    assert!(!ok);
+    assert_eq!(forged["error"]["code"], "invalid_arguments");
     for exe in [env!("CARGO_BIN_EXE_ne"), env!("CARGO_BIN_EXE_noending")] {
         let (ok, out) = f.run(
             Path::new(exe),
@@ -1842,7 +1888,7 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
         assert_eq!(out["data"]["revision"], 3);
         assert_eq!(
             out["data"]["details"],
-            serde_json::json!(["先前已核实的成果", text])
+            serde_json::json!(["先前已核实的成果", signed])
         );
     }
     let (ok, items) = f.run(
@@ -1852,7 +1898,7 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
     assert!(ok);
     assert_eq!(
         items["data"]["items"][0]["details"],
-        serde_json::json!(["先前已核实的成果", text])
+        serde_json::json!(["先前已核实的成果", signed])
     );
 }
 
@@ -2348,4 +2394,125 @@ fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
         }
         assert!(!home.exists());
     }
+}
+
+#[test]
+fn agent_session_start_requires_the_current_chief_and_no_caller_supplied_launch_context() {
+    use noending::{
+        agent::{self, TeamEdit},
+        workspace::workstream::create_workstream,
+    };
+    let f = Fixture::new();
+    let db = f.db.as_ref().unwrap();
+    support::workspace_manager(db, &f.home, "chief");
+    let preset = |name: &str| {
+        db.get_setting(&format!("agent.preset.{name}.id"))
+            .unwrap()
+            .unwrap()
+    };
+    let member = preset("ned");
+    let ordinary = f.root.join("ordinary");
+    std::fs::create_dir(&ordinary).unwrap();
+    let project = support::register_directory(db, &f.home, &ordinary.canonicalize().unwrap());
+    let task = create_workstream(
+        db,
+        "调度边界",
+        "",
+        std::slice::from_ref(&project.project_id),
+    )
+    .unwrap();
+    let team = || {
+        serde_json::to_value(agent::list_teams(db, &f.home).unwrap()).unwrap()["teams"][0].clone()
+    };
+    for (name, kind, target) in [
+        ("tet", "project_lead", &project.project_id),
+        ("iris", "task_lead", &task.id),
+    ] {
+        let agent = preset(name);
+        let current = team();
+        let seat = current["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && p["target_id"] == target.as_str())
+            .unwrap();
+        let edit = TeamEdit::Appoint {
+            position_id: serde_json::from_value(seat["id"].clone()).unwrap(),
+            agent_id: agent.parse().unwrap(),
+        };
+        agent::change_team(db, &f.home, serde_json::from_value(current).unwrap(), edit).unwrap();
+    }
+    for name in ["tet", "iris", "quinn"] {
+        let inserted = db.write().execute(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+             SELECT ?1,'codex',?1,'jsonl',?1,workspace_path_id FROM project_agents WHERE agent_id=?2",
+            [name, &preset(name)],
+        ).unwrap();
+        assert_eq!(inserted, 1);
+    }
+    let peer = db
+        .upsert_logical_session_unchecked(
+            noending::domain::AgentTool::Codex,
+            "peer",
+            None,
+            Some(&project.canonical_path),
+            Some(&project.id),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let _host = support::session_desktop(&f.home, &["chief", "tet", "iris", "quinn", &peer]);
+    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let reject = |actor: &str, target: &str, args: &[&str], code: &str| {
+        let mut command = vec!["agent", "start", target];
+        command.extend_from_slice(args);
+        let (ok, result) = f.run_as(exe, &command, Some(actor));
+        assert!(!ok, "{result}");
+        assert_eq!(
+            result["error"]["code"], code,
+            "{actor} {command:?}: {result}"
+        );
+    };
+    let valid = ["--tool", "codex", "--message", "验证团队调度"];
+    for actor in ["tet", "iris", "quinn", &peer] {
+        reject(actor, &member, &valid, "permission_denied");
+    }
+    for target in [preset("mora"), noending::storage::new_id()] {
+        reject("chief", &target, &valid, "permission_denied");
+    }
+    reject("chief", "not-an-id", &valid, "invalid_arguments");
+    for args in [
+        &["--tool", "codex"][..],
+        &["--message", "任务"],
+        &["--tool", "codex", "--message", "  "],
+        &["--tool", "unknown", "--message", "任务"],
+    ] {
+        reject("chief", &member, args, "invalid_arguments");
+    }
+    for extra in [
+        ["--cwd", project.canonical_path.as_str()],
+        ["--runtime", "{}"],
+        ["--from-session-id", "chief"],
+        ["--sender-agent-id", &member],
+        ["--file", "another.txt"],
+    ] {
+        let mut args = valid.to_vec();
+        args.extend(extra);
+        reject("chief", &member, &args, "invalid_arguments");
+    }
+    let current = team();
+    let chief = current["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "chief")
+        .unwrap();
+    let edit = TeamEdit::Dismiss {
+        position_id: serde_json::from_value(chief["id"].clone()).unwrap(),
+        agent_id: preset("mora").parse().unwrap(),
+    };
+    agent::change_team(db, &f.home, serde_json::from_value(current).unwrap(), edit).unwrap();
+    reject("chief", &member, &valid, "permission_denied");
 }

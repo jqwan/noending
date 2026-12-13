@@ -19,7 +19,7 @@ vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
-  listPackages: vi.fn(), mailboxList: vi.fn(), listRoleTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
+  listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
@@ -64,15 +64,18 @@ it("renders a cold project board with real content on its first commit while bac
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
 });
 
-it("prepares the selected team and role board without reading the inactive tab", async () => {
-  vi.mocked(api.listRoleTemplates).mockResolvedValue({
-    templates: [{ id: "template", revision: "version", template_name: "通用审阅", name: "审阅员", description: "", prompt: "" }],
+it("prepares the agent template board without reading inactive team tabs", async () => {
+  vi.mocked(api.listAgentTemplates).mockResolvedValue({
+    templates: [{ id: "template", revision: "version", name: "通用审阅",
+      documents: { agents: null, soul: null, heartbeat: null, intro: null, user: null } }],
     unreadable_templates: [],
   });
-  await prepareNavigation({ view: "team-roles", tab: "templates" });
+  await prepareNavigation({ view: "team-roles", tab: "agent-templates" });
   expect(api.listTeams).not.toHaveBeenCalled();
-  vi.mocked(api.listRoleTemplates).mockImplementation(pending);
-  render(<TeamsRolesView tab="templates" navigate={vi.fn()} />);
+  expect(api.listTeamAgents).not.toHaveBeenCalled();
+  expect(api.listScheduleTemplates).not.toHaveBeenCalled();
+  vi.mocked(api.listAgentTemplates).mockImplementation(pending);
+  render(<TeamsRolesView tab="agent-templates" navigate={vi.fn()} />);
   expect(screen.getByRole("heading", { name: "团队与模板" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "通用审阅" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
@@ -84,7 +87,7 @@ it("preloads instruction templates under the team board without reading tasks or
   ]);
   await prepareNavigation({ view: "team-roles", tab: "schedule-templates" });
   expect(api.listTeams).not.toHaveBeenCalled();
-  expect(api.listRoleTemplates).not.toHaveBeenCalled();
+  expect(api.listAgentTemplates).not.toHaveBeenCalled();
   expect(api.listWorkstreamCards).not.toHaveBeenCalled();
   vi.mocked(api.listScheduleTemplates).mockImplementation(pending);
   render(<TeamsRolesView tab="schedule-templates" navigate={vi.fn()} />);

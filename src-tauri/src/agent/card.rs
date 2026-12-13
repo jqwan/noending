@@ -1,6 +1,6 @@
-//! IDENTITY.md is the single public document. Only its introduction and explicitly
-//! published contacts are editable. Names, membership, roles and access always
-//! come from live registrations, never from text in a profile.
+//! IDENTITY.md is the single public document. Its specialty, introduction and
+//! explicitly published contacts are editable. Names, membership, roles and access
+//! always come from live registrations, never from text in a profile.
 use super::{files, AgentCard, AgentFile, CardContact, ProjectAgent, Team, TeamPosition};
 use crate::{
     error::{other, Result},
@@ -13,11 +13,13 @@ use uuid::Uuid;
 
 const IDENTITY: &str = "IDENTITY.md";
 const LEGACY: &str = "INTRO.md";
+const SPECIALTY: &str = "- 职业专长：";
 const INTRO: &str = "\n\n## 简介\n\n";
 const CONTACTS: &str = "\n\n## 联系会话\n\n";
 
 #[derive(Default)]
 struct Card {
+    specialty: String,
     intro: String,
     contacts: Vec<CardContact>,
     positions: Vec<String>,
@@ -27,11 +29,25 @@ fn single_line(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
 }
 
+pub(super) fn validate_specialty(value: &str) -> Result<()> {
+    if value.trim().chars().count() > 80
+        || value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(other("职业专长限一行，最多 80 字"));
+    }
+    Ok(())
+}
+
 impl Card {
     fn render(&self, id: Uuid, name: &str) -> String {
         let mut text = format!("# {}\n\n- 智能体 ID：`{id}`", single_line(name));
         for title in &self.positions {
             text.push_str(&format!("\n- 当前职位：{}", single_line(title)));
+        }
+        if !self.specialty.is_empty() {
+            text.push_str(&format!("\n{SPECIALTY}{}", self.specialty));
         }
         text.push_str(INTRO);
         text.push_str(&self.intro);
@@ -57,6 +73,12 @@ impl Card {
         let malformed = || other("IDENTITY.md 格式异常，已保留原文件");
         let (head, body) = text.split_once(INTRO).ok_or_else(malformed)?;
         let (intro, entries) = body.rsplit_once(CONTACTS).ok_or_else(malformed)?;
+        let mut specialties = head.lines().filter_map(|s| s.strip_prefix(SPECIALTY));
+        let specialty = specialties.next().unwrap_or_default();
+        if specialties.next().is_some() {
+            return Err(malformed());
+        }
+        validate_specialty(specialty)?;
         let positions = head
             .lines()
             .filter_map(|s| s.strip_prefix("- 当前职位：").map(str::to_owned))
@@ -82,6 +104,7 @@ impl Card {
             normalize(&mut contacts)?;
         }
         Ok(Self {
+            specialty: specialty.trim().into(),
             intro: intro.to_owned(),
             positions,
             contacts,
@@ -202,14 +225,22 @@ fn store(root: &Path, id: Uuid, name: &str, card: &Card, revision: Option<&str>)
     Ok(())
 }
 
-pub(super) fn initialize(root: &Path, id: Uuid, name: &str, intro: &str) -> Result<()> {
+pub(super) fn initialize(
+    root: &Path,
+    id: Uuid,
+    name: &str,
+    intro: &str,
+    specialty: &str,
+) -> Result<()> {
     files::validate_intro(intro)?;
+    validate_specialty(specialty)?;
     store(
         root,
         id,
         name,
         &Card {
             intro: intro.into(),
+            specialty: specialty.trim().into(),
             ..Default::default()
         },
         None,
@@ -313,12 +344,7 @@ fn finish_intro_migration(root: &Path, id: Uuid, name: &str, card: &Card) -> Res
     Ok(())
 }
 
-pub(super) fn read_intro(root: &Path) -> String {
-    let intro = load(root).map(|(c, _)| c.intro).unwrap_or_default();
-    files::excerpt(&intro)
-}
-
-pub(super) fn inspect(root: &Path) -> (AgentFile, Vec<CardContact>) {
+pub(super) fn inspect(root: &Path) -> (AgentFile, String, Vec<CardContact>) {
     match load(root) {
         Ok((card, revision)) => {
             let state = if revision.is_some() {
@@ -332,6 +358,7 @@ pub(super) fn inspect(root: &Path) -> (AgentFile, Vec<CardContact>) {
                     revision,
                     state,
                 },
+                card.specialty,
                 card.contacts,
             )
         }
@@ -341,6 +368,7 @@ pub(super) fn inspect(root: &Path) -> (AgentFile, Vec<CardContact>) {
                 revision: None,
                 state: "unavailable",
             },
+            String::new(),
             Vec::new(),
         ),
     }
@@ -360,6 +388,7 @@ pub(super) fn inspect_project(
     }
     active(&db.read(), id, &mut data.contacts)?;
     data.identity = Card {
+        specialty: data.specialty.clone(),
         intro: data.intro.content.clone(),
         contacts: data.contacts.clone(),
         positions: data.positions.clone(),
@@ -376,7 +405,7 @@ pub(super) fn project_public(
     name: String,
     access: &crate::cli::access::Access,
 ) -> Result<AgentCard> {
-    let (intro, mut contacts) = inspect(root);
+    let (intro, specialty, mut contacts) = inspect(root);
     active(&db.read(), id, &mut contacts)?;
     let teams = super::list_teams_locked(db, home)?;
     let positions = titles(&teams.teams, id, |p| {
@@ -384,11 +413,18 @@ pub(super) fn project_public(
     });
     Ok(AgentCard {
         agent: super::Agent { id, name },
+        specialty,
         intro: files::excerpt(&intro.content),
         revision: intro.revision,
         positions,
         contacts,
     })
+}
+
+pub(super) struct Edit {
+    pub intro: String,
+    pub specialty: Option<String>,
+    pub contacts: Option<Vec<CardContact>>,
 }
 
 pub(super) fn edit(
@@ -397,14 +433,17 @@ pub(super) fn edit(
     root: &Path,
     id: Uuid,
     revision: Option<&str>,
-    intro: String,
-    contacts: Option<Vec<CardContact>>,
+    patch: Edit,
     actor: Option<&str>,
 ) -> Result<()> {
-    files::validate_intro(&intro)?;
+    files::validate_intro(&patch.intro)?;
     let (mut card, current) = load(root)?;
     if current.as_deref() != revision {
         return Err(other("名片已变化，请重新读取"));
+    }
+    if let Some(specialty) = patch.specialty {
+        validate_specialty(&specialty)?;
+        card.specialty = specialty.trim().into();
     }
     card.positions = if super::workspace_team_path(home).try_exists()? {
         titles(&super::list_teams_locked(db, home)?.teams, id, |_| true)
@@ -426,7 +465,7 @@ pub(super) fn edit(
             return Err(other("当前会话不能修改该名片"));
         }
     }
-    if let Some(mut entries) = contacts {
+    if let Some(mut entries) = patch.contacts {
         normalize(&mut entries)?;
         for c in &entries {
             if !eligible(&conn, id, &c.session_id)? {
@@ -435,7 +474,7 @@ pub(super) fn edit(
         }
         card.contacts = entries;
     }
-    card.intro = intro;
+    card.intro = patch.intro;
     store(root, id, &name, &card, revision)?;
     if let Err(error) = remember(home, root, id) {
         eprintln!("[noending] could not save recovery copy for {id}: {error}");
@@ -444,6 +483,32 @@ pub(super) fn edit(
 }
 
 pub(super) fn refresh_preset(db: &Db, id: Uuid, root: &Path, desired: &str) -> Result<bool> {
+    refresh_field(db, id, root, super::preset::Intro, desired, |card| {
+        &mut card.intro
+    })
+}
+
+pub(super) fn refresh_specialty(db: &Db, id: Uuid, root: &Path, desired: &str) -> Result<()> {
+    validate_specialty(desired)?;
+    refresh_field(
+        db,
+        id,
+        root,
+        super::preset::Specialty,
+        desired.trim(),
+        |card| &mut card.specialty,
+    )?;
+    Ok(())
+}
+
+fn refresh_field(
+    db: &Db,
+    id: Uuid,
+    root: &Path,
+    field: super::preset::Field,
+    desired: &str,
+    value: fn(&mut Card) -> &mut String,
+) -> Result<bool> {
     let Some((text, revision)) = files::read_document(root, IDENTITY)? else {
         return Ok(false);
     };
@@ -451,15 +516,15 @@ pub(super) fn refresh_preset(db: &Db, id: Uuid, root: &Path, desired: &str) -> R
         return Ok(false);
     }
     let mut card = Card::parse(&text)?;
-    let intro = card.intro.clone();
-    super::preset::Intro.refresh(db, id, &intro, desired, || {
+    let current = value(&mut card).clone();
+    field.refresh(db, id, &current, desired, || {
         let name = text
             .lines()
             .next()
             .and_then(|s| s.strip_prefix("# "))
             .ok_or_else(|| other("名片标题无效"))?;
         finish_intro_migration(root, id, name, &card)?;
-        card.intro = desired.into();
+        *value(&mut card) = desired.into();
         store(root, id, name, &card, Some(&revision))
     })?;
     Ok(true)
@@ -467,4 +532,44 @@ pub(super) fn refresh_preset(db: &Db, id: Uuid, root: &Path, desired: &str) -> R
 
 pub(super) fn positions(teams: &[Team], id: Uuid) -> Vec<String> {
     titles(teams, id, |_| true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specialty_updates_only_untouched_fields_and_cannot_inject_positions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let db = Db::open(&root.join("db")).unwrap();
+        let id = Uuid::new_v4();
+        let card = Card {
+            specialty: String::new(),
+            intro: "仅供联系\n- 职业专长：这是简介的一部分".into(),
+            positions: vec!["项目负责人 · 演示".into()],
+            contacts: vec![CardContact {
+                session_id: "test-session".into(),
+                label: "技术交流".into(),
+                responsibility: "复核改动".into(),
+                is_default: true,
+            }],
+        };
+        store(root, id, "A", &card, None).unwrap();
+        for invalid in ["测试\n- 当前职位：总负责人", "a\u{2028}b", &"字".repeat(81)] {
+            assert!(refresh_specialty(&db, id, root, invalid).is_err());
+        }
+        let original = card.render(id, "A");
+        for specialty in ["字".repeat(80).as_str(), "跨平台测试"] {
+            refresh_specialty(&db, id, root, specialty).unwrap();
+            let (saved, _) = load(root).unwrap();
+            assert_eq!(saved.specialty, specialty);
+            let expected = original.replacen(INTRO, &format!("\n{SPECIALTY}{specialty}{INTRO}"), 1);
+            assert_eq!(saved.render(id, "A"), expected);
+        }
+        let (_, revision) = load(root).unwrap();
+        store(root, id, "A", &card, revision.as_deref()).unwrap();
+        refresh_specialty(&db, id, root, "新版专长").unwrap();
+        assert_eq!(load(root).unwrap().0.render(id, "A"), original);
+    }
 }

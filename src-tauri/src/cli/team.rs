@@ -1,10 +1,18 @@
-//! Shared team views and appointments for verified CLI and desktop sessions.
+//! Shared team views, membership and appointments for verified CLI and desktop sessions.
 use super::{receipts, service::Command, CliError, CliResult};
 use crate::{agent, storage::Db, workspace::home::NoEndingHome};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Membership {
+    pub agent_id: String,
+    /// Current team revision from team_show.
+    pub revision: String,
+}
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +65,7 @@ pub(crate) fn show(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Val
         "name": team.content.name,
         "description": team.content.description,
         "guidelines": team.content.guidelines,
+        "member_ids": team.member_ids,
         "positions": visible.map(position_view).collect::<Vec<_>>(),
     }))
 }
@@ -90,6 +99,22 @@ pub(crate) fn change(
     use agent::TeamEdit;
     let payload = serde_json::to_vec(&command)?;
     let (edit, revision, outcome) = match command {
+        Command::TeamAddMember(input) => {
+            let agent_id = parse_id(&input.agent_id)?;
+            (
+                TeamEdit::AddMember { agent_id },
+                input.revision,
+                json!({"action":"add_member","agent_id":agent_id}),
+            )
+        }
+        Command::TeamRemoveMember(input) => {
+            let agent_id = parse_id(&input.agent_id)?;
+            (
+                TeamEdit::RemoveMember { agent_id },
+                input.revision,
+                json!({"action":"remove_member","agent_id":agent_id}),
+            )
+        }
         Command::TeamAppoint(input) => {
             let agent_id = parse_id(&input.agent_id)?;
             let position_id = parse_id(&input.position_id)?;

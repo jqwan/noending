@@ -5,6 +5,77 @@ use super::files::document_hash;
 use crate::{error::Result, storage::Db};
 use uuid::Uuid;
 
+/// Templates and first-run profiles share a catalogue. Only the saved agent
+/// ID links a profile to subsequent releases. Neither the title nor the text
+/// of a card confers any appointment.
+pub(super) struct Member {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub template_id: Uuid,
+    pub specialty: &'static str,
+    pub intro: &'static str,
+    pub soul: &'static str,
+    // Exact public introduction of the original, manually provisioned starter.
+    // A matching name alone must never enroll or rewrite an existing agent.
+    pub previous_intro: &'static str,
+}
+
+impl Member {
+    pub fn setting(&self) -> String {
+        format!("agent.preset.{}.id", self.key)
+    }
+}
+
+pub(super) const MORA: Member = Member {
+    key: "mora",
+    name: "Mora",
+    template_id: uuid::uuid!("d1d885db-10e2-43f8-9763-755353ba767f"),
+    specialty: "组织协作、需求分析、智能体设计",
+    intro: "我擅长把模糊的想法理成可以动手的事。还没想好从哪儿开始，或是几件事撞在了一起，都可以来找我聊聊。",
+    soul: include_str!("templates/mora/SOUL.md"),
+    previous_intro: "9de46507f642d1f1dbb5b0b3f2af8a1fbdec95cab0d0c39ab404fd5ecaa1987c",
+};
+
+pub(super) const MEMBERS: &[Member] = &[
+    MORA,
+    Member {
+        key: "ned",
+        name: "Ned",
+        template_id: uuid::uuid!("18de9ee1-e356-4d36-9599-98f39445d5ea"),
+        specialty: "软件工程、功能开发、工程交付",
+        intro: "我喜欢把想法做成能用的东西。要给项目添个功能、排查一个故障，或是把半成品接着做完，都可以找我。",
+        soul: include_str!("templates/ned/SOUL.md"),
+        previous_intro: "18f7580452513e7cc48f032453109c06806df3622be8619b2d1d47ec7573a10e",
+    },
+    Member {
+        key: "tet",
+        name: "Tet",
+        template_id: uuid::uuid!("94f7938e-970b-488b-91c5-286579e1e9c0"),
+        specialty: "系统架构、技术选型、疑难问题分析",
+        intro: "几个方案难取舍，或是系统的表现跟预想对不上时，可以找我。我会拆开关键假设，挑出值得先验证的那一个。",
+        soul: include_str!("templates/tet/SOUL.md"),
+        previous_intro: "e38228711d654f65c4c51e3e7a62d09c810a14c93c51411bfbd54a6ccc6264af",
+    },
+    Member {
+        key: "iris",
+        name: "Iris",
+        template_id: uuid::uuid!("155ad358-dfdf-45c4-8d35-26edfea9f284"),
+        specialty: "产品设计、交互设计、视觉与可用性",
+        intro: "一个入口总找不到，一个操作总要多点几次，或者界面看起来哪儿不对劲，都可以找我。告诉我你当时想做什么就好。",
+        soul: include_str!("templates/iris/SOUL.md"),
+        previous_intro: "fafa51c9dd9be794e06bdca7ff849b6de5a94a51855abe540d2f7e3f01945323",
+    },
+    Member {
+        key: "quinn",
+        name: "Quinn",
+        template_id: uuid::uuid!("84552003-3414-4167-be13-93b8f803fab3"),
+        specialty: "测试设计、缺陷复现、质量验收",
+        intro: "偶尔才出一次的错，换台设备就变了的结果，或是修完还不放心的地方，都可以交给我复查。我会告诉你怎样重现、验证了什么、哪里还有疑点。",
+        soul: include_str!("templates/quinn/SOUL.md"),
+        previous_intro: "c0e38040f4ef83fa02f5acce4939eb5ec5168f557e0850335903e7ea2b34f67c",
+    },
+];
+
 /// Compare text across LF and CRLF checkouts. Writers still verify the exact
 /// revision of the whole file, including line endings and user-owned sections.
 pub(super) fn fingerprint(text: &str) -> String {
@@ -26,8 +97,9 @@ pub(super) enum Field {
     Guide,
     Heartbeat,
     Soul,
-    MoraSoul,
+    ProfileSoul,
     Intro,
+    Specialty,
 }
 pub(super) use Field::*;
 
@@ -36,14 +108,15 @@ impl Field {
         match self {
             Guide => "AGENTS.md",
             Heartbeat => "HEARTBEAT.md",
-            Soul | MoraSoul => "SOUL.md",
+            Soul | ProfileSoul => "SOUL.md",
             // Keep the receipt when the introduction moves to IDENTITY.md.
             Intro => "INTRO.md",
+            Specialty => "IDENTITY.specialty",
         }
     }
 
     pub fn key(self, id: Uuid) -> String {
-        // A standard SOUL is not an installed Mora SOUL, even if the archive
+        // A standard SOUL is not an installed starter SOUL, even if the archive
         // was subsequently designated as the preset agent.
         let key = if self == Soul {
             "standard.SOUL.md"
@@ -58,15 +131,19 @@ impl Field {
             Guide => PREVIOUS_ENTRY_REVISIONS,
             Heartbeat => PREVIOUS_HEARTBEATS,
             Soul => &["0543b9fa99a4a7ce8e17b0d29f21c3db02f60ebfad398827a1106cd7fce8bdd7"],
-            MoraSoul => PREVIOUS_MORA_SOULS,
+            ProfileSoul => PREVIOUS_MORA_SOULS,
             Intro => PREVIOUS_MORA_INTROS,
+            Specialty => &[],
         }
     }
 
     pub fn follows(self, current: &str, installed: Option<&str>) -> bool {
         match installed {
             Some(revisions) => matches(current, revisions),
-            None => self.legacy().contains(&current),
+            None => {
+                self.legacy().contains(&current)
+                    || (self == Specialty && current == fingerprint(""))
+            }
         }
     }
 
@@ -103,11 +180,13 @@ impl Field {
 }
 
 const PREVIOUS_MORA_SOULS: &[&str] = &[
+    "417a383195e4aa29ba26f3746445d6c78e103fd038985d44abd4c5204e5a3548",
     "e87225fc61a280c492afedb17919d71d0074c4695a05d4a863995f5ccf3707d1",
     "55aec8583f72a0caa961cefa43260b433a41faef7c95bcc7665d819e0b78b25f",
     "52750952d712e63601a63b0337b14484398cb383be48bfb3de7e5da090a22c92",
 ];
 const PREVIOUS_MORA_INTROS: &[&str] = &[
+    "6081538ac9ac2717c7a320403d118a05b326f40ec54bd6315aeeced2ddbeff63",
     "52fc5f3a3017c263e19c631e28b7224b09d8d039555e08d181f04bb293beae10",
     "d8e033dc32cb28f9cebf2c2c0d86c9677006208bab772e63dad4df96630f432f",
     "f37372084b0c2f80a6db9f147a1aab0db3edddd29f7bf099ca1cb23cdb88b6c8",
@@ -120,6 +199,7 @@ const PREVIOUS_HEARTBEATS: &[&str] = &[
     "91913e4286acc7b1ffa72971098e0cb5697211e0550ab8f58d15c0ec1d595de5",
 ];
 const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
+    "c51c7e9c6e6ca57b4efbf1f651f52542e174cdaefc94e6fb93dfa61cfbfbc62a",
     "47503a802a5cad0de26513d0614a2b271d9d85c12b167392b47fa4c93270863a",
     "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54",
     "4baa718541fb5e45f10587e2485e1e4019406d60581eada0f6e311bba8c41eb5",
@@ -151,7 +231,7 @@ mod tests {
             ..Default::default()
         };
         files::initialize_profile(root, &documents).unwrap();
-        card::initialize(root, id, "保留的名字", "简介 A").unwrap();
+        card::initialize(root, id, "保留的名字", "简介 A", "").unwrap();
         db.tx(|tx| files::record_created_defaults(tx, id, &documents, true))
             .unwrap();
         drop(db);
@@ -169,7 +249,7 @@ mod tests {
             ("性格 C\n", "简介 C", "用户单独编辑的旧文件"),
         ] {
             fs::write(&legacy, leftover).unwrap();
-            files::refresh_mora_defaults(&db, id, root, soul, intro).unwrap();
+            files::refresh_profile_defaults(&db, id, root, soul, intro).unwrap();
             assert_eq!(fs::read_to_string(root.join("SOUL.md")).unwrap(), soul);
             assert_eq!(
                 fs::read_to_string(&identity).unwrap(),
@@ -183,13 +263,13 @@ mod tests {
             }
         }
         let before = db.write().total_changes();
-        files::refresh_mora_defaults(&db, id, root, "性格 C\n", "简介 C").unwrap();
+        files::refresh_profile_defaults(&db, id, root, "性格 C\n", "简介 C").unwrap();
         assert_eq!(db.write().total_changes(), before);
 
         fs::remove_file(root.join("SOUL.md")).unwrap();
         let cleared = original.replace("简介 A", "");
         fs::write(&identity, &cleared).unwrap();
-        files::refresh_mora_defaults(&db, id, root, "性格 D", "简介 D").unwrap();
+        files::refresh_profile_defaults(&db, id, root, "性格 D", "简介 D").unwrap();
         assert!(!root.join("SOUL.md").exists());
         assert!(!root.join("INTRO.md").exists());
         assert_eq!(fs::read_to_string(&identity).unwrap(), cleared);

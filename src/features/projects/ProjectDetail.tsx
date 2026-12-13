@@ -149,7 +149,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     setData(current => {
       if (!current?.agent) return current;
       const next = { ...current, agent: { ...current.agent, [file]: updated[file],
-        ...(file === "intro" ? { contacts: updated.contacts, identity: updated.identity, positions: updated.positions } : {}),
+        ...(file === "intro" ? { specialty: updated.specialty, contacts: updated.contacts, identity: updated.identity, positions: updated.positions } : {}),
       } };
       projectDetailCache.set(projectId, next);
       return next;
@@ -344,7 +344,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       />
 
       <DetailLayout panel={<>
-        {agent && agentView && <AgentPublicCard key={agent.id} agent={agent} name={project.name} projectId={projectId} sessions={displayedSessions}
+        {agent && agentView && <AgentPublicCard key={`card-${agent.id}`} agent={agent} name={project.name} projectId={projectId} sessions={displayedSessions}
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>

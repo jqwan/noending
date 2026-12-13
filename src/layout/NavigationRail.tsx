@@ -15,7 +15,7 @@ function getRouteSection(route: Route): RailSection | null {
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
   if (route.view === "projects") return route.agentOnly ? "agents" : "projects";
   if (route.view === "project") return route.fromAgents ? "agents" : "projects";
-  if (route.view === "team-roles" || route.view === "team" || route.view === "role-template"
+  if (route.view === "team-roles" || route.view === "team"
     || route.view === "schedule-template" || route.view === "agent-template") return "team-roles";
   if (route.view === "agent-tools") return "agent-tools";
   if (route.view === "skills" || route.view === "skill") return "skills";
@@ -70,7 +70,6 @@ export default function NavigationRail({ route, navigate }: {
     if (activeSection === targetSection) {
       // 点击当前界面的固定栏所属图标，跳转到所属看板界面
       if (route.view === "team-roles") navigate(route);
-      else if (route.view === "role-template") navigate({ view: "team-roles", tab: "templates" });
       else if (route.view === "schedule-template") navigate({ view: "team-roles", tab: "schedule-templates" });
       else if (route.view === "agent-template") navigate({ view: "team-roles", tab: "agent-templates" });
       else navigate(getSectionRootRoute(targetSection));

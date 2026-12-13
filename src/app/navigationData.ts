@@ -21,7 +21,7 @@ import { collaborationRoomResource } from "../features/collaboration/collaborati
 import { mailboxes } from "../features/sessions/mailboxResources";
 import { liveTerminals } from "../features/sessions/terminalCache";
 import { extractionSettingsResource, workspaceSettingsResource } from "../features/settings/settingsResources";
-import { roleTemplateCatalogResource, roleTemplateResource, teamAgentsResource, teamCatalogResource, teamResource } from "../features/teams/teamResources";
+import { teamAgentsResource, teamCatalogResource, teamResource } from "../features/teams/teamResources";
 import { viewState } from "../hooks/useViewState";
 import { prepareOperationStatus } from "../hooks/useOperationState";
 
@@ -153,13 +153,13 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
   if (route.view === "agent-template" || (route.view === "team-roles" && route.tab === "agent-templates")) {
     add(agentTemplateCatalog.ensure("catalog"));
   }
-  if (route.view === "team-roles" && (!route.tab || route.tab === "teams" || route.tab === "templates")) {
-    add(route.tab === "templates" ? roleTemplateCatalogResource.ensure("catalog") : teamCatalogResource.ensure("catalog"));
+  if (route.view === "team-roles" && (!route.tab || route.tab === "teams")) {
+    add(teamCatalogResource.ensure("catalog"));
+    add(teamAgentsResource.ensure("agents"));
   }
   if (route.view === "team") {
     add(teamResource.ensure(route.teamId));
     add(teamAgentsResource.ensure("agents"));
   }
-  if (route.view === "role-template") add(roleTemplateResource.ensure(route.templateId));
   return reads.length ? Promise.allSettled(reads).then(() => {}) : undefined;
 }
