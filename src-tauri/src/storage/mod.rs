@@ -180,7 +180,7 @@ fn upsert_logical_session_conn(
         )
         .optional()?;
     #[cfg(target_os = "macos")]
-    if let Some(admission) = isolated_ingest_root(conn).and_then(|root| {
+    let original_source = if let Some(admission) = isolated_ingest_root(conn).and_then(|root| {
         crate::terminal::isolated_transcript(&root, std::path::Path::new(source_path))
     }) {
         let admission = admission?;
@@ -192,10 +192,26 @@ fn upsert_logical_session_conn(
             params![agent.as_str(), root_native_session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        if previous.is_some_and(|(id, path)| !admission.permits_previous(&id, &path)) {
+        if previous
+            .as_ref()
+            .is_some_and(|(id, path)| !admission.permits_previous(id, path))
+        {
             return Err(other("隔离终端不能接管其他会话的原生记录。"));
         }
-    }
+        // A verified resume may report a new hard link on every launch.
+        // Keep the known source for the very same file. A new head (even
+        // with the same thread ID) or a missing original still advances.
+        previous.map(|(_, path)| path).filter(|old| {
+            crate::terminal::native_history::same_transcript(
+                &admission.source,
+                std::path::Path::new(old),
+            )
+        })
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    let source_path = original_source.as_deref().unwrap_or(source_path);
     if let Some((id, previous_activity)) = existing {
         let activity = later_timestamp(previous_activity.as_deref(), last_activity_at);
         conn.execute(

@@ -499,7 +499,7 @@ impl<'a> HomeFence<'a> {
             Some(self.root.path()),
             harness,
         )?;
-        super::spawn_embedded_with_management(tool, target, false, Some(prepared))
+        super::spawn_prepared(tool, target, Some(prepared))
     }
 }
 

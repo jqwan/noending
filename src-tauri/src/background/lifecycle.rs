@@ -80,7 +80,9 @@ impl Lifecycle {
                 return Err(other("后台尚未就绪或正在退出，请稍后重试。"));
             }
             if s.launching > 0 {
-                return Err(other("内嵌终端正在启动，已保留当前后台。请稍后重试。"));
+                return Err(other(
+                    "内嵌终端正在启动或接收输入，已保留当前后台。请稍后重试。",
+                ));
             }
             s.phase = Phase::Draining;
         }
@@ -94,7 +96,7 @@ impl Lifecycle {
 }
 
 pub(super) fn terminal_busy(count: usize) -> String {
-    format!("还有 {count} 个内嵌终端正在运行。请先结束这些终端，再停止、重启或切换后台。")
+    format!("还有 {count} 个内嵌终端未确认空闲。请等待会话结束当前工作，或检查待确认操作和输入。")
 }
 
 pub(crate) struct TerminalPermit(Arc<Lifecycle>);

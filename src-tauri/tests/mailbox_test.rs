@@ -44,6 +44,56 @@ fn messages_survive_reopen_and_reads_do_not_mark_them_read() {
         .is_none());
 }
 #[test]
+fn mailbox_writers_wait_before_reading_and_validate_the_latest_revision() {
+    // Commit the other writer exactly when SQLite asks us to wait. A deferred
+    // transaction that already read a WAL snapshot cannot wait on promotion.
+    thread_local! {
+        static OTHER: std::cell::Cell<Option<rusqlite::Connection>> = const { std::cell::Cell::new(None) };
+    }
+    let f = Fixture::new();
+    let db = f.db();
+    db.write()
+        .busy_handler(Some(|_| {
+            OTHER
+                .take()
+                .is_some_and(|c| c.execute_batch("COMMIT").is_ok())
+        }))
+        .unwrap();
+    let contend = |edit: Option<&str>| {
+        let c = rusqlite::Connection::open(f.0.join("noending.db")).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        if let Some(id) = edit {
+            assert_eq!(
+                c.execute(
+                    "UPDATE mailbox_messages SET body='changed', revision=revision+1 WHERE id=?1",
+                    [id]
+                )
+                .unwrap(),
+                1
+            );
+        }
+        OTHER.set(Some(c));
+    };
+    contend(None);
+    let sent = db.mailbox_send("b", Some("a"), "original").unwrap();
+    assert_eq!(db.mailbox_list("b", "all", None, 10).unwrap().total, 1);
+    contend(Some(&sent.id));
+    let err = db
+        .mailbox_mark("b", &sent.id, sent.revision, true)
+        .unwrap_err();
+    assert!(err.to_string().contains("消息已变化"), "{err}");
+    let current = db.mailbox_read("b", &sent.id).unwrap();
+    assert!(current.read_at.is_none());
+    assert_eq!(current.body, "changed");
+    contend(None);
+    let edited = db
+        .mailbox_edit("b", &sent.id, current.revision, "updated")
+        .unwrap();
+    contend(None);
+    db.mailbox_delete("b", &sent.id, edited.revision).unwrap();
+    assert_eq!(db.mailbox_list("b", "all", None, 10).unwrap().total, 0);
+}
+#[test]
 fn editing_preserves_sender_time_and_unread_but_stale_read_cannot_consume_new_content() {
     let f = Fixture::new();
     let db = f.db();

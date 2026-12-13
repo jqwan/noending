@@ -21,8 +21,8 @@ export default function TerminalManagementControl({ notification, disabled, appl
   const title = managed ? "接管终端" : "开启自动托管";
 
   const setManaged = async (value: boolean) => {
-    if (value && skipHint) await api.terminalManagementHint(true);
     apply(await api.terminalSetManaged(terminalId, identity, value));
+    if (value && skipHint) await api.terminalManagementHint(true);
   };
   const toggle = async () => {
     if (pending.current) return;
@@ -50,7 +50,7 @@ export default function TerminalManagementControl({ notification, disabled, appl
     </button>
     {confirm && createPortal(<ActionDialog title="开启自动托管" onClose={() => setConfirm(false)}>
       {({ busy, onCancel, run }) => <>
-        <p>开启后，终端会自动提交到期指令和查信提醒。请先清空输入框的草稿并退出授权或设置菜单。</p>
+        <p>开启后，终端会自动提交到期指令和查信提醒。请先处理草稿并退出授权或设置菜单。若无法确认手动输入已提交，终端会保留手动操作。</p>
         <p>托管期间可通过右侧栏发送消息。点击「接管终端」即可恢复手动输入。</p>
         <label><input type="checkbox" checked={skipHint} disabled={busy} onChange={event => setSkipHint(event.target.checked)} /> 不再提示</label>
         <DialogActions>

@@ -444,7 +444,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
         actions={
           <>
             {boundSessionId && <SessionSearchButton key={boundSessionId} sessionId={boundSessionId} navigate={navigate} />}
-            {boundSessionId && mailboxNotification && (
+            {mailboxNotification && (boundSessionId || mailboxNotification.managed) && (
               <TerminalManagementControl key={`${terminalId}:${mailboxNotification.identity_revision}`}
                 notification={mailboxNotification} apply={applyNotification}
                 disabled={busy || state.kind !== "ready" || exited || mailboxNotification.identity_revision !== identity.revision} />

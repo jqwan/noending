@@ -1,9 +1,12 @@
 //! Best-effort mailbox reminders and explicit terminal message submission.
+mod delivery;
 use super::{activity::ActivityState, messaging, TerminalRegistry};
 use crate::{
     error::{other, Result},
     storage::{mailbox::DESKTOP_COLLABORATION_INVITE_PREFIX, Db},
 };
+pub(crate) use delivery::hint_candidates;
+pub(super) use delivery::Delivery;
 use serde::Serialize;
 use std::{io::Write, sync::atomic::Ordering};
 use tauri::{Emitter, Manager};
@@ -12,24 +15,46 @@ use tauri::{Emitter, Manager};
 pub(super) struct NotificationState {
     pub managed: bool,
     pub writing: bool,
+    // A successful PTY write precedes the native start event. An earlier
+    // turn completing in between must not make a queued prompt disposable.
+    queued_inputs: usize,
     pub input_revision: u64,
-    pending: bool,
+    pending: Vec<String>,
+    submitted: std::collections::HashSet<String>,
+    pub manual_input: bool,
+    pub awaiting_input_hook: Option<u64>,
+    hinted: std::collections::HashSet<String>,
     manual_check: bool,
     pub error: Option<String>,
 }
 impl NotificationState {
+    pub(super) fn can_stop(&self) -> bool {
+        !self.writing
+            && !self.manual_input
+            && !self.manual_check
+            && self.pending.is_empty()
+            && self.queued_inputs == 0
+    }
+    pub(super) fn turn_started(&mut self) {
+        self.queued_inputs = self.queued_inputs.saturating_sub(1);
+    }
     pub fn reset(&mut self) {
+        self.queued_inputs = 0;
         self.managed = false;
-        self.pending = false;
+        self.pending.clear();
+        self.submitted.clear();
+        self.awaiting_input_hook = None;
+        self.hinted.clear();
         self.manual_check = false;
         self.input_revision += 1;
     }
     pub fn observe(&mut self, state: ActivityState) {
         if matches!(state, ActivityState::Failed | ActivityState::Interrupted)
-            && (self.managed || self.pending)
+            && (self.managed || !self.pending.is_empty())
         {
             self.managed = false;
-            self.pending = false;
+            self.pending.clear();
+            self.hinted.clear();
             self.input_revision += 1;
         }
     }
@@ -76,9 +101,11 @@ impl ReminderKind<'_> {
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
-        self.user_initiated() || state.managed
+        !state.manual_input && (self.user_initiated() || state.managed)
     }
 }
+pub(crate) const MAIL_CONTEXT: &str =
+    "【来信提醒】请使用 NoEnding Skill 查收本会话未读来信，核验发件身份和交办范围。";
 pub(crate) const INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
 const MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
@@ -90,9 +117,12 @@ pub(crate) fn allows_cold_wake(
     session: &str,
     ids: &[String],
 ) -> bool {
-    ids.iter().any(|id| {
-        db.mailbox_read(session, id)
-            .is_ok_and(|m| m.read_at.is_none())
+    let Ok(unread) = db.mailbox_unread_ids(session) else {
+        return false;
+    };
+    let targets: std::collections::HashSet<_> = ids.iter().collect();
+    unread.iter().any(|id| {
+        targets.contains(id)
             && (!id.starts_with("peer:")
                 || home.is_some_and(|h| crate::remote::peers::can_wake(h, session, id)))
     })
@@ -143,12 +173,12 @@ impl TerminalRegistry {
                 .ok_or_else(|| other("终端不存在"))?
                 .lock()
                 .map_err(|_| other("终端不可用"))?;
-            let session = r
-                .summary
-                .session_id
-                .as_deref()
-                .filter(|_| r.summary.live && r.summary.identity_revision == identity)
-                .ok_or_else(|| other("终端身份已变化或尚未绑定"))?;
+            if !r.summary.live || r.summary.identity_revision != identity {
+                return Err(other("终端身份已变化或尚未绑定"));
+            }
+            // A fresh CLI may need login or a first prompt before it can
+            // bind. The user can always take over that exact live terminal.
+            let session = r.summary.session_id.as_deref();
             if r.notification.managed != managed {
                 if r.notification.writing {
                     return Err(other("正在提交消息，请稍后再切换托管状态"));
@@ -164,7 +194,21 @@ impl TerminalRegistry {
                 if managed && !crate::adapters::adapter_for(r.summary.agent).has_terminal_cli() {
                     return Err(other("此运行工具不支持终端托管"));
                 }
-                r.notification.pending = managed && db.mailbox_unread(session)? > 0;
+                if managed && r.notification.manual_input {
+                    return Err(other("终端仍可能有手动输入。请先自行处理草稿或菜单，待运行工具确认收到你的输入后再开启托管。若工具不支持确认，请保留手动操作。"));
+                }
+                if managed && r.summary.activity.state == ActivityState::Waiting {
+                    return Err(other("请先处理运行工具正在等待的确认"));
+                }
+                let unread = if managed {
+                    db.mailbox_unread_ids(session.ok_or_else(|| other("终端尚未绑定"))?)?
+                } else {
+                    Vec::new()
+                };
+                r.notification.pending = unread
+                    .into_iter()
+                    .filter(|id| !r.notification.submitted.contains(id))
+                    .collect();
                 r.notification.managed = managed;
                 r.notification.error = None;
                 r.notification.input_revision += 1;
@@ -176,6 +220,7 @@ impl TerminalRegistry {
     }
     /// Occupied external Codex threads own their next turn. No embedded
     /// fallback is safe once we may have delivered to that thread.
+    #[cfg(test)]
     pub(crate) fn notify_external_writer(
         &self,
         db: &Db,
@@ -183,11 +228,23 @@ impl TerminalRegistry {
         session: &str,
         arrivals: Option<&[String]>,
     ) -> Result<bool> {
+        self.external_mail(db, home, session, arrivals)
+            .map(|result| result.is_some())
+    }
+
+    /// None means no writer. Some(false) defers the original batch.
+    pub(crate) fn external_mail(
+        &self,
+        db: &Db,
+        home: &crate::workspace::home::NoEndingHome,
+        session: &str,
+        arrivals: Option<&[String]>,
+    ) -> Result<Option<bool>> {
         let row = db
             .get_session(session)?
             .ok_or_else(|| other("收件会话不存在"))?;
         let Some(writer) = crate::adapters::codex::inbox::loaded(&row)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let _reservation = self.reserve_resume(session).map_err(other)?;
         crate::launcher::availability::validate_resume_session(&row)?;
@@ -203,15 +260,31 @@ impl TerminalRegistry {
             Some(session),
             false,
         )?;
-        writer.remind(db, session, || match arrivals {
-            Some(ids) => allows_cold_wake(db, Some(home), session, ids),
-            None => db.mailbox_unread(session).is_ok_and(|n| n > 0),
+        if let Some(ids) = arrivals {
+            return writer
+                .remind_when_idle(db, session, || {
+                    allows_cold_wake(db, Some(home), session, ids)
+                })
+                .map(Some);
+        }
+        writer.remind(db, session, || {
+            db.mailbox_unread(session).is_ok_and(|n| n > 0)
         })?;
-        Ok(true)
+        Ok(Some(true))
+    }
+
+    pub(crate) fn record_initial_reminder(&self, id: &str, session: &str, ids: &[String]) {
+        if let Some(record) = self.records.lock().unwrap().get(id) {
+            let mut r = record.lock().unwrap();
+            if r.summary.live && r.summary.session_id.as_deref() == Some(session) {
+                r.notification.submitted.extend(ids.iter().cloned());
+                r.notification.pending.retain(|id| !ids.contains(id));
+            }
+        }
     }
 
     pub fn initialize_mailboxes(&self, db: &Db) -> Result<()> {
-        *self.mailbox_frontier.lock().unwrap() = db.mailbox_frontier()?;
+        *self.delivery.lock().unwrap() = Delivery::open(db)?;
         Ok(())
     }
     pub(crate) fn kick_notifications(&self, _terminal: &str) {
@@ -244,91 +317,85 @@ impl TerminalRegistry {
             let _ = app.emit("terminal-notifications-changed", ());
         }
     }
-    // One worker per recipient. The frontier has already advanced, so keep
-    // arrivals that race with a slow CLI request for the next eligibility check.
-    fn enqueue_wake(&self, session: &str, ids: Vec<String>) -> bool {
-        let mut waking = self.waking_sessions.lock().unwrap();
-        if let Some(pending) = waking.get_mut(session) {
-            pending.extend(ids);
-            return false;
-        }
-        waking.insert(session.to_owned(), ids);
-        true
-    }
-
-    fn take_wake(&self, session: &str) -> Option<Vec<String>> {
-        let mut waking = self.waking_sessions.lock().unwrap();
-        let ids = waking.get_mut(session)?;
-        if ids.is_empty() {
-            waking.remove(session);
-            return None;
-        }
-        Some(std::mem::take(ids))
-    }
-
     pub fn check_mailboxes(&self, db: &Db) -> Result<()> {
-        let mut arrivals = std::collections::HashMap::<String, Vec<String>>::new();
-        loop {
-            let mut frontier = self.mailbox_frontier.lock().unwrap();
-            let rows = db.mailbox_arrivals(*frontier)?;
-            if rows.is_empty() {
-                break;
-            }
-            for (seq, session, id) in rows {
-                *frontier = seq;
-                if id.starts_with(DESKTOP_COLLABORATION_INVITE_PREFIX) {
-                    continue;
-                }
-                arrivals.entry(session).or_default().push(id);
-            }
-        }
+        let _pass = self.mailbox_pass.lock().unwrap();
+        let arrivals = self.delivery.lock().unwrap().collect(db)?;
         for (session, ids) in arrivals {
-            if let Some(t) = self.for_session(&session) {
-                let records = self.records.lock().unwrap();
-                if let Some(r) = records.get(&t.terminal_id) {
-                    let mut r = r.lock().unwrap();
-                    if r.notification.managed {
-                        r.notification.pending = true;
-                    }
-                }
-            } else if let Some(s) = db.get_session(&session)? {
-                let adapter = crate::adapters::adapter_for(s.agent);
-                if s.archived_at.is_none()
-                    && adapter.has_terminal_cli()
-                    && adapter.continue_route(&s) == crate::adapters::ResumeRoute::Terminal
-                {
-                    if let Some(app) = &self.app {
-                        let home = crate::commands::noending_home(app);
-                        if allows_cold_wake(db, home.as_ref(), &session, &ids)
-                            && self.enqueue_wake(&session, ids)
+            if self.waking_sessions.lock().unwrap().contains(&session) {
+                continue;
+            }
+            let unread: std::collections::HashSet<_> =
+                db.mailbox_unread_ids(&session)?.into_iter().collect();
+            let mut live: Vec<_> = ids
+                .iter()
+                .filter(|id| unread.contains(*id))
+                .cloned()
+                .collect();
+            if !live.is_empty() {
+                if let Some(t) = self.for_session(&session) {
+                    let valid = db
+                        .get_session(&session)?
+                        .is_some_and(|row| !row.is_archived() && row.agent == t.agent);
+                    let records = self.records.lock().unwrap();
+                    if let Some(r) = records.get(&t.terminal_id) {
+                        let mut r = r.lock().unwrap();
+                        if !r.summary.live
+                            || r.summary.identity_revision != t.identity_revision
+                            || r.summary.session_id.as_deref() != Some(&session)
                         {
-                            let app = app.clone();
-                            std::thread::spawn(move || {
-                                let local = app.state::<crate::commands::AppState>();
-                                let registry = app.state::<TerminalRegistry>();
-                                while let Some(ids) = registry.take_wake(&session) {
-                                    if !allows_cold_wake(&local.db, home.as_ref(), &session, &ids) {
-                                        continue;
-                                    }
-                                    if let Err(error) = crate::commands::wake_mailbox_terminal(
-                                        &app,
-                                        &session,
-                                        Some(&ids),
-                                    ) {
-                                        let _ = app.emit(
-                                            "mailbox-notification-error",
-                                            serde_json::json!({
-                                                "session_id": session,
-                                                "error": error.to_string(),
-                                            }),
-                                        );
-                                    }
+                            continue;
+                        }
+                        if r.notification.managed && (!valid || r.session_access.is_empty()) {
+                            r.notification.reset();
+                        }
+                        if r.notification.managed {
+                            self.delivery
+                                .lock()
+                                .unwrap()
+                                .attached
+                                .extend(live.iter().cloned());
+                            r.notification.pending.retain(|id| unread.contains(id));
+                            r.notification.submitted.retain(|id| unread.contains(id));
+                            let seen: std::collections::HashSet<_> =
+                                r.notification.pending.iter().cloned().collect();
+                            for id in live {
+                                if !seen.contains(&id) && !r.notification.submitted.contains(&id) {
+                                    r.notification.pending.push(id);
                                 }
-                            });
+                            }
+                            continue;
                         }
                     }
+                } else if let Some(s) = db.get_session(&session)? {
+                    {
+                        let mut delivery = self.delivery.lock().unwrap();
+                        let (attached, new): (Vec<_>, Vec<_>) = live
+                            .into_iter()
+                            .partition(|id| delivery.attached.contains(id));
+                        delivery.finish(db, &session, &attached)?;
+                        live = new;
+                    }
+                    let adapter = crate::adapters::adapter_for(s.agent);
+                    if !live.is_empty()
+                        && !s.is_archived()
+                        && adapter.has_terminal_cli()
+                        && adapter.continue_route(&s) == crate::adapters::ResumeRoute::Terminal
+                    {
+                        let home = self.app.as_ref().and_then(crate::commands::noending_home);
+                        if allows_cold_wake(db, home.as_ref(), &session, &live) {
+                            self.start_wake(session, live);
+                            continue;
+                        }
+                    } else if !live.is_empty() && !s.is_archived() {
+                        self.delivery
+                            .lock()
+                            .unwrap()
+                            .keep_for_connector(&session, live, &unread);
+                    }
                 }
             }
+            // Read, explicitly taken over, or no longer eligible.
+            self.finish_mail(db, &session, &ids)?;
         }
         let targets: Vec<_> = {
             let records = self.records.lock().unwrap();
@@ -345,19 +412,35 @@ impl TerminalRegistry {
                         r.notification.manual_check = false;
                         ReminderKind::Manual
                     } else if r.notification.managed
-                        && r.notification.pending
+                        && !r.notification.pending.is_empty()
                         && ReminderKind::Automatic.eligible(r.summary.activity.state)
                     {
                         ReminderKind::Automatic
                     } else {
                         return None;
                     };
-                    Some((id.clone(), kind))
+                    Some((
+                        id.clone(),
+                        kind,
+                        r.summary.session_id.clone(),
+                        r.notification.pending.clone(),
+                    ))
                 })
                 .collect()
         };
-        for (id, kind) in targets {
+        for (id, kind, session, batch) in targets {
             let _ = self.remind(db, &id, kind);
+            let Some(session) = session else {
+                continue;
+            };
+            let outstanding = self.records.lock().unwrap().get(&id).is_some_and(|record| {
+                let r = record.lock().unwrap();
+                r.summary.session_id.as_ref() == Some(&session)
+                    && r.notification.pending.iter().any(|id| batch.contains(id))
+            });
+            if !outstanding {
+                self.finish_mail(db, &session, &batch)?;
+            }
         }
         self.emit_notifications();
         Ok(())
@@ -372,6 +455,7 @@ impl TerminalRegistry {
                 .map_err(|_| other("终端不可用"))?;
             if !r.summary.live
                 || r.summary.session_id.is_none()
+                || r.notification.manual_input
                 || !ReminderKind::Manual.eligible(r.summary.activity.state)
             {
                 return Err(other("当前 运行工具 状态不允许提醒"));
@@ -389,7 +473,7 @@ impl TerminalRegistry {
                 let mut r = record.lock().unwrap();
                 r.notification.error = Some(error.to_string());
                 if kind != ReminderKind::Manual {
-                    r.notification.pending = false;
+                    r.notification.pending.clear();
                 }
             }
             drop(records);
@@ -436,6 +520,7 @@ impl TerminalRegistry {
     }
 
     fn write_reminder(&self, db: &Db, id: &str, kind: ReminderKind<'_>) -> Result<bool> {
+        let _permit = crate::background::begin_terminal(self.app.as_ref())?;
         // One local operation owns the writer; no lock is retained for a model response.
         let _action = self
             .notification_actions
@@ -470,9 +555,10 @@ impl TerminalRegistry {
         };
         #[cfg(not(windows))]
         let native_root: Option<std::path::PathBuf> = None;
-        let (summary, writer, input_revision) = {
+        let (summary, writer, input_revision, batch) = {
             let r = record.lock().unwrap();
             if !r.summary.live
+                || (mailbox && r.session_access.is_empty())
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
                 || matches!(kind, ReminderKind::Scheduled(revision, _) | ReminderKind::Direct(revision, _, _) if r.summary.identity_revision != revision)
@@ -487,6 +573,7 @@ impl TerminalRegistry {
                 r.summary.clone(),
                 r.writer.clone().ok_or_else(|| other("终端输入不可用"))?,
                 r.notification.input_revision,
+                r.notification.pending.clone(),
             )
         };
         let session = summary
@@ -494,12 +581,29 @@ impl TerminalRegistry {
             .as_deref()
             .ok_or_else(|| other("终端尚未绑定会话"))?;
         let mut input = writer.lock().map_err(|_| other("终端输入不可用"))?;
-        if mailbox && db.mailbox_unread(session)? == 0 {
+        let session_valid = || -> Result<bool> {
+            Ok(db
+                .get_session(session)?
+                .is_some_and(|row| !row.is_archived() && row.agent == summary.agent))
+        };
+        if mailbox && !session_valid()? {
+            return Err(other("收件会话不可用"));
+        }
+        let unread = if mailbox {
+            db.mailbox_unread_ids(session)?
+        } else {
+            Vec::new()
+        };
+        if mailbox
+            && !unread
+                .iter()
+                .any(|id| kind == ReminderKind::Manual || batch.contains(id))
+        {
             let mut r = record.lock().unwrap();
             if r.summary.identity_revision == summary.identity_revision
                 && r.notification.input_revision == input_revision
             {
-                r.notification.pending = false;
+                r.notification.pending.clear();
             }
             return Ok(false);
         }
@@ -508,6 +612,7 @@ impl TerminalRegistry {
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live
+                || (mailbox && r.session_access.is_empty())
                 || r.summary.identity_revision != summary.identity_revision
                 || r.notification.input_revision != input_revision
                 || !kind.eligible(r.summary.activity.state)
@@ -522,7 +627,7 @@ impl TerminalRegistry {
             r.notification.writing = true;
             r.notification.input_revision += 1;
             if mailbox {
-                r.notification.pending = false;
+                r.notification.pending.clear();
             }
         }
         self.emit_notifications();
@@ -543,15 +648,39 @@ impl TerminalRegistry {
                     .lock()
                     .map_err(|_| std::io::Error::other("终端输入不可用"))?;
             }
+            if mailbox {
+                // Paste and submit are separate PTY operations. Never submit
+                // an obsolete prompt or erase possible user input on failure.
+                if !session_valid().map_err(|e| std::io::Error::other(e.to_string()))? {
+                    return Err(std::io::Error::other("收件会话不可用"));
+                }
+                let ids = db
+                    .mailbox_unread_ids(session)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                if !ids
+                    .iter()
+                    .any(|id| kind == ReminderKind::Manual || batch.contains(id))
+                {
+                    return Err(std::io::Error::other("来信已处理，提醒已粘贴但未提交"));
+                }
+            }
             {
-                let r = record.lock().unwrap();
-                if !r.summary.live || r.summary.identity_revision != summary.identity_revision {
+                let mut r = record.lock().unwrap();
+                if !r.summary.live
+                    || (mailbox && r.session_access.is_empty())
+                    || r.summary.identity_revision != summary.identity_revision
+                {
                     return Err(std::io::Error::other("终端已关闭或身份变化"));
                 }
                 if !kind.eligible(r.summary.activity.state)
                     || !kind.input_available(&r.notification)
                 {
                     return Err(std::io::Error::other("通知条件已变化"));
+                }
+                if matches!(kind.delivery(), messaging::MessageDelivery::Queue)
+                    || r.summary.activity.state != ActivityState::Working
+                {
+                    r.notification.queued_inputs += 1;
                 }
             }
             messaging::write_submit(&mut **input, key)
@@ -560,8 +689,16 @@ impl TerminalRegistry {
             let mut r = record.lock().unwrap();
             r.notification.writing = false;
             r.notification.input_revision += 1;
+            if result.is_ok() && mailbox && r.summary.identity_revision == summary.identity_revision
+            {
+                // A takeover only changes who types. It must not cause another
+                // turn for unread mail already submitted to this same binding.
+                r.notification.submitted.extend(unread);
+            }
             if let Err(e) = &result {
                 r.notification.reset();
+                r.notification.manual_input = true;
+                r.notification.awaiting_input_hook = None;
                 r.notification.error = Some(format!("消息写入失败，请检查终端输入框：{e}"));
             }
         }
@@ -627,21 +764,107 @@ impl TerminalRegistry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_arrivals_during_delivery_stay_with_the_same_worker() {
-        let registry = TerminalRegistry::new(None);
-        assert!(registry.enqueue_wake("a", vec!["first".into()]));
-        assert_eq!(registry.take_wake("a").unwrap(), ["first"]);
-        assert!(!registry.enqueue_wake("a", vec!["second".into()]));
-        assert!(registry.enqueue_wake("b", vec!["other".into()]));
-        assert!(!registry.enqueue_wake("a", vec!["third".into()]));
-        assert_eq!(registry.take_wake("a").unwrap(), ["second", "third"]);
-        assert!(registry.take_wake("a").is_none());
-        assert!(registry.enqueue_wake("a", vec!["later".into()]));
-        assert_eq!(registry.take_wake("b").unwrap(), ["other"]);
+impl TerminalRegistry {
+    /// The native helper is only allowed to learn one bit, never sender,
+    /// counts, text or a session ID. A hint is not a delivery receipt.
+    pub(super) fn hook_mail_hint(
+        &self,
+        db: &Db,
+        current: &super::TerminalSummary,
+        event: &super::identity::NativeIdentityEvent,
+    ) -> bool {
+        use crate::domain::AgentTool::*;
+        if current.activity.state != ActivityState::Working
+            || event
+                .activity
+                .as_ref()
+                .is_some_and(|s| !current.activity.matches_turn(s))
+            || !matches!(
+                (current.agent, event.source.as_deref()),
+                (Codex | ClaudeCode, Some("PostToolUse"))
+                    | (Pi, Some("mailbox_context"))
+                    | (Antigravity, Some("PreInvocation"))
+            )
+        {
+            return false;
+        }
+        let Some(session) = current.session_id.as_deref() else {
+            return false;
+        };
+        if self.waking_sessions.lock().unwrap().contains(session) {
+            return false;
+        }
+        let Some(record) = self
+            .records
+            .lock()
+            .unwrap()
+            .get(&current.terminal_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let valid = |r: &super::TerminalRecord| {
+            #[cfg(windows)]
+            if r.windows_binding
+                .as_ref()
+                .is_some_and(|weak| weak.upgrade().is_none_or(|b| !b.may_remind()))
+            {
+                return false;
+            }
+            r.summary.live
+                && r.notification.managed
+                && !r.notification.writing
+                && !r.session_access.is_empty()
+                && r.summary.identity_revision == current.identity_revision
+                && r.summary.activity.revision == current.activity.revision
+                && r.summary.session_id.as_deref() == Some(session)
+                && r.root_native_session_id.as_deref() == Some(&event.native_id)
+        };
+        let revision = {
+            let r = record.lock().unwrap();
+            if !valid(&r) {
+                return false;
+            }
+            r.notification.input_revision
+        };
+        let Ok(ids) = db.mailbox_unread_ids(session) else {
+            return false;
+        };
+        if ids.is_empty()
+            || !db.get_session(session).is_ok_and(|s| {
+                s.is_some_and(|s| {
+                    !s.is_archived()
+                        && s.agent == current.agent
+                        && s.root_native_session_id == event.native_id
+                })
+            })
+        {
+            return false;
+        }
+        // Native events can beat the normal database watcher. Capture those
+        // arrivals too, but never consume the idle fallback on a hook ACK.
+        let Ok(mut batches) = self.delivery.lock().unwrap().collect(db) else {
+            return false;
+        };
+        let pending = batches.remove(session).unwrap_or_default();
+        let mut r = record.lock().unwrap();
+        if !valid(&r) || r.notification.input_revision != revision {
+            return false;
+        }
+        let state = &mut r.notification;
+        let unread: std::collections::HashSet<_> = ids.into_iter().collect();
+        state.hinted.retain(|id| unread.contains(id));
+        self.delivery
+            .lock()
+            .unwrap()
+            .attached
+            .extend(pending.iter().cloned());
+        let mut changed = false;
+        for id in pending.iter().chain(&state.pending) {
+            if !state.submitted.contains(id) && unread.contains(id) && !state.hinted.contains(id) {
+                changed |= state.hinted.insert(id.clone());
+            }
+        }
+        changed
     }
 }

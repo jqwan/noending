@@ -146,24 +146,24 @@ pub(crate) fn stopping(app: &AppHandle) -> bool {
         .is_some_and(|r| r.lifecycle.stopping())
 }
 
-fn count_terminals(app: &AppHandle) -> Result<usize> {
+fn count_terminals(app: &AppHandle) -> Result<(usize, usize)> {
     app.try_state::<crate::terminal::TerminalRegistry>()
         .ok_or_else(|| other("内嵌终端尚未就绪。"))?
-        .live_count()
+        .terminal_counts()
 }
 
 pub(crate) fn live_terminals(app: &AppHandle) -> usize {
-    count_terminals(app).unwrap_or_default()
+    count_terminals(app).unwrap_or_default().0
 }
 
 pub(crate) fn busy_reason(app: &AppHandle) -> Option<String> {
     let runtime = app.try_state::<Runtime>()?;
     if runtime.lifecycle.launching() {
-        return Some("内嵌终端正在启动，请稍后重试。".into());
+        return Some("内嵌终端正在启动或接收输入，请稍后重试。".into());
     }
     match count_terminals(app) {
-        Ok(0) => None,
-        Ok(count) => Some(lifecycle::terminal_busy(count)),
+        Ok((_, 0)) => None,
+        Ok((_, busy)) => Some(lifecycle::terminal_busy(busy)),
         Err(error) => Some(error.to_string()),
     }
 }
@@ -180,7 +180,9 @@ fn schedule_exit(app: &AppHandle, restarting: bool) -> Result<()> {
     let runtime = app
         .try_state::<Runtime>()
         .ok_or_else(|| other("后台未运行。"))?;
-    let drain = runtime.lifecycle.drain(|| count_terminals(app))?;
+    let drain = runtime
+        .lifecycle
+        .drain(|| count_terminals(app).map(|(_, busy)| busy))?;
     let candidate = if restarting {
         let home = app
             .try_state::<NoEndingHome>()

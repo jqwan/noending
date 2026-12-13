@@ -410,7 +410,6 @@ fn role_changes_keep_the_pty_but_archiving_its_identity_stops_it() {
             crate::storage::new_id(),
             None,
             Scrollback::default(),
-            true,
             pty.into_master(),
             writer,
             Box::new(group.clone()),

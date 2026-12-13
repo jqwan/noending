@@ -43,7 +43,7 @@ impl InputTracker {
                 .push_back(input.id.clone().unwrap_or_default());
         }
     }
-    pub(super) fn poll(&mut self, callback: &IdentityCallback) {
+    pub(super) fn poll(&mut self, callback: &HookCallback) {
         let Some(stream) = self.stream.as_mut() else {
             return;
         };
@@ -99,7 +99,7 @@ impl InputTracker {
                             turn_id: None,
                             starts_turn: true,
                         });
-                        callback(event);
+                        callback(event, &mut false);
                     }
                 }
             }
@@ -172,7 +172,7 @@ mod tests {
         let mut tracker = InputTracker::default();
         tracker.arm(&event, &active);
         let (tx, rx) = std::sync::mpsc::channel();
-        let callback: IdentityCallback = Arc::new(move |event| {
+        let callback: HookCallback = Arc::new(move |event, _| {
             tx.send(event).unwrap();
         });
         tracker.poll(&callback);

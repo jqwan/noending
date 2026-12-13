@@ -107,7 +107,11 @@ fn link(src: &File, a: &CStr, dst: &File, b: &CStr) -> io::Result<()> {
     }
 }
 
-fn private_location<'a>(private: &Path, source: &'a Path, tool: AgentTool) -> Option<&'a Path> {
+pub(super) fn private_location<'a>(
+    private: &Path,
+    source: &'a Path,
+    tool: AgentTool,
+) -> Option<&'a Path> {
     let mut parts = source.strip_prefix(private).ok()?.components();
     uuid::Uuid::parse_str(parts.next()?.as_os_str().to_str()?).ok()?;
     if parts.next()?.as_os_str() != "home" {
@@ -305,11 +309,12 @@ pub(super) fn seed(
         .into_iter()
         .flatten()
         .find(|root| path.starts_with(root));
-    let real_private = private.canonicalize()?;
+    let real_private;
     let (from, src, layout) = if let Some(root) = native_base {
         let relative = path.strip_prefix(root).map_err(other)?;
         (root, relative, relative)
     } else {
+        real_private = private.canonicalize()?;
         let root = [private, real_private.as_path()]
             .into_iter()
             .find(|root| path.starts_with(root))
@@ -395,7 +400,7 @@ fn desktop_history(
     }
 }
 
-fn publish_codex(private: &Path, source: &Path, native: &Path, id: &str) -> Result<()> {
+pub(super) fn publish_codex(private: &Path, source: &Path, native: &Path, id: &str) -> Result<()> {
     let layout = private_location(private, source, AgentTool::Codex)
         .filter(|p| is_layout(p, AgentTool::Codex, id))
         .ok_or_else(|| other("当前隔离会话记录不在可核验的 Codex 转录路径。"))?;

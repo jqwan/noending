@@ -65,10 +65,14 @@ fn decide(owner: &serde_json::Value, build: &str) -> Result<Action> {
             if let Some(reason) = owner["busy_reason"].as_str().filter(|s| !s.is_empty()) {
                 return Err(other(reason));
             }
-            if owner["terminals"].as_u64() != Some(0) {
-                return Err(other(
-                    "当前后台仍有内嵌终端在运行，无法切换版本。请先结束终端。",
-                ));
+            // Only an explicit null from a running owner confirms idle.
+            // The owner repeats the check after closing input admission.
+            if owner["terminals"].as_u64().is_none()
+                || !owner
+                    .get("busy_reason")
+                    .is_some_and(serde_json::Value::is_null)
+            {
+                return Err(other("无法确认当前后台空闲，已保留原进程。"));
             }
             Ok(Action::Replace(running.to_owned()))
         }
@@ -429,6 +433,7 @@ mod tests {
         owner["busy_reason"] = json!("终端正在启动");
         assert!(decide(&owner, "dev").is_err());
         owner["busy_reason"] = json!(null);
+        owner["terminals"] = json!(2);
         assert_eq!(
             decide(&owner, "dev").unwrap(),
             Action::Replace("release".into())

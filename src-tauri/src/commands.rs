@@ -369,6 +369,16 @@ pub async fn continue_session_desktop(
     match route {
         crate::adapters::ResumeRoute::Desktop(open) => {
             let agent = session.agent;
+            // Reserve before publishing a private rollout. A simultaneous
+            // mailbox/schedule wake uses the same reservation. Once the URL
+            // has been dispatched, Codex itself arbitrates the writer lock.
+            let terminals = app.state::<crate::terminal::TerminalRegistry>();
+            let _handoff = if agent == AgentTool::Codex {
+                terminals.bind_discovered(&state.db);
+                Some(terminals.reserve_resume(&session_id).map_err(other)?)
+            } else {
+                None
+            };
             #[cfg(target_os = "macos")]
             let handoff_note = {
                 let home = app
@@ -649,38 +659,60 @@ pub(crate) fn wake_mailbox_terminal(
     app: &AppHandle,
     session: &str,
     arrivals: Option<&[String]>,
-) -> Result<()> {
+) -> Result<bool> {
     let automatic = arrivals.is_some();
     let state = app.state::<AppState>();
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
     if terminal.for_session(session).is_some() {
-        return Ok(());
+        return Ok(!automatic);
     }
     let unread = state.db.mailbox_unread(session)?;
     if unread == 0 && automatic {
-        return Ok(());
+        return Ok(true);
     }
     if unread > 0 {
         let home = noending_home(app).ok_or_else(|| other("NoEnding Home 尚未初始化"))?;
-        if terminal.notify_external_writer(&state.db, &home, session, arrivals)? {
-            return Ok(());
+        if let Some(ids) = arrivals {
+            if !crate::terminal::notifications::allows_cold_wake(
+                &state.db,
+                Some(&home),
+                session,
+                ids,
+            ) {
+                return Ok(true);
+            }
+        }
+        if let Some(done) = terminal.external_mail(&state.db, &home, session, arrivals)? {
+            return Ok(done);
         }
     }
-    resume_in_background(
+    if let Some(id) = resume_if_eligible(
         app,
         session,
         (unread > 0).then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
-        automatic,
-    )?;
-    Ok(())
+        arrivals,
+    )? {
+        if let Some(ids) = arrivals {
+            terminal.record_initial_reminder(&id, session, ids);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn resume_in_background(
     app: &AppHandle,
     session: &str,
     prompt: Option<&str>,
-    managed_on_start: bool,
 ) -> Result<String> {
+    resume_if_eligible(app, session, prompt, None)?.ok_or_else(|| other("未获得会话终端"))
+}
+
+fn resume_if_eligible(
+    app: &AppHandle,
+    session: &str,
+    prompt: Option<&str>,
+    arrivals: Option<&[String]>,
+) -> Result<Option<String>> {
     let state = app.state::<AppState>();
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
     let launcher = crate::launcher::SessionLauncher;
@@ -693,15 +725,20 @@ pub(crate) fn resume_in_background(
         user_initiated: false,
         registry: &terminal,
         reconnect: None,
-        spawn: if managed_on_start {
-            crate::terminal::spawn_managed_embedded
-        } else {
-            crate::terminal::spawn_embedded
-        },
+        spawn: crate::terminal::spawn_embedded,
     };
+    // Resume preparation may probe a slow CLI. Recheck the same arrivals
+    // immediately before committing to a cold launch.
+    if let Some(ids) = arrivals {
+        let home = noending_home(app).ok_or_else(|| other("NoEnding Home 尚未初始化"))?;
+        if !crate::terminal::notifications::allows_cold_wake(&state.db, Some(&home), session, ids) {
+            return Ok(None);
+        }
+    }
     launcher
         .launch_prepared_in(&state.db, &prepared, &workspace, Some(&embedded))?
         .terminal_id
+        .map(Some)
         .ok_or_else(|| other("未获得会话终端"))
 }
 

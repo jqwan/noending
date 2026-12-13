@@ -85,6 +85,13 @@ pub(crate) fn serve_pending(
     connection: &Connection,
     mut dispatch: impl FnMut(Value) -> CliResult<Value>,
 ) {
+    serve_pending_with_notice(connection, |request, _| dispatch(request))
+}
+
+pub(crate) fn serve_pending_with_notice(
+    connection: &Connection,
+    mut dispatch: impl FnMut(Value, &mut bool) -> CliResult<Value>,
+) {
     let Ok(entries) = std::fs::read_dir(&connection.directory) else {
         return;
     };
@@ -93,6 +100,7 @@ pub(crate) fn serve_pending(
         if path.extension().and_then(|e| e.to_str()) != Some("request") {
             continue;
         }
+        let mut notice = false;
         let result = (|| {
             let metadata = std::fs::symlink_metadata(&path)?;
             if !metadata.file_type().is_file() || metadata.len() > MAX_REQUEST {
@@ -102,9 +110,12 @@ pub(crate) fn serve_pending(
             if request.token != connection.token {
                 return Err(CliError::new("invalid_connection", "连接凭据无效"));
             }
-            dispatch(request.command)
+            dispatch(request.command, &mut notice)
         })();
-        let response = super::envelope(result);
+        let mut response = super::envelope(result);
+        if notice && response["ok"] == true {
+            response["mailbox_hint"] = Value::Bool(true);
+        }
         let output = path.with_extension("response");
         let temp = path.with_extension("tmp");
         if private_write(&temp, &response.to_string()).is_ok() {
@@ -122,6 +133,15 @@ pub(crate) fn request_with_timeout(
     path: &Path,
     command: Value,
     timeout: Duration,
+) -> CliResult<Value> {
+    request_with_notice(path, command, timeout, &mut false)
+}
+
+pub(crate) fn request_with_notice(
+    path: &Path,
+    command: Value,
+    timeout: Duration,
+    notice: &mut bool,
 ) -> CliResult<Value> {
     let connection = Connection::read(path)?;
     let active = connection.directory.join("active");
@@ -151,6 +171,7 @@ pub(crate) fn request_with_timeout(
                         return Err(CliError::new("protocol_mismatch", "CLI 响应协议版本不匹配"));
                     }
                     if response["ok"] == true {
+                        *notice = response["mailbox_hint"] == true;
                         Ok(response["data"].clone())
                     } else {
                         Err(serde_json::from_value(response["error"].clone())?)

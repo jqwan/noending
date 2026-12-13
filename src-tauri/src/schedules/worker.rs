@@ -81,18 +81,7 @@ fn dispatch(
             return Ok("已跳过：会话忙碌或终端未托管");
         }
     } else {
-        let terminal = resume_in_background(app, session, Some(&prompt), false)?;
-        // The initial prompt travels with the launch. Ownership changes apply
-        // to the new terminal only while it is still bound to this session.
-        if let Ok(snapshot) = registry.notification_state(&terminal) {
-            if snapshot.session_id.as_deref() == Some(session) {
-                if let Err(error) =
-                    registry.set_managed(db, &terminal, snapshot.identity_revision, true)
-                {
-                    eprintln!("[session schedules] could not enable terminal management: {error}");
-                }
-            }
-        }
+        resume_in_background(app, session, Some(&prompt))?;
     }
     Ok("已投递")
 }
@@ -152,6 +141,7 @@ pub(super) fn trigger_prompt(app: &AppHandle, session: &str, id: &str) -> Result
     let state = app.state::<AppState>();
     let db = &state.db;
     let now = Utc::now().timestamp();
+    let _permit = crate::background::begin_terminal(Some(app))?;
     let definition = reserve_manual(db, session, id, now)?;
     let result = match dispatch(app, db, session, &definition, Trigger::Manual) {
         Ok(status) => status.to_owned(),
@@ -184,6 +174,8 @@ fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
             continue;
         }
         let now = Utc::now().timestamp();
+        // Never consume a due occurrence while the service is draining.
+        let _permit = crate::background::begin_terminal(Some(app))?;
         let (session, definition) = match reserve(db, &id, now) {
             Ok(Some(work)) => work,
             Ok(None) => continue,

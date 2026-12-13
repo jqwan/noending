@@ -1,3 +1,4 @@
+mod native;
 mod workspace_trust;
 
 use super::FileScope;
@@ -24,6 +25,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+const TERMINALS: &str = "terminals";
 const ACTIVE_FILE: &str = ".noending-terminal.lock";
 const PI_CONFIGS: &[&str] = &[
     "settings.json",
@@ -62,12 +64,22 @@ pub(in crate::terminal) struct NativeState {
     user_home: PathBuf,
     host_home: PathBuf,
     tool_home: PathBuf,
-    source: Option<String>,
+    store: Option<native::Store>,
+
     pi_resume: Option<PathBuf>,
+    #[cfg(test)]
     retained: bool,
     transient_files: Vec<TemporaryConfig>,
     _active: Option<fs::File>,
     agent: AgentTool,
+}
+
+fn launch_root(home: &NoEndingHome) -> Result<PathBuf> {
+    // Never create a stage or reap directories through a redirected runtime.
+    if !home.runtime_dir.symlink_metadata()?.is_dir() {
+        return Err(other("终端运行目录已重定向。"));
+    }
+    Ok(home.runtime_dir.join(TERMINALS))
 }
 
 impl NativeState {
@@ -85,17 +97,29 @@ impl NativeState {
         ) {
             return Err(super::unavailable(agent));
         }
-        let root = home.root.join("terminal-state");
+        let root = launch_root(home)?;
         ensure_private_dir(&root)?;
         let base = root.join(terminal_id);
         fs::DirBuilder::new().mode(0o700).create(&base)?;
-        let result = Self::initialize(db, home, agent, session, base.clone(), scope);
+        let result = crate::skills::Roots::current().and_then(|roots| {
+            Self::initialize(
+                db,
+                home,
+                agent,
+                session,
+                base.clone(),
+                scope,
+                roots,
+                crate::platform::paths::resolve_agent_data_dir(AgentTool::Pi),
+            )
+        });
         if result.is_err() {
             let _ = fs::remove_dir_all(base);
         }
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn initialize(
         db: &Db,
         home: &NoEndingHome,
@@ -103,6 +127,8 @@ impl NativeState {
         session: Option<&str>,
         base: PathBuf,
         scope: &FileScope,
+        roots: crate::skills::Roots,
+        pi_sessions: Option<PathBuf>,
     ) -> Result<Self> {
         let base = base.canonicalize()?;
         let active = fs::OpenOptions::new()
@@ -114,7 +140,6 @@ impl NativeState {
             .open(base.join(ACTIVE_FILE))?;
         crate::platform::file_lock::try_lock(&active)?;
         let user_home = base.join("home");
-        let roots = crate::skills::Roots::current()?;
         let (relative, original, configs): (_, _, &[&str]) = match agent {
             AgentTool::Pi => (".pi/agent", roots.pi.clone(), PI_CONFIGS),
             AgentTool::Codex => (".codex", roots.codex.clone(), CODEX_CONFIGS),
@@ -127,28 +152,79 @@ impl NativeState {
             _ => return Err(super::unavailable(agent)),
         };
         let tool_home = user_home.join(relative);
-        fs::create_dir_all(&tool_home)?;
-        fs::create_dir(base.join("tmp"))?;
-        for file in configs {
-            // These are read and projected once from the host by workspace_trust.
-            if matches!(
-                (agent, *file),
-                (AgentTool::Codex, "config.toml")
-                    | (AgentTool::Antigravity | AgentTool::Pi, "settings.json")
-            ) {
-                continue;
-            }
-            copy_config(&original.join(file), &tool_home.join(file))?;
-        }
-        workspace_trust::stage_for_home(
-            Some(home),
-            agent,
+        let bound = session
+            .map(|id| db.get_session(id)?.ok_or_else(|| other("会话不存在。")))
+            .transpose()?;
+        let native_root = if agent == AgentTool::Pi {
+            pi_sessions.ok_or_else(|| other("无法定位 Pi 原生记录目录。"))?
+        } else {
+            original.clone()
+        };
+        let store = native::Store::select(
+            db,
+            home,
             &roots,
+            agent,
+            bound.as_ref(),
             &scope.cwd,
-            &user_home,
-            &tool_home,
+            &native_root,
         )?;
-        link_tool_resources(agent, &roots, &user_home, &tool_home)?;
+        let direct_codex = agent == AgentTool::Codex && store.is_some();
+        let direct_agy = agent == AgentTool::Antigravity && store.is_some();
+        fs::create_dir_all(&tool_home)?;
+        let mut transient_files = Vec::new();
+        fs::create_dir(base.join("tmp"))?;
+        if !direct_codex && !direct_agy {
+            for file in configs {
+                // These are read and projected once from the host by workspace_trust.
+                if matches!(
+                    (agent, *file),
+                    (AgentTool::Codex, "config.toml")
+                        | (AgentTool::Antigravity | AgentTool::Pi, "settings.json")
+                ) {
+                    continue;
+                }
+                copy_config(&original.join(file), &tool_home.join(file))?;
+            }
+            workspace_trust::stage_for_home(
+                Some(home),
+                agent,
+                &roots,
+                &scope.cwd,
+                &user_home,
+                &tool_home,
+            )?;
+            transient_files.push(TemporaryConfig::open(
+                &tool_home,
+                if agent == AgentTool::ClaudeCode {
+                    CLAUDE_TEMP_FILES
+                } else {
+                    configs
+                },
+            )?);
+        }
+        if !direct_codex {
+            link_tool_resources(agent, &roots, &user_home, &tool_home)?;
+        }
+        if let Some(store) = &store {
+            match agent {
+                AgentTool::ClaudeCode => {
+                    let projects = store.root.join("projects");
+                    fs::create_dir_all(&projects)?;
+                    if !projects.symlink_metadata()?.is_dir() {
+                        return Err(other("Claude 项目记录目录已重定向。"));
+                    }
+                    std::os::unix::fs::symlink(projects, tool_home.join("projects"))?;
+                }
+                AgentTool::Antigravity => {
+                    // Keep the CLI database, WAL and summary catalog together.
+                    // The plugin and MCP settings stay in the launch-only sibling.
+                    fs::remove_dir(&tool_home)?;
+                    std::os::unix::fs::symlink(&store.root, &tool_home)?;
+                }
+                _ => {}
+            }
+        }
         if agent == AgentTool::Antigravity {
             workspace_trust::agy_mcp(home, &user_home, &roots)?;
             for file in AGY_CONFIGS {
@@ -158,12 +234,6 @@ impl NativeState {
                 )?;
             }
         }
-        let tool_transients = if agent == AgentTool::ClaudeCode {
-            CLAUDE_TEMP_FILES
-        } else {
-            configs
-        };
-        let mut transient_files = vec![TemporaryConfig::open(&tool_home, tool_transients)?];
         if agent == AgentTool::Pi {
             transient_files.push(TemporaryConfig::open(&tool_home, &["trust.json"])?);
         }
@@ -184,12 +254,13 @@ impl NativeState {
             _ => {}
         }
         let mut pi_resume = None;
-        if agent == AgentTool::Pi {
-            fs::create_dir(tool_home.join("sessions"))?;
-        }
-        if let Some(id) = session {
-            let bound = db.get_session(id)?.ok_or_else(|| other("会话不存在。"))?;
+        if let Some(store) = &store {
             if agent == AgentTool::Pi {
+                pi_resume = store.selected().map(Path::to_owned);
+            }
+        } else if let Some(bound) = bound {
+            if agent == AgentTool::Pi {
+                fs::create_dir(tool_home.join("sessions"))?;
                 pi_resume = Some(crate::terminal::native_history::seed_pi(
                     db, home, &bound, &tool_home,
                 )?);
@@ -202,8 +273,9 @@ impl NativeState {
             host_home: roots.home,
             user_home,
             tool_home,
-            source: None,
+            store,
             pi_resume,
+            #[cfg(test)]
             retained: false,
             transient_files,
             _active: Some(active),
@@ -213,29 +285,6 @@ impl NativeState {
 
     pub(in crate::terminal) fn home(&self) -> &Path {
         &self.tool_home
-    }
-
-    pub(in crate::terminal) fn register_source(&mut self, db: &Db) -> Result<()> {
-        let root = if self.agent == AgentTool::Pi {
-            self.tool_home.join("sessions")
-        } else {
-            self.tool_home.clone()
-        };
-        let path = root
-            .to_str()
-            .ok_or_else(|| other("隔离工具目录需要 UTF-8 路径。"))?;
-        self.source = Some(db.add_ingest_source(self.agent, path)?.id);
-        Ok(())
-    }
-
-    pub(in crate::terminal) fn retain(&mut self) {
-        self.retained = true;
-    }
-
-    pub(in crate::terminal) fn discard(mut self, db: &Db) {
-        if let Some(id) = self.source.take() {
-            let _ = db.remove_ingest_source(&id);
-        }
     }
 
     pub(in crate::terminal) fn configure(&self, command: &mut CommandBuilder) {
@@ -252,10 +301,19 @@ impl NativeState {
                 command.env("PI_CODING_AGENT_DIR", &self.tool_home);
                 command.env(
                     "PI_CODING_AGENT_SESSION_DIR",
-                    self.tool_home.join("sessions"),
+                    self.store
+                        .as_ref()
+                        .map(|s| s.root.clone())
+                        .unwrap_or_else(|| self.tool_home.join("sessions")),
                 );
             }
-            AgentTool::Codex => command.env("CODEX_HOME", &self.tool_home),
+            AgentTool::Codex => command.env(
+                "CODEX_HOME",
+                self.store
+                    .as_ref()
+                    .map(|s| &s.root)
+                    .unwrap_or(&self.tool_home),
+            ),
             AgentTool::ClaudeCode => command.env("CLAUDE_CONFIG_DIR", &self.tool_home),
             _ => (),
         };
@@ -285,11 +343,32 @@ fn link_tool_resources(
         Ok(())
     };
     match agent {
-        AgentTool::Codex => link(
-            &roots.codex,
-            tool_home,
-            &["skills", "plugins", "prompts", "AGENTS.md"],
-        ),
+        AgentTool::Codex => {
+            // Codex serializes writers by thread ID under CODEX_HOME, not by
+            // rollout inode. Use its own lock namespace even for new threads
+            // whose IDs are unknown until the first event. Never substitute
+            // a private lock on failure or share the native config/index.
+            let locks = roots.codex.join("thread-writer-locks");
+            if !locks.is_absolute() {
+                return Err(other("Codex 数据目录必须是绝对路径，无法共享会话写入锁。"));
+            }
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&locks)?;
+            if !fs::symlink_metadata(&locks)?.is_dir() {
+                return Err(other("Codex 会话锁目录不是普通目录，已停止启动。"));
+            }
+            std::os::unix::fs::symlink(
+                locks.canonicalize()?,
+                tool_home.join("thread-writer-locks"),
+            )?;
+            link(
+                &roots.codex,
+                tool_home,
+                &["skills", "plugins", "prompts", "AGENTS.md"],
+            )
+        }
         AgentTool::ClaudeCode => link(
             &roots.claude,
             tool_home,
@@ -355,9 +434,11 @@ impl Drop for NativeState {
         for directory in &self.transient_files {
             directory.remove();
         }
-        if !self.retained {
-            let _ = fs::remove_dir_all(&self.base);
+        #[cfg(test)]
+        if self.retained {
+            return;
         }
+        let _ = fs::remove_dir_all(&self.base);
     }
 }
 
@@ -380,7 +461,15 @@ fn open_child(parent: &fs::File, name: &str, flags: i32) -> std::io::Result<fs::
 /// Normal exits clean up through captured descriptors. Startup also reclaims
 /// stale copies after a hard quit. The OS-held lock excludes other live hosts.
 pub(crate) fn clean_stale_credentials(home: &NoEndingHome) {
-    let path = home.root.join("terminal-state");
+    if let Ok(path) = launch_root(home) {
+        clean_stale_stages(&path, true);
+    }
+    // Older installations can still have the only copy of a conversation.
+    // Never reap those stores as temporary directories.
+    clean_stale_stages(&home.root.join("terminal-state"), false);
+}
+
+fn clean_stale_stages(path: &Path, temporary: bool) {
     let Ok(root) = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -408,6 +497,18 @@ pub(crate) fn clean_stale_credentials(home: &NoEndingHome) {
         if !lock.metadata().is_ok_and(|meta| meta.is_file())
             || crate::platform::file_lock::try_lock(&lock).is_err()
         {
+            continue;
+        }
+        if temporary {
+            // A stage is host-owned, has a UUID name and a lock. Removal must
+            // not follow links to the native store or a replaced directory.
+            use std::os::unix::fs::MetadataExt;
+            let dir = entry.path();
+            if let (Ok(before), Ok(now)) = (base.metadata(), dir.symlink_metadata()) {
+                if now.is_dir() && (before.dev(), before.ino()) == (now.dev(), now.ino()) {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
             continue;
         }
         let Ok(user) = open_child(&base, "home", libc::O_RDONLY | libc::O_DIRECTORY) else {
@@ -494,6 +595,7 @@ pub(in crate::terminal) struct RestrictedIdentity {
     project: String,
     resume_session: Option<String>,
     admitted: Option<TranscriptAdmission>,
+    store: Option<native::Store>,
 }
 
 impl RestrictedIdentity {
@@ -509,6 +611,7 @@ impl RestrictedIdentity {
             project: scope.project.clone(),
             resume_session: session.map(str::to_string),
             admitted: None,
+            store: state.store.clone(),
         }
     }
 
@@ -546,16 +649,53 @@ impl RestrictedIdentity {
         let Some(source) = event.source_path.as_deref() else {
             return Ok(expected_native_id.is_some());
         };
-        let Some(source) = transcript_path(
-            &self.tool_home,
-            agent,
-            &event.native_id,
-            Path::new(source),
-            expected_native_id == Some(event.native_id.as_str()),
-        ) else {
+        let selected = if let Some(store) = &self.store {
+            store.source(
+                agent,
+                &self.tool_home,
+                &event.native_id,
+                Path::new(source),
+                &self.cwd,
+                expected_native_id.is_some(),
+            )
+        } else {
+            transcript_path(
+                &self.tool_home,
+                agent,
+                &event.native_id,
+                Path::new(source),
+                expected_native_id == Some(event.native_id.as_str()),
+            )
+        };
+        let Some(source) = selected else {
             // Some startup hooks fire before a transcript exists. Fixed identities
             // can report activity without granting permission to import that path.
             return Ok(false);
+        };
+        // When a relocated Pi session or legacy rollout needs a launch-only
+        // hard link, bind the original. No durable record may point into runtime.
+        let temporary_alias = self.store.is_none()
+            && self
+                .base
+                .parent()
+                .is_some_and(|p| p.ends_with("runtime/terminals"));
+        let source = if temporary_alias {
+            let Some(key) = self.resume_session.as_deref() else {
+                return Ok(false);
+            };
+            let Some(session) = db.get_session(key)? else {
+                return Ok(false);
+            };
+            let original = PathBuf::from(&session.source_path);
+            if session.agent != agent
+                || session.root_native_session_id != event.native_id
+                || !crate::terminal::native_history::same_transcript(&source, &original)
+            {
+                return Ok(false);
+            }
+            original
+        } else {
+            source
         };
         if let Some(admission) = &self.admitted {
             return Ok(admission.source == source);
@@ -585,13 +725,15 @@ impl RestrictedIdentity {
         {
             return Ok(false);
         }
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .mode(0o600)
-            .write(true)
-            .open(self.base.join(ADMISSION_FILE))?;
-        serde_json::to_writer(&mut file, &admission)?;
-        file.sync_all()?;
+        if self.store.is_none() && !temporary_alias {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .mode(0o600)
+                .write(true)
+                .open(self.base.join(ADMISSION_FILE))?;
+            serde_json::to_writer(&mut file, &admission)?;
+            file.sync_all()?;
+        }
         self.admitted = Some(admission);
         Ok(true)
     }
@@ -954,12 +1096,19 @@ impl Prepared {
         }
         // Keep grant records and team membership under desktop control,
         // including during atomic replacement of a grant.
-        if let Some(home) = state
+        let launch_parent = state
             .base
             .parent()
-            .filter(|p| p.ends_with("terminal-state"))
-            .and_then(Path::parent)
-        {
+            .ok_or_else(|| other("终端运行目录无效。"))?;
+        let temporary = launch_parent.ends_with("runtime/terminals");
+        let home = if temporary {
+            launch_parent.parent().and_then(Path::parent)
+        } else {
+            launch_parent
+                .parent()
+                .filter(|_| launch_parent.ends_with("terminal-state"))
+        };
+        if let Some(home) = home {
             // Grants never include the ability to modify authorizations, the
             // installed connector, remote pairing, service locks or settings.
             for path in [home.to_owned(), home.join("vault")] {
@@ -989,7 +1138,27 @@ impl Prepared {
                     &home.join(name),
                 )?;
             }
-            for name in ["runtime", ".access", "vault/.noending-v1"] {
+            if temporary {
+                // Allow writes only inside this launch's home and scratch
+                // space. Other terminals' credentials are private too.
+                let runtime = serde_json::to_string(&home.join("runtime"))?;
+                let stages = serde_json::to_string(launch_parent)?;
+                let stage = serde_json::to_string(&state.base)?;
+                let user = serde_json::to_string(&state.user_home)?;
+                let tmp = serde_json::to_string(&state.base.join("tmp"))?;
+                profile.push_str(&format!(
+                    "(deny file-write* (require-all (subpath {runtime}) (require-not (subpath {user})) (require-not (subpath {tmp}))))\n\
+                     (deny file-read* file-map-executable (require-all (subpath {stages}) (require-not (literal {stages})) (require-not (subpath {stage}))))\n"
+                ));
+            } else {
+                rule(
+                    &mut profile,
+                    "deny file-write*",
+                    "subpath",
+                    &home.join("runtime"),
+                )?;
+            }
+            for name in [".access", "vault/.noending-v1"] {
                 rule(
                     &mut profile,
                     "deny file-write*",
@@ -1013,24 +1182,16 @@ impl Prepared {
                 }
             }
         }
-        // Only protect host bookkeeping in the actual terminal-state tree.
-        // A project's identically named directories remain ordinary files.
-        let store = state
-            .base
-            .parent()
-            .and_then(Path::to_str)
-            .ok_or_else(|| other("终端记录根目录无效。"))?;
-        rule(
-            &mut profile,
-            "deny file-write-unlink",
-            "literal",
-            Path::new(store),
-        )?;
-        profile.push_str(&format!(
-            r##"(deny file-write* (require-all (subpath {}) (regex #"/terminal-state/[^/]+(/\.noending-(terminal\.lock|transcript\.json))?$")))
+        // Keep any legacy transcript admissions under host control.
+        if let Some(home) = home {
+            let old = home.join("terminal-state");
+            rule(&mut profile, "deny file-write-unlink", "literal", &old)?;
+            profile.push_str(&format!(
+                r##"(deny file-write* (require-all (subpath {}) (regex #"/terminal-state/[^/]+(/\.noending-(terminal\.lock|transcript\.json))?$")))
 "##,
-            serde_json::to_string(store)?
-        ));
+                serde_json::to_string(&old)?
+            ));
+        }
         rule(
             &mut profile,
             "deny file-read* file-write*",
@@ -1062,6 +1223,22 @@ impl Prepared {
                 &state.user_home.join(".gemini"),
             )?;
         }
+        if let Some(store) = &state.store {
+            let protected = match state.agent {
+                AgentTool::ClaudeCode => Some(state.tool_home.join("projects")),
+                AgentTool::Antigravity => Some(state.tool_home.clone()),
+                _ => None,
+            };
+            if let Some(alias) = protected {
+                rule(&mut profile, "deny file-write-unlink", "literal", &alias)?;
+            }
+            rule(
+                &mut profile,
+                "deny file-write-unlink",
+                "literal",
+                &store.root,
+            )?;
+        }
         // Ingestion runs in the host. Do not permit a terminal to put a
         // symlink in any directory the host traverses as a transcript store.
         for name in [
@@ -1071,7 +1248,16 @@ impl Prepared {
             "conversations",
             "brain",
         ] {
-            let path = state.tool_home.join(name);
+            let path = match &state.store {
+                Some(store) if state.agent == AgentTool::Pi => {
+                    if name != "sessions" {
+                        continue;
+                    }
+                    store.root.clone()
+                }
+                Some(store) => store.root.join(name),
+                None => state.tool_home.join(name),
+            };
             let value = path
                 .to_str()
                 .ok_or_else(|| other("隔离工具路径编码无效。"))?;
@@ -1110,6 +1296,9 @@ impl Prepared {
             // foreground app-server stays inside the terminal's OS session.
             command.arg("--no-daemon");
         }
+        if let Some(store) = &state.store {
+            command.args(&store.args);
+        }
         if let Some(resume) = &state.pi_resume {
             // Pi receives option/value pairs (including its identity extension)
             // followed by an optional literal message. Replace only the selector.
@@ -1122,7 +1311,7 @@ impl Prepared {
                 * 2
                 + 1;
             let sessions = resume.parent().ok_or_else(|| other("Pi 续接目录无效"))?;
-            if sessions == state.tool_home.join("sessions") {
+            if state.store.is_some() || sessions == state.tool_home.join("sessions") {
                 command.args(&cmd.args[..index]);
                 command.arg(resume);
             } else {
@@ -1472,6 +1661,23 @@ pub(super) mod tests {
         assert!(output.status.success(), "{database} {archives} {output:?}");
     }
 
+    // Reproduce persisted stages written by pre-native versions for
+    // migration tests. New launches never register these roots.
+    impl NativeState {
+        fn register_source(&self, db: &Db) -> Result<()> {
+            let root = if self.agent == AgentTool::Pi {
+                self.tool_home.join("sessions")
+            } else {
+                self.tool_home.clone()
+            };
+            db.add_ingest_source(self.agent, root.to_str().unwrap())?;
+            Ok(())
+        }
+        fn retain(&mut self) {
+            self.retained = true;
+        }
+    }
+
     fn state_under(root: &Path, agent: AgentTool) -> NativeState {
         stage_at(root.join("state").join(agent.as_str()), agent)
     }
@@ -1492,7 +1698,7 @@ pub(super) mod tests {
             base,
             user_home,
             tool_home,
-            source: None,
+            store: None,
             pi_resume: None,
             retained: false,
             transient_files: Vec::new(),
@@ -1747,7 +1953,9 @@ pub(super) mod tests {
                 own_archives: BTreeSet::new(),
             };
             fs::create_dir(&scope.cwd).unwrap();
-            let state = state_under(&root, agent);
+            let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+            home.ensure_dirs().unwrap();
+            let db = Db::open(&home.db_path).unwrap();
             let host = workspace_launch::fixture_roots(&root);
             if agent == AgentTool::ClaudeCode {
                 fs::write(
@@ -1760,8 +1968,8 @@ pub(super) mod tests {
                 fs::create_dir(scope.cwd.join(".pi")).unwrap();
                 fs::write(scope.cwd.join(".pi/settings.json"), "{}").unwrap();
             }
-            workspace_trust::stage(agent, &host, &scope.cwd, &state.user_home, &state.tool_home)
-                .unwrap();
+            let state =
+                workspace_launch::native_launch(&db, &home, &host, &scope, agent, None).unwrap();
             let version = AgentToolCommand {
                 program: program.clone(),
                 args: vec!["--version".into()],
@@ -1896,7 +2104,7 @@ pub(super) mod tests {
             crate::workspace::vault::mac::migrate(&home).unwrap();
             let stages = home.root.join("terminal-state");
             fs::create_dir(&stages).unwrap();
-            let state = stage_at(stages.join(crate::storage::new_id()), agent);
+            let host = workspace_launch::fixture_roots(&base);
             let db = Db::open(&home.db_path).unwrap();
             let owner = crate::agent::create_user_profile(
                 &db,
@@ -1914,7 +2122,11 @@ pub(super) mod tests {
             .unwrap()
             .0;
             let cwd = crate::agent::directory(&home).join(owner.to_string());
-            let original = base.join("original-cli-data");
+            let original = if agent == AgentTool::Codex {
+                &host.codex
+            } else {
+                &host.claude
+            };
             assert!(Command::new("/usr/bin/git")
                 .arg("init")
                 .current_dir(&cwd)
@@ -1997,19 +2209,26 @@ pub(super) mod tests {
                 )
                 .unwrap()
                 .0;
-            seed_session(
-                &db.get_session(&stored).unwrap().unwrap(),
-                &original,
-                &home,
-                &state.tool_home,
-            )
-            .unwrap();
-            assert!(state.tool_home.join(&relative).exists());
-            assert!(!state.tool_home.join(neighboring).exists());
+            let scope = FileScope::resolve(&db, &home, &cwd, None, true).unwrap();
+            let state =
+                workspace_launch::native_launch(&db, &home, &host, &scope, agent, Some(&stored))
+                    .unwrap();
+            let store = state.store.as_ref().unwrap();
+            assert_eq!(store.selected(), Some(original.join(&relative).as_path()));
+            assert!(store
+                .source(
+                    agent,
+                    &state.tool_home,
+                    &id,
+                    &original.join(neighboring),
+                    &cwd,
+                    true
+                )
+                .is_none());
 
             if agent == AgentTool::Codex {
                 fs::write(
-                    state.tool_home.join("config.toml"),
+                    original.join("config.toml"),
                     format!(
                         r#"
 model_provider = "offline_fixture"
@@ -2434,6 +2653,42 @@ setInterval(()=>{},1000);
     }
 
     #[test]
+    fn runtime_cleanup_skips_active_stages_and_never_follows_native_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let store = launch_root(&home).unwrap();
+        ensure_private_dir(&store).unwrap();
+        let external = root.join("native");
+        fs::create_dir(&external).unwrap();
+        fs::write(external.join("history"), "original").unwrap();
+        let pending = store.join(crate::storage::new_id());
+        fs::create_dir(&pending).unwrap();
+        let alias = store.join(crate::storage::new_id());
+        symlink(&external, &alias).unwrap();
+        let stage = stage_at(store.join(crate::storage::new_id()), AgentTool::ClaudeCode);
+        symlink(&external, stage.tool_home.join("projects")).unwrap();
+        let lock = fs::File::create(stage.base.join(ACTIVE_FILE)).unwrap();
+        crate::platform::file_lock::try_lock(&lock).unwrap();
+        clean_stale_credentials(&home);
+        assert!(stage.base.is_dir());
+        drop(lock);
+        clean_stale_credentials(&home);
+        assert!(!stage.base.exists());
+        assert!(pending.is_dir() && alias.is_symlink());
+        assert_eq!(
+            fs::read_to_string(external.join("history")).unwrap(),
+            "original"
+        );
+        assert!(!root.join("terminal-state").exists());
+        let redirected = root.join("redirect");
+        fs::rename(&home.runtime_dir, &redirected).unwrap();
+        symlink(&redirected, &home.runtime_dir).unwrap();
+        assert!(launch_root(&home).is_err());
+    }
+
+    #[test]
     fn seatbelt_blocks_relocated_symlinks_in_native_history() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
@@ -2485,10 +2740,19 @@ setInterval(()=>{},1000);
         let native = root.join("user/.codex/sessions");
         let ordinary = parent.join("terminal-state/ordinary");
         let state = stage_at(
-            home.join("terminal-state").join(crate::storage::new_id()),
+            runtime.join(TERMINALS).join(crate::storage::new_id()),
             AgentTool::Codex,
         );
+        let sibling = runtime
+            .join(TERMINALS)
+            .join(crate::storage::new_id())
+            .join("home");
+        let remote = runtime.join("remote");
         for path in [
+            &sibling,
+            &remote,
+            &state.tool_home,
+            &state.base.join("tmp"),
             &ordinary,
             &parent,
             &second,
@@ -2544,6 +2808,8 @@ setInterval(()=>{},1000);
             excluded: BTreeSet::from([other_agent.clone(), database.clone(), other_link.clone()]),
         };
         let mut open = vec![
+            state.tool_home.clone(),
+            state.base.join("tmp"),
             ordinary,
             parent.clone(),
             second,
@@ -2553,6 +2819,8 @@ setInterval(()=>{},1000);
             parent.join("escape"),
         ];
         let mut blocked = vec![
+            sibling,
+            remote,
             database.clone(),
             other_agent,
             other_link,

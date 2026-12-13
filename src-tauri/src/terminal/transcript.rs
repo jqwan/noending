@@ -1,5 +1,5 @@
 //! Validate the selected transcript independently of the way the host
-//! protects it (private links on macOS, pinned handles on Windows).
+//! selects it (native stores, legacy links, or pinned handles).
 use crate::{
     adapters::codex::HistoryBase,
     domain::AgentTool,
