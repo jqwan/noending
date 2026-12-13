@@ -120,6 +120,7 @@ impl Workspace {
             position_id,
         });
     }
+    #[cfg(target_os = "macos")]
     fn dismiss(&self, position_id: Uuid) {
         self.edit(TeamEdit::Dismiss {
             agent_id: self.actor,

@@ -522,10 +522,9 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
     }
 }
 #[test]
-#[ignore = "requires Node.js with node:sqlite and an interactive Windows station"]
-fn conpty_projects_enforce_live_owner_and_granted_access() {
+#[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
+fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
-    use sha2::{Digest, Sha256};
     let tmp = physical_tempdir();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
@@ -565,19 +564,18 @@ fn conpty_projects_enforce_live_owner_and_granted_access() {
     let ordinary = tmp.path().join("ordinary");
     fs::create_dir(&ordinary).unwrap();
     let workspace = support::register_directory(&db, &home, &ordinary);
-    for (session, workspace) in [("owner", &member), ("guest", &workspace.id)] {
-        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id) VALUES(?1,'codex',?1,'jsonl',?1,?2)",[session,workspace]).unwrap();
+    for (session, workspace, cwd) in [
+        ("owner", &member, &owner),
+        ("guest", &workspace.id, &ordinary),
+    ] {
+        db.write()
+            .execute(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+                 VALUES(?1,'codex',?1,'jsonl',?1,?2,?3)",
+                rusqlite::params![session, workspace, cwd.to_str().unwrap()],
+            )
+            .unwrap();
     }
-    let project = db.get_project(&workspace.project_id).unwrap().unwrap();
-    let controls = home.data_dir.join("project-permissions");
-    fs::create_dir_all(&controls).unwrap();
-    let grant = controls.join(format!("{:x}.json", Sha256::digest(project.id.as_bytes())));
-    let save = |vault: bool| {
-        let staged = grant.with_extension("temp");
-        fs::write(&staged,serde_json::json!({"project_id":project.id,"created_at":project.created_at,"permissions":{"vault":vault}}).to_string()).unwrap();
-        fs::rename(staged, &grant).unwrap();
-    };
-    save(true);
     let credential = home.data_dir.join("codex-windows-desktop-mailbox.json");
     fs::write(&credential, "old").unwrap();
     let (registry, _cleanup, host) = desktop(&home, &db);
@@ -600,7 +598,8 @@ fn conpty_projects_enforce_live_owner_and_granted_access() {
             args: vec![
                 probe.display().to_string(),
                 name.into(),
-                grant.display().to_string(),
+                owner.join("own-file").display().to_string(),
+                home.db_path.display().to_string(),
                 credential.display().to_string(),
                 worker.display().to_string(),
             ],
@@ -634,25 +633,31 @@ fn conpty_projects_enforce_live_owner_and_granted_access() {
     };
     let own = start("owner", &owner);
     wait(&own, "OWNER_READY");
-    let full = start("guest", &ordinary);
-    wait(&full, "GUEST_READY");
+    let guest = start("guest", &ordinary);
+    wait(&guest, "GUEST_READY");
     let (peer, _) = create("Peer");
     let peer_file = peer.join("probe");
     fs::write(&peer_file, "private").unwrap();
     fs::write(credential.with_extension("tmp"), "new").unwrap();
     fs::rename(credential.with_extension("tmp"), &credential).unwrap();
     fs::write(tmp.path().join("peer.txt"), peer_file.to_str().unwrap()).unwrap();
-    for id in [&own, &full] {
+    for id in [&own, &guest] {
         registry.write(id, "p").unwrap();
         wait(id, "CHECKED");
     }
-    assert_eq!(fs::read(&peer_file).unwrap(), b"private+");
+    assert_eq!(fs::read(&peer_file).unwrap(), b"private");
     assert_eq!(fs::read(&credential).unwrap(), b"new");
-    assert!(owner.join("own-file").is_file());
-    save(false);
-    wait(&full, "");
-    assert!(registry.has_live("owner"));
-    registry.write(&own, "q").unwrap();
+    assert_eq!(fs::read(owner.join("own-file")).unwrap(), b"owner");
+    assert_eq!(fs::read(ordinary.join("own-file")).unwrap(), b"guest");
+    db.write()
+        .execute(
+            "UPDATE sessions SET cwd=?1 WHERE id='owner'",
+            [ordinary.to_str().unwrap()],
+        )
+        .unwrap();
     wait(&own, "");
-    assert_eq!(registry.attach(&own).unwrap().summary.exit_code, Some(0));
+    assert!(registry.has_live("guest"));
+    registry.write(&guest, "q").unwrap();
+    wait(&guest, "");
+    assert_eq!(registry.attach(&guest).unwrap().summary.exit_code, Some(0));
 }
