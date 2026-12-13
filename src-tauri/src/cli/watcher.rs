@@ -39,9 +39,13 @@ pub(crate) fn watch_with_tick(
 ) -> ChangeWatcher {
     // Team edits and appointments are saved via atomic file replacement.
     let team_file = crate::agent::workspace_team_path(home);
+    let card_marker = home.runtime_dir.join("agent-card-changed");
     let team_stamp = move || {
-        let metadata = std::fs::metadata(&team_file).ok()?;
-        Some((metadata.modified().ok()?, metadata.len()))
+        let stamp = |p: &std::path::Path| {
+            let metadata = std::fs::metadata(p).ok()?;
+            Some((metadata.modified().ok()?, metadata.len()))
+        };
+        (stamp(&team_file), stamp(&card_marker))
     };
     let mut previous_team = team_stamp();
     // Compare on the writer connection, so this process's own commits don't

@@ -36,7 +36,7 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
         let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
         let relative = Path::new("data/desktop-connector");
         let base = canonical.join(relative);
-        if executable == base.join("v6/ne")
+        if executable == base.join("v7/ne")
             && [
                 base,
                 root.join(relative),
@@ -44,9 +44,11 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
             ]
             .iter()
             .any(|dir| {
-                ["ne", "v3/ne", "v4/ne", "v5/ne"].iter().any(|name| {
-                    *entry == serde_json::json!({"home":home,"executable":dir.join(name)})
-                })
+                ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne"]
+                    .iter()
+                    .any(|name| {
+                        *entry == serde_json::json!({"home":home,"executable":dir.join(name)})
+                    })
             })
         {
             return true;
@@ -246,7 +248,7 @@ mod tests {
             fs::read(path.join("noending-connector.json")).unwrap(),
             original
         );
-        let current = Path::new("/qa/data/desktop-connector/v6/ne");
+        let current = Path::new("/qa/data/desktop-connector/v7/ne");
         ensure_endpoint(path, current, "/qa").unwrap();
         let installed: serde_json::Value =
             serde_json::from_slice(&fs::read(path.join("noending-connector.json")).unwrap())

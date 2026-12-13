@@ -46,6 +46,7 @@ function PermissionPreview({ position }: { position: TeamPosition }) {
     <strong>就任后的职位权限</strong>
     <p className="small">{positionLabel(position)}</p>
     <p className="small muted">{positionPermissions[position.kind].description}</p>
+    {position.file_permissions?.vault && <p className="small"><strong>NoEnding 档案权限已开启。</strong>任职者可通过自己档案项目的内嵌终端读写工作区数据库和所有智能体的档案。</p>}
   </div>;
 }
 
@@ -107,6 +108,7 @@ function DismissForm({ position, busy, onCancel, onSave }: FormProps & { positio
     <div className="ui-form">
       <strong>{positionLabel(position)}</strong>
       {selected && <p>解除 {appointmentName(selected, agents)} 的这项任命。此席位将空缺。</p>}
+      {position.file_permissions?.vault && <p className="small muted">此职位的档案权限将保留给下任。原任职者仍可能通过档案项目或其他现职获得权限。</p>}
     </div>
     <DialogActions>
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
@@ -147,7 +149,8 @@ function TransferForm({ team, agent, busy, onCancel, onSave }: FormProps & { tea
             <input type="checkbox" checked={selected.includes(position.id)} disabled={busy} onChange={event => {
               setSelected(event.target.checked ? [...selected, position.id] : selected.filter(id => id !== position.id));
             }} />
-            {positionLabel(position)}{isRequired(position) && <span className="badge warn">互斥，须卸任</span>}
+            {positionLabel(position)}{position.file_permissions?.vault && <span className="badge accent">档案权限</span>}
+            {isRequired(position) && <span className="badge warn">互斥，须卸任</span>}
           </label>)}
         </DetailList>
         <p className="small muted">勾选的原职位将空缺。可兼任的职位可继续保留。</p>

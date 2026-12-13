@@ -3,7 +3,7 @@ use super::{files, lock, profiles::project_archive_by_id, roles::*};
 use crate::{
     error::{other, Result},
     storage::{workspace::project_merge_targets_conn, Db},
-    workspace::home::NoEndingHome,
+    workspace::{file_permissions::ProjectFilePermissions, home::NoEndingHome},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,9 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: u32 = 3;
+mod presets;
+
+const SCHEMA_VERSION: u32 = 4;
 const WORKSPACE_FILE: &str = "workspace.toml";
 const WORKSPACE_TEAM: Uuid = uuid::uuid!("bd83ff7c-43f1-4da7-bb26-788e47d9229d");
 const WORKSPACE_STEWARD: Uuid = uuid::uuid!("8a3dba7a-32d5-4687-ad23-987c5cac81e3");
@@ -69,6 +71,7 @@ pub(crate) struct TeamPosition {
     pub(crate) kind: TeamPositionKind,
     pub(crate) target_id: Option<String>,
     pub(crate) members: Vec<Uuid>,
+    pub(crate) file_permissions: ProjectFilePermissions,
 }
 
 #[derive(Serialize)]
@@ -91,6 +94,10 @@ pub enum TeamEdit {
     UpdatePosition {
         position_id: Uuid,
         input: RoleContent,
+    },
+    SetPositionPermissions {
+        position_id: Uuid,
+        file_permissions: ProjectFilePermissions,
     },
     RestorePosition {
         position_id: Uuid,
@@ -135,6 +142,8 @@ struct StoredTeam {
     id: Uuid,
     team: TeamInput,
     #[serde(default)]
+    preset: Option<presets::Defaults>,
+    #[serde(default)]
     positions: Vec<StoredPosition>,
     /// Keep predecessor entries when a merged project seat is explicitly edited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -150,6 +159,8 @@ struct StoredPosition {
     target_id: Option<String>,
     #[serde(default)]
     members: Vec<Uuid>,
+    #[serde(default)]
+    file_permissions: ProjectFilePermissions,
     role: StoredRole,
 }
 
@@ -164,6 +175,7 @@ impl StoredPosition {
             kind,
             target_id,
             members: Vec::new(),
+            file_permissions: ProjectFilePermissions::default(),
             role: StoredRole::new(id, content, None),
         }
     }
@@ -173,7 +185,10 @@ impl StoredPosition {
         let correct_kind = match self.kind {
             TeamPositionKind::Chief => target.is_none() && self.role.id == CHIEF,
             TeamPositionKind::Office | TeamPositionKind::Specialist => {
-                target.is_none() && self.role.id != CHIEF
+                target.is_none()
+                    && self.role.id != CHIEF
+                    && (self.role.id != WORKSPACE_STEWARD
+                        || self.kind == TeamPositionKind::Specialist)
             }
             TeamPositionKind::ProjectLead | TeamPositionKind::TaskLead => target
                 .filter(|id| !id.trim().is_empty())
@@ -192,6 +207,7 @@ impl StoredPosition {
             kind: self.kind,
             target_id: self.target_id,
             members: self.members,
+            file_permissions: self.file_permissions,
         }
     }
 }
@@ -204,6 +220,9 @@ struct WorkspaceStewardPreset {
     chief: RoleContent,
     project_lead: RoleContent,
     task_lead: RoleContent,
+    development: RoleContent,
+    ux: RoleContent,
+    testing: RoleContent,
 }
 
 struct TeamDocument {
@@ -234,7 +253,21 @@ fn load(root: &Path) -> Result<Option<TeamDocument>> {
     };
     let stored: StoredTeam = parse(WORKSPACE_FILE, &text)?;
     let mut ids = HashSet::new();
-    if stored.schema_version != SCHEMA_VERSION
+    // Older builds reject both the new schema number and the top-level
+    // preset field. Never accept v4 grants smuggled into an older document.
+    let valid_version = match stored.schema_version {
+        3 => {
+            stored.preset.is_none()
+                && !stored
+                    .positions
+                    .iter()
+                    .chain(&stored.previous_project_positions)
+                    .any(|p| p.file_permissions.vault)
+        }
+        SCHEMA_VERSION => stored.preset.as_ref().is_some_and(presets::Defaults::valid),
+        _ => false,
+    };
+    if !valid_version
         || stored.id != WORKSPACE_TEAM
         || stored.team.name.trim().is_empty()
         || stored.team.name.contains(['\r', '\n'])
@@ -279,7 +312,7 @@ fn target_position_id(kind: TeamPositionKind, target: &str) -> Uuid {
 
 fn workspace_preset() -> Result<WorkspaceStewardPreset> {
     parse(
-        "预置工作区管家团队",
+        "预置工作区团队",
         include_str!("templates/teams/workspace-steward.toml"),
     )
 }
@@ -291,7 +324,7 @@ fn initialize_locked(
     finish_preset: bool,
 ) -> Result<TeamDocument> {
     let root = directory(home);
-    if let Some(mut document) = load(&root)? {
+    if let Some(mut document) = presets::load_synced(&root)? {
         if document.stored.pending_mora.is_empty() || (mora.is_none() && !finish_preset) {
             return Ok(document);
         }
@@ -316,23 +349,7 @@ fn initialize_locked(
         return Ok(document);
     }
     create_role_directory(&root)?;
-    let preset = workspace_preset()?;
-    let mut stored = StoredTeam {
-        schema_version: SCHEMA_VERSION,
-        id: WORKSPACE_TEAM,
-        team: preset.team,
-        positions: vec![
-            StoredPosition::fixed(TeamPositionKind::Chief, CHIEF, None, preset.chief),
-            StoredPosition::fixed(
-                TeamPositionKind::Specialist,
-                WORKSPACE_STEWARD,
-                None,
-                preset.position,
-            ),
-        ],
-        previous_project_positions: Vec::new(),
-        pending_mora: Vec::new(),
-    };
+    let mut stored = presets::new_team(&workspace_preset()?);
     for seat in [CHIEF, WORKSPACE_STEWARD] {
         seed_mora(&mut stored, seat, mora, finish_preset);
     }
@@ -366,7 +383,7 @@ pub(super) fn prepare_workspace_team_locked(
 }
 
 fn workspace_document(db: &Db, home: &NoEndingHome) -> Result<TeamDocument> {
-    let document = load(&directory(home))?;
+    let document = presets::load_synced(&directory(home))?;
     if let Some(document) = document {
         if document.stored.pending_mora.is_empty() {
             return Ok(document);
@@ -398,9 +415,15 @@ struct TeamTargets {
 
 impl TeamTargets {
     fn load(db: &Db) -> Result<Self> {
-        let preset = workspace_preset()?;
         let conn = db.read();
         let read = conn.unchecked_transaction()?;
+        let targets = Self::load_conn(&read)?;
+        read.commit()?;
+        Ok(targets)
+    }
+
+    fn load_conn(read: &rusqlite::Connection) -> Result<Self> {
+        let preset = workspace_preset()?;
         let mut positions = Vec::new();
         for (kind, sql, defaults) in [
             (
@@ -448,8 +471,7 @@ impl TeamTargets {
             }
             (agents, active)
         };
-        let merged_projects = project_merge_targets_conn(&read)?;
-        read.commit()?;
+        let merged_projects = project_merge_targets_conn(read)?;
         Ok(Self {
             positions,
             merged_projects,
@@ -489,7 +511,14 @@ impl TeamTargets {
         let mut content = position.role.content();
         let mut descriptions = Vec::new();
         let mut prompts = Vec::new();
+        let mut direct = None;
+        let mut merged = false;
         for source in sources {
+            if source.role.id == target.role.id {
+                direct = Some(source);
+            } else {
+                merged = true;
+            }
             let previous = source.role.content();
             keep_distinct_text(&mut descriptions, previous.description);
             keep_distinct_text(&mut prompts, previous.prompt);
@@ -514,6 +543,13 @@ impl TeamTargets {
         position.role.update(content);
         if members.len() == 1 {
             position.members.extend(members);
+        }
+        // Never carry permissions across project IDs or implicitly authorize
+        // a different member when predecessor appointments are combined.
+        if let Some(source) = direct {
+            if !merged || source.members == position.members {
+                position.file_permissions = source.file_permissions;
+            }
         }
         position
     }
@@ -642,6 +678,37 @@ pub fn list_teams(db: &Db, home: &NoEndingHome) -> Result<TeamCatalog> {
     list_teams_locked(db, home)
 }
 
+/// File-scope resolution already holds a SQLite snapshot and has verified
+/// the session's agent. Do not acquire the team lock, seed defaults, write
+/// files, or open another connection here (including during lease renewal).
+pub(crate) fn position_file_permissions_conn(
+    conn: &rusqlite::Connection,
+    home: &NoEndingHome,
+    agent_id: Uuid,
+) -> Result<ProjectFilePermissions> {
+    let Some(document) = load(&directory(home))? else {
+        return Ok(ProjectFilePermissions::default());
+    };
+    let grants = |p: &StoredPosition| p.file_permissions.vault && p.members.contains(&agent_id);
+    if !document.stored.positions.iter().any(grants) || !active_agent(conn, agent_id)? {
+        return Ok(ProjectFilePermissions::default());
+    }
+    if document
+        .stored
+        .positions
+        .iter()
+        .any(|p| p.target_id.is_none() && grants(p))
+    {
+        return Ok(ProjectFilePermissions { vault: true });
+    }
+    // Only project/task grants need live-target resolution. Use precisely the
+    // projection used in the editor so a deleted or merged seat cannot grant.
+    let targets = TeamTargets::load_conn(conn)?;
+    Ok(ProjectFilePermissions {
+        vault: document.effective_positions(&targets).iter().any(grants),
+    })
+}
+
 /// Archiving a session or its agent suspends the authority it can exercise.
 pub(crate) fn position_authority_active(
     db: &Db,
@@ -651,7 +718,11 @@ pub(crate) fn position_authority_active(
     if session.is_archived() {
         return Ok(false);
     }
-    Ok(db.read().query_row(
+    active_agent(&db.read(), agent_id)
+}
+
+fn active_agent(conn: &rusqlite::Connection, agent_id: Uuid) -> Result<bool> {
+    Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
           WHERE a.agent_id=?1 AND p.visibility='normal')",
         [agent_id.to_string()],
@@ -798,7 +869,10 @@ pub fn change_team(
     // and publish their single file compare-and-swap.
     let mut writer = matches!(
         &edit,
-        TeamEdit::Appoint { .. } | TeamEdit::Dismiss { .. } | TeamEdit::Transfer { .. }
+        TeamEdit::Appoint { .. }
+            | TeamEdit::Dismiss { .. }
+            | TeamEdit::Transfer { .. }
+            | TeamEdit::SetPositionPermissions { .. }
     )
     .then(|| db.write());
     let _reserved = writer
@@ -824,6 +898,7 @@ pub fn change_team(
                 kind,
                 target_id: None,
                 members: Vec::new(),
+                file_permissions: ProjectFilePermissions::default(),
                 role: StoredRole::new(
                     Uuid::new_v4(),
                     input.normalize()?,
@@ -841,13 +916,21 @@ pub fn change_team(
             }
             position.role.update(input.normalize()?);
         }
+        TeamEdit::SetPositionPermissions {
+            position_id,
+            file_permissions,
+        } => {
+            document
+                .edit_position(position_id, &targets)?
+                .file_permissions = file_permissions;
+        }
         TeamEdit::RestorePosition {
             position_id,
             template,
         } => {
             let position = document.edit_position(position_id, &targets)?;
             if !position.kind.is_custom() {
-                return Err(other("固定职位只能修改职责或任命。"));
+                return Err(other("固定职位不能从模板恢复。"));
             }
             let (template, _) = load_current_template(&template_directory(&home.root), &template)?;
             position.role.restore(&template)?;
@@ -877,7 +960,9 @@ pub fn change_team(
         }
     }
     document.revision = document.save(&directory(home))?;
-    Ok(document.project(home, &targets))
+    let team = document.project(home, &targets);
+    super::profiles::sync_team_cards_locked(db, home, &team);
+    Ok(team)
 }
 
 struct AppointmentAuthority {
@@ -1065,6 +1150,7 @@ pub(crate) fn change_appointment_as_session(
     )?;
     apply_appointment(&mut document, &targets, edit, Some(&authority))?;
     document.save(&directory(home))?;
+    super::profiles::sync_team_cards_locked(db, home, &document.project(home, &targets));
     Ok(())
 }
 
@@ -1292,6 +1378,31 @@ mod tests {
         };
 
         gui(appoint(chief, CHIEF)).unwrap();
+        assert!(call(
+            &chief_session,
+            TeamEdit::SetPositionPermissions {
+                position_id: CHIEF,
+                file_permissions: ProjectFilePermissions { vault: true },
+            }
+        )
+        .is_err());
+        assert!(
+            !position_file_permissions_conn(&db.read(), &home, chief)
+                .unwrap()
+                .vault
+        );
+        let view = crate::cli::team::show(&db, &home, &chief_session).unwrap();
+        let seats = view["positions"].as_array().unwrap();
+        assert!(seats
+            .iter()
+            .all(|s| s["file_permissions"]["vault"].is_boolean()));
+        assert_eq!(
+            seats
+                .iter()
+                .filter(|s| s["file_permissions"]["vault"] == true)
+                .count(),
+            1
+        );
         call(&chief_session, appoint(office, office_a)).unwrap();
         call(&chief_session, appoint(office, office_b)).unwrap();
         call(&chief_session, appoint(chief, specialist)).unwrap();

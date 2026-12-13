@@ -480,7 +480,13 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
         agent_tools.sort_unstable();
         assert_eq!(
             agent_tools,
-            ["agent_create", "agent_get", "agent_list", "agent_self",]
+            [
+                "agent_create",
+                "agent_get",
+                "agent_list",
+                "agent_publish",
+                "agent_self",
+            ]
         );
         let start = tools
             .iter()
@@ -2222,7 +2228,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
         client.call("agent_create", too_long),
     ] {
         assert_eq!(error["ok"], false);
-        assert_eq!(error["error"]["message"], "自我展示不能超过 200 字");
+        assert_eq!(error["error"]["message"], "名片简介不能超过 200 字");
     }
     assert_eq!(
         client.ok("agent_list", json!({"name":"档案设计师"})),
@@ -2234,20 +2240,23 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     );
 
     assert_eq!(cli(&["role", "add", id, "--file", path])["ok"], false);
-    assert_eq!(
-        client.ok("agent_get", json!({"id":id})),
-        json!({"id":id,"name":"档案设计师","intro":introduction})
-    );
+    let card = client.ok("agent_get", json!({"id":id}));
+    assert_eq!(card["id"], id);
+    assert_eq!(card["name"], "档案设计师");
+    assert_eq!(card["intro"], introduction);
+    assert_eq!(card["contacts"], json!([]));
+    assert!(card["revision"].is_string());
+    assert!(!root.join("INTRO.md").exists());
     let external_edit = "字".repeat(201);
-    std::fs::write(root.join("INTRO.md"), &external_edit).unwrap();
+    let identity_path = root.join("IDENTITY.md");
+    let original = std::fs::read_to_string(&identity_path).unwrap();
+    let expanded = original.replace(&introduction, &external_edit);
+    std::fs::write(&identity_path, &expanded).unwrap();
     assert_eq!(
         client.ok("agent_get", json!({"id":id}))["intro"],
         format!("{}…", "字".repeat(199))
     );
-    assert_eq!(
-        std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
-        external_edit
-    );
+    assert_eq!(std::fs::read_to_string(&identity_path).unwrap(), expanded);
 }
 
 #[test]
@@ -2338,10 +2347,11 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
         client.ok("agent_list", json!({"name":"没有匹配"})),
         json!([])
     );
-    assert_eq!(
-        client.ok("agent_get", json!({"id":matches[0]["id"]})),
-        json!({"id":first,"name":duplicate_name,"intro":""})
-    );
+    let card = client.ok("agent_get", json!({"id":matches[0]["id"]}));
+    assert_eq!(card["id"], first);
+    assert_eq!(card["name"], duplicate_name);
+    assert_eq!(card["intro"], "");
+    assert_eq!(card["contacts"], json!([]));
     client.finish();
 
     let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &session)
@@ -2411,7 +2421,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     }
     let _cleanup = Cleanup(isolated(&cli));
     assert_eq!(service("start")["window_open"], false);
-    let connector = home.join("data/desktop-connector/v6/ne");
+    let connector = home.join("data/desktop-connector/v7/ne");
     let ready = home.join("runtime/codex-native-desktop.json");
     let end = Instant::now() + Duration::from_secs(15);
     while !connector.is_file() || !ready.is_file() {
@@ -2749,9 +2759,15 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         },
     )
     .unwrap();
-    std::fs::write(
-        std::path::Path::new(&archive.canonical_path).join("INTRO.md"),
-        "我可以核对交付。",
+    let card = agent::prepare_profile_files(&db, &f.home, &archive.project_id).unwrap();
+    agent::update_profile(
+        &db,
+        &f.home,
+        &archive.project_id,
+        card.intro.revision.as_deref(),
+        agent::AgentPatch::Intro {
+            content: "我可以核对交付。".into(),
+        },
     )
     .unwrap();
     std::fs::write(
@@ -2830,10 +2846,27 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     };
     let mut manager_client = bound("manager", "manager-test-access");
     let mut public = f.start();
+    let card = manager_client.ok("agent_get", json!({"id":recipient}));
+    assert_eq!(card["name"], "交付协调员");
+    assert_eq!(card["intro"], "我可以核对交付。");
+    assert_eq!(card["contacts"], json!([]));
+    let publish = json!({"intro":"核对交付","revision":card["revision"],"contacts":[{"label":"验收","responsibility":"复查结果","session_id":manager}],"request_id":"publish-card-once"});
+    let mut invalid = publish.clone();
+    invalid["contacts"][0]["session_id"] = json!("other-id");
+    invalid["request_id"] = json!("invalid-publish");
+    assert_eq!(manager_client.call("agent_publish", invalid)["ok"], false);
     assert_eq!(
-        manager_client.ok("agent_get", json!({"id":recipient})),
-        json!({"id":recipient,"name":"交付协调员","intro":"我可以核对交付。"})
+        manager_client.ok("agent_publish", publish.clone())["published"],
+        true
     );
+    assert_eq!(
+        manager_client.ok("agent_publish", publish)["published"],
+        true
+    );
+    let published = manager_client.ok("agent_get", json!({"id":recipient}));
+    assert_eq!(published["contacts"][0]["session_id"], manager);
+    assert_eq!(published["contacts"][0]["is_default"], true);
+    assert!(!published.to_string().contains("私有印象"));
     assert_eq!(
         public.call("agent_self", json!({}))["error"]["code"],
         "session_access_required"

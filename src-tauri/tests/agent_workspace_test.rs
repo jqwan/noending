@@ -160,7 +160,6 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
         ("SOUL.md", input.documents.soul),
         ("HEARTBEAT.md", input.documents.heartbeat),
         ("USER.md", input.documents.user),
-        ("INTRO.md", input.documents.intro),
     ] {
         assert_eq!(
             std::fs::read_to_string(root.join(filename)).unwrap(),
@@ -170,6 +169,8 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     let identity = std::fs::read_to_string(root.join("IDENTITY.md")).unwrap();
     assert!(identity.contains(&profile.id.to_string()));
     assert!(identity.contains("验收员"));
+    assert!(identity.contains(input.documents.intro.as_deref().unwrap()));
+    assert!(!root.join("INTRO.md").exists());
 
     let mut edited = listed.input.clone();
     edited.documents.intro = Some("这是原模板的新版自我展示。".into());
@@ -232,10 +233,10 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
         .unwrap()
         .templates
         .is_empty());
-    assert_eq!(
-        std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
-        replacement
-    );
+    assert!(std::fs::read_to_string(root.join("IDENTITY.md"))
+        .unwrap()
+        .contains(replacement));
+    assert!(!root.join("INTRO.md").exists());
 }
 
 #[test]
@@ -258,7 +259,7 @@ fn mora_template_is_seeded_once_from_shipped_archive_without_user_impressions() 
     );
     assert_eq!(
         template.input.documents.intro.as_deref(),
-        Some(include_str!("../src/agent/templates/mora/INTRO.md"))
+        Some("我负责协调项目进度和团队分工，也帮你设计智能体。遇到跨项目的难题，或还没想好一件事该交给谁，可以先找我。\n")
     );
     assert_eq!(
         template.input.documents.heartbeat.as_deref(),
@@ -359,7 +360,7 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(preset.name, "Mora");
     let detail = f.project_detail(&preset.id).unwrap();
     let profile = detail.agent.unwrap();
-    assert!(profile.files.intro.content.starts_with("我是 Mora。"));
+    assert!(profile.files.intro.content.starts_with("我负责协调"));
     assert!(profile.files.intro.content.trim().chars().count() <= 200);
     assert_eq!(
         profile.files.soul.content,
@@ -400,13 +401,20 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(team["name"], "工作区团队");
     assert!(team.get("project_ids").is_none());
     let positions = team["positions"].as_array().unwrap();
-    assert_eq!(positions.len(), 2);
+    assert_eq!(positions.len(), 5);
     assert_eq!(positions[0]["kind"], "chief");
     assert_eq!(positions[0]["name"], "总负责人");
     assert_eq!(positions[0]["members"], serde_json::json!([profile.id]));
     assert_eq!(positions[1]["kind"], "specialist");
     assert_eq!(positions[1]["members"], serde_json::json!([profile.id]));
-    assert_eq!(positions[1]["name"], "工作区管家");
+    assert_eq!(positions[1]["name"], "档案管理员");
+    assert_eq!(positions[1]["file_permissions"]["vault"], true);
+    for title in ["开发总监", "UX 总监", "测试总监"] {
+        let seat = positions.iter().find(|p| p["name"] == title).unwrap();
+        assert_eq!(seat["kind"], "office");
+        assert_eq!(seat["members"], serde_json::json!([]));
+        assert_eq!(seat["file_permissions"]["vault"], false);
+    }
     assert_eq!(positions[1]["template"], serde_json::Value::Null);
     let team_preset = include_str!("../src/agent/templates/teams/workspace-steward.toml")
         .parse::<toml_edit::Document>()
@@ -459,6 +467,7 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
         previous_default.replace('\n', "\r\n"),
     )
     .unwrap();
+    std::fs::remove_file(archive.join("IDENTITY.md")).unwrap();
     std::fs::write(archive.join("INTRO.md"), "我在这里帮你查工作记录。\n").unwrap();
     f.db().write().execute(
         "INSERT INTO projects(id,name,name_customized,created_at,updated_at) VALUES ('older','旧项目',1,'2020-01-01','2020-01-01')",
@@ -478,7 +487,7 @@ fn preset_mora_and_workspace_steward_keep_their_identity_and_respect_deletion() 
     assert_eq!(retained.files.soul.content, profile.files.soul.content);
     assert_eq!(retained.files.intro.content, "我在这里帮你查工作记录。\n");
 
-    std::fs::remove_file(archive.join("INTRO.md")).unwrap();
+    assert!(!archive.join("INTRO.md").exists());
     agent::prepare_preset_profiles(&reopened, &f.home, &f.layer, &roots).unwrap();
     assert!(!archive.join("INTRO.md").exists());
 
@@ -518,6 +527,7 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     let namesake = create_profile(&f, "Mora");
     let archive = PathBuf::from(old.workspace_path.canonical_path);
     std::fs::write(archive.join("USER.md"), "保留现有印象").unwrap();
+    std::fs::remove_file(archive.join("IDENTITY.md")).unwrap();
     let previous_intro = concat!(
         "我是 Mom。你可以带着一件反复落回自己手里的事来找我。",
         "告诉我最近一次发生了什么、你希望有人替你做到哪一步，我会把它整理成一个智能体的性格、职责和第一项试用任务。\n\n",
@@ -551,7 +561,7 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
     assert_eq!(projects.len(), 2);
     assert!(projects.iter().all(|project| project.name == "Mora"));
     let identity = std::fs::read_to_string(archive.join("IDENTITY.md")).unwrap();
-    assert!(identity.contains("名称：Mora") && identity.contains(&id.to_string()));
+    assert!(identity.starts_with("# Mora\n") && identity.contains(&id.to_string()));
     assert_eq!(
         std::fs::read_to_string(archive.join("USER.md")).unwrap(),
         "保留现有印象"
@@ -563,7 +573,7 @@ fn former_mom_becomes_mora_once_without_replacing_the_archive_or_creating_ned() 
         .unwrap()
         .files;
     assert_eq!(migrated.soul.content, old.files.soul.content);
-    assert!(migrated.intro.content.starts_with("我是 Mora。"));
+    assert!(migrated.intro.content.starts_with("我负责协调"));
     let teams = serde_json::to_value(agent::list_teams(f.db(), &f.home).unwrap()).unwrap();
     assert_eq!(teams["teams"].as_array().unwrap().len(), 1);
     assert_eq!(teams["teams"][0]["id"], team_id);
@@ -653,7 +663,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
         .id;
     assert_eq!(
         std::fs::read_to_string(&identity_path).unwrap(),
-        format!("# 身份\n\n- 名称：Atlas\n- 智能体 ID：`{identity_id}`\n")
+        format!("# Atlas\n\n- 智能体 ID：`{identity_id}`\n\n## 简介\n\n\n\n## 联系会话\n\n暂无公开会话。\n")
     );
     std::fs::write(root.join("notes.txt"), "保留用户资料").unwrap();
     let renamed =
@@ -667,7 +677,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
     assert_eq!(agent.id, identity_id);
     assert_eq!(
         std::fs::read_to_string(&identity_path).unwrap(),
-        format!("# 身份\n\n- 名称：Atlas 改名\n- 智能体 ID：`{identity_id}`\n")
+        format!("# Atlas 改名\n\n- 智能体 ID：`{identity_id}`\n\n## 简介\n\n\n\n## 联系会话\n\n暂无公开会话。\n")
     );
     assert_eq!(agent.files.soul.content, "角色代号：Atlas");
     assert_eq!(agent.workspace_path_id, first.workspace_path.id);
@@ -701,6 +711,111 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
         2
     );
 }
+#[test]
+fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replacements() {
+    let f = Fixture::new();
+    let owner = create_profile(&f, "A");
+    let other = create_profile(&f, "B");
+    let one = profile_session(&f, &owner, "one");
+    let two = profile_session(&f, &owner, "two");
+    let foreign = profile_session(&f, &other, "foreign");
+    let root = PathBuf::from(&owner.workspace_path.canonical_path);
+    let path = root.join("IDENTITY.md");
+    let id = f
+        .project_detail(&owner.project.id)
+        .unwrap()
+        .agent
+        .unwrap()
+        .id;
+    let text = "## 个人简介\r\n\r\n让我来。\r\n";
+    std::fs::write(&path, format!("# 身份\n\n- 名称：A\n- 智能体 ID：`{id}`\n")).unwrap();
+    std::fs::write(root.join("INTRO.md"), text).unwrap();
+    let repair = || agent::prepare_profile_files(f.db(), &f.home, &owner.project.id).unwrap();
+    let old = repair();
+    assert_eq!(old.intro.content, text);
+    assert!(old.contacts.is_empty());
+    assert!(!root.join("INTRO.md").exists());
+    assert_eq!(old.intro.revision, repair().intro.revision);
+    let update = |target: &str, make_default: bool| {
+        agent::update_profile(
+            f.db(),
+            &f.home,
+            &owner.project.id,
+            old.intro.revision.as_deref(),
+            agent::AgentPatch::Card {
+                content: "新的简介\n\n## 联系会话\n\n仍是简介".into(),
+                contacts: vec![
+                    agent::CardContact {
+                        session_id: one.clone(),
+                        label: "研发".into(),
+                        responsibility: "跨平台验证".into(),
+                        is_default: make_default,
+                    },
+                    agent::CardContact {
+                        session_id: target.into(),
+                        label: "接待".into(),
+                        responsibility: "日常协调".into(),
+                        is_default: true,
+                    },
+                ],
+            },
+        )
+    };
+    assert!(update(&one, false).is_err());
+    assert!(update(&two, true).is_err());
+    assert!(update(&foreign, false).is_err());
+    assert!(update("missing", false).is_err());
+    let ready = update(&two, false).unwrap();
+    assert_eq!(ready.contacts[0].session_id, two);
+    assert!(ready.contacts[0].is_default);
+    assert!(update(&two, false).is_err());
+    project::rename_project(f.db(), &f.home, &owner.project.id, "新名字").unwrap();
+    let next = repair();
+    assert!(next.identity.starts_with("# 新名字"));
+    assert_eq!(next.intro.content, ready.intro.content);
+    assert_eq!(next.contacts.len(), 2);
+    assert!(!next.identity.contains("Manager"));
+    // Simulate a pre-card desktop opening this profile and overwriting its file.
+    std::fs::write(
+        &path,
+        format!("# 身份\n\n- 名称：新名字\n- 智能体 ID：`{id}`\n"),
+    )
+    .unwrap();
+    let recovered = repair();
+    assert_eq!(recovered.identity, next.identity);
+    assert_eq!(recovered.contacts.len(), 2);
+    noending::lifecycle::archive_session(f.db(), &two).unwrap();
+    let hidden = repair();
+    assert_eq!(hidden.contacts.len(), 1);
+    assert!(hidden.contacts[0].is_default);
+    assert_eq!(hidden.contacts[0].session_id, one);
+    assert!(!hidden.identity.contains(&two));
+    assert!(!std::fs::read_to_string(&path).unwrap().contains(&two));
+    noending::lifecycle::restore_session(f.db(), &two).unwrap();
+    assert_eq!(repair().contacts.len(), 1);
+    noending::lifecycle::archive_session(f.db(), &two).unwrap();
+    assert!(agent::update_profile(
+        f.db(),
+        &f.home,
+        &owner.project.id,
+        hidden.intro.revision.as_deref(),
+        agent::AgentPatch::Card {
+            content: "坏更新".into(),
+            contacts: ready.contacts
+        }
+    )
+    .is_err());
+    std::fs::write(root.join("INTRO.md"), "不能覆盖名片").unwrap();
+    assert_eq!(repair().intro.content, next.intro.content);
+    assert_eq!(
+        std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
+        "不能覆盖名片"
+    );
+    std::fs::write(&path, "已损坏的手写文件").unwrap();
+    assert!(agent::prepare_profile_files(f.db(), &f.home, &owner.project.id).is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "已损坏的手写文件");
+}
+
 #[test]
 fn archive_repair_fills_missing_files_and_preserves_existing_content() {
     let f = Fixture::new();
@@ -838,10 +953,10 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
     );
     std::fs::write(&personal_index, "- 随手记.md\n").unwrap();
     assert_eq!(profile.files.user.state, "missing");
-    assert_eq!(profile.files.intro.state, "missing");
+    assert_eq!(profile.files.intro.state, "current");
     let prepared = agent::prepare_profile_files(f.db(), &f.home, project_id).unwrap();
     assert_eq!(prepared.user.state, "missing");
-    assert_eq!(prepared.intro.state, "missing");
+    assert_eq!(prepared.intro.state, "current");
     assert!(!user_path.exists());
     assert!(!intro_path.exists());
     assert_eq!(
@@ -883,7 +998,16 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
         std::fs::read_to_string(&user_path).unwrap(),
         external_impressions
     );
-    std::fs::write(&intro_path, introduction).unwrap();
+    agent::update_profile(
+        f.db(),
+        &f.home,
+        project_id,
+        prepared.intro.revision.as_deref(),
+        agent::AgentPatch::Intro {
+            content: introduction.into(),
+        },
+    )
+    .unwrap();
     let saved = agent::update_profile(
         f.db(),
         &f.home,
@@ -918,7 +1042,10 @@ fn archive_edits_preserve_agent_written_documents_and_check_revisions() {
     assert_eq!(prepared.intro.revision, files.intro.revision);
     assert_eq!(prepared.heartbeat.revision, files.heartbeat.revision);
     assert_eq!(prepared.user.content, external_impressions);
-    assert_eq!(std::fs::read_to_string(&intro_path).unwrap(), introduction);
+    assert!(!intro_path.exists());
+    assert!(std::fs::read_to_string(root.join("IDENTITY.md"))
+        .unwrap()
+        .contains(introduction));
     assert_eq!(
         std::fs::read_to_string(&heartbeat_path).unwrap(),
         external_heartbeat
@@ -1425,7 +1552,7 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|position| position["kind"] == "office")
+            .find(|position| position["kind"] == "office" && position["name"] == "本地验收")
             .unwrap()
             .clone()
     };
@@ -1439,7 +1566,7 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
     let seats = saved["positions"].as_array_of_tables_mut().unwrap();
     let saved_office = seats
         .iter_mut()
-        .find(|p| p["kind"].as_str() == Some("office"))
+        .find(|p| p["role"]["name"].as_str() == Some("本地验收"))
         .unwrap();
     let mut old_candidates = toml_edit::Array::new();
     old_candidates.push(member.to_string());
@@ -1553,7 +1680,7 @@ fn team_positions_persist_members_and_apply_templates_only_on_request() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|role| role["kind"] == "office"));
+        .any(|role| role["name"] == "本地验收"));
     assert_eq!(remaining["id"], team_id);
     assert!(f.project_detail(&profile.project.id).is_some());
 }

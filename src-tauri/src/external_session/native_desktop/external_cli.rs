@@ -508,6 +508,20 @@ mod tests {
         let check = |p: &CodexTurn| live_turn(File::open(&file).unwrap(), &id, p);
         fs::write(&file, format!("{body}\n")).unwrap();
         assert_eq!(check(&proof), Some(dir.clone()));
+        // Some clients record only a script runner. A script naming the
+        // correct function is not evidence of a particular MCP invocation.
+        let mut wrapped = rows.clone();
+        wrapped[3] = json!({"type":"response_item","payload":{
+            "type":"custom_tool_call","name":"exec","call_id":"a",
+            "input":format!("await tools.mcp__noending_mailbox__mailbox_list({args})")
+        }});
+        let mut transcript = Vec::new();
+        for row in wrapped {
+            transcript.extend_from_slice(format!("{row}\n").as_bytes());
+        }
+        fs::write(&file, &transcript).unwrap();
+        assert!(check(&proof).is_none());
+        fs::write(&file, format!("{body}\n")).unwrap();
         proof.arguments = digest(json!({"session":"peer"})).unwrap();
         assert!(check(&proof).is_none());
         proof.arguments = digest(args).unwrap();

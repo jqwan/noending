@@ -60,16 +60,12 @@ impl FileScope {
         session_id: Option<&str>,
         _user_initiated: bool,
     ) -> Result<Self> {
-        let cwd = real_directory(cwd).ok_or_else(|| other("隔离终端需要一个存在的项目目录。"))?;
+        use rusqlite::OptionalExtension;
+        let requested = cwd;
+        let cwd =
+            real_directory(requested).ok_or_else(|| other("隔离终端需要一个存在的项目目录。"))?;
         let home_root =
             real_directory(&home.root).ok_or_else(|| other("NoEnding 存储目录不可用。"))?;
-        let session = session_id
-            .map(|id| {
-                db.get_session(id)?
-                    .filter(|session| !session.is_archived())
-                    .ok_or_else(|| other("隔离终端需要当前未归档的会话。"))
-            })
-            .transpose()?;
         let connection = db.read();
         let read = connection.unchecked_transaction()?;
         let registered = crate::storage::workspace::list_workspace_paths_conn(&read)?;
@@ -97,34 +93,37 @@ impl FileScope {
                 Some((row, path))
             })
             .collect();
-        let project = physical
+        let (owner_path, owner_root) = physical
             .iter()
             .filter(|(_, path)| cwd.starts_with(path))
             .max_by_key(|(_, path)| path.components().count())
-            .map(|(row, _)| row.project_id.as_str())
             .ok_or_else(|| other("工作目录未归属已登记项目，无法隔离启动。"))?;
-        if session
-            .as_ref()
-            .is_some_and(|session| session.project_id.as_deref() != Some(project))
-        {
-            return Err(other("会话没有当前项目的终端启动权限。"));
-        }
+        let project = owner_path.project_id.as_str();
         let registration = agents.iter().find(|agent| agent.project_id == project);
         if registration.is_some_and(|agent| agent.archived) {
             return Err(other("智能体档案已归档，无法隔离启动。"));
         }
-        let agent = match &session {
-            Some(session) => crate::agent::session_agent_id_conn(&read, &session.id)?,
+        // Use the same SQLite snapshot for the session, project, archive and
+        // current appointments. No second reader or agent lock inside it.
+        let mut recorded_cwd = None;
+        let agent = match session_id {
+            Some(id) => {
+                recorded_cwd = read
+                    .query_row(
+                        "SELECT s.cwd FROM sessions s
+                         JOIN workspace_paths w ON w.id=s.workspace_path_id
+                         WHERE s.id=?1 AND s.archived_at IS NULL AND w.project_id=?2",
+                        [id, project],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| other("会话已归档或没有当前项目的终端启动权限。"))?;
+                crate::agent::session_agent_id_conn(&read, id)?
+            }
             None => registration
                 .filter(|agent| real_directory(Path::new(&agent.path)).as_ref() == Some(&cwd))
                 .map(|agent| agent.id),
         };
-        // A project association alone never confers an agent identity.
-        // A separately attached directory shares project grants, but a
-        // non-archive session there does not act as the agent in CLI/MCP.
-        if agent.is_some() && registration.map(|a| a.id) != agent {
-            return Err(other("当前会话没有此智能体档案的终端启动权限。"));
-        }
         if home_root.join("vault").is_symlink() {
             return Err(other("NoEnding 档案目录已重定向，无法安全启动。"));
         }
@@ -135,9 +134,37 @@ impl FileScope {
         {
             return Err(other("智能体档案根已重定向，无法安全启动。"));
         }
+        // Only the registered archive itself can carry a position grant.
+        // A sibling path of the same project, a nested registration or a
+        // redirected alias must never inherit an agent's identity.
+        if let Some(id) = agent {
+            let expected = crate::agent::archive_path_id(home, id)?;
+            let is_archive = |path: &Path| {
+                let logical = crate::workspace::vault::logical(&home_root, path);
+                logical
+                    .to_str()
+                    .and_then(crate::workspace::path_identity_of)
+                    .as_ref()
+                    == Some(&expected)
+            };
+            if registration.map(|a| a.id) != Some(id)
+                || owner_path.id != expected
+                || owner_root != &cwd
+                || !is_archive(Path::new(&owner_path.canonical_path))
+                || cwd != archives.join(id.to_string())
+                || !is_archive(requested)
+                || (session_id.is_some()
+                    && !recorded_cwd
+                        .as_deref()
+                        .is_some_and(|s| is_archive(Path::new(s))))
+            {
+                return Err(other("当前会话没有此智能体档案的终端启动权限。"));
+            }
+        }
         let owner = crate::storage::workspace::get_project_conn(&read, project)?
             .ok_or_else(|| other("无法确认当前工作目录所属项目。"))?;
-        let permissions = crate::workspace::file_permissions::load(home, &owner)?;
+        let permissions =
+            crate::workspace::file_permissions::for_terminal(&read, home, &owner, agent)?;
         read.commit()?;
         drop(connection);
         let mut excluded = BTreeSet::new();
@@ -238,6 +265,76 @@ impl FileScope {
                 .is_some_and(|root| within(path, root))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn revalidate(
+        &self,
+        db: &Db,
+        home: &NoEndingHome,
+        cwd: &Path,
+        session: Option<&str>,
+        user_initiated: bool,
+    ) -> Result<()> {
+        let current = Self::resolve(db, home, cwd, session, user_initiated)?;
+        if self.retains(&current) {
+            Ok(())
+        } else {
+            Err(other("终端身份或档案权限已变更，请重新启动。"))
+        }
+    }
+
+    // Keep the installed sandbox until a live binding changes or the effective
+    // scope shrinks. A metadata change is a reason to recheck, never to kill
+    // an unrelated terminal. Periodic re-resolution covers path replacement.
+    #[cfg(target_os = "macos")]
+    pub(super) fn watch(
+        &self,
+        registry: &super::TerminalRegistry,
+        id: &str,
+        db: &Db,
+        home: &NoEndingHome,
+        cwd: &Path,
+        mut bound: Option<String>,
+    ) {
+        use std::time::{Duration, Instant};
+        let mut previous = None;
+        let mut checked_at = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let session = {
+                let records = registry.records.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(record) = records.get(id) else { break };
+                let record = record.lock().unwrap_or_else(|e| e.into_inner());
+                if !record.summary.live {
+                    break;
+                }
+                record.summary.session_id.clone()
+            };
+            if bound.is_some() && bound != session {
+                registry.close(id);
+                break;
+            }
+            if let Ok(current) = stamp(self, db, home) {
+                if bound == session
+                    && previous.as_ref() == Some(&current)
+                    && checked_at.elapsed() < Duration::from_secs(3)
+                {
+                    continue;
+                }
+                if self
+                    .revalidate(db, home, cwd, session.as_deref(), false)
+                    .is_ok()
+                {
+                    previous = Some(current);
+                    checked_at = Instant::now();
+                    bound = session;
+                    continue;
+                }
+            }
+            registry.close(id);
+            break;
+        }
+    }
+
     pub(super) fn retains(&self, current: &Self) -> bool {
         self.project == current.project
             && self.agent == current.agent
@@ -304,24 +401,41 @@ fn protected_path(path: &Path) -> Result<PathBuf> {
     Err(other("无法解析智能体档案路径。"))
 }
 
-pub(super) fn stamp(
-    scope: &FileScope,
-    db: &Db,
-    home: &NoEndingHome,
-) -> Result<(i64, Option<(std::time::SystemTime, u64)>)> {
-    let version = db
+type FileStamp = (std::time::SystemTime, u64);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ScopeStamp {
+    database: i64,
+    project: Option<FileStamp>,
+    team: Option<FileStamp>,
+}
+
+pub(super) fn stamp(scope: &FileScope, db: &Db, home: &NoEndingHome) -> Result<ScopeStamp> {
+    fn revision(path: PathBuf) -> Result<Option<FileStamp>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(file) => Ok(Some((file.modified()?, file.len()))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+    let database = db
         .read()
         .pragma_query_value(None, "data_version", |r| r.get(0))?;
     let grant = home
         .data_dir
         .join(crate::workspace::file_permissions::DIRECTORY)
         .join(crate::workspace::file_permissions::filename(&scope.project));
-    let permissions = match std::fs::symlink_metadata(grant) {
-        Ok(file) => Some((file.modified()?, file.len())),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(err.into()),
+    let project = revision(grant)?;
+    let team = if scope.agent.is_some() {
+        revision(crate::agent::workspace_team_path(home))?
+    } else {
+        None
     };
-    Ok((version, permissions))
+    Ok(ScopeStamp {
+        database,
+        project,
+        team,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -331,6 +445,9 @@ pub(super) fn unavailable(tool: AgentTool) -> crate::error::AppError {
         tool.display_name()
     ))
 }
+
+#[cfg(test)]
+mod position_tests;
 
 #[cfg(test)]
 mod tests {

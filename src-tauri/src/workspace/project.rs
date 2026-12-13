@@ -1300,7 +1300,7 @@ pub fn project_detail(
             .map(|workstream| ProjectWorkstream { workstream })
             .collect()
     };
-    let agent = crate::agent::project_agent(db, project_id, &workspace_paths)?;
+    let agent = crate::agent::project_agent(db, home, &project, &workspace_paths)?;
     let workstreams = project_tasks(
         crate::storage::workstream_projects::workstreams_for_project(&db.read(), project_id)?,
     );

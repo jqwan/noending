@@ -726,6 +726,10 @@ fn prepare(
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
+    // Native admission and ACL setup may outlive an appointment.
+    if !binding.valid() {
+        return Err(other("终端身份或档案权限已变更，无法启动。"));
+    }
     Ok(Prepared {
         command: cmd,
         endpoint,

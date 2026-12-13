@@ -619,7 +619,15 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
 
 #[test]
 fn managed_mcp_uses_private_terminal_transport_without_changing_external_config() {
-    for variant in ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne", "unmanaged/ne"] {
+    for variant in [
+        "ne",
+        "v3/ne",
+        "v4/ne",
+        "v5/ne",
+        "v6/ne",
+        "v7/ne",
+        "unmanaged/ne",
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(root.join("ne").to_str().unwrap(), None).unwrap();

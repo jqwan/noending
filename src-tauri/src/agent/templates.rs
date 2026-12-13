@@ -1,11 +1,12 @@
 //! Reusable copies of user-editable archive documents.
-use super::{files, lock, roles};
+use super::{files, lock, preset, roles};
 use crate::{
     error::{other, Result},
     workspace::home::NoEndingHome,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -186,62 +187,83 @@ pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let root = directory(home);
     roles::create_role_directory(&root)?;
-    let marker = ".mora-initialized";
-    let initialized = files::read_document(&root, marker)?;
-    if initialized
-        .as_ref()
-        .is_some_and(|(content, _)| content != "1\n")
-    {
-        return Ok(());
-    }
-    match load(&root, MORA_TEMPLATE_ID)? {
-        Some(mut template) => {
-            let documents = &mut template.input.documents;
-            let add_guide = documents.agents.is_none();
-            let update_heartbeat = documents
-                .heartbeat
-                .as_deref()
-                .is_some_and(files::is_previous_heartbeat);
-            if add_guide {
-                documents.agents = Some(files::STANDARD_ENTRY.into());
+    refresh_mora_template(&root)
+}
+
+const RECEIPT: &str = ".mora-initialized";
+
+fn refresh_mora_template(root: &Path) -> Result<()> {
+    let initialized = files::read_document(root, RECEIPT)?;
+    let marker = initialized.as_ref().map(|(text, _)| text.trim());
+    let mut installed: BTreeMap<String, String> = match marker {
+        None | Some("1" | "2" | "3") => BTreeMap::new(),
+        Some(text) => serde_json::from_str(text)?,
+    };
+    let (mut input, revision) = match load(root, MORA_TEMPLATE_ID)? {
+        Some(template) => (template.input, Some(template.version.revision)),
+        None if initialized.is_some() => return Ok(()), // Deleted by the user.
+        None => (
+            AgentTemplateInput {
+                name: "Mora".into(),
+                documents: AgentTemplateDocuments::default(),
+            },
+            None,
+        ),
+    };
+    let mut changed = false;
+    let documents = &mut input.documents;
+    for (field, value, default) in [
+        (preset::Guide, &mut documents.agents, files::STANDARD_ENTRY),
+        (
+            preset::Heartbeat,
+            &mut documents.heartbeat,
+            files::STANDARD_HEARTBEAT,
+        ),
+        (
+            preset::MoraSoul,
+            &mut documents.soul,
+            include_str!("templates/mora/SOUL.md"),
+        ),
+        (
+            preset::Intro,
+            &mut documents.intro,
+            super::profiles::MORA_INTRO,
+        ),
+    ] {
+        let current = value.as_deref().map(preset::fingerprint);
+        let desired = preset::fingerprint(default);
+        if current.as_deref() != Some(&desired) {
+            let follows = match current.as_deref() {
+                Some(hash) => field.follows(hash, installed.get(field.name()).map(String::as_str)),
+                // Version 1 did not have a guide. Later empty fields are intentional.
+                None => revision.is_none() || (marker == Some("1") && field == preset::Guide),
+            };
+            if !follows {
+                // An omitted or edited field must never be mistaken for a
+                // legacy default after this initial adoption.
+                installed.entry(field.name().into()).or_default();
+                continue;
             }
-            if update_heartbeat {
-                documents.heartbeat = Some(files::STANDARD_HEARTBEAT.into());
-            }
-            if add_guide || update_heartbeat {
-                store(
-                    &root,
-                    MORA_TEMPLATE_ID,
-                    template.input,
-                    Some(&template.version.revision),
-                )?;
-            }
+            *value = Some(default.into());
+            changed = true;
         }
-        None if initialized.is_none() => {
-            store(
-                &root,
-                MORA_TEMPLATE_ID,
-                AgentTemplateInput {
-                    name: "Mora".into(),
-                    documents: AgentTemplateDocuments {
-                        agents: Some(files::STANDARD_ENTRY.into()),
-                        soul: Some(include_str!("templates/mora/SOUL.md").into()),
-                        heartbeat: Some(files::STANDARD_HEARTBEAT.into()),
-                        intro: Some(include_str!("templates/mora/INTRO.md").into()),
-                        user: None,
-                    },
-                },
-                None,
-            )?;
-        }
-        _ => {}
+        installed.insert(field.name().into(), desired);
     }
-    files::write_document(
-        &root,
-        marker,
-        initialized.as_ref().map(|(_, revision)| revision.as_str()),
-        "2\n",
-    )
+    if changed {
+        store(root, MORA_TEMPLATE_ID, input, revision.as_deref())?;
+    }
+    // Publish the receipt only after the template CAS succeeds. If interrupted
+    // after publication, the next start recognizes the new values in place.
+    let receipt = serde_json::to_string(&installed)?;
+    if marker != Some(&receipt) {
+        files::write_document(
+            root,
+            RECEIPT,
+            initialized.as_ref().map(|(_, rev)| rev.as_str()),
+            &receipt,
+        )?;
+    }
+    Ok(())
 }
 
 pub fn delete_agent_template(home: &NoEndingHome, version: AgentTemplateVersion) -> Result<()> {
@@ -250,4 +272,49 @@ pub fn delete_agent_template(home: &NoEndingHome, version: AgentTemplateVersion)
     load_current(home, &version)?;
     fs::remove_file(directory(home).join(filename(version.id)))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_template_keeps_cleared_fields_and_only_advances_recorded_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let input = AgentTemplateInput {
+            name: "已改名".into(),
+            documents: AgentTemplateDocuments {
+                agents: None,
+                heartbeat: Some("old heartbeat\r\n".into()),
+                soul: Some("自定义性格".into()),
+                intro: Some(String::new()),
+                user: Some("保留用户印象".into()),
+            },
+        };
+        let initial = store(root, MORA_TEMPLATE_ID, input, None).unwrap();
+        fs::write(root.join(RECEIPT), "2\n").unwrap();
+        refresh_mora_template(root).unwrap();
+        let current = || load(root, MORA_TEMPLATE_ID).unwrap().unwrap();
+        assert_eq!(current().version.revision, initial.version.revision);
+
+        let receipts = serde_json::json!({
+            "HEARTBEAT.md": preset::fingerprint("old heartbeat\n"),
+            "SOUL.md": preset::fingerprint("old soul"),
+            "INTRO.md": preset::fingerprint("old intro"),
+            "AGENTS.md": preset::fingerprint("old guide"),
+        });
+        fs::write(root.join(RECEIPT), receipts.to_string()).unwrap();
+        refresh_mora_template(root).unwrap();
+        let updated = current();
+        let docs = &updated.input.documents;
+        assert_eq!(updated.input.name, "已改名");
+        assert_eq!(docs.heartbeat.as_deref(), Some(files::STANDARD_HEARTBEAT));
+        assert_eq!(docs.soul.as_deref(), Some("自定义性格"));
+        assert_eq!(docs.user.as_deref(), Some("保留用户印象"));
+        assert!(docs.agents.is_none());
+        assert_eq!(docs.intro.as_deref(), Some(""));
+        refresh_mora_template(root).unwrap();
+        assert_eq!(current().version.revision, updated.version.revision);
+    }
 }

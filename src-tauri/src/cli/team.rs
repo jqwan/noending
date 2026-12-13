@@ -40,6 +40,7 @@ fn position_view(position: &agent::TeamPosition) -> Value {
         "description": position.role.content.description,
         "prompt": position.role.content.prompt,
         "members": position.members,
+        "file_permissions": position.file_permissions,
     })
 }
 

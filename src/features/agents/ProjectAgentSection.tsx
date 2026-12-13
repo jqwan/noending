@@ -11,7 +11,7 @@ import Notice from "../../components/Notice";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { AgentFile, AgentFileName, ProjectAgent } from "../../types";
 import { MD_COMPONENTS } from "../sessions/SessionMessage";
-import { agentTemplateCatalog, introLimit } from "./agentTemplates";
+import { agentTemplateCatalog } from "./agentTemplates";
 import "./agents.css";
 
 const documents = [
@@ -33,10 +33,6 @@ type ArchiveProps = {
   onSaved: (agent: ProjectAgent, file: AgentFileName) => void;
   onRefresh: () => void;
 };
-
-export function AgentIntroduction(props: ArchiveProps & { document: AgentFile }) {
-  return <AgentDocument {...props} file="intro" filename="INTRO.md" empty="这个智能体还没有发布展示内容。" />;
-}
 
 export default function ProjectAgentSection({ agent, ...props }: ArchiveProps & { agent: ProjectAgent }) {
   return <>
@@ -61,15 +57,8 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
   const editButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const conflicted = draft !== null && draft.revision !== revision;
-  const isIntro = file === "intro";
-  const label = isIntro ? "自我展示" : filename;
-  const editLabel = isIntro ? "编辑自我展示" : `编辑 ${filename}`;
-  const restoreLabel = `从模板恢复 ${isIntro ? "自我展示" : filename}`;
-  const introLength = isIntro ? Array.from((draft?.value ?? content).trim()).length : 0;
-  const overLimit = introLength > introLimit;
-  const displayContent = isIntro && overLimit
-    ? Array.from(content.trim()).slice(0, introLimit - 1).join("") + "…"
-    : content;
+  const editLabel = `编辑 ${filename}`;
+  const restoreLabel = `从模板恢复 ${filename}`;
   const canCreate = state === "missing";
   const canEdit = !archived && (revision !== null || canCreate);
 
@@ -88,7 +77,7 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
   }
 
   async function saveDraft(expected: string | null) {
-    if (!draft || saving || !canEdit || overLimit) return;
+    if (!draft || saving || !canEdit) return;
     setSaving(true);
     setError("");
     try {
@@ -105,8 +94,8 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
   const status = state === "missing" ? "文件缺失" : "无法读取";
 
   return (
-    <DetailSection sectionId={isIntro ? "agent-intro" : `agent-archive-${file}`} label={label} defaultExpanded={isIntro}
-      title={<><Icon name={isIntro ? "spark" : "file"} /><span>{label}</span></>}
+    <DetailSection sectionId={`agent-archive-${file}`} label={filename} defaultExpanded={false}
+      title={<><Icon name="file" /><span>{filename}</span></>}
       status={state !== "current" && !canCreate && <span className="badge warn">{status}</span>}
       actions={canEdit ? ({ expand }) => <>
         <button type="button" className="btn ghost icon-button small" disabled={editing}
@@ -124,22 +113,21 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
             {filename} 已在外部修改。
             <div className="agent-editor-actions">
               <button type="button" className="btn small ghost" disabled={saving} onClick={closeEditor}>放弃草稿</button>
-              <button type="button" className="btn small primary" disabled={saving || !canEdit || overLimit}
+              <button type="button" className="btn small primary" disabled={saving || !canEdit}
                 onClick={() => void saveDraft(revision)}>覆盖文件修改</button>
             </div>
           </Notice>}
           <textarea className="input textarea" rows={6} value={draft?.value ?? content}
-            disabled={saving || !canEdit} aria-label={label} aria-invalid={overLimit} autoFocus
+            disabled={saving || !canEdit} aria-label={filename} autoFocus
             onChange={event => setDraft({ value: event.target.value, revision: draft ? draft.revision : revision })} />
-          {isIntro && <span className="muted small">{introLength} / {introLimit} 字</span>}
           <div className="agent-editor-actions">
             <button type="button" className="btn small" disabled={saving} onClick={closeEditor}>取消</button>
-            <button type="button" className="btn small primary" disabled={!draft || saving || !canEdit || overLimit || conflicted}
+            <button type="button" className="btn small primary" disabled={!draft || saving || !canEdit || conflicted}
               onClick={() => { if (draft) void saveDraft(draft.revision); }}>{saving ? "保存中…" : "保存修改"}</button>
           </div>
         </div>
-      ) : displayContent.trim() ? (
-        <AgentMarkdown label={`${label} 内容`} content={displayContent} />
+      ) : content.trim() ? (
+        <AgentMarkdown label={`${filename} 内容`} content={content} />
       ) : <p className="detail-empty">{state === "current" || canCreate ? empty : status}</p>}
       {restore && !archived && <RestoreAgentDocument file={file} title={restoreLabel} filename={filename}
         onClose={() => setRestore(null)} onRestore={async content => {
@@ -154,7 +142,7 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
   );
 }
 
-function RestoreAgentDocument({ file, title, filename, onClose, onRestore }: {
+export function RestoreAgentDocument({ file, title, filename, onClose, onRestore }: {
   file: AgentFileName;
   title: string;
   filename: string;

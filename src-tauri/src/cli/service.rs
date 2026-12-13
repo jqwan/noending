@@ -57,6 +57,7 @@ pub(crate) enum Command {
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
     AgentCreate(crate::agent::AgentProfileInput),
+    AgentPublish(crate::agent::PublishCard),
     AgentList {
         name: Option<String>,
     },
@@ -252,6 +253,7 @@ impl Command {
                 | AgentList { .. }
                 | AgentGet { .. }
                 | AgentCreate(_)
+                | AgentPublish(_)
                 | Freshness { .. }
                 | ResolveProject { .. }
                 | ResolveSession { .. }
@@ -291,6 +293,7 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
+                | Self::AgentPublish(_)
                 | Self::TeamAppoint(_)
                 | Self::TeamDismiss(_)
                 | Self::TeamTransfer(_)
@@ -552,13 +555,23 @@ impl Service {
                     name: project.name,
                 })?)
             }
+            Command::AgentPublish(input) => {
+                let session = self.verified_session(None)?;
+                let id = self.verified_profile()?;
+                crate::agent::publish_as_session(&self.db, &self.home, id, &session, input)?;
+                let _ = super::transport::publish_private(
+                    &self.home.runtime_dir.join("agent-card-changed"),
+                    &crate::storage::new_id(),
+                );
+                Ok(json!({"id":id,"published":true}))
+            }
             Command::AgentList { name } => Ok(serde_json::to_value(
                 crate::agent::list_public_agents(&self.db, name.as_deref())?,
             )?),
             Command::AgentGet { id } => {
                 let id = uuid::Uuid::parse_str(&id)
                     .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 无效"))?;
-                let card = crate::agent::public_card(&self.db, &self.home, id)?
+                let card = crate::agent::public_card(&self.db, &self.home, id, &self.access()?)?
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }

@@ -48,6 +48,8 @@ pub fn run() {
             Err(error)
         }
     };
+    #[cfg(target_os = "macos")]
+    platform::login::ignore_saved_windows();
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows[0].create = false;
     tauri::Builder::default()

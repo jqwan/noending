@@ -37,7 +37,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
-| 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self` |
+| 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish` |
 | 工作区团队与任免 | `team_show`、`team_appoint`、`team_dismiss`、`team_transfer` |
 | 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
@@ -137,6 +137,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 在会话内调用 `session_identity {}` 确认 NoEnding ID。同一工具的同一条可核验原生记录沿用同一 ID。每次调用都核对宿主签名、直接连接的双向标准流、当前请求元数据、正在写入的原生记录和所属项目。内嵌终端继续使用独立终端凭证，两种外部入口分别核实来源。核验后统一按当前会话、项目及任命检查权限。外部接入不启用终端托管或自动唤醒，NoEnding 也不会限制系统终端的本地文件访问。
 
 - 已验证 Codex CLI 0.177.3 和 agy 1.5.30 的根会话。Codex 要求当前轮次、调用及参数能在原生记录末尾 8 MiB 内核对，agy 要求根会话与当前会话一致。分支、缺少记录、工作目录不一致、已撤权或元数据不足时拒绝访问。无交互的命令可能被工具本身取消写操作。
+- 同一版 Codex CLI 的不同调用模式可能写出不同的记录。若记录中只有 `functions.exec` 之类的通用脚本调用，缺少独立的 NoEnding 函数名、参数和调用编号，外部终端会返回 `session_access_required`。请改用内嵌终端，或使用支持直接调用 MCP 函数的宿主。重试相同的脚本无法补齐记录。
 - Claude Code 2.1.304 和 Pi 1.7.0 的实测 MCP 调用缺少可核验的原生会话 ID。需要会话权限时请使用 NoEnding 内嵌终端。直接从外部 shell 执行 `ne` 也不会获得宿主身份。
 - 旧版桌面连接器保留原路径，仅接受桌面核验。升级后若系统终端仍加载旧连接器，先让 NoEnding 后台完成启动，再在工具中重新加载受管 MCP 服务，或退出对应 CLI 后用原命令恢复原会话。Codex 的服务名是 `noending_mailbox`，agy 的服务名是 `noending_session_mailbox`。若工具自带常驻服务仍缓存旧配置，请在保存工作后通过工具自己的管理入口重启该服务。无需删除会话、重建 Home 或关闭其他桌面应用。
 - 自定义同名配置冲突时后台会保留用户配置。请先核对该服务的命令、Home 和是否启用。不要把其他会话 ID、环境变量或钩子输出当作调用凭证。
@@ -172,7 +173,7 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 总负责人和总务处使用 `agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md` 和最多 200 字的公开介绍 `intro`。返回公开 ID 和名称。
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段是 `id`、`name` 和来自 `INTRO.md` 的 `intro`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，团队任命用 `team_show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，团队任命用 `team_show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 | 工具 | 参数 |
 | --- | --- |
@@ -180,6 +181,9 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 | `agent_list` | `{name?}` |
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
+| `agent_publish` | `{revision,intro,contacts,request_id?}` |
+
+仅可用已核验的档案会话更新自己的名片。先读 `agent_get`，提交最新版本、简介和**完整**联系会话列表。每项包含档案下未归档的 `session_id`、公开名称 `label`（1 至 32 字）、`responsibility`（1 至 120 字）和可选的 `is_default`。仅一条可设为默认，未指定时用首条。空数组撤下全部联系方式。
 
 受信宿主从 NoEnding 内嵌终端启动 stdio MCP。macOS 上的 `ne mcp serve` 需继承 `NOENDING_TERMINAL_ID`、`NOENDING_SESSION_ACCESS` 和 `NOENDING_TERMINAL_RPC_SOCKET`，通过桌面端代理访问工作区。不要把这些变量的值写入配置或转发给其他服务。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
@@ -189,7 +193,7 @@ NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件�
 
 | 工具 | 用法 |
 | --- | --- |
-| `team_show` | 查询工作区团队、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者。 |
+| `team_show` | 查询工作区团队、团队版本 `revision`、协作约定和当前可见的职位。按 `kind`、`target_id` 和 `members` 核对现任者。任命前检查 `file_permissions.vault` 是否会授予[档案权限](agent-roles.md#终端文件权限)，此项仅可在桌面界面修改。 |
 | `team_appoint` | `{position_id,agent_id,revision,request_id?}`，经用户授权给空缺职位任命一人。 |
 | `team_dismiss` | `{position_id,agent_id,revision,request_id?}`，解除指定人在此席位上的任命。 |
 | `team_transfer` | `{to_position_id,from_position_ids,agent_id,revision,request_id?}`，将该人从列出的全部原席位调入一个空缺席位。 |

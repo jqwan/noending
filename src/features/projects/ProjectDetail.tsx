@@ -12,7 +12,8 @@ import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, open
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import AgentHeartbeats from "../agents/AgentHeartbeats";
-import ProjectAgentSection, { AgentIntroduction } from "../agents/ProjectAgentSection";
+import ProjectAgentSection from "../agents/ProjectAgentSection";
+import AgentPublicCard from "../agents/AgentPublicCard";
 import ProjectPermissions from "./ProjectPermissions";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
@@ -147,7 +148,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     ++seqRef.current;
     setData(current => {
       if (!current?.agent) return current;
-      const next = { ...current, agent: { ...current.agent, [file]: updated[file] } };
+      const next = { ...current, agent: { ...current.agent, [file]: updated[file],
+        ...(file === "intro" ? { contacts: updated.contacts, identity: updated.identity, positions: updated.positions } : {}),
+      } };
       projectDetailCache.set(projectId, next);
       return next;
     });
@@ -170,7 +173,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
   const canRepairArchive = agentView && project?.visibility !== "archived"
     && (archivePath?.exists === false || agent?.agents.state === "missing"
-      || agent?.soul.state === "missing" || agent?.heartbeat.state === "missing");
+      || agent?.intro.state === "missing" || agent?.soul.state === "missing" || agent?.heartbeat.state === "missing");
 
   async function repairArchive() {
     if (!canRepairArchive || repairingArchive) return;
@@ -341,10 +344,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       />
 
       <DetailLayout panel={<>
-        {agent && <div hidden={!agentView}>
-          <AgentIntroduction document={agent.intro} projectId={projectId}
-            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
-        </div>}
+        {agent && agentView && <AgentPublicCard key={agent.id} agent={agent} name={project.name} projectId={projectId} sessions={displayedSessions}
+            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>
               <Icon name="info" />
@@ -402,7 +403,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
               <Icon name="undo" />
             </button>}>
             <DetailFields>
-              <Field label="名字">{project.name}</Field>
               <Field label="创建时间">
                 <time dateTime={project.created_at}>{formatDateTime(project.created_at)}</time>
               </Field>
@@ -411,7 +411,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                   ? <time dateTime={latestActivity}>{formatDateTime(latestActivity)}</time>
                   : "暂无活跃记录"}
               </Field>
-              <Field label="公开 ID" copyValue={agent.id}><code>{agent.id}</code></Field>
               <Field label="档案目录" copyValue={archivePath?.canonical_path}
                 action={archivePath && !archivePath.exists && <MissingBadge />}>
                 {archivePath?.exists ? (

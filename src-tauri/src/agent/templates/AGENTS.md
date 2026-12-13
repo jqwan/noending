@@ -2,17 +2,16 @@
 
 ## 档案
 
-- `IDENTITY.md` 记录名称和智能体 ID。
-- `SOUL.md` 定义性格、价值观和交流方式。
+- `IDENTITY.md` 是公开名片，包含名称、智能体 ID、职位、简介与公开联系会话。
+- `SOUL.md` 定义性格、兴趣和偏好、交流方式。
 - `USER.md` 记录合作中了解到的用户偏好和关注点。
-- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 200 字。
 - `personal/` 是你的个人空间。你可以自由添加、整理或删除里面的内容，也可以自行维护 `personal/README.md`，让你和用户一眼看到里面有什么。
 - 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
 - `CLAUDE.md` 是 Claude Code 加载本指南的入口。
 
 ## 档案维护
 
-你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。
+你可以维护 `USER.md`，通过 NoEnding 工具更新自己的名片简介（最多 200 字）与会话分工。只公开适合工作区成员联系的会话，使用公开名称，不引用私人对话。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。
 
 ## 团队职责
 

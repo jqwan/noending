@@ -5,8 +5,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 // Bump when the MCP catalog, wire format, or connector security policy changes.
 // Never use a build timestamp here: compatible builds share the same signed file.
-const REVISION: u32 = 6; // Expose peer mail routes in the MCP catalog.
-const CURRENT: &str = "v6";
+const REVISION: u32 = 7; // Publish public agent cards from verified sessions.
+const CURRENT: &str = "v7";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +122,9 @@ pub(super) fn installed(home: &NoEndingHome, host: ExternalHost) -> Option<Conne
         images.push(old);
     }
     if let Some(old) = read(&base.join("v5"), &[5]) {
+        images.push(old);
+    }
+    if let Some(old) = read(&base.join("v6"), &[6]) {
         images.push(old);
     }
     if let Some(current) = read(&base.join(CURRENT), &[REVISION]) {
@@ -365,12 +368,13 @@ mod tests {
             revision,
         };
         let connector = Connector {
-            active: image("v6/ne", 6),
+            active: image("v7/ne", 7),
             previous: vec![
                 image("ne", 2),
                 image("v3/ne", 3),
                 image("v4/ne", 4),
                 image("v5/ne", 5),
+                image("v6/ne", 6),
             ],
         };
         for candidate in std::iter::once(&connector.active).chain(&connector.previous) {
@@ -415,18 +419,26 @@ mod tests {
         let newer = seed(&base.join("v3"), 3);
         let v4 = seed(&base.join("v4"), 4);
         let v5 = seed(&base.join("v5"), 5);
+        let v6 = seed(&base.join("v6"), 6);
         for host in ExternalHost::NATIVE {
             let upgraded = install(&home, host).unwrap();
             assert_eq!(upgraded.executable().metadata().unwrap().ino(), inode);
             assert!(upgraded.accepts(&base.join("ne"), hash, false));
             assert!(upgraded.accepts(&base.join("v4/ne"), hash, true));
             assert!(upgraded.accepts(&base.join("v5/ne"), hash, true));
+            assert!(upgraded.accepts(&base.join("v6/ne"), hash, true));
             assert!(!upgraded.accepts(&base.join("ne"), hash, true));
             if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
                 assert!(upgraded.accepts(&base.join("v3/ne"), hash, true));
             }
         }
-        for (file, name) in [(old, "ne"), (newer, "v3/ne"), (v4, "v4/ne"), (v5, "v5/ne")] {
+        for (file, name) in [
+            (old, "ne"),
+            (newer, "v3/ne"),
+            (v4, "v4/ne"),
+            (v5, "v5/ne"),
+            (v6, "v6/ne"),
+        ] {
             assert_eq!(
                 file.metadata().unwrap().ino(),
                 base.join(name).metadata().unwrap().ino()

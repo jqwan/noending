@@ -15,6 +15,8 @@
   display: grid;
   gap: var(--space-sm);
 }
+.position-permissions { overflow-wrap: anywhere; }
+.position-permissions > p { margin: 0; }
 
 .team-role-option {
   display: flex;
@@ -23,9 +25,20 @@
   overflow-wrap: anywhere;
 }
 
+.team-role-item { container: team-role / inline-size; }
 .team-role-item + .team-role-item { border-top: 1px solid var(--border-subtle); }
 .team-role-item .detail-list-meta { flex-wrap: wrap; }
 .team-role-item .detail-list-actions { flex-shrink: 0; }
+@container team-role (max-width: 350px) {
+  .team-role-item .detail-list-row { flex-wrap: wrap; gap: var(--space-xs); }
+  .team-role-item .detail-list-open { margin-inline-end: 0; }
+  .team-role-item .detail-list-trailing {
+    flex-basis: 100%;
+    max-width: 100%;
+    padding-inline-start: calc(var(--icon-size-sm) + var(--space-sm));
+    justify-content: space-between;
+  }
+}
 .team-role-template { display: block; }
 .team-role-details:not([hidden]) {
   display: grid;

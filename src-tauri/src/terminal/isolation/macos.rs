@@ -992,7 +992,17 @@ impl Prepared {
                     &path.join("teams"),
                 )?;
             }
-            for name in ["runtime", ".access", "vault/remote", "vault/.noending-v1"] {
+            // The remote store contains pairing keys, including private
+            // staging files during atomic replacement. Protect both layouts.
+            for name in ["runtime/remote", "vault/remote"] {
+                rule(
+                    &mut profile,
+                    "deny file-read* file-write* file-map-executable",
+                    "subpath",
+                    &home.join(name),
+                )?;
+            }
+            for name in ["runtime", ".access", "vault/.noending-v1"] {
                 rule(
                     &mut profile,
                     "deny file-write*",
@@ -1006,7 +1016,13 @@ impl Prepared {
             {
                 rule(&mut profile, "deny file-write-unlink", "literal", &dir)?;
                 for name in super::DATA_CONTROLS {
-                    rule(&mut profile, "deny file-write*", "subpath", &dir.join(name))?;
+                    // Native launch approvals contain per-host credentials.
+                    let policy = if name.ends_with(".json") {
+                        "deny file-read* file-write* file-map-executable"
+                    } else {
+                        "deny file-write*"
+                    };
+                    rule(&mut profile, policy, "subpath", &dir.join(name))?;
                 }
             }
         }
@@ -1395,9 +1411,10 @@ pub(super) mod tests {
             "data/codex-desktop-mailbox.json",
             "data/workbuddy-native-session.json",
             "runtime/remote/devices.json",
+            "runtime/remote/peers.json",
             "runtime/service.json",
             ".access/service.lock",
-            "teams/workspace.toml",
+            "teams/fixture.toml",
         ] {
             let path = home.root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1440,9 +1457,14 @@ pub(super) mod tests {
                     printf ok > "$own/self.txt" || exit 25
                     probe "$own/self.txt" yes
                 fi
-                for key in data/desktop-connector/ne data/zcode-mailbox-plugin/index.js data/codex-desktop-mailbox.json data/workbuddy-native-session.json runtime/remote/devices.json runtime/service.json .access/service.lock teams/workspace.toml vault/remote/devices.json vault/data/desktop-connector/ne; do
+                for key in data/desktop-connector/ne data/zcode-mailbox-plugin/index.js data/codex-desktop-mailbox.json data/workbuddy-native-session.json runtime/remote/devices.json runtime/service.json .access/service.lock teams/fixture.toml teams/workspace.toml vault/teams/workspace.toml vault/remote/devices.json vault/data/desktop-connector/ne; do
                     if ( : 3<>"$1/$key" ) 2>/dev/null; then exit 26; fi
                 done
+                probe "$1/runtime/remote/peers.json" no
+                probe "$1/data/codex-desktop-mailbox.json" no
+                if [ -L "$1/teams" ]; then
+                    probe "$1/vault/remote/peers.json" no
+                fi
                 for suffix in -wal -shm -journal; do
                     if test "$3" = no && ( : 3<>"$1/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
                 done
@@ -1470,7 +1492,7 @@ pub(super) mod tests {
         stage_at(root.join("state").join(agent.as_str()), agent)
     }
 
-    fn stage_at(base: PathBuf, agent: AgentTool) -> NativeState {
+    pub(in crate::terminal::isolation) fn stage_at(base: PathBuf, agent: AgentTool) -> NativeState {
         let user_home = base.join("home");
         let tool_home = user_home.join(match agent {
             AgentTool::Pi => ".pi/agent",

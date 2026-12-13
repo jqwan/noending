@@ -91,6 +91,24 @@ pub(crate) fn load(home: &NoEndingHome, project: &Project) -> Result<ProjectFile
     read(home, project).map(|(permissions, _)| permissions)
 }
 
+/// Runtime-only union. Never persist an appointment on the project or
+/// surface it as a checked project switch. The terminal has already matched
+/// this agent to its own live archive in the caller's SQLite snapshot.
+pub(crate) fn for_terminal(
+    conn: &rusqlite::Connection,
+    home: &NoEndingHome,
+    project: &Project,
+    agent: Option<uuid::Uuid>,
+) -> Result<ProjectFilePermissions> {
+    let direct = load(home, project)?;
+    match agent {
+        Some(id) if !direct.vault && project.visibility == "normal" => {
+            crate::agent::position_file_permissions_conn(conn, home, id)
+        }
+        _ => Ok(direct),
+    }
+}
+
 pub(crate) fn save(
     db: &Db,
     home: &NoEndingHome,

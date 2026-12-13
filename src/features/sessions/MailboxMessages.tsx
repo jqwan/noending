@@ -121,7 +121,8 @@ export function MailboxHistory(props: MailboxHistoryProps) {
   return <MailboxHistoryContent key={props.sessionId} {...props} />;
 }
 
-function MailboxComposer({ sessionId, replyTo, onClose, onSent }: {
+export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localRecipient, localUnavailable }: {
+  localRecipient?: string; localUnavailable?: boolean;
   sessionId: string; replyTo?: string; onClose: () => void; onSent: () => void;
 }) {
   const mail = useWorkspaceMail(true);
@@ -136,7 +137,7 @@ function MailboxComposer({ sessionId, replyTo, onClose, onSent }: {
   const active = useRef(true);
   const oversize = !!address && new TextEncoder().encode(body).length > 16384;
   const unavailable = !!address && (!contact || !!mail?.error);
-  const canSend = !!body.trim() && !oversize && !unavailable;
+  const canSend = !!body.trim() && !oversize && !unavailable && !localUnavailable;
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const send = async () => {
     if (sending.current || !canSend) return;
@@ -161,7 +162,12 @@ function MailboxComposer({ sessionId, replyTo, onClose, onSent }: {
   };
   return <Modal title={replyTo ? "回复远程来信" : "写信"} closeDisabled={busy} onClose={() => { if (!sending.current) onClose(); }}>
     <form className="mailbox-compose mailbox-history-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
-      {!replyTo && (!!contacts.length || !!address) && <div className="dialog-field">
+      {localRecipient && <div className="dialog-field">
+        <strong>收件人 · <bdi>{localRecipient}</bdi></strong>
+        <span className="mono muted small">{sessionId}</span>
+        {localUnavailable && <Notice tone="warning">该联系会话已变更，请重新选择。</Notice>}
+      </div>}
+      {!localRecipient && !replyTo && (!!contacts.length || !!address) && <div className="dialog-field">
         <span className="small muted">收件人</span>
         <CustomSelect ariaLabel="收件人" value={address} disabled={busy} title={recipient}
           placeholder="原收件人已不可用" onChange={value => { setAddress(value); setError(""); }}
@@ -172,10 +178,10 @@ function MailboxComposer({ sessionId, replyTo, onClose, onSent }: {
         <p className="small muted">以本机用户身份发信，回信寄到<span title={sessionId}>本次会话（{sessionId.slice(0, 8)}）</span>。</p>
         {!contact.online && <p className="small muted">对方离线，联机后投递。</p>}
       </div>}
-      {mail?.error ? <Notice tone="warning">无法更新远程收件人。{mail.error} <button type="button" className="btn small" onClick={() => void mail.refresh()}>重试</button></Notice>
+      {localRecipient ? null : mail?.error ? <Notice tone="warning">无法更新远程收件人。{mail.error} <button type="button" className="btn small" onClick={() => void mail.refresh()}>重试</button></Notice>
         : unavailable ? <Notice>原收件人已不可用，信件未发送。</Notice>
         : !contacts.length && mail?.data && <p className="muted small">要向其他工作区写信，请先在「设置 → 远程联机 → 工作区互联」共享双方的会话。</p>}
-      <textarea aria-label="信件正文" placeholder={address ? "写给对方信箱，正文不会直接输入终端" : "写给本次对话"} value={body} disabled={busy} onChange={e => setBody(e.target.value)} />
+      <textarea aria-label="信件正文" placeholder={address ? "写给对方信箱，正文不会直接输入终端" : localRecipient ? "写信内容" : "写给本次对话"} value={body} disabled={busy} onChange={e => setBody(e.target.value)} />
       {oversize && <Notice>远程信件正文不得超过 16 KiB。</Notice>}
       {error && <Notice role="alert" >{error}</Notice>}
       <div className="mailbox-compose-actions"><button type="submit" className="btn primary" disabled={busy || !canSend}>{busy ? "发送中…" : address ? "发送到远程信箱" : "发信"}</button></div>

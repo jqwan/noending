@@ -152,6 +152,7 @@ impl Service {
         access.check_read(&self.db, &self.home, command)?;
         match command {
             AgentCreate(_) => require(access.is_office()),
+            AgentPublish(_) => require(access.agent_id.is_some()),
             CreateTask { projects, .. } => require(manages_projects(&self.db, &access, projects)?),
             UpdateTask { id, .. }
             | CreateTaskItem { task: id, .. }

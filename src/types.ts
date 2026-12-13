@@ -948,7 +948,8 @@ export interface AgentFile {
 }
 
 export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "intro";
-export type AgentPatch = { file: AgentFileName; content: string };
+export type AgentContact = { session_id: string; label: string; responsibility: string; is_default: boolean };
+export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; content: string; contacts: AgentContact[] };
 
 export type AgentTemplateDocuments = Record<AgentFileName, string | null>;
 export type AgentTemplateVersion = { id: string; revision: string };
@@ -962,6 +963,9 @@ export interface ProjectAgent {
   heartbeat: AgentFile;
   user: AgentFile;
   intro: AgentFile;
+  contacts?: AgentContact[];
+  identity?: string;
+  positions?: string[];
 }
 
 export interface RoleContent {
@@ -1002,6 +1006,7 @@ export interface TeamPosition extends TeamRole {
   kind: TeamPositionKind;
   target_id: string | null;
   members: string[];
+  file_permissions?: ProjectFilePermissions;
 }
 export interface Team extends TeamInput, RoleVersion { positions: TeamPosition[] }
 export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
@@ -1009,6 +1014,7 @@ export type TeamEdit =
   | { action: "update"; input: TeamInput }
   | { action: "create_position"; kind: CustomTeamPositionKind; input: RoleContent; template: RoleVersion | null }
   | { action: "update_position"; position_id: string; input: RoleContent }
+  | { action: "set_position_permissions"; position_id: string; file_permissions: ProjectFilePermissions }
   | { action: "restore_position"; position_id: string; template: RoleVersion }
   | { action: "delete_position"; position_id: string }
   | { action: "appoint" | "dismiss"; position_id: string; agent_id: string }

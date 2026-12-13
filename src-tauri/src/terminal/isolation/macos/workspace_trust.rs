@@ -46,7 +46,7 @@ fn managed(home: &NoEndingHome, command: &str) -> bool {
         return false;
     };
     let base = root.join("data/desktop-connector");
-    ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne"]
+    ["ne", "v3/ne", "v4/ne", "v5/ne", "v6/ne", "v7/ne"]
         .iter()
         .any(|name| base.join(name) == Path::new(command))
 }

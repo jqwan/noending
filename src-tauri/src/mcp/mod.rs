@@ -356,6 +356,7 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
                             | "runtime_list"
                             | "agent_list"
                             | "agent_get"
+                            | "agent_publish"
                             | "agent_create"
                             | "freshness"
                             | "project_resolve"

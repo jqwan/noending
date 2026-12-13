@@ -54,6 +54,18 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
+在 Mac 本机验证没有开发者证书的构建时，先给命令行工具和应用签名，再检查两者均有 Hardened Runtime 标记。桌面会话连接器要求运行时保护。以下命令只适用于本机构建的未签名应用，分发包请使用正式签名流程。
+
+```sh
+app=src-tauri/target/release/bundle/macos/NoEnding.app
+codesign --force --sign - --options runtime --timestamp=none "$app/Contents/MacOS/ne"
+codesign --force --sign - --options runtime --timestamp=none "$app"
+codesign --verify --deep --strict "$app"
+for target in "$app" "$app/Contents/MacOS/ne"; do
+  codesign -dv --verbose=3 "$target" 2>&1 | grep 'flags=.*runtime'
+done
+```
+
 构建产物位于 `src-tauri/target/release/bundle/`。前端单独构建使用 `pnpm build`；桌面窗口与打包配置见 [tauri.conf.json](src-tauri/tauri.conf.json)，开发约定见 [AGENTS.md](AGENTS.md)。
 
 ## 支持的运行工具

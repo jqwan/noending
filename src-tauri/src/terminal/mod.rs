@@ -1585,7 +1585,7 @@ fn spawn_embedded_with_management(
     };
     let pty = spawn::PtyPair::open()?;
     #[cfg(target_os = "macos")]
-    let mut wrapped = if let Some((db, _, scope, state)) = secured.as_mut() {
+    let mut wrapped = if let Some((db, home, scope, state)) = secured.as_mut() {
         let files = crate::skills::noending_terminal_files(db)?;
         let cli_bin = files
             .iter()
@@ -1603,6 +1603,15 @@ fn spawn_embedded_with_management(
                 std::env::join_paths(std::iter::once(cli_bin).chain(existing)).map_err(other)?;
             prepared.command.env("PATH", path);
         }
+        // Tool preparation may take seconds. Recheck before publishing
+        // the source and handing a potentially privileged sandbox to the CLI.
+        scope.revalidate(
+            db,
+            home,
+            cmd.cwd.as_deref().expect("secure scope required cwd"),
+            target.session_id,
+            target.user_initiated,
+        )?;
         state.register_source(db)?;
         prepared.command
     } else {
@@ -1742,63 +1751,16 @@ fn spawn_embedded_with_management(
             let app = app.clone();
             let id = terminal_id.clone();
             let cwd = cmd.cwd.clone().expect("secure scope required cwd");
-            let user_initiated = target.user_initiated;
-            let mut initial_binding = target.session_id.map(str::to_owned);
+            let initial_binding = target.session_id.map(str::to_owned);
             std::thread::spawn(move || {
-                let mut stamp = None;
-                let mut checked_at = std::time::Instant::now();
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                    let registry = app.state::<TerminalRegistry>();
-                    let session = {
-                        let records = registry
-                            .records
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner());
-                        let Some(record) = records.get(&id) else {
-                            break;
-                        };
-                        let record = record.lock().unwrap_or_else(|err| err.into_inner());
-                        if !record.summary.live {
-                            break;
-                        }
-                        record.summary.session_id.clone()
-                    };
-                    if initial_binding.is_some() && initial_binding != session {
-                        registry.close(&id);
-                        break;
-                    }
-                    let current_stamp = isolation::stamp(&scope, &db, &home);
-                    let first_binding = initial_binding.is_none() && session.is_some();
-                    if !first_binding
-                        && current_stamp
-                            .as_ref()
-                            .is_ok_and(|current| Some(current) == stamp.as_ref())
-                        && checked_at.elapsed() < std::time::Duration::from_secs(3)
-                    {
-                        continue;
-                    }
-                    if let Ok(current) = current_stamp {
-                        if isolation::FileScope::resolve(
-                            &db,
-                            &home,
-                            &cwd,
-                            session.as_deref(),
-                            user_initiated,
-                        )
-                        .is_ok_and(|current| scope.retains(&current))
-                        {
-                            stamp = Some(current);
-                            checked_at = std::time::Instant::now();
-                            if first_binding {
-                                initial_binding = session;
-                            }
-                            continue;
-                        }
-                    }
-                    registry.close(&id);
-                    break;
-                }
+                scope.watch(
+                    &app.state::<TerminalRegistry>(),
+                    &id,
+                    &db,
+                    &home,
+                    &cwd,
+                    initial_binding,
+                );
             });
         }
     }

@@ -6,6 +6,21 @@ pub(crate) const ARG: &str = "--background";
 #[cfg(target_os = "macos")]
 pub(crate) use platform::item_path;
 
+/// AppKit may otherwise stop startup at the "reopen windows"
+/// alert left by a previous crash. NoEnding owns its own window lifecycle.
+/// Registration defaults are process-local and never change user settings.
+#[cfg(target_os = "macos")]
+pub(crate) fn ignore_saved_windows() {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSDictionary, NSString, NSUserDefaults};
+
+    let key = NSString::from_str("ApplePersistenceIgnoreState");
+    let value = NSString::from_str("YES");
+    let options = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[&*value]);
+    // All keys and values are immutable strings, valid property list objects.
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&options) };
+}
+
 pub(crate) fn available() -> bool {
     cfg!(any(target_os = "macos", windows))
         && !cfg!(debug_assertions)

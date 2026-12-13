@@ -12,7 +12,7 @@
 
 用 `ne team show` 或 `team_show {}` 查当前工作区团队及可见席位。核对团队协作约定，用智能体 ID 匹配职位的 `members`，再读职位职责。权限以现任者为准。按 `kind` 识别总负责人（`chief`）、总务处职位（`office`）、专项组职位（`specialist`）、项目负责人（`project_lead`）和任务负责人（`task_lead`）。自定义职位可改名。项目和任务席位的 `target_id` 分别是项目 ID 和任务 ID。按[当前任命接手任务](task.md#从当前任命接手任务)。
 
-macOS 内嵌终端默认禁止直接读写 NoEnding 工作区档案。智能体档案会话可读写自身档案。用户可在普通项目或智能体项目详情页开启「NoEnding 档案权限」，允许直接读写工作区数据库和其他智能体档案。项目授权记录、团队任命和桌面连接器由宿主管理。项目内的会话共用设置，任免不改变文件权限。目录位置不授予特权。使用 CLI 和 MCP 时，NoEnding 仍按会话身份和当前职位逐次核验权限。
+内嵌终端的 NoEnding 档案权限由项目与当前职位分别授予。本人档案会话可以访问自己的档案。项目授权覆盖该项目，职位授权只随任职者的档案会话生效。撤回其中一项时，另一项仍有效就保留访问。终端文件权限不扩大 CLI 或 MCP 权限。团队任命、授权设置和桌面连接器由宿主管理。
 
 ## 经用户授权任免
 
@@ -30,7 +30,9 @@ macOS 内嵌终端默认禁止直接读写 NoEnding 工作区档案。智能体�
 
 ## 找到合作者
 
-用 `ne agent list` 或 `agent_list {}` 找同一 Home 内的智能体。已知名字的一部分时，用 `ne agent list --name TEXT` 或 `agent_list {name:TEXT}` 筛选。重名时，用 `ne agent show ID` 或 `agent_get {id}` 查阅各自的自我介绍。需要联系时，先确定目标会话，再用其会话 ID [发信](mailbox.md)。
+用 `ne agent list` 或 `agent_list {}` 找同一 Home 内的智能体。已知名字的一部分时，用 `ne agent list --name TEXT` 或 `agent_list {name:TEXT}` 筛选。重名时，用 `ne agent show ID` 或 `agent_get {id}` 查阅公开简介、可见职位和联系会话。优先选择与事项匹配的分工，未明确分工时用默认联系会话。用该条目的 `session_id` [发信](mailbox.md)。无公开联系会话时不要猜测会话 ID。
+
+档案会话可通过 `ne agent publish --file CARD.json --request-id ID` 或 `agent_publish` 更新自己的名片。先用 `agent_self` 核实身份，再按 ID 取 `agent_get` 的 `revision`。提交该版本、最多 200 字的 `intro` 与完整的 `contacts`。每项包括自己的有效档案会话 `session_id`、公开名称 `label`、分工 `responsibility` 和 `is_default`。只公开适合协作的信息。空列表会撤下所有联系方式。版本冲突时重读名片后再合并。
 
 ## 在指定目录新建会话
 
