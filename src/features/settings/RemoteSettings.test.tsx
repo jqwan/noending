@@ -87,6 +87,24 @@ it("opens pairing on demand, approves devices and confirms revocation and stoppi
   expect(screen.queryByRole("img", { name: "手机访问地址二维码" })).toBeNull();
 });
 
+it("drops the old pairing code when the advertised address changes, even if it later returns", async () => {
+  vi.useFakeTimers();
+  const { client, set } = mock(ready);
+  render(<RemoteSettings client={client} />);
+  await act(async () => expand());
+  await act(async () => addDevice());
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "生成配对码" })));
+  expect(screen.getByText("84C71AB3")).toBeTruthy();
+  const changed = { ...ready, access_url: "https://second.ts.net/mobile/" };
+  for (const state of [changed, ready]) {
+    set(state);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByText(state.access_url!)).toBeTruthy();
+    expect(screen.queryByText("84C71AB3")).toBeNull();
+    expect(screen.getByRole("button", { name: "生成配对码" })).toBeTruthy();
+  }
+});
+
 it("saves startup recovery independently from manually starting and stopping this launch", async () => {
   const { client } = mock();
   const label = "启动 NoEnding 时自动恢复远程联机";

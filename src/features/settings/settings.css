@@ -208,7 +208,7 @@
 }
 .settings-start-option .settings-row-hint { display: block; }
 .settings-start-option {
-  display: grid; grid-template-columns: auto 1fr var(--control-height-sm); align-items: center;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
   gap: var(--space-sm); padding-block: var(--space-sm); cursor: pointer;
   font-size: var(--font-size-base); color: var(--text-primary);
 }

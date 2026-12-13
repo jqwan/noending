@@ -71,7 +71,8 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
   const [expanded, setExpanded] = useState(false);
   const [state, setState] = useState<RemoteSettingsState | null>(null);
   const [panel, setPanel] = useState<"pair" | "guide" | null>(null);
-  const [ticket, setTicket] = useState<PairTicket | null>(null);
+  const [issued, setTicket] = useState<(PairTicket & { address: string }) | null>(null);
+  const ticket = issued?.address === state?.access_url ? issued : null;
   const [readError, setReadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -124,8 +125,8 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
     }
   }, [state?.enabled, state?.access_url]);
   useEffect(() => {
-    if (state?.pairing) setTicket(null);
-  }, [state?.pairing]);
+    if (state?.pairing || (issued && issued.address !== state?.access_url)) setTicket(null);
+  }, [issued, state?.access_url, state?.pairing]);
 
   async function perform(run: () => Promise<void>) {
     if (action.current) return;
@@ -191,7 +192,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
         <label className="settings-start-option">
           <span className="detail-list-icon"><Icon name="bolt" /></span>
           <span>启动 NoEnding 时自动恢复远程联机</span>
-          <input type="checkbox" checked={state.start_on_launch} disabled={busy} onChange={event => {
+          <input className="setting-switch" type="checkbox" checked={state.start_on_launch} disabled={busy} onChange={event => {
             const enabled = event.currentTarget.checked;
             void perform(async () => setState(await client.setStartOnLaunch(enabled)));
           }} />
@@ -225,7 +226,10 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
           <Copy value={ticket.code} label="复制配对码" /><IconAction icon="close" label="取消配对" disabled={busy}
             onClick={() => void perform(async () => { setState(await client.cancelPair(ticket.pairing_id)); setTicket(null); })} /></div>
           : <button className="btn small primary" disabled={busy}
-              onClick={() => void perform(async () => setTicket(await client.createPair()))}>生成配对码</button>}
+              onClick={() => {
+                const address = state.access_url;
+                if (address) void perform(async () => setTicket({ ...await client.createPair(), address }));
+              }}>生成配对码</button>}
       </div>}
     </Modal>}
     {confirm && <Modal title={confirm.title} onClose={() => setConfirm(null)} closeDisabled={busy}>
