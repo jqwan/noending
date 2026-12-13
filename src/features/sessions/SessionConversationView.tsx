@@ -612,7 +612,7 @@ export default function SessionConversationView({
           <>
             <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
-              <SessionHeaderActions
+              <SessionHeaderActions key={`actions:${sessionId}`}
                 sessionId={sessionId}
                 agent={currentAgent}
                 sourceKind={cachedDetail?.session.source_kind}

@@ -100,7 +100,7 @@ export const api = {
   backgroundStatus: () => invoke<import("./types").BackgroundStatus>("background_status"),
   backgroundSetKeepRunning: (enabled: boolean) => invoke<void>("background_set_keep_running", { enabled }),
   backgroundSetStartOnLogin: (enabled: boolean) => invoke<void>("background_set_start_on_login", { enabled }),
-  backgroundRestart: () => invoke<void>("background_restart"),
+  backgroundRestart: (confirmedTerminals: string[]) => invoke<void>("background_restart", { confirmedTerminals }),
   backgroundQuit: () => invoke<void>("background_quit"),
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */
@@ -282,7 +282,8 @@ export const api = {
   terminalInput: (terminalId: string, data: string, binary = false, inputRevision = 0) =>
     invoke<void>("terminal_input", { terminalId, data, binary, inputRevision }),
   terminalNotifications: (terminalId: string) => invoke<import("./types").TerminalNotifications>("terminal_notifications", { terminalId }),
-  terminalSetManaged: (terminalId: string, identityRevision: number, managed: boolean) => invoke<import("./types").TerminalNotifications>("terminal_set_managed", { terminalId, identityRevision, managed }),
+  terminalSetManaged: (terminalId: string, identityRevision: number, managed: boolean, confirmedDraftRevision?: number) =>
+    invoke<import("./types").TerminalNotifications>("terminal_set_managed", { terminalId, identityRevision, managed, confirmedDraftRevision }),
   workspaceLinks: () => invoke<import("./types").WorkspaceLinks>("workspace_links", {}),
   workspaceLinkEdit: (edit: import("./types").WorkspaceLinkEdit) =>
     invoke<import("./types").WorkspaceLinks>("workspace_link_edit", { edit }),
@@ -304,7 +305,6 @@ export const api = {
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
-  terminalManagementHint: (skip?: boolean) => invoke<boolean>("terminal_management_hint", { skip }),
   // 协作室：读取不隐式创建房间；首次开启前 room=null。
   collaborationRoomGet: (taskId: string) =>
     invoke<import("./types").CollaborationRoomView>("collaboration_room_get", { taskId }),

@@ -2,6 +2,11 @@ import { api } from "../../api";
 import type { AgentTool, AgentToolStatusEntry, IngestSource, IngestTaskStatus } from "../../types";
 import { createReadResource } from "../../hooks/readResource";
 
+export const toolSessions = createReadResource(agent => api.listSessions(undefined, agent as AgentTool));
+export const desktopAuthorization = createReadResource(async agent => {
+  try { return await api.desktopLaunchStatus(agent as AgentTool); }
+  catch { return null; }
+});
 export const toolStatusResource = createReadResource(() => api.getToolStatus());
 
 // This read also completes when detection finished before the webview mounted.
@@ -35,6 +40,8 @@ export const agentToolsCache: AgentToolsCache = {
 
 export function clearAgentToolsCache() {
   startupToolDetection.clear();
+  toolSessions.clear();
+  desktopAuthorization.clear();
   agentToolsCache.toolStatus = null;
   agentToolsCache.sources = null;
   agentToolsCache.status = null;

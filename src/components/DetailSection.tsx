@@ -1,5 +1,6 @@
 import { createContext, useContext, useId, useRef, type ReactNode } from "react";
-import { booleanPreference, useViewPreference } from "../hooks/useViewState";
+import { detailSectionPreference } from "./detailPreferences";
+import { useViewPreference } from "../hooks/useViewState";
 import { useDetailSectionKind } from "./DetailLayout";
 import Icon from "./Icon";
 import { useLoadingDelay } from "../hooks/useLoadingDelay";
@@ -28,7 +29,7 @@ export function DetailSection({ sectionId, label, title, actions, status, childr
   variant?: "card" | "row";
 }) {
   const kind = useDetailSectionKind();
-  const [expanded, setExpanded] = useViewPreference(`details.${kind}.sections.${sectionId}`, defaultExpanded, booleanPreference);
+  const [expanded, setExpanded] = useViewPreference(...detailSectionPreference(kind, sectionId, defaultExpanded));
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -47,6 +48,14 @@ export function DetailSection({ sectionId, label, title, actions, status, childr
     {status && <div className="detail-section-status">{status}</div>}
     <div ref={body} id={id} className="detail-section-body" hidden={!expanded}>{children}</div>
   </section></SectionContext.Provider>;
+}
+
+/** 低频标识、来源和统计统一置于资料末尾，折叠状态跟随详情页组。 */
+export function DetailIdentifiers({ label = "标识信息", children }: { label?: string; children: ReactNode }) {
+  return <DetailSection sectionId="identifiers" label={label} defaultExpanded={false}
+    title={<><Icon name="file" />{label}</>}>
+    <DetailFields>{children}</DetailFields>
+  </DetailSection>;
 }
 
 /** 详情卡片标题与操作共用一行；窄卡片允许操作自然换行。 */

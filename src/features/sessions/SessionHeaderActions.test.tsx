@@ -68,6 +68,23 @@ it("restores the desktop continue button quietly when the user cancels the resta
   await act(async () => { fireEvent.click(button); });
   expect(screen.getByText("已打开")).toBeTruthy();
 });
+it("runs the desktop action before dismissing its menu and returning focus", async () => {
+  vi.mocked(api.getOperationStatus).mockResolvedValue([]);
+  vi.mocked(api.getToolStatus).mockResolvedValue({ codex: { desktop_app_present: true } } as never);
+  const order: string[] = [];
+  vi.mocked(api.continueSessionDesktop).mockImplementationOnce(async () => { order.push("open"); return null; });
+  render(<SessionHeaderActions sessionId="one" agent="codex" sourceKind="codex_rollout" title="测试" archived={false} onChanged={vi.fn()} />);
+  const more = screen.getByRole("button", { name: "更多操作" });
+  fireEvent.click(more);
+  const desktop = screen.getByRole("menuitem", { name: "在桌面应用中继续" });
+  await waitFor(() => expect(desktop).toHaveProperty("disabled", false));
+  more.addEventListener("focus", () => order.push("focus"));
+  await act(async () => { desktop.click(); });
+  expect(order).toEqual(["open", "focus"]);
+  expect(api.continueSessionDesktop).toHaveBeenCalledWith("one");
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
 it("keeps a queued synchronization disabled after acceptance and remount, then restores it when the worker finishes", async () => {
   let operations: OperationStatus[] = [];
   vi.mocked(api.getOperationStatus).mockImplementation(async () => operations);
@@ -76,16 +93,26 @@ it("keeps a queued synchronization disabled after acceptance and remount, then r
     return {queued:true};
   });
   const first = render(<View />);
-  const button = screen.getByRole("button",{name:"增量同步"});
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const button = screen.getByRole("menuitem",{name:"增量同步"});
   await waitFor(() => expect(button).toHaveProperty("disabled",false));
   fireEvent.click(button);
-  await waitFor(() => expect(button.title).toBe("排队同步中…"));
-  expect(button).toHaveProperty("disabled",true);
-  fireEvent.click(button);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const queued = screen.getByRole("menuitem", { name: "增量同步" });
+  await waitFor(() => expect(queued.title).toBe("排队同步中…"));
+  expect(queued).toHaveProperty("disabled",true);
+  expect(queued.textContent).toContain("排队同步中");
+  const more = screen.getByRole("button", { name: "更多操作" });
+  expect(more.querySelector(".spinning")).toBeNull();
+  expect(more).toHaveProperty("disabled", false);
+  expect(screen.getByRole("menuitem", { name: "归档" })).toHaveProperty("disabled", false);
+  fireEvent.click(queued);
   expect(api.refreshSession).toHaveBeenCalledTimes(1);
   first.unmount();
   render(<View />);
-  const resumed = screen.getByRole("button",{name:"增量同步"});
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const resumed = screen.getByRole("menuitem",{name:"增量同步"});
   await waitFor(() => expect(resumed.title).toBe("排队同步中…"));
   expect(resumed).toHaveProperty("disabled",true);
   operations = [{...operations[0],state:"running"}];
@@ -104,7 +131,8 @@ it("does not release a submitted sync button based on a status read started befo
     return {queued:true};
   });
   render(<View/>);
-  const button=screen.getByRole("button",{name:"增量同步"});
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const button=screen.getByRole("menuitem",{name:"增量同步"});
   await waitFor(()=>expect(button).toHaveProperty("disabled",false));
   let release!:(value:OperationStatus[])=>void;
   vi.mocked(api.getOperationStatus).mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
@@ -112,6 +140,8 @@ it("does not release a submitted sync button based on a status read started befo
   fireEvent.click(button);
   await waitFor(()=>expect(api.refreshSession).toHaveBeenCalledWith("one"));
   await act(async()=>{release([]);});
-  expect(button).toHaveProperty("disabled",true);
-  await waitFor(()=>expect(button.title).toBe("排队同步中…"));
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const queued = screen.getByRole("menuitem", { name: "增量同步" });
+  expect(queued).toHaveProperty("disabled",true);
+  await waitFor(()=>expect(queued.title).toBe("排队同步中…"));
 });

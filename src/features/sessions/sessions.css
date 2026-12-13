@@ -13,6 +13,18 @@
   margin-top: 4px;
 }
 
+/* Keep each permission and its scope together, even in the narrow detail drawer. */
+.session-permissions .detail-fields { grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+.session-permissions .detail-field {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: var(--space-sm);
+  align-items: baseline;
+}
+@container (max-width: 218px) {
+  .session-permissions .detail-field { display: flex; gap: var(--space-xs); }
+}
+
 /* ---------- Session detail messages ---------- */
 /* 左右各留 8px 内距再负 margin 抵消：悬停底色才不会贴着文字，而独立事件的分隔线
    也保持同宽（正文位置一点没动）。 */

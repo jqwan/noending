@@ -1,5 +1,7 @@
+import PageActionMenu from "../../components/PageActionMenu";
+import { PopupMenuItem } from "../../components/PopupMenu";
 import { DetailPanelProvider } from "../../components/DetailLayout";
-import { DetailContent, DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailContent, DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
 import { removedTargets } from "../../app/removedTargets";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -234,34 +236,18 @@ export default function WorkstreamDetailView({
               onClick={openEditor}>
               <Icon name="edit" />
             </button>
-            {!archived ? (
-              <button className="btn ghost icon-button" aria-label="归档"
-                title="归档任务并停止正在进行的协作"
-                onClick={() => setConfirmArchive(true)}>
-                <Icon name="archive" />
-              </button>
-            ) : (
-              <>
-                <button
-                  className="btn ghost icon-button"
-                  title="取消归档"
-                  aria-label="取消归档"
-                  disabled={busy}
-                  onClick={restore}
-                >
-                  <Icon name="unarchive" />
-                </button>
-                <button
-                  className="btn ghost icon-button danger"
-                  title="永久删除"
-                  aria-label="永久删除"
-                  disabled={busy}
-                  onClick={() => setConfirmPurge(true)}
-                >
-                  <Icon name="trash" />
-                </button>
-              </>
-            )}
+            <PageActionMenu busy={busy}>
+              {!archived ? (
+                <PopupMenuItem role="menuitem" title="归档任务并停止正在进行的协作" onClick={() => setConfirmArchive(true)}>
+                  <Icon name="archive" />归档
+                </PopupMenuItem>
+              ) : <>
+                <PopupMenuItem role="menuitem" disabled={busy} onClick={restore}><Icon name="unarchive" />取消归档</PopupMenuItem>
+                <PopupMenuItem role="menuitem" className="danger" disabled={busy} onClick={() => setConfirmPurge(true)}>
+                  <Icon name="trash" />永久删除
+                </PopupMenuItem>
+              </>}
+            </PageActionMenu>
           </>
         }
       >
@@ -289,11 +275,6 @@ export default function WorkstreamDetailView({
             <Field label="状态"><span className="badge">{archived ? "已归档" : "未归档"}</span></Field>
             <Field label="创建时间">{formatDate(workstream.created_at)}</Field>
             <Field label="最近更新">{timeAgo(workstream.updated_at)}</Field>
-            <Field label="任务 ID" copyValue={workstream.id} copyTitle="复制任务 ID">
-              <div className="mono" style={{ wordBreak: "break-all", userSelect: "all" }}>
-                {workstream.id}
-              </div>
-            </Field>
             </DetailFields>
           </DetailSection>
           <TargetAppointmentSection key={workstream.id} kind="task_lead" targetId={workstream.id} navigate={navigate} />
@@ -323,7 +304,14 @@ export default function WorkstreamDetailView({
                 onOpen={() => navigate({ view: "project", projectId: p.id, initialTitle: p.name ?? undefined })}
               />)}
             </DetailList>
-          </DetailSection></>}>
+          </DetailSection>
+          <DetailIdentifiers>
+            <Field label="任务 ID" copyValue={workstream.id} copyTitle="复制任务 ID">
+              <div className="mono" style={{ wordBreak: "break-all", userSelect: "all" }}>
+                {workstream.id}
+              </div>
+            </Field>
+          </DetailIdentifiers></>}>
           <DetailSection sectionId="description" label="任务描述" title={<>
                 <Icon name="tasks" />
                 <span>任务描述</span>

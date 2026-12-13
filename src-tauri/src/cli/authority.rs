@@ -218,7 +218,11 @@ impl Service {
             } => authorized_launch_directory(&self.db, &self.home, &access, &start.cwd).map(|_| ()),
             SessionControl {
                 command: ControlCommand::List { session },
-            } => require(session.as_ref().is_none_or(|id| access.session_read(id))),
+            } => require(
+                session
+                    .as_ref()
+                    .is_none_or(|id| access.base_session_access(id)),
+            ),
             SessionControl { .. } => require(false),
             // Other operations check scoped reads above, one-seat appointments in
             // the team writer, extraction at submission, and room stops in the room service.
@@ -281,7 +285,7 @@ pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serd
         (None, Some(project)) => {
             let read = a.project_read(&project);
             info["project"] = json!({"id":project,"read":read,"project_lead":a.leads_project(&project),
-               "read_history":a.project_raw_read(&project),
+               "read_history":read,
                "manage":read && manages_projects(db,a,std::slice::from_ref(&project))?});
         }
         _ => {}

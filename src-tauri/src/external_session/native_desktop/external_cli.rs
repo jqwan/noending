@@ -520,11 +520,8 @@ impl Source {
 mod tests {
     use super::*;
     use crate::{
-        agent,
-        cli::service::{Kind, Service},
-        external_session::ExternalSessions,
-        session_control::TerminalIdentity,
-        workspace::wiring::WorkspaceLayer,
+        agent, cli::service::Service, external_session::ExternalSessions,
+        session_control::TerminalIdentity, workspace::wiring::WorkspaceLayer,
     };
     use std::sync::Arc;
 
@@ -825,17 +822,17 @@ mod tests {
             Arc::new(move || Ok(identity.clone())),
         )
         .unwrap();
-        let verify = |allowed| {
-            let show = || Command::Show {
-                kind: Kind::Project,
-                id: project.clone(),
+        let verify = |can_manage: bool| {
+            let show = || {
+                Command::SessionPermissions(crate::cli::authority::Permissions {
+                    project: Some(project.clone()),
+                    task: None,
+                })
             };
             let expect = |r: CliResult<Value>| {
-                if allowed {
-                    r.unwrap();
-                } else {
-                    assert_eq!(r.unwrap_err().code, "permission_denied")
-                }
+                let rights = r.unwrap();
+                assert_eq!(rights["project"]["read_history"], true);
+                assert_eq!(rights["project"]["manage"], can_manage);
             };
             expect(embedded.dispatch(show()));
             for cli in [false, true] {
@@ -865,7 +862,7 @@ mod tests {
             },
         )
         .unwrap();
-        // Membership survives dismissal but cannot keep project access alive.
+        // Dismissal removes management but preserves ordinary project history.
         assert!(team.member_ids.contains(&owner));
         verify(false);
         // Execution by task ID remains available on all three transports.

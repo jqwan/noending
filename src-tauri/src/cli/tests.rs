@@ -621,8 +621,12 @@ fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
         directory.to_str().unwrap()
     );
     f.ingest(&sid, "projectquery unique", "m2", 100);
-    // Full text is available to a project session. The chief can see
-    // summaries and metadata but has no blanket access to conversation text.
+    // Both an active agent and a session in the project may search its messages.
+    assert_eq!(
+        f.call(&["search", "--query", "projectquery", "--project", pid])
+            .unwrap()["items"][0]["session_id"],
+        sid
+    );
     f.actor = sid.clone().into();
     let hits = f
         .call(&[
@@ -835,12 +839,10 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     crate::workspace::workstream::restore_workstream(f.db(), tid).unwrap();
     assert_eq!(f.call(&["task", "list"]).unwrap()["items"][0]["id"], tid);
 
-    assert_eq!(
-        f.call(&["session", "messages", &sid]).unwrap_err().code,
-        "permission_denied"
-    );
+    let agent_messages = f.call(&["session", "messages", &sid]).unwrap();
     f.actor = f.session().into();
     let original_messages = f.call(&["session", "messages", &sid]).unwrap();
+    assert_eq!(agent_messages["messages"], original_messages["messages"]);
     let original_summary = f.call(&["session", "summary", &sid]).unwrap();
     let archive = [
         "session",

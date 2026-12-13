@@ -22,12 +22,19 @@ pub(super) struct NotificationState {
     pending: Vec<String>,
     submitted: std::collections::HashSet<String>,
     pub manual_input: bool,
+    // Unlike input_revision (ownership), this changes with every manual edit.
+    draft_revision: u64,
     pub awaiting_input_hook: Option<u64>,
     hinted: std::collections::HashSet<String>,
     manual_check: bool,
     pub error: Option<String>,
 }
 impl NotificationState {
+    pub(super) fn mark_manual_input(&mut self, awaiting_input_hook: Option<u64>) {
+        self.draft_revision += 1;
+        self.manual_input = true;
+        self.awaiting_input_hook = awaiting_input_hook;
+    }
     pub(super) fn can_stop(&self) -> bool {
         !self.writing
             && !self.manual_input
@@ -59,6 +66,11 @@ impl NotificationState {
         }
     }
 }
+pub(super) struct Submission {
+    session: String,
+    batch: Vec<String>,
+}
+
 #[derive(Clone, Serialize)]
 pub struct NotificationSnapshot {
     pub terminal_id: String,
@@ -67,6 +79,8 @@ pub struct NotificationSnapshot {
     pub writing: bool,
     pub input_revision: u64,
     pub identity_revision: u64,
+    pub draft_revision: Option<u64>,
+    pub waiting: bool,
     pub error: Option<String>,
     pub revision: u64,
 }
@@ -143,6 +157,11 @@ impl TerminalRegistry {
             writing: r.notification.writing,
             input_revision: r.notification.input_revision,
             identity_revision: r.summary.identity_revision,
+            draft_revision: r
+                .notification
+                .manual_input
+                .then_some(r.notification.draft_revision),
+            waiting: r.summary.activity.state == ActivityState::Waiting,
             error: r.notification.error.clone(),
             revision: r.notification.input_revision,
         })
@@ -153,6 +172,16 @@ impl TerminalRegistry {
         id: &str,
         identity: u64,
         managed: bool,
+    ) -> Result<NotificationSnapshot> {
+        self.set_managed_with_confirmation(db, id, identity, managed, None)
+    }
+    pub fn set_managed_with_confirmation(
+        &self,
+        db: &Db,
+        id: &str,
+        identity: u64,
+        managed: bool,
+        confirmed_draft_revision: Option<u64>,
     ) -> Result<NotificationSnapshot> {
         #[cfg(windows)]
         if managed {
@@ -194,21 +223,33 @@ impl TerminalRegistry {
                 if managed && !crate::adapters::adapter_for(r.summary.agent).has_terminal_cli() {
                     return Err(other("此运行工具不支持终端托管"));
                 }
-                if managed && r.notification.manual_input {
-                    return Err(other("终端仍可能有手动输入。请先自行处理草稿或菜单，待运行工具确认收到你的输入后再开启托管。若工具不支持确认，请保留手动操作。"));
-                }
                 if managed && r.summary.activity.state == ActivityState::Waiting {
                     return Err(other("请先处理运行工具正在等待的确认"));
                 }
-                let unread = if managed {
-                    db.mailbox_unread_ids(session.ok_or_else(|| other("终端尚未绑定"))?)?
+                if managed
+                    && r.notification.manual_input
+                    && confirmed_draft_revision != Some(r.notification.draft_revision)
+                {
+                    return Err(other("终端输入已变化，请重新开启托管并确认没有草稿。"));
+                }
+                r.notification.pending = if managed {
+                    let unread =
+                        db.mailbox_unread_ids(session.ok_or_else(|| other("终端尚未绑定"))?)?;
+                    let delivery = self.delivery.lock().unwrap();
+                    unread
+                        .into_iter()
+                        .filter(|id| {
+                            !r.notification.submitted.contains(id)
+                                && !delivery.submitted.contains(id)
+                        })
+                        .collect()
                 } else {
                     Vec::new()
                 };
-                r.notification.pending = unread
-                    .into_iter()
-                    .filter(|id| !r.notification.submitted.contains(id))
-                    .collect();
+                if managed {
+                    r.notification.manual_input = false;
+                    r.notification.awaiting_input_hook = None;
+                }
                 r.notification.managed = managed;
                 r.notification.error = None;
                 r.notification.input_revision += 1;
@@ -348,6 +389,14 @@ impl TerminalRegistry {
                         if r.notification.managed && (!valid || r.session_access.is_empty()) {
                             r.notification.reset();
                         }
+                        // A failed paste disables automation to protect the
+                        // editor. Keep the unsubmitted batch for recovery.
+                        if !r.notification.managed
+                            && r.notification.manual_input
+                            && !r.notification.pending.is_empty()
+                        {
+                            continue;
+                        }
                         if r.notification.managed {
                             self.delivery
                                 .lock()
@@ -372,7 +421,7 @@ impl TerminalRegistry {
                         let (attached, new): (Vec<_>, Vec<_>) = live
                             .into_iter()
                             .partition(|id| delivery.attached.contains(id));
-                        delivery.finish(db, &session, &attached)?;
+                        delivery.dismiss(db, &session, &attached)?;
                         live = new;
                     }
                     let adapter = crate::adapters::adapter_for(s.agent);
@@ -395,7 +444,7 @@ impl TerminalRegistry {
                 }
             }
             // Read, explicitly taken over, or no longer eligible.
-            self.finish_mail(db, &session, &ids)?;
+            self.delivery.lock().unwrap().dismiss(db, &session, &ids)?;
         }
         let targets: Vec<_> = {
             let records = self.records.lock().unwrap();
@@ -419,27 +468,15 @@ impl TerminalRegistry {
                     } else {
                         return None;
                     };
-                    Some((
-                        id.clone(),
-                        kind,
-                        r.summary.session_id.clone(),
-                        r.notification.pending.clone(),
-                    ))
+                    Some((id.clone(), kind))
                 })
                 .collect()
         };
-        for (id, kind, session, batch) in targets {
-            let _ = self.remind(db, &id, kind);
-            let Some(session) = session else {
-                continue;
-            };
-            let outstanding = self.records.lock().unwrap().get(&id).is_some_and(|record| {
-                let r = record.lock().unwrap();
-                r.summary.session_id.as_ref() == Some(&session)
-                    && r.notification.pending.iter().any(|id| batch.contains(id))
-            });
-            if !outstanding {
-                self.finish_mail(db, &session, &batch)?;
+        for (id, kind) in targets {
+            // A cleared queue can also mean failure or takeover. Acknowledge
+            // the actual binding and batch at submit, not the earlier snapshot.
+            if let Ok(Some(sent)) = self.remind(db, &id, kind) {
+                self.finish_mail(db, &sent.session, &sent.batch)?;
             }
         }
         self.emit_notifications();
@@ -465,21 +502,23 @@ impl TerminalRegistry {
         self.kick_notifications(id);
         Ok(())
     }
-    pub(super) fn remind(&self, db: &Db, id: &str, kind: ReminderKind<'_>) -> Result<()> {
+    pub(super) fn remind(
+        &self,
+        db: &Db,
+        id: &str,
+        kind: ReminderKind<'_>,
+    ) -> Result<Option<Submission>> {
         let result = self.write_reminder(db, id, kind);
         if let Err(error) = &result {
             let records = self.records.lock().unwrap();
             if let Some(record) = records.get(id) {
                 let mut r = record.lock().unwrap();
                 r.notification.error = Some(error.to_string());
-                if kind != ReminderKind::Manual {
-                    r.notification.pending.clear();
-                }
             }
             drop(records);
             self.emit_notifications();
         }
-        result.map(drop)
+        result
     }
 
     pub(crate) fn submit_scheduled_prompt(
@@ -493,6 +532,7 @@ impl TerminalRegistry {
             &terminal.terminal_id,
             ReminderKind::Scheduled(terminal.identity_revision, prompt),
         )
+        .map(|sent| sent.is_some())
     }
 
     /// Submit user-authored text to the currently bound terminal, not its mailbox.
@@ -512,14 +552,22 @@ impl TerminalRegistry {
         {
             return Err(other("消息需非空且不超过 16 KiB，不可包含终端控制字符"));
         }
-        if self.write_reminder(db, id, ReminderKind::Direct(identity, body, delivery))? {
+        if self
+            .write_reminder(db, id, ReminderKind::Direct(identity, body, delivery))?
+            .is_some()
+        {
             Ok(())
         } else {
             Err(other("当前终端无法接收消息，请检查会话状态"))
         }
     }
 
-    fn write_reminder(&self, db: &Db, id: &str, kind: ReminderKind<'_>) -> Result<bool> {
+    fn write_reminder(
+        &self,
+        db: &Db,
+        id: &str,
+        kind: ReminderKind<'_>,
+    ) -> Result<Option<Submission>> {
         let _permit = crate::background::begin_terminal(self.app.as_ref())?;
         // One local operation owns the writer; no lock is retained for a model response.
         let _action = self
@@ -566,7 +614,7 @@ impl TerminalRegistry {
                 return if kind == ReminderKind::Manual {
                     Err(other("当前 运行工具 状态不允许提醒"))
                 } else {
-                    Ok(false)
+                    Ok(None)
                 };
             }
             (
@@ -605,7 +653,7 @@ impl TerminalRegistry {
             {
                 r.notification.pending.clear();
             }
-            return Ok(false);
+            return Ok(None);
         }
         let key = messaging::submit_key(summary.agent, kind.delivery(), native_root.as_deref())
             .map_err(|e| other(e.message))?;
@@ -621,14 +669,11 @@ impl TerminalRegistry {
                 return if kind == ReminderKind::Manual {
                     Err(other("通知条件已变化"))
                 } else {
-                    Ok(false)
+                    Ok(None)
                 };
             }
             r.notification.writing = true;
             r.notification.input_revision += 1;
-            if mailbox {
-                r.notification.pending.clear();
-            }
         }
         self.emit_notifications();
         let result = (|| -> std::io::Result<()> {
@@ -693,24 +738,41 @@ impl TerminalRegistry {
             {
                 // A takeover only changes who types. It must not cause another
                 // turn for unread mail already submitted to this same binding.
-                r.notification.submitted.extend(unread);
+                r.notification.pending.clear();
+                r.notification.submitted.extend(
+                    unread
+                        .into_iter()
+                        .filter(|id| kind == ReminderKind::Manual || batch.contains(id)),
+                );
             }
             if let Err(e) = &result {
+                let retry = mailbox
+                    && r.notification.managed
+                    && r.summary.identity_revision == summary.identity_revision;
                 r.notification.reset();
-                r.notification.manual_input = true;
-                r.notification.awaiting_input_hook = None;
+                if retry {
+                    r.notification.pending = batch.clone();
+                }
+                r.notification.mark_manual_input(None);
                 r.notification.error = Some(format!("消息写入失败，请检查终端输入框：{e}"));
             }
         }
         self.emit_notifications();
-        result.map(|_| true).map_err(|e| {
-            let message = format!("消息写入失败，请检查终端后再操作：{e}");
-            if matches!(kind, ReminderKind::Direct(..)) {
-                crate::error::AppError::Io(std::io::Error::other(message))
-            } else {
-                other(message)
-            }
-        })
+        result
+            .map(|_| {
+                Some(Submission {
+                    session: session.to_owned(),
+                    batch,
+                })
+            })
+            .map_err(|e| {
+                let message = format!("消息写入失败，请检查终端后再操作：{e}");
+                if matches!(kind, ReminderKind::Direct(..)) {
+                    crate::error::AppError::Io(std::io::Error::other(message))
+                } else {
+                    other(message)
+                }
+            })
     }
     pub fn edit_mailbox(
         &self,

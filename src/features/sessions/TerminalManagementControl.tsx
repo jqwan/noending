@@ -12,27 +12,31 @@ export default function TerminalManagementControl({ notification, disabled, appl
   disabled: boolean;
   apply: (state: TerminalNotifications) => void;
 }) {
-  const [confirm, setConfirm] = useState(false);
-  const [skipHint, setSkipHint] = useState(false);
+  const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const button = useRef<HTMLButtonElement>(null);
   const { terminal_id: terminalId, identity_revision: identity, managed, writing } = notification;
   const title = managed ? "接管终端" : "开启自动托管";
 
-  const setManaged = async (value: boolean) => {
-    apply(await api.terminalSetManaged(terminalId, identity, value));
-    if (value && skipHint) await api.terminalManagementHint(true);
-  };
   const toggle = async () => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     try {
-      if (managed || await api.terminalManagementHint()) {
-        await setManaged(!managed);
+      if (managed) {
+        apply(await api.terminalSetManaged(terminalId, identity, false));
+        return;
+      }
+      // Manual keystrokes do not refresh the ownership snapshot in the header.
+      const current = await api.terminalNotifications(terminalId);
+      if (current.identity_revision !== identity) throw new Error("终端身份已变化，请重试");
+      if (current.waiting) {
+        showToast("请先处理运行工具正在等待的确认");
+      } else if (current.draft_revision != null) {
+        setDraftRevision(current.draft_revision);
       } else {
-        setConfirm(true);
+        apply(await api.terminalSetManaged(terminalId, identity, true));
       }
     } catch (reason) {
       showToast(String(reason));
@@ -48,14 +52,16 @@ export default function TerminalManagementControl({ notification, disabled, appl
       onClick={() => void toggle()}>
       <Icon name={managed ? "lock" : "unlock"} />
     </button>
-    {confirm && createPortal(<ActionDialog title="开启自动托管" onClose={() => setConfirm(false)}>
+    {draftRevision !== null && createPortal(<ActionDialog title="开启自动托管" onClose={() => setDraftRevision(null)}>
       {({ busy, onCancel, run }) => <>
-        <p>开启后，终端会自动提交到期指令和查信提醒。请先处理草稿并退出授权或设置菜单。若无法确认手动输入已提交，终端会保留手动操作。</p>
-        <p>托管期间可通过右侧栏发送消息。点击「接管终端」即可恢复手动输入。</p>
-        <label><input type="checkbox" checked={skipHint} disabled={busy} onChange={event => setSkipHint(event.target.checked)} /> 不再提示</label>
+        <p>无法判断终端里是否还有草稿。自动提交到期指令或查信提醒时，可能会一起发送未提交的内容。</p>
+        <p>请确认输入框已清空，并已退出授权或设置菜单。</p>
         <DialogActions>
           <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void run(() => setManaged(true))}>开启自动托管</button>
+          <button type="button" className="btn primary" disabled={busy || disabled || writing}
+            onClick={() => void run(async () => apply(await api.terminalSetManaged(terminalId, identity, true, draftRevision)))}>
+            确认无草稿，开启托管
+          </button>
         </DialogActions>
       </>}
     </ActionDialog>, button.current?.closest(".session-content") ?? document.body)}

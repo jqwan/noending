@@ -11,9 +11,18 @@ const resumeStates = createReadResource<Record<string, TerminalResumeState>>(asy
   catch { return Object.fromEntries(ids.map(id => [id, { available: false, reason: "无法检查终端可用性，请稍后重试" }])); }
 });
 
+function stateKey(ids: string[]) {
+  return JSON.stringify([...new Set(ids)].sort());
+}
+
+/** 与首屏数据并行启动，终端检测不阻塞页面切换。 */
+export function warmTerminalResumeStates(ids: string[]) {
+  if (ids.length) void resumeStates.ensure(stateKey(ids));
+}
+
 /** Batch fresh prerequisites separately from history loading; never block the page. */
 export function useTerminalResumeStates(sessionIds: string[]) {
-  const key = JSON.stringify([...new Set(sessionIds)].sort());
+  const key = stateKey(sessionIds);
   const states = resumeStates.useValue(key);
   useEffect(() => {
     const refresh = () => {

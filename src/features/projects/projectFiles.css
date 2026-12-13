@@ -58,7 +58,7 @@
 
 .project-files {
   display: grid;
-  grid-template-columns: clamp(200px, 30%, 288px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(180px, 30%, 288px);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-block-size: 0;
@@ -75,7 +75,8 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--space-xs);
-  border-inline-end: 1px solid var(--border-subtle);
+  order: 1;
+  border-inline-start: 1px solid var(--border-subtle);
 }
 
 .project-files-tree ul {
@@ -228,7 +229,8 @@
 }
 
 .project-files-preview { background: var(--bg-app); }
-.project-files-preview .empty { margin: auto; text-align: center; }
+.project-files-recent { margin: var(--space-xs) var(--space-sm); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--border-subtle); }
+.project-files-recent .btn { width: 100%; justify-content: flex-start; min-width: 0; }
 .project-files-reader { container: file-reader / inline-size; }
 .project-files-nav { display: flex; align-items: center; gap: var(--space-xs); }
 .project-files-nav > .btn.project-files-show-tree { display: none; }
@@ -392,16 +394,19 @@
 }
 
 @container project-files-pane (min-width: 580px) {
-  .project-files[data-tree-hidden="true"] { grid-template-columns: minmax(0, 1fr); }
+  .project-files[data-tree-hidden="true"],
+  .project-files[data-empty="true"] { grid-template-columns: minmax(0, 1fr); }
+  .project-files[data-empty="true"] > .project-files-tree { border-inline-start: 0; }
+  .project-files[data-empty="true"] > .project-files-preview { display: none; }
   .project-files[data-tree-hidden="true"] > .project-files-tree { display: none; }
 }
 
 @container project-files-pane (width < 580px) {
   .project-files { grid-template-columns: minmax(0, 1fr); }
-  .project-files-tree { border-inline-end: none; }
+  .project-files-tree { border-inline-start: none; }
   .project-files[data-reading="true"] > .project-files-tree,
   .project-files[data-reading="false"] > .project-files-preview,
-  .project-files-nav > .panel-toggle { display: none; }
+  .project-files-reader-actions > .panel-toggle { display: none; }
 
   .project-files-nav > .btn.project-files-show-tree {
     display: inline-flex;

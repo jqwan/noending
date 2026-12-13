@@ -113,10 +113,7 @@ pub(crate) fn read_with_context(
         None => json!({"kind":"workspace"}),
         Some(id) => {
             let access = crate::cli::access::Access::load(db, home, session);
-            if !access
-                .as_ref()
-                .is_ok_and(|scope| scope.session_summary_read(id))
-            {
+            if !access.as_ref().is_ok_and(|scope| scope.session_read(id)) {
                 message.sender = None;
             }
             access

@@ -5,7 +5,9 @@ use super::mcp_config::{config_conflict, managed_server_matches, relocated_serve
 pub(super) use apps::managed_profile;
 pub(crate) mod external_cli;
 mod installation;
-pub(crate) use installation::{remember_service_desktop, service_desktop};
+pub(crate) use installation::{
+    refresh_installed_desktop, remember_service_desktop, service_desktop,
+};
 
 // Bump for a new MCP catalog, wire format or security policy. Compatible
 // builds share a signed file, including when switching debug/release.

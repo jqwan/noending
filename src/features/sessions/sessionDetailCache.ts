@@ -1,3 +1,6 @@
+import { api } from "../../api";
+import { sectionExpanded, showsDetailPanel } from "../../components/detailPreferences";
+import { createReadResource } from "../../hooks/readResource";
 import type { SessionContextView, SessionDetail } from "../../types";
 
 /**
@@ -6,3 +9,17 @@ import type { SessionContextView, SessionDetail } from "../../types";
  */
 export const sessionDetailCache = new Map<string, SessionDetail>();
 export const sessionContextCache = new Map<string, SessionContextView>();
+
+export const summaryReceipts = {
+  session: createReadResource(id => api.latestSummaryDelegation("session", id)),
+  project: createReadResource(id => api.latestSummaryDelegation("project", id)),
+  task: createReadResource(id => api.latestSummaryDelegation("task", id)),
+};
+
+export const sessionPermissionsResource = createReadResource(id => api.getSessionPermissions(id));
+
+export function prepareSessionPermissions(sessionId: string) {
+  if (!sectionExpanded("session", "session-permissions", false)
+    || !showsDetailPanel("session", `session:${sessionId}`)) return;
+  return sessionPermissionsResource.ensure(sessionId);
+}

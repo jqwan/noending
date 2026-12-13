@@ -44,7 +44,7 @@ pub mod spawn;
 #[cfg(any(target_os = "macos", windows))]
 mod transcript;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::Mutex;
 
@@ -326,14 +326,15 @@ impl TerminalRegistry {
     }
 
     /// Lifecycle operations must fail closed if the live set cannot be read.
-    pub(crate) fn terminal_counts(&self) -> Result<(usize, usize)> {
+    pub(crate) fn terminal_snapshot(&self) -> Result<(BTreeSet<String>, usize)> {
         let unavailable = || other("无法确认内嵌终端状态，已保留当前后台。");
         let records = self.records.lock().map_err(|_| unavailable())?;
-        let (mut live, mut busy) = (0, 0);
-        for record in records.values() {
+        let mut live = BTreeSet::new();
+        let mut busy = 0;
+        for (id, record) in records.iter() {
             let terminal = record.lock().map_err(|_| unavailable())?;
             if terminal.summary.live {
-                live += 1;
+                live.insert(id.clone());
                 let summary = &terminal.summary;
                 if summary.session_id.is_none()
                     || !matches!(
@@ -1208,9 +1209,9 @@ impl TerminalRegistry {
             // PTY bytes cannot tell us whether the editor still has a draft.
             // A submit key alone is not evidence: require the subsequent
             // native user-input event, with no intervening manual bytes.
-            record.notification.manual_input = true;
-            record.notification.awaiting_input_hook =
+            let awaiting_input_hook =
                 matches!(data, b"\r" | b"\n").then_some(record.summary.identity_revision);
+            record.notification.mark_manual_input(awaiting_input_hook);
         }
         drop(record);
         // Never hold a record lock across blocking PTY I/O.
@@ -3471,7 +3472,10 @@ mod tests {
     fn only_bound_idle_terminals_without_drafts_or_queued_input_can_stop() {
         use activity::{ActivitySignal, ActivityState::*};
         let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Codex);
-        let counts = || registry.terminal_counts().unwrap();
+        let counts = || {
+            let (live, busy) = registry.terminal_snapshot().unwrap();
+            (live.len(), busy)
+        };
         let notify = |state, turn: &str| {
             let mut event = native_event("mailbox-native");
             event.activity = Some(ActivitySignal {
@@ -3483,8 +3487,15 @@ mod tests {
         };
         assert_eq!(counts(), (1, 0));
         let peer = identity_terminal(&registry, AgentTool::Codex, None, None);
-        assert_eq!(counts(), (2, 1));
+        assert_eq!(
+            registry.terminal_snapshot().unwrap(),
+            (BTreeSet::from([id.clone(), peer.clone()]), 1)
+        );
         registry.close(&peer).unwrap();
+        assert_eq!(
+            registry.terminal_snapshot().unwrap().0,
+            BTreeSet::from([id.clone()])
+        );
         notify(Working, "1");
         assert_eq!(counts(), (1, 1));
         notify(Waiting, "1");
@@ -4179,23 +4190,141 @@ mod tests {
         assert!(db.mailbox_read(&session, &m.id).is_err());
     }
 
+    struct OnPaste(ReminderWriter, Option<Box<dyn FnOnce() + Send>>);
+    impl std::io::Write for OnPaste {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            let n = self.0.write(data)?;
+            if let Some(after_paste) = self.1.take() {
+                after_paste();
+            }
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    #[test]
+    fn mailbox_delivery_restart_after_submit_and_failed_checkpoint_skips_only_sent_mail() {
+        use std::sync::Arc;
+        for (agent, key) in [(AgentTool::Codex, "\t"), (AgentTool::ClaudeCode, "\x18\r")] {
+            let (registry, db, id, session, bytes) = mailbox_terminal(agent);
+            let rev = registry.notification_state(&id).unwrap().identity_revision;
+            registry.set_managed(&db, &id, rev, true).unwrap();
+            let first = db.mailbox_send(&session, None, "private").unwrap();
+            let path = std::path::PathBuf::from(db.read().path().unwrap());
+            let other = Arc::new(crate::storage::Db::open(&path).unwrap());
+            let conn = other.clone();
+            let recipient = session.clone();
+            let after_paste = move || {
+                // Both the original pending ID and the write lock must still
+                // be available between paste and the actual submit key.
+                assert!(notifications::hint_candidates(&conn, &recipient)
+                    .unwrap()
+                    .contains(&first.id));
+                conn.write()
+                    .busy_timeout(std::time::Duration::ZERO)
+                    .unwrap();
+                conn.write().execute_batch("BEGIN IMMEDIATE").unwrap();
+                if agent == AgentTool::ClaudeCode {
+                    conn.write().execute_batch("ROLLBACK").unwrap();
+                }
+            };
+            registry.records.lock().unwrap()[&id].lock().unwrap().writer =
+                Some(Arc::new(Mutex::new(Box::new(OnPaste(
+                    ReminderWriter(bytes.clone(), false),
+                    Some(Box::new(after_paste)),
+                )))));
+            db.write().busy_timeout(std::time::Duration::ZERO).unwrap();
+            // Reject only the acknowledgement, not collection of the batch.
+            if agent == AgentTool::ClaudeCode {
+                db.write().execute_batch(
+                    "CREATE TEMP TRIGGER reject_ack BEFORE UPDATE ON settings
+                     WHEN NEW.key='terminal.mailbox.delivery.v1' AND json_extract(NEW.value,'$.pending')='{}'
+                     BEGIN SELECT RAISE(ABORT,'reject_ack'); END;"
+                ).unwrap();
+            }
+            let error = registry.check_mailboxes(&db).unwrap_err().to_string();
+            assert!(
+                error.contains(if agent == AgentTool::Codex {
+                    "locked"
+                } else {
+                    "reject_ack"
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                *bytes.lock().unwrap(),
+                format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{key}").as_bytes()
+            );
+            assert!(notifications::hint_candidates(&db, &session)
+                .unwrap()
+                .is_empty());
+            drop(other);
+            drop(registry);
+            drop(db);
+
+            let db = crate::storage::Db::open(&path).unwrap();
+            let reopened = TerminalRegistry::new(None);
+            reopened.initialize_mailboxes(&db).unwrap();
+            let id = identity_terminal(&reopened, agent, Some("mailbox-native"), Some(&session));
+            let record = reopened.records.lock().unwrap()[&id].clone();
+            record.lock().unwrap().writer = Some(Arc::new(Mutex::new(Box::new(ReminderWriter(
+                bytes.clone(),
+                false,
+            )))));
+            let rev = reopened.notification_state(&id).unwrap().identity_revision;
+            let once = bytes.lock().unwrap().clone();
+            reopened.set_managed(&db, &id, rev, true).unwrap();
+            reopened.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once);
+            db.mailbox_send(&session, None, "later").unwrap();
+            reopened.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once.repeat(2));
+            reopened.initialize_mailboxes(&db).unwrap();
+            for managed in [false, true] {
+                reopened.set_managed(&db, &id, rev, managed).unwrap();
+                reopened.check_mailboxes(&db).unwrap();
+            }
+            assert_eq!(*bytes.lock().unwrap(), once.repeat(2));
+            assert_eq!(db.mailbox_unread(&session).unwrap(), 2);
+        }
+    }
+
+    #[test]
+    fn mailbox_delivery_failed_pty_write_keeps_batch_without_retrying_into_a_draft() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let rev = registry.notification_state(&id).unwrap().identity_revision;
+        registry.set_managed(&db, &id, rev, true).unwrap();
+        let mail = db.mailbox_send(&session, None, "unsubmitted").unwrap();
+        let record = registry.records.lock().unwrap()[&id].clone();
+        record.lock().unwrap().writer = Some(std::sync::Arc::new(Mutex::new(Box::new(
+            ReminderWriter(bytes.clone(), true),
+        ))));
+        registry.check_mailboxes(&db).unwrap();
+        let state = registry.notification_state(&id).unwrap();
+        assert!(!state.managed && state.error.is_some());
+        record.lock().unwrap().writer = Some(std::sync::Arc::new(Mutex::new(Box::new(
+            ReminderWriter(bytes.clone(), false),
+        ))));
+        registry.check_mailboxes(&db).unwrap();
+        assert!(bytes.lock().unwrap().is_empty());
+        let path = std::path::PathBuf::from(db.read().path().unwrap());
+        drop(registry);
+        drop(db);
+        let db = crate::storage::Db::open(&path).unwrap();
+        assert_eq!(
+            notifications::Delivery::open(&db)
+                .unwrap()
+                .collect(&db)
+                .unwrap()[&session],
+            [mail.id]
+        );
+    }
+
     #[test]
     fn reminder_does_not_submit_into_an_approval_that_appears_after_paste() {
         use std::sync::Arc;
-
-        struct OnPaste(ReminderWriter, Option<Box<dyn FnOnce() + Send>>);
-        impl std::io::Write for OnPaste {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                let n = self.0.write(data)?;
-                if let Some(after_paste) = self.1.take() {
-                    after_paste();
-                }
-                Ok(n)
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.0.flush()
-            }
-        }
 
         for read in [false, true] {
             let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
@@ -4301,6 +4430,54 @@ mod tests {
         toggle(true).unwrap();
         registry.check_mailboxes(&db).unwrap();
         assert_eq!(out.lock().unwrap().iter().filter(|b| **b == 9).count(), 2);
+    }
+
+    #[test]
+    fn hook_mail_draft_confirmation_is_current_and_cannot_override_approval() {
+        use activity::{ActivitySignal, ActivityState::*};
+        let (registry, db, id, session, out) = mailbox_terminal(AgentTool::Codex);
+        let snapshot = || registry.notification_state(&id).unwrap();
+        let initial = snapshot();
+        let enable = |confirmed| {
+            registry.set_managed_with_confirmation(
+                &db,
+                &id,
+                initial.identity_revision,
+                true,
+                confirmed,
+            )
+        };
+        assert_eq!(initial.draft_revision, None);
+        registry.write(&id, " ").unwrap();
+        let stale = snapshot().draft_revision.unwrap();
+        registry.write(&id, "\x7f").unwrap();
+        let current = snapshot().draft_revision.unwrap();
+        assert_ne!(stale, current);
+        assert!(enable(None).is_err());
+        assert!(enable(Some(stale)).is_err());
+        let signal = |state| {
+            let mut event = native_event("mailbox-native");
+            event.activity = Some(ActivitySignal {
+                state,
+                turn_id: None,
+                starts_turn: false,
+            });
+            registry.report_native_identity(&db, &id, &event);
+        };
+        signal(Waiting);
+        assert!(snapshot().waiting);
+        assert!(enable(Some(current)).is_err());
+        assert!(!snapshot().managed);
+        assert_eq!(snapshot().draft_revision, Some(current));
+        db.mailbox_send(&session, None, "unread").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(*out.lock().unwrap(), b" \x7f");
+        signal(Completed);
+        let enabled = enable(Some(current)).unwrap();
+        assert!(enabled.managed);
+        assert_eq!(enabled.draft_revision, None);
+        registry.check_mailboxes(&db).unwrap();
+        assert!(out.lock().unwrap().ends_with(b"\t"));
     }
 
     #[test]

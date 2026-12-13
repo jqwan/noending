@@ -134,7 +134,10 @@ it("shows the task identity and copies its full ID", async () => {
   try {
     const navigate = vi.fn();
     render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
-    const info = (await screen.findByRole("heading", { name: "任务信息" })).closest("section")!;
+    const toggle = await screen.findByRole("button", { name: "标识信息" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    const info = toggle.closest("section")!;
     expect(screen.queryByRole("region", { name: "关注者列表" })).toBeNull();
     within(info).getByText("任务 ID");
     within(info).getByText("w1");
@@ -302,7 +305,7 @@ it("keeps the collaboration summary visible after an extraction failure", async 
   await waitFor(() => expect((screen.getByRole("button", { name: "更新摘要" }) as HTMLButtonElement).disabled).toBe(false));
 });
 
-it("renders separate unarchive and permanent delete buttons when workstream is archived", async () => {
+it("offers unarchive and permanent delete in the archived task menu", async () => {
   const ctx = context();
   ctx.workstream.visibility = "archived";
   vi.mocked(api.getWorkstreamContext).mockResolvedValue(ctx);
@@ -310,9 +313,9 @@ it("renders separate unarchive and permanent delete buttons when workstream is a
   render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
   await screen.findByText("任务描述");
 
-  expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
-  const unarchiveBtn = screen.getByRole("button", { name: "取消归档" });
-  const deleteBtn = screen.getByRole("button", { name: "永久删除" });
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const unarchiveBtn = screen.getByRole("menuitem", { name: "取消归档" });
+  const deleteBtn = screen.getByRole("menuitem", { name: "永久删除" });
   expect(unarchiveBtn).toBeDefined();
   expect(deleteBtn).toBeDefined();
 

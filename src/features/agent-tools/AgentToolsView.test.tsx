@@ -353,6 +353,20 @@ describe("AgentToolsView", () => {
     expect(await screen.findByText("Replacement")).toBeTruthy();
   });
 
+  it("never reports zero sessions while the tool list is pending or has failed", async () => {
+    let reject!: (reason: Error) => void;
+    vi.mocked(api.listSessions).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    render(<AgentToolsView navigate={vi.fn()} initialTool="codex" />);
+    await screen.findByRole("button", { name: "新建会话" });
+    expect(screen.queryByText("会话（0）")).toBeNull();
+    expect(screen.queryByText("该 运行工具 下还没有会话。")).toBeNull();
+    reject(new Error("读取列表失败"));
+    expect(await screen.findByText(/读取列表失败/)).toBeTruthy();
+    expect(screen.queryByText("会话（0）")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
+    expect(await screen.findByText("会话（0）")).toBeTruthy();
+  });
+
   it("displays agent detail sessions with new session action and repairs unreadable defaults", async () => {
     const navigate = vi.fn();
     render(<AgentToolsView navigate={navigate} initialTool="codex" />);

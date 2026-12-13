@@ -79,7 +79,7 @@ export function TeamOverview({ team, agents, navigate }: {
       <DetailList label="固定职位权限">
         {positionKinds.map(kind => <DetailListRow key={kind} title={labels[kind]} description={permissionDescription(kind, team)} />)}
       </DetailList>
-      <p className="small muted">{labels.member}身份与职业专长不授予管理权限。职位不开放数据库或其他{labels.member}的私人档案。</p>
+      <p className="small muted">智能体无须入队或任职即可查阅普通项目的会话原文和摘要。管理权限按任职授予，私人档案彼此隔离。</p>
     </DetailSection>
   </>}>
     {chief && <TeamPositionItem team={team} position={chief} agents={agents.value} navigate={navigate} open={open} />}

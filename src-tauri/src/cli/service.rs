@@ -1368,7 +1368,7 @@ impl Service {
             json!(visible)
         };
         let allowed =
-            json!({"objects":objects,"project":access.visible(Kind::Project)}).to_string();
+            json!({"objects":objects,"project":access.responsibility_projects()}).to_string();
         let sql = match filters.kind {
             Kind::Session => "SELECT s.id FROM sessions s
                 LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id

@@ -1,7 +1,8 @@
-import { scheduleTemplates } from "../features/schedules/resources";
+import { agentHeartbeats, scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
 import { api } from "../api";
-import { sessionDetailCache, sessionContextCache } from "../features/sessions/sessionDetailCache";
+import { prepareSessionPermissions, sessionDetailCache, sessionContextCache, summaryReceipts } from "../features/sessions/sessionDetailCache";
+import { prepareSessionFiles } from "../features/sessions/useSessionFiles";
 import { sessionDisplayTitle } from "../features/sessions/sessionDisplay";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
 import { workstreamDetailCache } from "../features/workstreams/workstreamDetailCache";
@@ -9,7 +10,7 @@ import { workstreamDetailCache } from "../features/workstreams/workstreamDetailC
 import { sessionPages } from "../features/sessions/sessionNavigation";
 import type { Route } from "./routes";
 import { isRemovedRoute, removedTargets } from "./removedTargets";
-import { preloadAgentToolsCache } from "../features/agent-tools/agentToolsCache";
+import { preloadAgentToolsCache, toolSessions, desktopAuthorization } from "../features/agent-tools/agentToolsCache";
 import { agentBoardProfilesResource, projectCardsCache } from "../features/projects/projectCardsCache";
 import { workstreamCardsCache } from "../features/workstreams/useWorkstreamCards";
 import { sessionsCache } from "../features/sessions/sessionsCache";
@@ -21,9 +22,38 @@ import { collaborationRoomResource } from "../features/collaboration/collaborati
 import { mailboxes } from "../features/sessions/mailboxResources";
 import { liveTerminals } from "../features/sessions/terminalCache";
 import { extractionSettingsResource, workspaceSettingsResource } from "../features/settings/settingsResources";
-import { teamAgentsResource, teamCatalogResource, teamResource } from "../features/teams/teamResources";
+import { prepareAppointment, teamAgentsResource, teamCatalogResource, teamResource } from "../features/teams/teamResources";
 import { viewState } from "../hooks/useViewState";
 import { prepareOperationStatus } from "../hooks/useOperationState";
+import { sectionExpanded, showsDetailPanel } from "../components/detailPreferences";
+import { capsOf } from "../features/sessions/sessionFormats";
+import { warmTerminalResumeStates } from "../features/sessions/useTerminalResumeStates";
+import type { ProjectDetailData, SessionDetail } from "../types";
+
+function prepareSchedules(sessionId: string) {
+  if (!sectionExpanded("session", "schedules")) return;
+  warmTerminalResumeStates([sessionId]);
+  return sessionSchedules.ensure(sessionId);
+}
+
+function prepareSession(detail: SessionDetail, conversation: boolean) {
+  const files = prepareSessionFiles(detail);
+  const { session } = detail;
+  const schedules = !conversation && !session.archived_at && capsOf(session.agent, session.source_kind).terminal
+    ? prepareSchedules(session.id) : undefined;
+  return files || schedules ? Promise.allSettled([files, schedules]) : undefined;
+}
+
+function prepareProjectPanel(detail: ProjectDetailData, agentView: boolean) {
+  const { project, agent } = detail;
+  if (!showsDetailPanel("project", `project:${project.id}`)) return;
+  if (!agent) return prepareAppointment("project_lead", project.id, sectionExpanded("project", "project_lead"));
+  if (!agentView || !sectionExpanded("project", "agent-heartbeats")) return;
+  if (project.visibility !== "archived") {
+    warmTerminalResumeStates(detail.sessions.filter(s => !s.archived_at && s.workspace_path_id === agent.workspace_path_id).map(s => s.id));
+  }
+  return agentHeartbeats.ensure(agent.id);
+}
 
 export function prepareNavigationData(route: Route): Route | Promise<Route> {
   if (route.view === "projects" && projectCardsCache.cards === null) {
@@ -59,14 +89,21 @@ export function prepareNavigationData(route: Route): Route | Promise<Route> {
     return pending ? pending.then(() => route) : route;
   }
   if (route.view === "session") {
-    const cached = sessionDetailCache.get(route.sessionId)?.session;
+    const detail = sessionDetailCache.get(route.sessionId);
+    const cached = detail?.session;
     const remembered = sessionPages.get(route.sessionId);
     const seed = remembered && (remembered.view === "session" || remembered.view === "terminal") ? remembered : undefined;
     const initialTitle = route.initialTitle || (cached ? sessionDisplayTitle(cached.title) : seed?.initialTitle);
     const initialTool = route.initialTool ?? cached?.agent ?? seed?.initialTool;
-    if (cached) return { ...route, initialTitle, initialTool };
-    return api.getSessionDetail(route.sessionId).then(detail => {
-      if (!isRemovedRoute(route)) sessionDetailCache.set(route.sessionId, detail);
+    if (detail) {
+      const next = { ...route, initialTitle, initialTool };
+      return prepareSession(detail, route.entry === "conversation")?.then(() => next) ?? next;
+    }
+    return api.getSessionDetail(route.sessionId).then(async detail => {
+      if (!isRemovedRoute(route)) {
+        sessionDetailCache.set(route.sessionId, detail);
+        await prepareSession(detail, route.entry === "conversation");
+      }
       return { ...route, initialTitle: sessionDisplayTitle(detail.session.title), initialTool: detail.session.agent };
     });
   }
@@ -79,11 +116,18 @@ export function prepareNavigationData(route: Route): Route | Promise<Route> {
     });
   }
   if (route.view === "project") {
-    const initialTitle = route.initialTitle ?? projectDetailCache.get(route.projectId)?.project.name;
-    if (projectDetailCache.has(route.projectId)) return { ...route, initialTitle };
+    const ready = (detail: ProjectDetailData, initialTitle = detail.project.name) => {
+      const next = { ...route, initialTitle };
+      if (isRemovedRoute(route)) return next;
+      const panel = prepareProjectPanel(detail, route.entry === "agent");
+      // 与其他辅助读取相同，失败时仍可进入页面并从对应分区重试。
+      return panel ? panel.then(() => next, () => next) : next;
+    };
+    const cached = projectDetailCache.get(route.projectId);
+    if (cached) return ready(cached, route.initialTitle);
     return api.getProjectDetail(route.projectId).then(detail => {
       if (!isRemovedRoute(route)) projectDetailCache.set(route.projectId, detail);
-      return { ...route, initialTitle: detail.project.name };
+      return ready(detail);
     });
   }
   if (route.view === "skill" && !skillDetailCache.has(route.resourceId)) {
@@ -110,24 +154,42 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
   const reads: Promise<unknown>[] = [];
   const add = (read: Promise<unknown> | undefined) => { if (read) reads.push(read); };
   if (["session", "workstream", "project", "agent-tools"].includes(route.view)) add(prepareOperationStatus());
+  if (route.view === "agent-tools" && route.agent) {
+    add(desktopAuthorization.ensure(route.agent));
+    if (sectionExpanded("agent", "sessions")) add(toolSessions.ensure(route.agent));
+  }
+  if (route.view === "session") add(prepareSessionPermissions(route.sessionId));
   if (route.view === "session" && route.entry !== "conversation") {
     if (!sessionContextCache.has(route.sessionId)) add(Promise.resolve().then(() => api.getSessionContext(route.sessionId)).then(context => {
       if (!isRemovedRoute(route)) sessionContextCache.set(route.sessionId, context);
     }));
     add(mailboxes.all.ensure(route.sessionId));
+    add(summaryReceipts.session.ensure(route.sessionId));
   }
   if (route.view === "terminal") {
     const snapshot = liveTerminals.get(route.terminalId)?.snapshot;
     const sessionId = snapshot ? snapshot.session_id : route.initialSessionId;
-    if (sessionId) add(mailboxes.unread.ensure(sessionId));
+    if (sessionId) {
+      add(mailboxes.unread.ensure(sessionId));
+      if (showsDetailPanel("session", `session:${sessionId}`) && !sessionDetailCache.get(sessionId)?.session.archived_at) {
+        add(prepareSchedules(sessionId));
+      }
+    }
   }
   if (route.view === "workstream") {
     add(collaborationRoomResource.ensure(route.workstreamId));
+    if (showsDetailPanel("task")) {
+      add(prepareAppointment("task_lead", route.workstreamId, sectionExpanded("task", "task_lead")));
+    } else if (route.entry === "collaboration") {
+      add(teamCatalogResource.ensure("catalog"));
+    }
     if (route.entry !== "collaboration") {
       add(taskItemsResource.ensure(route.workstreamId));
       add(taskSummaryResource.ensure(route.workstreamId));
+      add(summaryReceipts.task.ensure(route.workstreamId));
     }
   }
+  if (route.view === "project" && route.entry !== "agent") add(summaryReceipts.project.ensure(route.projectId));
   if (route.view === "project" && route.entry !== "agent" && !projectSummaryCache.has(route.projectId)) {
     add(Promise.resolve().then(() => api.getProjectContextState(route.projectId)).then(summary => {
       if (!isRemovedRoute(route)) projectSummaryCache.set(route.projectId, summary);

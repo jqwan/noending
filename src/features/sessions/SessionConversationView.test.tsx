@@ -199,7 +199,7 @@ it("shares sidebar visibility and width with the session detail page while retai
   expect(screen.getByText("正在阅读的历史消息")).toBeTruthy();
   expect(screen.queryByRole("complementary", { name: "详情栏" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
-  expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("480");
+  expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("1000");
   expect(screen.getByRole("region", { name: "会话信息" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.getByText("正在阅读的历史消息")).toBeTruthy();

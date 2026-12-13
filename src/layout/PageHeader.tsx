@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { DetailPanelToggle, useDetailPanel } from "../components/DetailLayout";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { DetailPanelToggle, DetailWorkspaceHost, useDetailPanel } from "../components/DetailLayout";
 
 type HeaderProps = {
   back?: string;
@@ -25,14 +25,14 @@ export function PageHeaderHost({ children }: { children: ReactNode }) {
   return <HeaderHostContext.Provider value={host}>
     <div className="main fill detail-page session-page-shell">
       <HeaderBar {...(model?.props ?? { title: "" })} panel={model?.panel ?? null} />
-      {children}
+      <DetailWorkspaceHost>{children}</DetailWorkspaceHost>
     </div>
   </HeaderHostContext.Provider>;
 }
 
 /**
  * 标题图标、导航切换、业务操作与右栏开关使用独立槽位，间距和分隔由公共样式统一管理。
- * 页头：标题行（标题 + 动作区）位于内容卡片顶部的 48px 页头行（`layout.css`
+ * 页头：标题行（标题 + 动作区）位于内容卡片顶部的固定页头行（`layout.css`
  * 的 `.page-head`），其后依次是返回链接、副标题、children。顺序不能倒，否则吸顶落不进去。
  *
  * `data-tauri-drag-region="deep"` 让页头空白处也能拖动窗口：取 `deep` 而非裸值——
@@ -62,28 +62,21 @@ export default function PageHeader(props: HeaderProps) {
 }
 
 function HeaderBar({ title, icon, navigation, actions, panel }: HeaderProps & { panel: ReturnType<typeof useDetailPanel> }) {
-  // 右栏打开时，操作区按右栏宽度切分；没有子页导航的详情页同样适用。
-  const alignPanel = Boolean(panel?.docked);
   return (
-    <>
-      <div className={`page-head${alignPanel ? " page-head-panel-open" : ""}`} data-tauri-drag-region="deep"
-        style={alignPanel ? { "--detail-panel-width": `${panel!.width}px` } as CSSProperties : undefined}>
-        <h1
-          className="page-title"
-          data-tauri-drag-region="false"
-          title={title || undefined}
-        >
-          {icon && <span className="page-title-icon" aria-hidden="true">{icon}</span>}
-          <span className="page-title-text">{title}</span>
-        </h1>
-        <div className="actions">
-          {navigation && <div className="page-head-group page-head-navigation">{navigation}</div>}
-          <div className="page-head-trailing">
-            {actions && <div className="page-head-group">{actions}</div>}
-            <DetailPanelToggle panel={panel} />
-          </div>
-        </div>
+    <div className={`page-head${panel ? " page-head-detail" : ""}`} data-tauri-drag-region="deep">
+      <h1
+        className="page-title"
+        data-tauri-drag-region="false"
+        title={title || undefined}
+      >
+        {icon && <span className="page-title-icon" aria-hidden="true">{icon}</span>}
+        <span className="page-title-text">{title}</span>
+      </h1>
+      <div className="actions">
+        {navigation && <div className="page-head-group page-head-navigation">{navigation}</div>}
+        {actions && <div className="page-head-group page-head-trailing">{actions}</div>}
       </div>
-    </>
+      <DetailPanelToggle panel={panel} />
+    </div>
   );
 }

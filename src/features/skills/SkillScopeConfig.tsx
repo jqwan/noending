@@ -87,7 +87,7 @@ export default function SkillScopeConfig({ projectId, workspacePaths = [], navig
     }
   };
 
-  return <DetailSection sectionId="skills" label="技能" title={<>
+  return <DetailSection sectionId="skills" className="detail-async-list" label="技能" title={<>
         <Icon name="skill" />
         <span>技能{!loading && `（${visibleRows.length}）`}</span>
       </>} actions={<><button type="button" className="btn ghost icon-button small" title="配置技能" aria-label="配置技能" disabled={loading} onClick={() => setAdding(true)}>

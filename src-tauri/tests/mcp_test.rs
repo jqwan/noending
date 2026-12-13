@@ -1030,13 +1030,24 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
         );
         assert!(!worker.ok("team_show", json!({})).to_string().contains(id));
         for (tool, args) in [
+            ("session_messages", json!({"id":"hidden"})),
+            ("object_get", json!({"kind":"project","id":"outside"})),
+        ] {
+            if session == "member" {
+                worker.ok(tool, args);
+            } else {
+                assert_eq!(
+                    worker.call(tool, args)["error"]["code"],
+                    "permission_denied"
+                );
+            }
+        }
+        for (tool, args) in [
             ("summary_get", target.clone()),
             ("summary_context", target.clone()),
             ("freshness", target.clone()),
             ("room_resolve", items.clone()),
             ("room_messages", json!({"room":"restricted"})),
-            ("session_messages", json!({"id":"hidden"})),
-            ("object_get", json!({"kind":"project","id":"outside"})),
             ("task_update", json!({"id":id,"title":"改目标"})),
             ("task_projects_set", json!({"id":id,"projects":["own"]})),
             (
@@ -3607,7 +3618,7 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     let peer = conversation(Some("archive"), "private-peer");
     let system = conversation(Some("system-path"), "system-secret");
     let alone = conversation(None, "unassigned");
-    let _host = support::session_desktop(&f.home, &[&one, &two, &alone, &system, "manager"]);
+    let _host = support::session_desktop(&f.home, &[&one, &two, &alone, &system, &peer, "manager"]);
     let mut ordinary = f.start_as(&one);
     let mut manager = f.start_as("manager");
     let mut unassigned = f.start_as(&alone);
@@ -3675,8 +3686,8 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
     );
     system_client.finish();
     assert_eq!(
-        manager.call("session_messages", message(&system))["error"]["code"],
-        "permission_denied"
+        manager.ok("session_messages", message(&system))["messages"][0]["content"],
+        "needle system-secret"
     );
     assert_eq!(
         manager.ok(
@@ -3686,8 +3697,8 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         "noending-system"
     );
     assert_eq!(
-        manager.ok("session_search", json!({"query":"system-secret"}))["items"],
-        json!([])
+        manager.ok("session_search", json!({"query":"system-secret"}))["items"][0]["session_id"],
+        system
     );
     let context = |id: &str| json!({"kind":"session","id":id,"mode":"regenerate"});
     assert_eq!(
@@ -3716,15 +3727,75 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         .find(|p| p["kind"] == "chief")
         .unwrap();
     assert_eq!(
-        manager.call("session_messages", message(&other))["error"]["code"],
-        "permission_denied"
+        manager.ok("session_messages", message(&other))["messages"][0]["content"],
+        "needle B"
     );
     assert_eq!(
         manager.ok("summary_get", summary(&other))["summary"]["items"][0]["title"],
         "needle B"
     );
-    let cli_read = |id: &str| {
-        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &one)
+    // This registered agent has never held a position or joined the team.
+    let mut guest = f.start_as(&peer);
+    support::summary::seed_summary(
+        &db,
+        "project",
+        "b",
+        1,
+        noending_lib::domain::Summary::single("project summary B"),
+    )
+    .unwrap();
+    assert_eq!(
+        guest.ok("summary_get", json!({"kind":"project","id":"b"}))["summary"]["items"][0]["title"],
+        "project summary B"
+    );
+    assert_eq!(
+        guest.ok(
+            "summary_search",
+            json!({"kind":"project","query":"project summary B"})
+        )["items"][0]["id"],
+        "b"
+    );
+    let rights = guest.ok("session_permissions", json!({"project":"b"}));
+    assert_eq!(rights["project"]["read_history"], true);
+    assert_eq!(rights["project"]["manage"], false);
+    assert_eq!(
+        guest.ok("session_messages", message(&other))["messages"][0]["content"],
+        "needle B"
+    );
+    assert_eq!(
+        guest.ok("summary_get", summary(&two))["summary"]["items"][0]["title"],
+        "needle A2"
+    );
+    for tool in ["session_search", "summary_search"] {
+        let page = guest.ok(tool, json!({"query":"needle"}));
+        let field = if tool == "session_search" {
+            "session_id"
+        } else {
+            "id"
+        };
+        let found = page["items"].as_array().unwrap();
+        assert!(
+            found.iter().any(|item| item[field] == other),
+            "{tool}: {page}"
+        );
+        assert!(!found.iter().any(|item| item[field] == alone));
+    }
+    for (tool, args) in [
+        ("session_messages", message("manager")),
+        ("summary_get", summary("manager")),
+        ("session_messages", message(&alone)),
+        ("summary_context", context(&other)),
+        ("session_terminals", json!({"session":other})),
+        ("project_rename", json!({"id":"b","name":"forbidden"})),
+    ] {
+        assert_eq!(
+            guest.call(tool, args)["error"]["code"],
+            "permission_denied",
+            "{tool}"
+        );
+    }
+    let cli_read = |actor: &str, id: &str| {
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), actor)
             .arg("--home")
             .arg(&f.home.root)
             .args(["session", "messages", id])
@@ -3732,9 +3803,9 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
             .unwrap();
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    assert_eq!(cli_read(&other)["error"]["code"], "permission_denied");
+    assert_eq!(cli_read(&one, &other)["error"]["code"], "permission_denied");
     assert_eq!(
-        cli_read(&two)["data"]["messages"][0]["content"],
+        cli_read(&one, &two)["data"]["messages"][0]["content"],
         "needle A2"
     );
 
@@ -3752,6 +3823,17 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         ordinary.ok("object_count", json!({"kind":"task","assigned":true}))["count"],
         0
     );
+    assert_eq!(
+        cli_read(&peer, &other)["data"]["messages"][0]["content"],
+        "needle B"
+    );
+    noending_lib::workspace::project::set_project_archived(&db, "archive", true).unwrap();
+    assert_eq!(
+        guest.call("session_messages", message(&other))["error"]["code"],
+        "permission_denied"
+    );
+    noending_lib::workspace::project::set_project_archived(&db, "archive", false).unwrap();
+    guest.finish();
     let members = json!([{"session_id":one,"wake_method":"desktop"},{"session_id":peer,"wake_method":"desktop"}]);
     db.write()
         .execute(
@@ -3800,7 +3882,11 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         manager.ok("session_messages", message(&one))["messages"][0]["content"],
         "needle A1"
     );
-    for hidden in [&two, &other, &peer] {
+    for readable in [&two, &other] {
+        manager.ok("session_messages", message(readable));
+        manager.ok("summary_get", summary(readable));
+    }
+    for hidden in [&alone, &peer] {
         assert_eq!(
             manager.call("session_messages", message(hidden))["error"]["code"],
             "permission_denied"
@@ -3821,8 +3907,8 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         json!([{"id":"a","name":"Project A"},{"id":"b","name":"Project B"}])
     );
     assert_eq!(
-        manager.call("object_get", json!({"kind":"project","id":"a"}))["error"]["code"],
-        "permission_denied"
+        manager.ok("object_get", json!({"kind":"project","id":"a"}))["project"]["id"],
+        "a"
     );
     let first_member = json!([{"session_id":"manager","wake_method":"desktop"}]);
     db.write()
@@ -3918,8 +4004,8 @@ fn history_scope_filters_pages_counts_search_and_rechecks_materials_after_dismis
         "needle B"
     );
     assert_eq!(
-        manager.call("session_messages", message(&one))["error"]["code"],
-        "permission_denied"
+        manager.ok("session_messages", message(&one))["messages"][0]["content"],
+        "needle A1"
     );
     assert_eq!(
         manager.call("session_messages", message(&peer))["error"]["code"],

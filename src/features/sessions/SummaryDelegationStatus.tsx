@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../../api";
+import { summaryReceipts } from "./sessionDetailCache";
 import { EVT_SYNCED } from "../../app/routes";
 import type { SummaryDelegation, SummaryTargetKind } from "../../types";
 import { sessionDisplayTitle } from "./sessionDisplay";
@@ -13,24 +13,23 @@ const labels = {
 export default function SummaryDelegationStatus({ kind, id, onSaved }: {
   kind: SummaryTargetKind; id: string; onSaved: () => void;
 }) {
-  const [receipt, setReceipt] = useState<SummaryDelegation | null>(null);
+  const receipt = summaryReceipts[kind].useValue(id);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     let request = 0;
-    let previous: SummaryDelegation | null = null;
+    let previous = summaryReceipts[kind].get(id);
     let timer: number | undefined;
     const refresh = async () => {
       window.clearTimeout(timer);
       const seq = ++request;
       try {
-        const next = await api.latestSummaryDelegation(kind, id);
+        const next = await summaryReceipts[kind].refresh(id);
         if (!active || seq !== request) return;
         if (previous && next?.state === "saved" &&
             (previous.message_id !== next.message_id || previous.state !== "saved")) onSaved();
         previous = next;
-        setReceipt(next);
         setError("");
         // Reading mail or writing a CLI receipt need not change the summary itself.
         if (next && ["delivered", "read", "submitting"].includes(next.state)) {

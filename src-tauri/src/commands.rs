@@ -1304,8 +1304,15 @@ pub fn terminal_set_managed(
     terminal_id: String,
     identity_revision: u64,
     managed: bool,
+    confirmed_draft_revision: Option<u64>,
 ) -> Result<crate::terminal::notifications::NotificationSnapshot> {
-    terminal.set_managed(&state.db, &terminal_id, identity_revision, managed)
+    terminal.set_managed_with_confirmation(
+        &state.db,
+        &terminal_id,
+        identity_revision,
+        managed,
+        confirmed_draft_revision,
+    )
 }
 #[tauri::command]
 pub async fn terminal_send_message(
@@ -1347,21 +1354,6 @@ pub fn mailbox_edit(
             revision,
             body.as_deref(),
         )
-}
-
-#[tauri::command]
-pub fn terminal_management_hint(state: State<AppState>, skip: Option<bool>) -> Result<bool> {
-    if let Some(skip) = skip {
-        state.db.set_setting(
-            "mailbox.skip_notification_hint",
-            if skip { "true" } else { "false" },
-        )?;
-    }
-    Ok(state
-        .db
-        .get_setting("mailbox.skip_notification_hint")?
-        .as_deref()
-        == Some("true"))
 }
 
 #[tauri::command]

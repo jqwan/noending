@@ -1,13 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
+import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { copyToClipboard } from "../../components/common";
+import PageHeader, { PageHeaderHost } from "../../layout/PageHeader";
+import { useSessionFiles } from "../sessions/useSessionFiles";
 import { viewState } from "../../hooks/useViewState";
 import type { ProjectFilePreview, ProjectFileRoots } from "../../types";
 import { ProjectFilesPane } from "./ProjectFilesPane";
 
 vi.mock("../../api", () => ({
-  api: { listProjectFiles: vi.fn(), readProjectFile: vi.fn(), getProjectFileRevision: vi.fn(), locateProjectFile: vi.fn() },
+  api: { getProjectFileRoots: vi.fn(), listProjectFiles: vi.fn(), readProjectFile: vi.fn(), getProjectFileRevision: vi.fn(), locateProjectFile: vi.fn() },
 }));
 vi.mock("../../components/common", async importOriginal => {
   const actual = await importOriginal<typeof import("../../components/common")>();
@@ -31,7 +34,116 @@ beforeEach(() => {
   vi.mocked(api.locateProjectFile).mockReset().mockResolvedValue([]);
   vi.mocked(copyToClipboard).mockClear();
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function SessionPage({ id, terminal, connecting }: { id: string; terminal?: boolean; connecting?: boolean }) {
+  const files = useSessionFiles(connecting ? null : id, project.project.id, null);
+  return <DetailPanelProvider kind={terminal ? "terminal" : "session"} fileContext={files}
+    connectingSessionId={connecting ? id : undefined}>
+    <PageHeader title={id} />
+    <DetailLayout panel={<span>资料内容</span>}>正文</DetailLayout>
+  </DetailPanelProvider>;
+}
+
+it("keeps a reader across session subpages, hiding it until the terminal confirms its binding", async () => {
+  vi.mocked(api.getProjectFileRoots).mockReset().mockResolvedValueOnce(project)
+    .mockImplementation(() => new Promise(() => {}));
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [{ name: "a.ts", kind: "file" }], next_cursor: null });
+  vi.mocked(api.readProjectFile).mockResolvedValue(preview("当前会话的文件"));
+  const page = render(<PageHeaderHost><SessionPage key="overview" id="one" /></PageHeaderHost>);
+  fireEvent.click(await screen.findByRole("button", { name: "文件" }));
+  fireEvent.click(await screen.findByRole("button", { name: "a.ts" }));
+  const reader = await screen.findByRole("region", { name: "预览内容" });
+  reader.scrollTop = 120;
+  fireEvent.scroll(reader);
+  const listCalls = vi.mocked(api.listProjectFiles).mock.calls.length;
+  page.rerender(<PageHeaderHost><SessionPage key="chat" id="one" /></PageHeaderHost>);
+  expect(screen.getByRole("region", { name: "预览内容" })).toBe(reader);
+  page.rerender(<PageHeaderHost><SessionPage key="terminal" terminal id="one" connecting /></PageHeaderHost>);
+  expect(reader.isConnected).toBe(true);
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "文件" })).toBeNull();
+  page.rerender(<PageHeaderHost><SessionPage key="terminal" terminal id="one" /></PageHeaderHost>);
+  expect(screen.getByRole("region", { name: "预览内容" })).toBe(reader);
+  expect(reader.scrollTop).toBe(120);
+  fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
+  expect(screen.queryByRole("button", { name: "浏览文件" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
+  expect(screen.getByRole("button", { name: "文件" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("region", { name: "预览内容" })).toBe(reader);
+  expect(reader.scrollTop).toBe(120);
+  expect(api.listProjectFiles).toHaveBeenCalledTimes(listCalls);
+  expect(api.readProjectFile).toHaveBeenCalledTimes(1);
+  page.rerender(<PageHeaderHost><SessionPage key="terminal" terminal id="two" /></PageHeaderHost>);
+  expect(reader.isConnected).toBe(false);
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBeNull();
+});
+
+it.each(["project", "session"])("keeps the loaded %s file view ready across detail tab switches", async kind => {
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [{ name: "a.ts", kind: "file" }], next_cursor: null });
+  vi.mocked(api.readProjectFile).mockResolvedValue(preview(Array.from({ length: 160 }, (_, i) => "Row " + i).join("\n")));
+  let measure!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private notify: () => void) {}
+    observe(node: HTMLElement) { if (node.classList.contains("project-files-content")) measure = this.notify; }
+    disconnect() {}
+  });
+  render(<DetailPanelProvider kind={kind} fileContext={{ project, scopeKey: kind + ":1" }}>
+    <DetailLayout panel={<input aria-label="详情草稿" />}>正文</DetailLayout>
+  </DetailPanelProvider>);
+  const files = screen.getByRole("button", { name: "文件" });
+  expect(api.listProjectFiles).not.toHaveBeenCalled();
+  fireEvent.click(files);
+  fireEvent.click(await screen.findByRole("button", { name: "a.ts" }));
+  const content = await screen.findByRole("region", { name: "预览内容" });
+  content.scrollTop = 1600;
+  fireEvent.scroll(content);
+  expect(within(content).getByRole("button", { name: "第 81 行" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "资料" }));
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "打开路径" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "详情草稿" })).toBeTruthy();
+  // display:none 时隐藏区域的 scrollTop 读数为零，不能据此切换到文件开头。
+  content.scrollTop = 0;
+  fireEvent.scroll(content);
+  act(() => measure());
+
+  fireEvent.click(files);
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBe(content);
+  expect(within(content).getByRole("button", { name: "第 81 行" })).toBeTruthy();
+
+  // 快速切换时，滚动事件和尺寸通知都可能来不及在隐藏前送达。
+  Object.defineProperty(content, "clientHeight", { value: 260 });
+  content.scrollTop = 2400;
+  fireEvent.click(screen.getByRole("button", { name: "资料" }));
+  fireEvent.click(files);
+  expect(within(content).getByRole("button", { name: "第 121 行" })).toBeTruthy();
+  expect(api.listProjectFiles).toHaveBeenCalledTimes(1);
+  expect(api.readProjectFile).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "关闭文件预览" }));
+  expect(content.isConnected).toBe(false);
+});
+
+it("keeps a scrolled directory in place and releases it when the session changes", async () => {
+  const page = (scopeKey: string) => <DetailPanelProvider kind="session" fileContext={{ project, scopeKey }}>
+    <DetailLayout panel="详情内容">正文</DetailLayout>
+  </DetailPanelProvider>;
+  const { rerender } = render(page("session:one"));
+  const files = screen.getByRole("button", { name: "文件" });
+  fireEvent.click(files);
+  await screen.findByText("空目录");
+  const tree = screen.getByRole("region", { name: "文件目录" });
+  tree.scrollTop = 840;
+  fireEvent.click(screen.getByRole("button", { name: "资料" }));
+  fireEvent.click(files);
+  expect(document.activeElement).toBe(files);
+  expect(screen.getByRole("region", { name: "文件目录" })).toBe(tree);
+  fireEvent.click(screen.getByRole("button", { name: "资料" }));
+  rerender(page("session:two"));
+  expect(tree.isConnected).toBe(false);
+  expect(api.listProjectFiles).toHaveBeenCalledTimes(1);
+});
 
 it("reads project roots and directory pages on demand and never sends an unavailable entry for preview", async () => {
   vi.mocked(api.listProjectFiles).mockImplementation(async (_project, root, path, cursor) => {
@@ -327,4 +439,27 @@ it("preserves text, selection offsets and one cross-token search mark in a color
   expect(empty.querySelector("[data-file-column]")?.textContent).toBe("");
   expect(Array.from(content.querySelectorAll("code"), node => node.textContent).join("\n")).toBe(source + "\n\n" + long);
   expect(api.readProjectFile).toHaveBeenCalledTimes(1);
+});
+
+it("closes just the reader and reopens a recent file in its original root without reloading the tree", async () => {
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [{ name: "README.md", kind: "file" }], next_cursor: null });
+  vi.mocked(api.readProjectFile).mockResolvedValue(preview("项目说明"));
+  const pane = (scopeKey: string) => <ProjectFilesPane project={project} scopeKey={scopeKey} />;
+  const view = render(pane("session:one"));
+  const tree = screen.getByRole("region", { name: "文件目录" });
+  fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
+  await screen.findByRole("region", { name: "预览内容" });
+  fireEvent.click(screen.getByRole("button", { name: "关闭文件预览" }));
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBeNull();
+  expect(screen.getByRole("region", { name: "文件目录" })).toBe(tree);
+  const recent = within(screen.getByRole("group", { name: "最近打开" }));
+  fireEvent.click(recent.getByRole("button", { name: "/main/repo/README.md" }));
+  await screen.findByRole("region", { name: "预览内容" });
+  expect(api.listProjectFiles).toHaveBeenCalledTimes(1);
+  expect(api.readProjectFile).toHaveBeenCalledTimes(2);
+  expect(api.readProjectFile).toHaveBeenLastCalledWith("p1", "main", ["README.md"]);
+  view.rerender(pane("session:two"));
+  await screen.findByRole("button", { name: "README.md" });
+  expect(screen.queryByRole("group", { name: "最近打开" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "预览内容" })).toBeNull();
 });

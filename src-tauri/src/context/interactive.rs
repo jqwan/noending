@@ -640,7 +640,7 @@ fn authorize_input(db: &Db, scope: &Scope, access: &crate::cli::access::Access) 
             && scope
                 .sessions
                 .iter()
-                .all(|snapshot| access.session_read(&snapshot.session.id)),
+                .all(|snapshot| access.base_session_access(&snapshot.session.id)),
     )?;
     if let Some(snapshot) = &scope.collaboration {
         access.require(snapshot.readable_by(&db.read(), &access.session)?)?;

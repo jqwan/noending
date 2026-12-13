@@ -1,3 +1,5 @@
+import PageActionMenu from "../../components/PageActionMenu";
+import { PopupMenuItem } from "../../components/PopupMenu";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { invalidateTargets } from "../../app/removedTargets";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,7 +16,7 @@ import { useMailbox, isTerminalReply } from "./useMailbox";
 import { DesktopContinueButton } from "./SessionHeaderActions";
 import SessionSearchButton from "./SessionSearchButton";
 import TerminalManagementControl from "./TerminalManagementControl";
-import { openSessionTerminal } from "./continueDesktop";
+import { openSessionTerminal, useToolStatus } from "./continueDesktop";
 import { preferredTerminal, terminalDestination } from "./sessionNavigation";
 import { copyToClipboard, Modal } from "../../components/common";
 import DialogActions from "../../components/DialogActions";
@@ -394,6 +396,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   // attach 回来前用路由种子，避免首帧丢失图标。
   const headerTitle = boundTitle ?? (boundSessionId ? "" : "新会话");
   const headerAgent = snapshot?.agent ?? initialTool ?? null;
+  const toolStatus = useToolStatus(Boolean(boundSessionId && headerAgent));
   const meta = sessionMeta?.id === boundSessionId ? sessionMeta : null;
   const fileContext = useSessionFiles(identity.revision >= 0 ? boundSessionId : null, meta?.projectId ?? null, identity.cwd);
   const [fileRequest, setFileRequest] = useState<{ sequence: number; text: string; cwd: string | null; revision: number; projectId: string } | null>(null);
@@ -434,6 +437,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
 
   return (
     <DetailPanelProvider kind="terminal" fileContext={fileContext}
+      connectingSessionId={state.kind === "loading" ? initialSessionId : undefined}
       fileRequest={fileRequest?.revision === identity.revision && fileRequest.projectId === fileContext?.project.project.id ? fileRequest : null}
       hint={mailboxNotification?.managed ? "终端已自动托管，可从右侧栏发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
       <PageHeader
@@ -449,17 +453,21 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
                 notification={mailboxNotification} apply={applyNotification}
                 disabled={busy || state.kind !== "ready" || exited || mailboxNotification.identity_revision !== identity.revision} />
             )}
-            {boundSessionId && headerAgent && <DesktopContinueButton sessionId={boundSessionId} agent={headerAgent}
-              sourceKind={meta?.sourceKind} archived={meta?.archived ?? false} />}
-
-            <button type="button" className="btn ghost icon-button" aria-label={recoveryLabel} title={recoveryUnavailable ?? recoveryLabel}
-              aria-busy={operation === "restart" || operation === "continue"} disabled={busy || !!recoveryUnavailable}
-              onClick={() => exited ? void recoverTerminal("continue") : setRestartConfirmation(identity.revision)}>
-              <Icon name={exited && operation === null ? "play" : "refresh"} />
-            </button>
-            <button className="btn ghost icon-button" aria-label={exited ? "移除终端" : "关闭终端"}
-              title={exited ? "移除终端" : "关闭当前终端"} disabled={busy || state.kind === "loading"}
-              onClick={() => void closeTerminal()}><Icon name="close" /></button>
+            {exited && <button type="button" className="btn ghost icon-button" aria-label={recoveryLabel} title={recoveryUnavailable ?? recoveryLabel}
+              aria-busy={operation === "continue"} disabled={busy || !!recoveryUnavailable} onClick={() => void recoverTerminal("continue")}>
+              <Icon name={operation === null ? "play" : "refresh"} />
+            </button>}
+            <PageActionMenu busy={operation === "restart"}>
+              {boundSessionId && headerAgent && <DesktopContinueButton menu toolStatus={toolStatus} sessionId={boundSessionId} agent={headerAgent}
+                sourceKind={meta?.sourceKind} archived={meta?.archived ?? false} />}
+              {!exited && <PopupMenuItem role="menuitem" title={recoveryUnavailable ?? recoveryLabel}
+                aria-busy={operation === "restart"} disabled={busy || !!recoveryUnavailable} onClick={() => setRestartConfirmation(identity.revision)}>
+                <Icon name="refresh" />{recoveryLabel}
+              </PopupMenuItem>}
+              <PopupMenuItem role="menuitem" disabled={busy || state.kind === "loading"} onClick={() => void closeTerminal()}>
+                <Icon name="close" />{exited ? "移除终端" : "关闭终端"}
+              </PopupMenuItem>
+            </PageActionMenu>
           </>
         }
       />
@@ -474,7 +482,9 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
         </Modal>
       )}
 
-      {state.kind === "loading" && <div className="empty">正在连接内嵌终端…</div>}
+      {state.kind === "loading" && <DetailLayout label="终端详情栏" panel={<div className="empty">正在确认会话…</div>}>
+        <div className="empty">正在连接内嵌终端…</div>
+      </DetailLayout>}
       {state.kind === "error" && (
         <div className="empty">
           内嵌终端不可用。

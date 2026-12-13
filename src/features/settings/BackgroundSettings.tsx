@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../api";
+import type { BackgroundStatus } from "../../types";
 import { EVT_TERMINALS, EVT_TERMINAL_ACTIVITY, onEvent } from "../../app/routes";
 import { Modal } from "../../components/common";
 import { DetailLoading } from "../../components/DetailSection";
@@ -21,7 +22,8 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
   const status = resource.useValue("settings");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [confirming, setConfirming] = useState<"restart" | "quit" | null>(null);
+  // Keep the reviewed set fixed while terminal activity refreshes the page.
+  const [confirming, setConfirming] = useState<BackgroundStatus | "quit" | null>(null);
 
   function load() {
     setError("");
@@ -49,15 +51,14 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
     }
   }
 
-  const restarting = confirming === "restart";
-  const restartHint = status && (status.busy_reason
-    || (!status.ready && "后台正在切换，请稍后再试。"));
-  const blocked = !status || !!restartHint;
+  const restart = confirming === "quit" ? null : confirming;
+  const restartHint = status && !status.ready ? "后台正在切换，请稍后再试。" : null;
+  const blocked = !status?.ready;
   function confirm() {
-    if (busy || !confirming || (restarting && blocked)) return;
+    if (busy || !confirming || (restart && blocked)) return;
     setBusy(true);
     setError("");
-    void (restarting ? api.backgroundRestart() : api.backgroundQuit()).catch(reason => {
+    void (restart ? api.backgroundRestart(restart.terminal_ids) : api.backgroundQuit()).catch(reason => {
       setConfirming(null);
       setError(String(reason));
       setBusy(false);
@@ -78,7 +79,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
       <div className="background-actions">
         <button type="button" className="btn small" disabled={busy || blocked}
           aria-describedby={restartHint ? "background-busy" : undefined}
-          onClick={() => setConfirming("restart")}>重启后台</button>
+          onClick={() => status && setConfirming(status)}>重启后台</button>
         <button type="button" className="btn ghost danger small" disabled={busy} onClick={() => setConfirming("quit")}>
           <Icon name="power" />完全退出
         </button>
@@ -118,15 +119,17 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
           onChange={event => void update("start_on_login", event.currentTarget.checked)} />
       </label>
     </div>}
-    {confirming && <Modal title={restarting ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
-      {restarting
-        ? <p>{restartHint || "重启会关闭空闲的内嵌终端，保留会话记录。来信唤醒、定时指令、心跳和远程联机会短暂停顿。"}</p>
-        : <p>正在运行的内嵌终端将结束，定时指令、心跳和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
+    {confirming && <Modal title={restart ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
+      {restart ? <>
+        {restart.terminals > 0 && <p>重启将结束 {restart.terminals} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后需手动续接会话。</p>}
+        <p>会话记录会保留。来信唤醒、定时指令、心跳和远程联机会短暂停顿。</p>
+        {restartHint && <Notice tone="warning">{restartHint}</Notice>}
+      </> : <p>正在运行的内嵌终端将结束，定时指令、心跳和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
       <DialogActions>
         <button className="btn" disabled={busy} onClick={() => setConfirming(null)}>取消</button>
-        <button className={restarting ? "btn primary" : "btn danger"}
-          disabled={busy || (restarting && blocked)} onClick={confirm}>
-          {restarting ? (busy ? "正在重启…" : "确认重启") : (busy ? "正在退出…" : "确认退出")}
+        <button className={restart?.terminals === 0 ? "btn primary" : "btn danger"}
+          disabled={busy || (!!restart && blocked)} onClick={confirm}>
+          {restart ? (busy ? "正在重启…" : "确认重启") : (busy ? "正在退出…" : "确认退出")}
         </button>
       </DialogActions>
     </Modal>}

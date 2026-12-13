@@ -725,8 +725,10 @@ describe("ProjectDetail", () => {
     });
     vi.mocked(api.deleteProjectPermanently).mockResolvedValue({ warnings: [] });
     render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
-    fireEvent.click(await screen.findByRole("button", { name: "归档项目" }));
-    fireEvent.click(await screen.findByRole("button", { name: "永久删除项目" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "归档项目" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "永久删除项目" }));
     expect(screen.getByText(/档案目录及其中的文件也会永久删除/)).toBeTruthy();
     expect(api.deleteProjectPermanently).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
@@ -758,7 +760,8 @@ describe("ProjectDetail", () => {
     fireEvent.click(sessions.getByRole("button", { name: "新建会话" }));
     expect(navigate).toHaveBeenCalledWith({ view: "new-session", projectId: "noending-system" });
     expect(screen.getByRole("button", { name: "重命名" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "归档项目" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("menuitem", { name: "归档项目" })).toBeTruthy();
   });
 
   it("uses the same project route when directories are missing", async () => {
@@ -1204,11 +1207,11 @@ it("opens project files inside the existing details sidebar and restores project
   vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
   vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
   render(<ProjectDetail projectId="p1" navigate={navigate} />);
-  const launcher = await screen.findByRole("button", { name: "浏览文件" });
+  const launcher = await screen.findByRole("button", { name: "文件" });
   expect(api.listProjectFiles).not.toHaveBeenCalled();
   fireEvent.click(launcher);
   const side = screen.getByRole("complementary", { name: "详情栏" });
   expect(await within(side).findByText("空目录")).toBeTruthy();
-  fireEvent.click(within(side).getByRole("button", { name: "详情" }));
+  fireEvent.click(screen.getByRole("button", { name: "资料" }));
   expect(within(side).getByRole("heading", { name: "属性" })).toBeTruthy();
 });

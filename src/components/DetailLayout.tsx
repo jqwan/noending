@@ -1,6 +1,7 @@
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { booleanPreference, useViewPreference, useViewState } from "../hooks/useViewState";
+import { detailFilesKey, detailPanelPreference, drawerBreakpoint } from "./detailPreferences";
+import { useViewPreference, useViewState } from "../hooks/useViewState";
 import PanelToggle from "./PanelToggle";
 import PanelResizer from "./PanelResizer";
 import Icon from "./Icon";
@@ -13,22 +14,25 @@ type FileControls = {
   context: FilePanelContext;
   request?: ProjectFileOpenRequest | null;
   showing: boolean;
-  temporary: boolean;
   focused: boolean;
+  onVisible: () => void;
   show: (trigger?: HTMLElement) => void;
   details: () => void;
-  dismiss: () => void;
-  pin: () => void;
   focus: () => void;
 };
 
 type Panel = {
   files?: FileControls;
-  docked: boolean;
+  connectingSessionId?: string;
   kind: string;
   group: string;
   open: boolean;
   width: number;
+  maxWidth: number;
+  drawer: boolean;
+  setAvailable: (value: number) => void;
+  heading: HTMLDivElement | null;
+  setHeading: (target: HTMLDivElement | null) => void;
   resize: (width: number) => void;
   id: string;
   toggle: () => void;
@@ -41,52 +45,56 @@ const PanelContext = createContext<Panel | null>(null);
 const SectionKindContext = createContext<string | null>(null);
 const BadgeContext = createContext<HTMLElement | null>(null);
 const FooterContext = createContext<HTMLElement | null>(null);
-const validFileWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 1000;
-const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 480;
+const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 1000;
+const mainMinimum = 388;
 
-export function DetailPanelProvider({ kind, children, hint, enabled = true, fileContext, fileRequest }: {
+export function DetailPanelProvider({ kind, children, hint, enabled = true, fileContext, fileRequest, connectingSessionId }: {
+  connectingSessionId?: string;
   kind: string; children: ReactNode; hint?: string; enabled?: boolean; fileContext?: FilePanelContext | null; fileRequest?: ProjectFileOpenRequest | null;
 }) {
   // 同组子页共用右栏及其卡片偏好，主区卡片仍使用各自页面类型。
   const group = kind === "collaboration" ? "task" : kind === "terminal" ? "session" : kind;
-  const [open, setOpen] = useViewPreference(`details.${group}.panel`, !(window.matchMedia?.("(max-width: 900px)").matches ?? false), booleanPreference);
+  const [open, setOpen] = useViewPreference(...detailPanelPreference(group));
   const [detailWidth, setDetailWidth] = useViewPreference(`details.${group}.panelWidth`, 360, validWidth);
   const files = fileContext;
   const scope = files?.scopeKey ?? group;
-  const [showFiles, setShowFiles] = useViewState(`details.${scope}.files`, false);
-  const [overlayOpen, setOverlayOpen] = useViewState(`details.${scope}.fileOverlay`, false);
+  const [showFiles, setShowFiles] = useViewState(detailFilesKey(scope), false);
   const [focusScope, setFocusScope] = useState<string | null>(null);
-  const [fileWidth, setFileWidth] = useViewPreference(`details.${group}.fileWidth`, detailWidth, validFileWidth);
+  const [available, setAvailable] = useState(0);
+  const [heading, setHeading] = useState<HTMLDivElement | null>(null);
   const showing = Boolean(files && showFiles);
-  const temporary = showing && !open && overlayOpen;
   const focused = showing && focusScope === scope;
-  const [usingFileWidth, setUsingFileWidth] = useViewState(`details.${scope}.resizedFiles`, false);
-  const width = showing && usingFileWidth ? fileWidth : detailWidth;
+  // 标题、正文和拖动手柄使用同一个可见宽度。临时缩小窗口不覆盖用户偏好。
+  const drawer = available > 0 && available <= drawerBreakpoint;
+  const limit = group === "session" || group === "project" ? 1000 : 480;
+  const maxWidth = available && !drawer ? Math.min(limit, available - mainMinimum) : limit;
+  const width = Math.min(detailWidth, maxWidth);
   const origin = useRef<HTMLElement | null>(null);
   const focusOnOpen = useRef(false);
   const handled = useRef<ProjectFileOpenRequest | null>(null);
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
   const element = useRef<HTMLElement>(null);
+  const inPanel = (target: Element | null) => element.current?.contains(target) || heading?.contains(target);
   const focusFilePane = () => {
     const pane = element.current;
     const preview = pane?.querySelector<HTMLElement>('.project-files[data-reading="true"] .project-files-preview');
     const target = preview?.querySelector<HTMLElement>(".project-files-content") ?? preview?.querySelector<HTMLElement>(".project-files-reader")
-      ?? pane?.querySelector<HTMLElement>(".project-files-tree") ?? pane?.querySelector<HTMLElement>("[data-file-focus]");
+      ?? pane?.querySelector<HTMLElement>(".project-files-tree") ?? (heading ?? pane)?.querySelector<HTMLElement>("[data-file-focus]");
+    // 切回已滚动的目录时让焦点留在切换按钮，避免目录把首行滚回视口。
+    if (target?.classList.contains("project-files-tree") && target.scrollTop && inPanel(origin.current)) {
+      origin.current?.focus({ preventScroll: true });
+      return;
+    }
     target?.focus({ preventScroll: true });
   };
   const openFiles = (trigger?: HTMLElement) => {
     if (!files) return;
-    if (trigger && (!showing || !element.current?.contains(trigger))) origin.current = trigger;
-    if (showing && (open || temporary)) {
-      focusFilePane();
-    } else {
-      // A link must leave the running terminal at its current width.
-      if (open) setUsingFileWidth(false);
-    }
-    focusOnOpen.current = !showing || (!open && !temporary);
+    if (trigger && (!showing || !inPanel(trigger))) origin.current = trigger;
+    if (showing && open) focusFilePane();
+    focusOnOpen.current = !showing || !open;
     setShowFiles(true);
-    if (!open) setOverlayOpen(true);
+    if (!open) setOpen(true);
   };
   useLayoutEffect(() => {
     if (!fileRequest || !files || handled.current === fileRequest) return;
@@ -94,53 +102,37 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, file
     const terminalInput = element.current?.closest(".detail-workspace")?.querySelector<HTMLElement>(".xterm textarea");
     openFiles(terminalInput ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined));
   }, [fileRequest, files?.scopeKey]);
-  useLayoutEffect(() => {
-    if (!showing || !focusOnOpen.current || (!open && !temporary)) return;
+  const onVisible = () => {
+    if (!focusOnOpen.current) return;
     focusOnOpen.current = false;
     focusFilePane();
-  }, [showing, open, temporary, fileRequest]);
+  };
   const restoreFocus = () => {
     const target = origin.current;
     (target?.isConnected && target !== document.body ? target : button.current)?.focus();
   };
   const details = () => {
     setFocusScope(null);
-    setOverlayOpen(false);
     setShowFiles(false);
-  };
-  const dismissFiles = () => {
-    details();
-    restoreFocus();
   };
   const close = () => {
     if (focused) {
       setFocusScope(null);
-      element.current?.querySelector<HTMLButtonElement>("[data-file-focus]")?.focus();
+      (heading ?? element.current)?.querySelector<HTMLButtonElement>("[data-file-focus]")?.focus();
     } else if (showing) {
-      dismissFiles();
+      details();
+      restoreFocus();
     } else {
-      if (element.current?.contains(document.activeElement)) button.current?.focus();
+      if (inPanel(document.activeElement)) button.current?.focus();
       setOpen(false);
     }
   };
-  const pin = () => {
-    setOpen(true);
-    setOverlayOpen(false);
-  };
-  const resize = (next: number) => {
-    if (showing) {
-      setUsingFileWidth(true);
-      setFileWidth(next);
-      pin();
-    } else setDetailWidth(next);
-  };
-  const fileControls = files ? { context: files, request: fileRequest, showing, temporary, focused, show: openFiles,
-    details: () => { details(); setOpen(true); }, dismiss: dismissFiles, pin, focus: () => setFocusScope(focused ? null : scope) } : undefined;
-  const visible = open || temporary;
-  return <PanelContext.Provider value={enabled ? { kind, group, open: visible, docked: open, width, resize, id, button, element, close, hint,
-    files: fileControls, toggle: () => {
-      if (visible) {
-        details();
+  const fileControls = files ? { context: files, request: fileRequest, showing, focused, onVisible, show: openFiles,
+    details, focus: () => setFocusScope(focused ? null : scope) } : undefined;
+  return <PanelContext.Provider value={enabled ? { kind, group, open, drawer, width, maxWidth, setAvailable, heading, setHeading, resize: setDetailWidth, id, button, element, close, hint,
+    connectingSessionId, files: fileControls, toggle: () => {
+      if (open) {
+        setFocusScope(null);
         setOpen(false);
         button.current?.focus();
       } else setOpen(true);
@@ -165,50 +157,65 @@ export function DetailPanelToggle({ panel: suppliedPanel }: { panel?: Panel | nu
   const context = useContext(PanelContext);
   const panel = suppliedPanel === undefined ? context : suppliedPanel;
   if (!panel) return null;
-  const files = panel.files;
-  return <div className="detail-panel-control page-head-group">{files && <button type="button" className="btn ghost icon-button" aria-label="浏览文件" title="浏览项目文件"
-    aria-pressed={files.showing && panel.open} aria-controls={panel.id}
-    onClick={event => files.show(event.currentTarget)}><Icon name="folderOpen" /></button>}
+  const split = panel.open && !panel.drawer;
+  return <div className={`detail-panel-control${split ? " detail-panel-heading" : ""}`}
+    style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties}>
+    {split && <div className="detail-panel-slot" ref={panel.setHeading} />}
     <PanelToggle ref={panel.button} side="right" open={panel.open} label="详情栏"
     controls={panel.id} hint={panel.hint} onToggle={panel.toggle} /></div>;
 }
 
 function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNode; label?: string }) {
   const panel = useContext(PanelContext);
+  const [retained, setRetained] = useState<FilePanelContext | null>(null);
   const [pathActions, setPathActions] = useState<HTMLSpanElement | null>(null);
   const [badge, setBadge] = useState<HTMLSpanElement | null>(null);
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (panel?.open && panel.files?.showing) panel.files.onVisible();
+  }, [panel]);
   if (!panel) throw new Error("详情栏需要 DetailPanelProvider");
   const files = panel.files;
   const fileView = files?.showing && panel.open;
-  const overlay = fileView && (files.temporary || files.focused);
+  // 资料页保留同一项目、会话的阅读器。终端连接时路由仅用于保留隐藏节点，
+  // 等快照确认绑定后才会有 files，才能展示正文和提供文件操作。
+  const context = files?.context;
+  const sameScope = context && retained?.scopeKey === context.scopeKey && retained.project.project.id === context.project.project.id;
+  const connecting = panel.connectingSessionId && retained?.scopeKey === `session:${panel.connectingSessionId}`;
+  // 收起只改变可见性。保留已打开的树和正文，换会话或换项目时立即释放。
+  const mounted = context && (fileView || sameScope) ? context : connecting ? retained : null;
+  if (mounted !== retained) setRetained(mounted);
+  // 分栏时把工具放进常驻标题栏。抽屉只移动工具，文件和输入表单始终留在原位置。
+  const target = panel.open && !panel.drawer ? panel.heading : null;
+  const tab = panel.kind === "terminal" ? "协作" : "资料";
+  const tools = <div className="detail-panel-tools">
+    {files ? <div className="settings-seg" role="group" aria-label="右栏内容">
+      <button type="button" className={!fileView ? "on" : ""} aria-pressed={!fileView} onClick={files.details}>{tab}{fileView && <span ref={setBadge} />}</button>
+      <button type="button" className={fileView ? "on" : ""} aria-pressed={!!fileView} onClick={event => files.show(event.currentTarget)}>文件</button>
+    </div> : <span className="detail-panel-caption">{tab}</span>}
+    {fileView && <>
+      <span ref={setPathActions} />
+      <button type="button" className="btn ghost small icon-button" data-file-focus aria-pressed={files.focused}
+        aria-label={files.focused ? "退出专心阅读" : "专心阅读"} title={files.focused ? "退出专心阅读" : "专心阅读"} onClick={files.focus}>
+        <Icon name={files.focused ? "minimize" : "maximize"} />
+      </button>
+    </>}
+  </div>;
   return <>
-    {fileView && files.focused && panel.docked && <div className="detail-panel-placeholder" aria-hidden="true" style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties} />}
-    <aside ref={panel.element} id={panel.id} className={`detail-panel${fileView ? " detail-panel-files" : ""}${overlay ? " detail-panel-overlay" : ""}${fileView && files.focused ? " detail-panel-focus" : ""}`} aria-label={label} hidden={!panel.open}
+    {fileView && files.focused && !panel.drawer && <div className="detail-panel-placeholder" aria-hidden="true" style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties} />}
+    <aside ref={panel.element} id={panel.id} className={`detail-panel${panel.drawer ? " detail-panel-drawer" : ""}${fileView && files.focused ? " detail-panel-focus" : ""}`} aria-label={label} hidden={!panel.open}
     style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties}
     onKeyDown={event => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented && !(event.target as Element).closest('[role="dialog"]')) {
         event.stopPropagation(); panel.close();
       }
     }}>
-    <PanelResizer side="right" label="详情栏宽度" controls={panel.id} value={panel.width}
-      min={280} max={fileView ? 1000 : 480} defaultValue={360} onResize={panel.resize} className="detail-panel-resizer" />
-    {files && <div className="detail-panel-tools">
-      <div className="settings-seg" role="group" aria-label="右栏内容">
-        <button type="button" className={!fileView ? "on" : ""} aria-pressed={!fileView} onClick={files.details}>详情{fileView && <span ref={setBadge} />}</button>
-        <button type="button" className={fileView ? "on" : ""} aria-pressed={!!fileView} onClick={event => files.show(event.currentTarget)}>文件</button>
-      </div>
-      {fileView && <>
-        <span ref={setPathActions} />
-        {files.temporary && !files.focused && <button type="button" aria-label="固定" className="btn ghost small icon-button detail-file-pin" onClick={files.pin} title="固定文件栏，与主区并看"><Icon name="pin" /></button>}
-        <button type="button" className="btn ghost small icon-button" data-file-focus aria-pressed={files.focused}
-          aria-label={files.focused ? "退出专心阅读" : "专心阅读"} title={files.focused ? "退出专心阅读" : "专心阅读"} onClick={files.focus}>
-          <Icon name={files.focused ? "minimize" : "maximize"} />
-        </button>
-        <button type="button" aria-label="关闭文件预览" title="关闭文件预览" className="btn ghost small icon-button" onClick={files.dismiss}><Icon name="close" /></button>
-      </>}
+    {!panel.drawer && <PanelResizer side="right" label="详情栏宽度" controls={panel.id} value={panel.width}
+      min={280} max={panel.maxWidth} defaultValue={360} onResize={panel.resize} className="detail-panel-resizer" />}
+    {target ? createPortal(tools, target) : panel.open && tools}
+    {mounted && <div className="detail-panel-file-view" hidden={!fileView}>
+      <ProjectFilesPane {...mounted} request={files?.request} pathActions={fileView ? pathActions : null} />
     </div>}
-    {fileView && <ProjectFilesPane key={files.context.scopeKey} {...files.context} request={files.request} pathActions={pathActions} />}
     <BadgeContext.Provider value={badge}><FooterContext.Provider value={footer}>
       <div className="detail-panel-scroll" hidden={fileView}><SectionKindContext.Provider value={panel.group}>{children}</SectionKindContext.Provider></div>
       <div className="detail-panel-footer" hidden={fileView} ref={setFooter} />
@@ -228,14 +235,55 @@ export function DetailPanelFooter({ children }: { children: ReactNode }) {
   return target ? createPortal(children, target) : <>{children}</>;
 }
 
+type SideContent = { panel: Panel; content: ReactNode; label?: string };
+const WorkspaceContext = createContext<React.Dispatch<React.SetStateAction<SideContent | null>> | null>(null);
+
+function DetailWorkspace({ children, side }: { children: ReactNode; side: SideContent | null }) {
+  const workspace = useRef<HTMLDivElement>(null);
+  const setAvailable = side?.panel.setAvailable;
+  useLayoutEffect(() => {
+    const node = workspace.current;
+    if (!node || !setAvailable) return;
+    const measure = () => { if (node.clientWidth) setAvailable(node.clientWidth); };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [setAvailable]);
+  return <div className="detail-workspace" ref={workspace}>
+    {children}
+    {side && <PanelContext.Provider value={side.panel}>
+      <DetailSidePanel label={side.label}>{side.content}</DetailSidePanel>
+    </PanelContext.Provider>}
+  </div>;
+}
+
+/** 会话子页只替换主区和资料内容，右栏、文件树和阅读器由同一个工作区持有。 */
+export function DetailWorkspaceHost({ children }: { children: ReactNode }) {
+  const [side, setSide] = useState<SideContent | null>(null);
+  return <WorkspaceContext.Provider value={setSide}>
+    <DetailWorkspace side={side}>
+      <div className="session-page-main">{children}</div>
+    </DetailWorkspace>
+  </WorkspaceContext.Provider>;
+}
+
 export function DetailLayout({ children, panel, mainClassName = "", label }: {
   children: ReactNode;
   panel: ReactNode;
   mainClassName?: string;
   label?: string;
 }) {
-  return <div className="detail-workspace">
-    <div className={`detail-main ${mainClassName}`}>{children}</div>
-    <DetailSidePanel label={label}>{panel}</DetailSidePanel>
-  </div>;
+  const publish = useContext(WorkspaceContext);
+  const controls = useDetailPanel();
+  useLayoutEffect(() => {
+    if (!publish || !controls) return;
+    const side = { panel: controls, content: panel, label };
+    publish(side);
+    return () => publish(current => current === side ? null : current);
+  }, [publish, controls, panel, label]);
+  if (!controls) throw new Error("详情栏需要 DetailPanelProvider");
+  const main = <div className={`detail-main ${mainClassName}`}>{children}</div>;
+  return publish ? main : <DetailWorkspace side={{ panel: controls, content: panel, label }}>{main}</DetailWorkspace>;
 }

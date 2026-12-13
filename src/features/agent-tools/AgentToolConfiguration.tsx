@@ -1,16 +1,20 @@
 import { DetailLayout } from "../../components/DetailLayout";
 import { Field } from "../../components/common";
-import { DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import Notice from "../../components/Notice";
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { onEvent, EVT_SYNCED, EVT_TERMINALS, type Route } from "../../app/routes";
 import Icon from "../../components/Icon";
-import type { AgentTool, AgentToolStatusEntry, SessionListItem } from "../../types";
+import type { AgentTool, AgentToolStatusEntry } from "../../types";
 import { AGENT_TOOL_LABELS } from "../../types";
 import SessionMiniList from "../sessions/SessionMiniList";
 import { CatalogStatus } from "./RuntimeFields";
+import { readRuntimeCatalog } from "./runtimeCatalog";
 import { useAgentRuntime } from "./useAgentRuntime";
+import { removedTargets } from "../../app/removedTargets";
+import { ReadFailure } from "../../components/ActionDialog";
+import { toolSessions } from "./agentToolsCache";
 import { extractVersion } from "./AgentToolsView";
 
 export default function AgentToolConfiguration({
@@ -29,27 +33,30 @@ export default function AgentToolConfiguration({
   sourcesSection?: React.ReactNode;
 }) {
   const runtime = useAgentRuntime(agent, Boolean(entry?.terminal_cli));
+  const options = runtime.options ?? readRuntimeCatalog(agent)?.value;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [sessions, setSessions] = useState<SessionListItem[]>([]);
-
+  const sessions = toolSessions.useValue(agent)?.filter(session => !removedTargets.sessions.has(session.id));
+  const [listError, setListError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let cancelled = false;
+    let revision = 0;
     const load = () => {
-      api.listSessions(undefined, agent).then((v) => {
-        if (!cancelled) setSessions(v);
-      }).catch(() => {});
+      const request = ++revision;
+      void toolSessions.refresh(agent).then(
+        () => { if (request === revision) setListError(""); },
+        reason => { if (request === revision) setListError(String(reason)); },
+      );
     };
     load();
     const offSync = onEvent(EVT_SYNCED, load);
     const offTerm = onEvent(EVT_TERMINALS, load);
     return () => {
-      cancelled = true;
+      revision++;
       offSync();
       offTerm();
     };
-  }, [agent]);
-
+  }, [agent, attempt]);
 
   const action = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -98,16 +105,16 @@ export default function AgentToolConfiguration({
                 {entry.desktop_app} · {entry.desktop_app_present ? "已检测到桌面应用" : "未检测到桌面应用"}
               </Field>}
             </DetailFields>
-          </DetailSection></>}>{sourcesSection}
-{packagesSection}
-{entry?.terminal_cli && (
+          </DetailSection></>}>
+          {sourcesSection}
+          {entry?.terminal_cli && (
             <DetailSection sectionId="models" label="模型与思考等级" title={<>
                   <Icon name="sliders" />
                   <span>模型与思考等级</span>
                 </>} actions={<>
                   <button
                     className="btn ghost icon-button small"
-                    disabled={runtime.loading}
+                    disabled={runtime.loading || !runtime.settings}
                     onClick={() => void runtime.refresh(true)}
                     title="刷新模型列表"
                     aria-label="刷新模型列表"
@@ -119,41 +126,43 @@ export default function AgentToolConfiguration({
               <p className="muted small" style={{ marginTop: 0 }}>
                 展示当前 AgentTool 支持的模型与思考强度。新建会话时可在发送前直接选择。
               </p>
-              {runtime.options && <CatalogStatus options={runtime.options} />}
-              {runtime.options && (
-                <div className="agent-facts-group">
-                  {runtime.options.models.length > 0 ? (
-                    (() => {
-                      const hasPerModelEfforts = runtime.options.models.some((x) => x.supported_efforts.length > 0);
-                      return (
-                        <DetailList label="模型列表">
-                          {runtime.options.models.map((m) => {
-                            const efforts = hasPerModelEfforts
-                              ? m.supported_efforts
-                              : (runtime.options?.effort_levels ?? []);
-                            return (
-                              <DetailListRow key={`${m.provider || ""}/${m.id}`}
-                                title={m.display_name ?? m.id}
-                                meta={m.provider && <span className="badge">{m.provider}</span>}
-                                description={<>思考档位：{efforts.length > 0 ? efforts.join(" / ") : (hasPerModelEfforts ? "不支持" : "由 运行工具 自行决定")}</>}
-                              />
-                            );
-                          })}
-                        </DetailList>
-                      );
-                    })()
-                  ) : (
-                    <p className="muted small" style={{ margin: "4px 0 0" }}>
-                      暂未发现模型，点击右上角刷新按钮从 CLI 获取。
-                    </p>
-                  )}
-                </div>
-              )}
+              <div className="agent-model-content">
+                {options && <CatalogStatus options={options} />}
+                {options && (
+                  <div className="agent-facts-group">
+                    {options.models.length > 0 ? (
+                      (() => {
+                        const hasPerModelEfforts = options.models.some((x) => x.supported_efforts.length > 0);
+                        return (
+                          <DetailList label="模型列表">
+                            {options.models.map((m) => {
+                              const efforts = hasPerModelEfforts
+                                ? m.supported_efforts
+                                : options.effort_levels;
+                              return (
+                                <DetailListRow key={`${m.provider || ""}/${m.id}`}
+                                  title={m.display_name ?? m.id}
+                                  meta={m.provider && <span className="badge">{m.provider}</span>}
+                                  description={<>思考档位：{efforts.length > 0 ? efforts.join(" / ") : (hasPerModelEfforts ? "不支持" : "由 运行工具 自行决定")}</>}
+                                />
+                              );
+                            })}
+                          </DetailList>
+                        );
+                      })()
+                    ) : (
+                      <p className="muted small" style={{ margin: 0 }}>
+                        暂未发现模型，点击右上角刷新按钮从 CLI 获取。
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             </DetailSection>
           )}
-<DetailSection sectionId="sessions" label="会话" title={<>
+          <DetailSection sectionId="sessions" label="会话" title={<>
                 <Icon name="chat" />
-                <span>会话（{sessions.length}）</span>
+                <span>会话{sessions && `（${sessions.length}）`}</span>
               </>} actions={<>{Boolean(entry?.terminal_cli && entry?.detected) && (
                 <button
                   className="btn ghost icon-button small"
@@ -166,12 +175,16 @@ export default function AgentToolConfiguration({
               )}</>}>
 
 
-            <SessionMiniList
+            {listError && <ReadFailure message={listError} retry={() => setAttempt(value => value + 1)} />}
+            {!sessions && !listError && <DetailLoading>正在读取会话…</DetailLoading>}
+            {sessions && <SessionMiniList
               sessions={sessions}
               emptyText="该 运行工具 下还没有会话。"
               navigate={navigate}
-            />
-          </DetailSection></DetailLayout>
+            />}
+          </DetailSection>
+          {packagesSection}
+      </DetailLayout>
     </div>
   );
 }

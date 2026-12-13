@@ -4,7 +4,7 @@ import { invalidateTargets } from "../../app/removedTargets";
 import { ActionDialog, ReadFailure } from "../../components/ActionDialog";
 import { Field } from "../../components/common";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
-import { DetailContent, DetailFields, DetailLoading, DetailSection } from "../../components/DetailSection";
+import { DetailContent, DetailFields, DetailIdentifiers, DetailLoading, DetailSection } from "../../components/DetailSection";
 import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
@@ -50,7 +50,7 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
         {error && <ReadFailure message={error} retry={retry} />}
         {!value && !error && <DetailLoading>正在读取指令模板…</DetailLoading>}
         {value && !template && <EmptyState title="此指令模板已移除" />}
-        {template && <DetailLayout panel={
+        {template && <DetailLayout panel={<>
           <DetailSection sectionId="properties" label="模板属性" title={<><Icon name="info" />属性</>}>
             <DetailFields>
               <Field label="触发方式">{frequencyOptions.find(option => option.value === template.definition.frequency?.kind)?.label ?? "手动触发"}</Field>
@@ -58,10 +58,12 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
               {template.definition.frequency?.kind === "custom" && <Field label="开始时间">
                 {new Date(template.definition.frequency.start * 1000).toLocaleString()}
               </Field>}
-              <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>
             </DetailFields>
           </DetailSection>
-        }>
+          <DetailIdentifiers>
+            <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>
+          </DetailIdentifiers>
+        </>}>
           <DetailSection sectionId="prompt" label="投递提示词" title={<><Icon name="file" />投递提示词</>}>
             <DetailContent label="模板提示词内容"><p className="detail-description">{template.definition.description}</p></DetailContent>
           </DetailSection>

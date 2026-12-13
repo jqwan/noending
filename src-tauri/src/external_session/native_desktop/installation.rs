@@ -292,8 +292,8 @@ impl ServiceDesktop {
     }
 }
 
-/// Only the desktop that finished starting may publish this pointer. The
-/// connector and command arguments supply neither the path nor the signature.
+/// Publish only the running desktop's own identity. No caller can supply a
+/// replacement program path or signature.
 pub(crate) fn remember_service_desktop(home: &NoEndingHome) -> CliResult<()> {
     let identity = ProcessIdentity::for_pid(std::process::id()).ok_or_else(unavailable)?;
     let executable = process_path(&identity).ok_or_else(unavailable)?;
@@ -333,6 +333,10 @@ pub(crate) fn service_desktop(home: &NoEndingHome) -> CliResult<PathBuf> {
 }
 
 fn read_program(base: &Path) -> CliResult<PathBuf> {
+    registration(base)?.verified()
+}
+
+fn registration(base: &Path) -> CliResult<ServiceDesktop> {
     let path = base.join(SERVICE_DESKTOP);
     if !owned(&path, false) {
         return Err(unavailable());
@@ -347,7 +351,60 @@ fn read_program(base: &Path) -> CliResult<PathBuf> {
     if program.connector_dir.as_os_str() != base.as_os_str() {
         return Err(unavailable());
     }
-    program.verified()
+    Ok(program)
+}
+
+// The installed executable performs the handoff after an atomic bundle swap.
+// Even an already loaded connector can keep enforcing its exact inode/CDHash.
+pub(crate) fn refresh_installed_desktop() -> CliResult<bool> {
+    use crate::background::service;
+    if service::in_terminal() {
+        return Err(service::terminal_denied());
+    }
+    let home = service::resolve(None)?;
+    if !directory(&home).join(SERVICE_DESKTOP).try_exists()? {
+        return Ok(false);
+    }
+    let current = std::env::current_exe()?;
+    let base = store(&home, false)?;
+    let _guard =
+        crate::platform::file_lock::exclusive(&crate::background::handoff_lock_path(&home))?;
+    let old = registration(&base)?;
+    if !same_installation(&old, &current) {
+        return Ok(false);
+    }
+    if service::held(&home.root.join(".access/background.lock"))?
+        || service::held(&home.runtime_dir.join("desktop-control.lock"))?
+    {
+        return Err(CliError::new(
+            "service_busy",
+            "请在 NoEnding 后台完全退出后更新安装。",
+        ));
+    }
+    let bundle = current.ancestors().nth(3).ok_or_else(unavailable)?;
+    if !ProcessCommand::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict", "-R"])
+        .arg(format!(
+            "=identifier \"{}\"",
+            crate::platform::paths::APP_IDENTIFIER
+        ))
+        .arg(bundle)
+        .env_clear()
+        .stdin(Stdio::null())
+        .status()?
+        .success()
+    {
+        return Err(unavailable());
+    }
+    remember_service_desktop(&home)?;
+    Ok(true)
+}
+
+fn same_installation(old: &ServiceDesktop, current: &Path) -> bool {
+    !old.debug
+        && old.executable.as_os_str() == current.as_os_str()
+        && current.ends_with("NoEnding.app/Contents/MacOS/noending")
+        && current.is_absolute()
 }
 
 #[cfg(test)]
@@ -453,6 +510,30 @@ mod tests {
             hash,
             true
         ));
+    }
+
+    #[test]
+    fn post_install_never_takes_over_a_different_desktop_or_development_build() {
+        let exe = Path::new("/Applications/NoEnding.app/Contents/MacOS/noending");
+        let mut saved = ServiceDesktop {
+            connector_dir: "/home".into(),
+            executable: exe.into(),
+            debug: false,
+            hash: [0; 20],
+            device: 0,
+            inode: 0,
+            owner: 0,
+        };
+        assert!(same_installation(&saved, exe));
+        assert!(!same_installation(
+            &saved,
+            Path::new("/other/NoEnding.app/Contents/MacOS/noending")
+        ));
+        saved.debug = true;
+        assert!(!same_installation(&saved, exe));
+        saved.debug = false;
+        saved.executable = "/tmp/noending".into();
+        assert!(!same_installation(&saved, &saved.executable));
     }
 
     #[test]

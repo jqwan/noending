@@ -218,6 +218,21 @@ pub fn run_if_requested() -> Option<i32> {
     if !short && args == [crate::platform::login::ARG, crate::background::LAUNCHED] {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if !short && args == ["--refresh-installed-desktop"] {
+        return Some(
+            match crate::external_session::native_desktop::refresh_installed_desktop() {
+                Ok(updated) => {
+                    println!("{}", json!({"updated":updated}));
+                    0
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            },
+        );
+    }
     if args.first().is_some_and(|a| a == "--cli") {
         args.remove(0);
     }

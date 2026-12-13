@@ -99,7 +99,7 @@ beforeEach(() => {
   vi.mocked(api.backgroundStatus).mockReset().mockResolvedValue({
     keep_running: true, start_on_login: false, login_configurable: true,
     development: false, version: "0.1.0", pid: 123,
-    build_id: "abcdef123456", ready: true, terminals: 0, busy_reason: null,
+    build_id: "abcdef123456", ready: true, terminals: 0, terminal_ids: [],
   });
   vi.mocked(api.backgroundSetKeepRunning).mockClear();
   vi.mocked(api.backgroundSetStartOnLogin).mockClear();
@@ -177,35 +177,52 @@ it("controls window close and OS login separately, and confirms the full shutdow
   expect(api.backgroundQuit).toHaveBeenCalledTimes(1);
 });
 
-it("blocks restart while terminals are live and retains the separate confirmed quit action", async () => {
-  vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
+it("confirms interruption of the reviewed terminals and keeps full quit separate", async () => {
+  const running = {
     keep_running: true, start_on_login: false, login_configurable: true,
     development: false, version: "0.1.0", pid: 123, build_id: "abcdef123456",
-    ready: true, terminals: 1, busy_reason: "请先结束正在运行的终端。",
-  });
+    ready: true, terminals: 1, terminal_ids: ["working"],
+  };
+  vi.mocked(api.backgroundStatus).mockResolvedValue(running);
   render(<SettingsView />);
-  await screen.findByText("请先结束正在运行的终端。");
+  await screen.findByText("1 个运行中的内嵌终端");
   const restart = screen.getByRole("button", { name: "重启后台" }) as HTMLButtonElement;
-  expect(restart.disabled).toBe(true);
+  expect(restart.disabled).toBe(false);
   expect(screen.getByText("运行中")).toBeTruthy();
   expect(screen.getByText("PID 123")).toBeTruthy();
   expect(screen.getByTitle("abcdef123456").textContent).toContain("abcdef12");
-  expect(document.getElementById(restart.getAttribute("aria-describedby")!)?.textContent).toContain("请先结束正在运行的终端。");
   fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
   expect(screen.getByText(/正在运行的内嵌终端将结束/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(api.backgroundQuit).not.toHaveBeenCalled();
-  fireEvent(window, new Event(EVT_TERMINALS));
-  await waitFor(() => expect(restart.disabled).toBe(false));
-  expect(restart.hasAttribute("aria-describedby")).toBe(false);
-  expect(screen.queryByText("请先结束正在运行的终端。")).toBeNull();
   fireEvent.click(restart);
+  expect(screen.getByRole("dialog", { name: "重启后台？" }).textContent).toContain("重启将结束 1 个内嵌终端");
+  expect(screen.getByText(/未发送的草稿可能丢失/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(api.backgroundRestart).not.toHaveBeenCalled();
   fireEvent.click(restart);
+  vi.mocked(api.backgroundStatus).mockResolvedValue({ ...running, terminals: 2, terminal_ids: ["working", "new"] });
+  fireEvent(window, new Event(EVT_TERMINALS));
+  await screen.findByText("2 个运行中的内嵌终端");
   fireEvent.click(screen.getByRole("button", { name: "确认重启" }));
   expect(api.backgroundRestart).toHaveBeenCalledTimes(1);
+  expect(api.backgroundRestart).toHaveBeenCalledWith(["working"]);
   expect(api.backgroundQuit).not.toHaveBeenCalled();
+});
+
+it("blocks restart during a backend transition and re-enables it when ready", async () => {
+  const status = await api.backgroundStatus();
+  vi.mocked(api.backgroundStatus).mockResolvedValueOnce({ ...status, ready: false });
+  render(<SettingsView />);
+  await screen.findByText("后台正在切换，请稍后再试。");
+  const restart = screen.getByRole("button", { name: "重启后台" }) as HTMLButtonElement;
+  expect(restart.disabled).toBe(true);
+  fireEvent(window, new Event(EVT_TERMINALS));
+  await waitFor(() => expect(restart.disabled).toBe(false));
+  expect(restart.hasAttribute("aria-describedby")).toBe(false);
+  fireEvent.click(restart);
+  expect(screen.queryByText(/重启将结束/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "确认重启" }));
+  expect(api.backgroundRestart).toHaveBeenCalledWith([]);
 });
 
 it("keeps a newly reported terminal visible while a preference is being saved", async () => {
@@ -218,7 +235,7 @@ it("keeps a newly reported terminal visible while a preference is being saved", 
   vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
     keep_running: true, start_on_login: false, login_configurable: true,
     development: false, version: "0.1.0", pid: 123, build_id: "abcdef123456",
-    ready: true, terminals: 1, busy_reason: null,
+    ready: true, terminals: 1, terminal_ids: ["first"],
   });
   fireEvent(window, new Event(EVT_TERMINALS));
   await screen.findByText("1 个运行中的内嵌终端");
@@ -228,7 +245,7 @@ it("keeps a newly reported terminal visible while a preference is being saved", 
   const restart = screen.getByRole("button", { name: "重启后台" });
   expect(restart).toHaveProperty("disabled", false);
   fireEvent.click(restart);
-  expect(screen.getByText(/重启会关闭空闲的内嵌终端/)).toBeTruthy();
+  expect(screen.getByText(/重启将结束 1 个内嵌终端/)).toBeTruthy();
 });
 
 it("keeps an unsuccessful restart visible and lets the user retry safely", async () => {
@@ -248,7 +265,7 @@ it("shows the resident build, preserves login registration and leaves a failed c
   vi.mocked(api.backgroundStatus).mockResolvedValueOnce({
     keep_running: false, start_on_login: true, login_configurable: false,
     development: true, version: "0.1.0", pid: 321,
-    build_id: "test-development", ready: true, terminals: 0, busy_reason: null,
+    build_id: "test-development", ready: true, terminals: 0, terminal_ids: [],
   });
   vi.mocked(api.backgroundSetKeepRunning).mockRejectedValueOnce("无法保存后台设置");
   render(<SettingsView />);

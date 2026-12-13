@@ -1,3 +1,4 @@
+import PageActionMenu from "../../components/PageActionMenu";
 import DialogActions from "../../components/DialogActions";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -95,12 +96,13 @@ export function BulkProjectDeleteAction({ projects, label = "项目", replacemen
   </>;
 }
 
-export default function ProjectLifecycleActions({ project, onChanged, onDeleted, onRequestDelete, replacement }: {
+export default function ProjectLifecycleActions({ project, onChanged, onDeleted, onRequestDelete, replacement, menu }: {
   project: LifecycleProject;
   onChanged: () => void;
   onDeleted?: () => void;
   onRequestDelete?: (project: LifecycleProject) => void;
   replacement?: Route;
+  menu?: boolean;
 }) {
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -135,22 +137,25 @@ export default function ProjectLifecycleActions({ project, onChanged, onDeleted,
       setBusy(false);
     }
   };
+  const actions = <>
+    <button role={menu ? "menuitem" : undefined} className={menu ? "popup-menu-item" : "btn ghost icon-button"} aria-label={archived ? "恢复项目" : "归档项目"}
+      title={archived ? "恢复项目" : "归档项目"} disabled={busy} onClick={() => void perform(false)}>
+      <Icon name={archived ? "unarchive" : "archive"} />{menu && (archived ? "恢复项目" : "归档项目")}
+    </button>
+    {archived && !project.purpose && (
+      <button role={menu ? "menuitem" : undefined} className={menu ? "popup-menu-item danger" : "btn ghost icon-button danger"} aria-label="永久删除项目"
+        title={project.session_count > 0 ? "项目仍有关联会话，不能永久删除" : "永久删除项目"}
+        disabled={busy || !canDeleteProject(project)} onClick={() => {
+          if (onRequestDelete) onRequestDelete(project);
+          else setConfirmDelete(true);
+        }}>
+        <Icon name="trash" />{menu && "永久删除项目"}
+      </button>
+    )}
+  </>;
   return (
     <>
-      <button className="btn ghost icon-button" aria-label={archived ? "恢复项目" : "归档项目"}
-        title={archived ? "恢复项目" : "归档项目"} disabled={busy} onClick={() => void perform(false)}>
-        <Icon name={archived ? "unarchive" : "archive"} />
-      </button>
-      {archived && !project.purpose && (
-        <button className="btn ghost icon-button danger" aria-label="永久删除项目"
-          title={project.session_count > 0 ? "项目仍有关联会话，不能永久删除" : "永久删除项目"}
-          disabled={busy || !canDeleteProject(project)} onClick={() => {
-            if (onRequestDelete) onRequestDelete(project);
-            else setConfirmDelete(true);
-          }}>
-          <Icon name="trash" />
-        </button>
-      )}
+      {menu ? <PageActionMenu busy={busy}>{actions}</PageActionMenu> : actions}
       {!onRequestDelete && confirmDelete && <ProjectDeleteModal names={[project.name]} busy={busy}
         removesAgentDirectories={project.is_agent}
         onClose={() => setConfirmDelete(false)} onConfirm={() => void perform(true)} />}

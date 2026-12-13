@@ -83,6 +83,7 @@ afterEach(() => {
   vi.clearAllMocks();
   // 「显示统计」这类开关活在模块级 view state 里，会跨用例残留。
   viewState.clear();
+  localStorage.clear();
   sessionDetailCache.clear();
   sessionContextCache.clear();
 });
@@ -170,7 +171,7 @@ it("browses all roots of the session workspace's current project", async () => {
   ] } as never);
   vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
   await renderDetail(d);
-  fireEvent.click(await screen.findByRole("button", { name: "浏览文件" }));
+  fireEvent.click(await screen.findByRole("button", { name: "文件" }));
   expect(api.getProjectFileRoots).toHaveBeenCalledWith("current");
   expect(await screen.findByRole("button", { name: "/library" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "/src" })).toBeTruthy();
@@ -190,7 +191,7 @@ it("renders session message stats in the sidebar", async () => {
 
 it("reads session permissions on demand and shows their current sources and scopes", async () => {
   vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("权限投影暂不可用")).mockResolvedValue({
-    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", history_scope: "assigned", summary_workspace: false,
+    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", project_name: "Ned", history_scope: "ordinary_projects", task_execution: true,
     positions: [{ id: "project-lead", kind: "project_lead", name: "发布项目", target_id: "release" }],
   });
   const { navigate } = await renderDetail(detail(session("s1")));
@@ -199,23 +200,92 @@ it("reads session permissions on demand and shows their current sources and scop
   const permissions = within(screen.getByRole("region", { name: "会话权限" }));
   expect((await permissions.findByRole("alert")).textContent).toContain("权限投影暂不可用");
   fireEvent.click(permissions.getByRole("button", { name: "重试读取" }));
-  expect(await permissions.findByText("agent-one")).toBeTruthy();
-  expect(permissions.getByText(/已任职的项目和任务协作会话/)).toBeTruthy();
-  expect(permissions.getByText("无全工作区摘要权限")).toBeTruthy();
-  const source = within(permissions.getByRole("region", { name: "职位权限来源" }));
-  fireEvent.click(source.getByRole("button", { name: /项目负责人 · 发布项目/ }));
+  expect(await permissions.findByText(/Ned/)).toBeTruthy();
+  expect(permissions.getByRole("button", { name: "复制智能体 ID" })).toBeTruthy();
+  expect(permissions.queryByText("agent-one")).toBeNull();
+  expect(permissions.getByText("本人档案和全部普通项目")).toBeTruthy();
+  expect(permissions.getByText("项目负责人")).toBeTruthy();
+  expect(permissions.getByText("仅关联「发布项目」的任务")).toBeTruthy();
+  expect(permissions.queryByText("团队管理")).toBeNull();
+  expect(permissions.getByText("任务负责人（任务仅关联「发布项目」），须用户授权")).toBeTruthy();
+  fireEvent.click(permissions.getByRole("button", { name: "发布项目" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "release", initialTitle: "发布项目" });
 
   vi.mocked(api.getSessionPermissions).mockResolvedValue({
-    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", history_scope: "project", summary_workspace: true,
+    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", project_name: "Ned", history_scope: "ordinary_projects", task_execution: true,
     positions: [{ id: "chief", kind: "chief", name: "总负责人", target_id: null }],
   });
   fireEvent.click(permissions.getByRole("button", { name: "刷新会话权限" }));
   expect(await permissions.findByText("总负责人")).toBeTruthy();
-  expect(permissions.getByText("可查阅普通项目摘要")).toBeTruthy();
-  expect(permissions.queryByText("项目负责人 · 发布项目")).toBeNull();
+  expect(permissions.getByText("全部普通项目")).toBeTruthy();
+  expect(permissions.getByText("团队管理")).toBeTruthy();
+  expect(permissions.queryByText("发布项目")).toBeNull();
   expect(permissions.getByText(/追加署名进展/)).toBeTruthy();
   expect(api.getSessionPermissions).toHaveBeenLastCalledWith("s1");
+});
+
+it("keeps agent history independent of appointments and limits ordinary sessions to their project", async () => {
+  const base = { session_id: "s1", project_id: "p", positions: [], task_execution: true };
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({
+    ...base, agent_id: "profile", project_name: "Iris", history_scope: "ordinary_projects",
+  });
+  const { navigate } = await renderDetail(detail(session("s1")));
+  const permissions = within(screen.getByRole("region", { name: "会话权限" }));
+  const toggle = permissions.getByRole("button", { name: "会话权限" });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  expect(await permissions.findByText("Iris")).toBeTruthy();
+  expect(permissions.getByText("本人档案和全部普通项目")).toBeTruthy();
+  expect(permissions.queryByText("项目管理")).toBeNull();
+  expect(permissions.queryByText("会话调度")).toBeNull();
+  expect(permissions.queryByText("职位任免")).toBeNull();
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({
+    ...base, agent_id: null, project_name: "当前仓库", history_scope: "project",
+  });
+  const refresh = permissions.getByRole("button", { name: "刷新会话权限" });
+  fireEvent.click(refresh);
+  fireEvent.click(await permissions.findByRole("button", { name: "当前仓库" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p", initialTitle: "当前仓库" });
+  expect(permissions.queryByText("本人档案和全部普通项目")).toBeNull();
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({
+    ...base, agent_id: null, project_id: null, project_name: null, history_scope: "self", task_execution: false,
+  });
+  fireEvent.click(refresh);
+  expect(await permissions.findByText("仅本会话")).toBeTruthy();
+  expect(permissions.queryByText("任务执行")).toBeNull();
+});
+
+it("shows only the assigned task for a task lead and respects custom labels", async () => {
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({
+    session_id: "s1", agent_id: "agent-two", project_id: "p", project_name: "Quinn",
+    history_scope: "ordinary_projects", task_execution: true,
+    labels: { user: "用户", chief: "总负责人", member: "成员", project_lead: "项目负责人", task_lead: "验收人" },
+    positions: [{ id: "lead", kind: "task_lead", name: "首版验证", target_id: "check" }],
+  });
+  const { navigate } = await renderDetail(detail(session("s1")));
+  const permissions = within(screen.getByRole("region", { name: "会话权限" }));
+  const toggle = permissions.getByRole("button", { name: "会话权限" });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  expect(await permissions.findByText("验收人")).toBeTruthy();
+  fireEvent.click(permissions.getAllByRole("button", { name: "首版验证" })[0]);
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "check", initialTitle: "首版验证" });
+  expect(permissions.getByText("任务管理")).toBeTruthy();
+  expect(permissions.queryByText("职位任免")).toBeNull();
+  expect(permissions.queryByText("会话调度")).toBeNull();
+
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({
+    session_id: "s1", agent_id: "agent-two", project_id: "p", project_name: "Quinn",
+    history_scope: "ordinary_projects", task_execution: true,
+    positions: [
+      { id: "lead", kind: "task_lead", name: "首版验证", target_id: "check" },
+      { id: "one", kind: "project_lead", name: "A", target_id: "a" },
+      { id: "two", kind: "project_lead", name: "B", target_id: "b" },
+    ],
+  });
+  fireEvent.click(permissions.getByRole("button", { name: "刷新会话权限" }));
+  expect(await permissions.findByText("任务负责人（任务的全部关联项目均由本人负责），须用户授权")).toBeTruthy();
+  expect(permissions.getByRole("button", { name: "A" })).toBeTruthy();
+  expect(permissions.getByRole("button", { name: "B" })).toBeTruthy();
+  expect(permissions.getByText("任务负责人、项目负责人")).toBeTruthy();
 });
 
 it("keeps the compose action in the mailbox without a manual authorization button", async () => {
@@ -232,6 +302,7 @@ it("reveals the source by clicking the path itself", async () => {
   screen.getByText("源会话");
   expect(screen.queryByText("源会话已不存在")).toBeNull();
   expect(screen.queryByText("无法确认源会话状态")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "标识与统计" }));
   fireEvent.click(screen.getByRole("button", { name: "/tmp/rollout.jsonl" }));
   await waitFor(() => expect(api.revealSessionSource).toHaveBeenCalledWith("me"));
 });
@@ -240,8 +311,10 @@ it("renders separate terminal and desktop actions for codex session even if sour
   await renderDetail(detail(session("me"), { source_status: "missing", can_resume: false }));
 
   screen.getByText("源会话已不存在");
-  // Codex supports both entries, which are separate titlebar controls.
-  const resume = screen.getByRole("button", { name: "在桌面应用中继续" }) as HTMLButtonElement;
+  // Codex supports both entries, with desktop actions in the menu.
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  fireEvent.click(screen.getByRole("button", { name: "标识与统计" }));
+  const resume = screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement;
   expect(resume.disabled).toBe(false);
 
 
@@ -255,13 +328,15 @@ it("shows only terminal continue button for terminal-only formats and desktop fo
   // Claude Code: terminal only
   const { unmount } = await renderDetail(detail(session("claude-1", { agent: "claude_code" })));
   expect(screen.getByRole("button", { name: "在终端中继续" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "在桌面应用中继续" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  expect(screen.queryByRole("menuitem", { name: "在桌面应用中继续" })).toBeNull();
   expect(screen.queryByRole("button", { name: "切换继续方式" })).toBeNull();
   unmount();
 
   // Antigravity Desktop: desktop only
   await renderDetail(detail(session("ag-1", { agent: "antigravity", source_kind: "antigravity_desktop" })));
-  expect(screen.getByRole("button", { name: "在桌面应用中继续" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "在桌面应用中继续" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "在终端中继续" })).toBeNull();
   expect(screen.queryByRole("button", { name: "切换继续方式" })).toBeNull();
 });
@@ -306,6 +381,7 @@ it("handles fork origin provenance: linked session, missing source, and non-fork
   const { navigate, unmount } = await renderDetail(detail(meWithFork, {
     forked_from: session("orig", { title: "原始会话" }),
   }));
+  fireEvent.click(screen.getByRole("button", { name: "标识与统计" }));
   fireEvent.click(screen.getByRole("button", { name: "分叉自：原始会话" }));
   expect(navigate).toHaveBeenCalledWith({ view: "session", sessionId: "orig", initialTitle: "原始会话", initialTool: "codex" });
   unmount();
@@ -356,8 +432,9 @@ it("checks root source status in local delete preview", async () => {
   const { unmount } = await renderDetail(archivedDetail({ source_status: "present" }));
   expect(screen.queryByText("该会话已归档")).toBeNull();
   expect(screen.getByText("归档时间")).toBeDefined();
-  screen.getByRole("button", { name: "取消归档" });
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  screen.getByRole("menuitem", { name: "取消归档" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
   await screen.findByText(/Root 源会话仍然存在/);
   screen.getByText(/下一次同步会从它重新同步/);
   screen.getByText("3 条会话消息");
@@ -370,7 +447,8 @@ it("checks root source status in local delete preview", async () => {
     preview({ root_source_status: "missing" }),
   );
   await renderDetail(archivedDetail({ source_status: "missing" }));
-  fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
   await screen.findByText(/本地数据删除后无法找回/);
   expect(screen.queryByText(/Root 源会话仍然存在/)).toBeNull();
 });
@@ -485,7 +563,8 @@ it("shows and copies structured Context failure details, retains across sync, an
 it("triggers incremental scan when clicking the refresh button in header", async () => {
   await renderDetail(detail(session("me")));
 
-  const refreshBtn = screen.getByRole("button", { name: "增量同步" });
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const refreshBtn = screen.getByRole("menuitem", { name: "增量同步" });
   expect(refreshBtn).toBeTruthy();
   fireEvent.click(refreshBtn);
   await waitFor(() => expect(api.refreshSession).toHaveBeenCalledWith("me"));
@@ -526,6 +605,7 @@ it("copies a labeled NoEnding session ID and preserves the raw AgentTool ID", as
   await renderDetail(detail(me));
 
   // Copy icon button for "会话 ID"
+  fireEvent.click(screen.getByRole("button", { name: "标识与统计" }));
   const copySessionIdBtn = screen.getByRole("button", { name: "复制会话 ID" });
   expect(copySessionIdBtn).toBeDefined();
   fireEvent.click(copySessionIdBtn);
@@ -549,12 +629,15 @@ it("allows archived sessions to sync and generate summaries while blocking conti
   vi.mocked(api.updateSessionContext).mockResolvedValue({ status: "updated" } as never);
   vi.mocked(api.getSessionContext).mockResolvedValue(contextView({ pending: true }));
   await renderDetail(archivedDetail({ messages: [message("me", 1, "user", "归档后依然可生成摘要")] }));
-  screen.getByRole("button", { name: "增量同步" });
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  screen.getByRole("menuitem", { name: "增量同步" });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
   await screen.findByText(/使用 Codex/);
   fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
   await waitFor(() => expect(api.updateSessionContext).toHaveBeenCalledWith("me"));
-  expect((screen.getByRole("button", { name: "在桌面应用中继续" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  expect((screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement).disabled).toBe(true);
   const terminal = screen.getByRole("button", { name: "在终端中继续" });
   expect((terminal as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(terminal);
@@ -589,7 +672,8 @@ it("blocks continue when working directory does not exist", async () => {
   });
   await renderDetail(d);
 
-  const desktopBtn = screen.getByRole("button", { name: "在桌面应用中继续" }) as HTMLButtonElement;
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const desktopBtn = screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement;
   expect(desktopBtn.disabled).toBe(true);
   expect(desktopBtn.title).toBe("工作目录不存在，无法继续会话");
 
@@ -608,6 +692,7 @@ it("shows the physical compressed source and uses it for copy and reveal", async
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   await renderDetail(detail(session("compressed", { agent: "codex", source_path: path })));
   expect(screen.getByText("Zstd 压缩")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "标识与统计" }));
   fireEvent.click(screen.getByRole("button", { name: path }));
   await waitFor(() => expect(api.revealSessionSource).toHaveBeenCalledWith("compressed"));
   fireEvent.click(screen.getByRole("button", { name: "复制源会话路径" }));

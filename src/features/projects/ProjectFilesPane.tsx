@@ -241,6 +241,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
   const rootIds = JSON.stringify(roots.map(root => root.id));
   const readingKey = `project.files.reading.${JSON.stringify([projectId, scopeKey])}`;
   const [reading, setReading] = useViewState(readingKey, emptyReading);
+  const [recent, setRecent] = useViewState<FileAddress[]>(`${readingKey}.recent`, []);
   const [expanded, setExpanded] = useViewState<Record<string, boolean>>(`project.files.tree.${projectId}`, {});
   const [treeHidden, setTreeHidden] = useViewState(`${readingKey}.treeHidden`, false);
   const [treeFocused, setTreeFocused] = useState(false);
@@ -298,6 +299,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
 
   function openFile(location: FileLocation, explicitPosition: boolean) {
     if (explicitPosition) expandTo(location);
+    setRecent(old => [location, ...old.filter(item => fileKey(item) !== fileKey(location))].slice(0, 5));
     const content = previewRef.current?.querySelector<HTMLElement>(".project-files-content");
     const scroll = content?.getClientRects().length ? { top: content.scrollTop, left: content.scrollLeft }
       : viewState.get(scrollKey) as FileJump["scroll"];
@@ -317,6 +319,14 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
         showReader: true,
       };
     });
+  }
+
+  function closeFile() {
+    dismissLookup();
+    setTreeHidden(false);
+    setJump(null);
+    nextFocus.current = "tree";
+    setReading(emptyReading);
   }
 
   function showTree() {
@@ -419,9 +429,15 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
 
   if (roots.length === 0) return <EmptyState title="此项目尚未登记工作目录" />;
 
-  const pathAction = <button type="button" ref={pathButton} className="btn ghost small" aria-label="打开路径"
+  const recentFiles = selectedRoot ? [] : recent.flatMap(item => {
+    const root = roots.find(candidate => candidate.id === item.rootId);
+    if (!root?.exists) return [];
+    const label = roots.length > 1 ? formatFilePath(root.canonical_path, item.path) : item.path.join("/");
+    return [{ item, label }];
+  });
+  const pathAction = <button type="button" ref={pathButton} className="btn ghost small open-file-path" aria-label="打开路径"
     title="打开文件路径或路径中的行号" aria-expanded={pathOpen} aria-controls={pathFormId}
-    onClick={() => pathOpen ? closePath() : setPathOpen(true)}>打开路径…</button>;
+    onClick={() => pathOpen ? closePath() : setPathOpen(true)}><Icon name="folderOpen" /><span>打开路径…</span></button>;
 
   return <div className="project-files-pane">
     {pathActions === undefined && pathAction}
@@ -460,7 +476,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
       正在定位文件…
       <button type="button" className="btn small ghost" onClick={closePath}>取消</button>
     </div>}
-    <div className="project-files" data-reading={showReader} data-tree-hidden={Boolean(treeHidden && selectedRoot)}>
+    <div className="project-files" data-reading={showReader} data-empty={!selectedRoot} data-tree-hidden={Boolean(treeHidden && selectedRoot)}>
       <div className="project-files-tree" id={treeId} role="region" aria-label="文件目录"
         tabIndex={treeFocused ? -1 : 0} ref={treeRef} onKeyDown={navigateFileTree}
         onFocus={event => {
@@ -468,6 +484,18 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
           if (event.target === event.currentTarget) focusFileRow(event.currentTarget);
         }}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setTreeFocused(false); }}>
+        {!selectedRoot && recentFiles.length > 0 && <div className="project-files-recent" role="group" aria-label="最近打开">
+          <div className="small muted">最近打开</div>
+          {recentFiles.map(({ item, label }) => <button key={fileKey(item)} type="button" tabIndex={-1}
+            className="btn ghost small" title={label} onClick={() => {
+              const location = { ...item, line: 1, column: 1 };
+              expandTo(location);
+              openFile(location, false);
+              nextFocus.current = "location";
+            }}>
+            <Icon name="file" /><CompactPath path={label} />
+          </button>)}
+        </div>}
         <ul aria-label="工作目录">
           {roots.map(root => <DirectoryBranch key={root.id} rootId={root.id} parentPath={ROOT_PATH}
             tree={tree} title={root.canonical_path} rootLabel={<CompactPath path={root.canonical_path} />}
@@ -476,14 +504,14 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
       </div>
       <section className="project-files-preview" aria-label="文件预览" ref={previewRef} tabIndex={-1}>
         {current && selectedRoot ? <ProjectFileReader key={selected} projectId={projectId} root={selectedRoot} file={current}
-          jump={jump} scrollKey={scrollKey} multipleRoots={roots.length > 1} onShowTree={showTree}
+          jump={jump} scrollKey={scrollKey} multipleRoots={roots.length > 1} onShowTree={showTree} onClose={closeFile}
           treeId={treeId} treeHidden={treeHidden} onToggleTree={() => treeHidden ? showTree() : setTreeHidden(true)}
           onBack={history.length ? back : undefined}
           onPosition={(line, column, scroll) => {
             const location = { ...current, line, column };
             if (scroll) setJump({ location });
             setReading(previous => ({ ...previous, current: location }));
-          }} /> : <EmptyState title="选择文件以预览" hint="用 ↑ ↓ 选择，按 Enter 打开" />}
+          }} /> : null}
       </section>
     </div>
   </div>;

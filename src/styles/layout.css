@@ -316,33 +316,17 @@
   align-items: center;
   gap: var(--space-sm);
 }
-.detail-panel-control { display: inline-flex; align-items: center; flex: none; }
+.page-head-detail { padding-inline-end: 0; gap: var(--space-sm); }
+.page-head-detail .page-title { flex: 0 1 auto; }
+.page-head-detail .actions { flex: 1 0 auto; }
+.page-head-detail .page-head-trailing { margin-inline-start: auto; }
+.detail-panel-control { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-xs); flex: none; margin-inline-start: auto; padding-inline-end: var(--space-sm); }
+.detail-panel-heading { min-width: 0; flex-basis: var(--detail-panel-width); height: 100%; border-inline-start: 1px solid var(--border-subtle); padding-inline-start: var(--space-sm); }
+.detail-panel-slot { flex: 1; min-width: 0; }
 .page-head .page-head-group { display: inline-flex; align-items: center; flex: none; gap: var(--space-xs); }
 .page-head .page-head-group:empty,
-.page-head .actions:not(:has(.page-head-group:not(:empty))),
-.page-head-trailing:not(:has(> .page-head-group:not(:empty))) { display: none; }
-.page-head-trailing { position: relative; display: flex; align-items: center; justify-content: flex-end; flex: 0 1 auto; min-width: max-content; gap: var(--space-sm); }
-.page-head-navigation:not(:empty) + .page-head-trailing { padding-inline-start: calc(var(--space-sm) + 1px); }
-.page-head-navigation:not(:empty) + .page-head-trailing::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 0;
-  width: 1px;
-  height: var(--space-lg);
-  background: var(--border-subtle);
-}
-/* 右侧操作区与右栏使用同一宽度，操作按钮落在右栏上方。
-   空间不足时允许操作区收缩，并为标题保留最小阅读空间。 */
-.page-head-panel-open .actions { max-width: calc(100% - var(--header-title-min-width) - var(--space-lg)); }
-.page-head-panel-open .page-head-trailing { width: calc(var(--detail-panel-width) - var(--space-lg)); }
-.page-head .page-head-trailing > .page-head-group:not(:empty) ~ .page-head-group:not(:empty)::before {
-  content: "";
-  width: 1px;
-  height: 16px;
-  background: var(--border-subtle);
-  flex: none;
-  margin-inline-end: var(--space-xs);
-}
+.page-head .actions:not(:has(.page-head-group:not(:empty))) { display: none; }
+
 .toolbar { display: flex; gap: var(--space-sm); align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 
 /* breadcrumb back link (Detail 页) */
@@ -989,7 +973,8 @@ button.sidebar-pinned-header,
   max-width: none;
 }
 .main.detail-page > .page-head { margin: 0; }
-.session-page-shell > .main { display: contents; }
+.session-page-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.session-page-main > .main { display: contents; }
 .detail-workspace { --section-padding: var(--space-lg); position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; container-name: detail-workspace; }
 .detail-main { display: flex; flex: 1; flex-direction: column; gap: var(--space-md); min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--space-sm) var(--main-gutter, var(--space-lg)) var(--space-lg); background: var(--bg-canvas); }
 .detail-main > * { flex-shrink: 0; }
@@ -998,7 +983,7 @@ button.sidebar-pinned-header,
 .detail-panel { position: relative; display: flex; flex: 0 0 var(--detail-panel-width); flex-direction: column; width: var(--detail-panel-width); min-width: 0; min-height: 0; overflow: visible; border-left: 1px solid var(--border-subtle); background: var(--bg-canvas); }
 .detail-panel-resizer { inset: 0 auto 0 calc((var(--panel-resizer-hit-width) + 1px) / -2); z-index: 1; }
 .detail-panel[hidden] { display: none; }
-.detail-panel-scroll { display: flex; flex: 1; flex-direction: column; gap: var(--space-md); min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--space-sm) var(--space-lg) var(--space-lg); }
+.detail-panel-scroll { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--space-sm) var(--space-lg) var(--space-lg); }
 .detail-panel-scroll > * { flex-shrink: 0; }
 .detail-panel-footer { flex: none; padding: var(--space-lg); border-top: 1px solid var(--border-subtle); background: var(--bg-surface); max-height: 45%; overflow: auto; }
 .detail-panel-footer:empty { display: none; }
@@ -1013,25 +998,34 @@ button.sidebar-pinned-header,
 .agent-detail-page .agents-content,
 .agent-detail-wrapper { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
 .agent-detail-page .agents-content { gap: 0; }
-@media (max-width: 900px) {
-  .detail-panel { position: absolute; z-index: 5; right: 0; top: 0; bottom: 0; width: min(var(--detail-panel-width), calc(100% - 24px)); box-shadow: var(--shadow-lg); }
-  .detail-panel-resizer { display: none; }
+.detail-panel-drawer { position: absolute; z-index: 5; right: 0; top: 0; bottom: 0; width: min(var(--detail-panel-width), calc(100% - 24px)); box-shadow: var(--shadow-lg); }
+.detail-panel-tools { display: flex; align-items: center; gap: var(--space-xs); container: panel-tools / inline-size; }
+.detail-panel > .detail-panel-tools { flex: none; min-height: var(--page-head-height); padding-inline: var(--space-sm); border-bottom: 1px solid var(--border-subtle); }
+.detail-panel-caption { color: var(--text-secondary); font-weight: var(--weight-semibold); padding-inline-start: var(--space-xs); }
+.detail-panel-tools .settings-seg > button { padding-inline: var(--space-md); white-space: nowrap; }
+.detail-panel-tools .settings-seg .badge { margin-inline-start: var(--space-xs); }
+.page-head-detail:has(.detail-panel-heading [data-file-focus][aria-pressed="true"]) { padding-inline-start: 0; }
+.page-head-detail:has(.detail-panel-heading [data-file-focus][aria-pressed="true"]) > :is(.page-title, .actions) { display: none; }
+.page-head-detail .detail-panel-heading:has([data-file-focus][aria-pressed="true"]) { flex: 1; border: 0; }
+.detail-panel-tools .open-file-path .ui-icon { display: none; }
+@container panel-tools (width < 290px) {
+  .detail-panel-tools .settings-seg > button { padding-inline: var(--space-sm); }
+  .detail-panel-tools .open-file-path span { display: none; }
+  .detail-panel-tools .open-file-path .ui-icon { display: block; }
+  .detail-panel-tools .open-file-path.btn { padding-inline: var(--space-xs); }
 }
-/* 左侧导航占据宽度后，也按正文实际可用空间切换为抽屉。 */
-@container detail-workspace (max-width: 900px) {
-  .detail-panel { position: absolute; z-index: 5; right: 0; top: 0; bottom: 0; width: min(var(--detail-panel-width), calc(100% - 24px)); box-shadow: var(--shadow-lg); }
-  .detail-panel-resizer { display: none; }
+.detail-panel-scroll > .detail-section {
+  padding: var(--space-md) 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
-
-.detail-panel-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); border-bottom: 1px solid var(--border-subtle); }
+.detail-panel-scroll > .detail-section + .detail-section { border-top: 1px solid var(--border-subtle); }
+.detail-panel-scroll > :not(.detail-section) { margin-block: var(--space-sm); }
+.detail-panel-scroll > .detail-section .detail-section-title { font-size: var(--font-size-base); }
 .detail-panel-tools .settings-seg { margin-right: auto; }
+.detail-panel-file-view:not([hidden]) { display: contents; }
 .detail-panel-scroll[hidden], .detail-panel-footer[hidden] { display: none; }
-.detail-panel-overlay { position: absolute; z-index: 5; inset: 0 0 0 auto; width: min(max(420px, var(--detail-panel-width)), 100%); box-shadow: var(--shadow-lg); }
-.detail-panel-focus { width: 100%; }
+.detail-panel-focus { position: absolute; z-index: 5; inset: 0; width: 100%; }
 .detail-panel-focus > .detail-panel-resizer { display: none; }
-.detail-panel-placeholder, .detail-panel-files:not(.detail-panel-overlay) { max-width: max(55%, calc(100% - 320px)); }
 .detail-panel-placeholder { flex: 0 0 var(--detail-panel-width); }
-@container detail-workspace (max-width: 900px) {
-  .detail-panel-placeholder, .detail-file-pin { display: none; }
-  .detail-panel-files:not(.detail-panel-overlay) { max-width: 100%; }
-}

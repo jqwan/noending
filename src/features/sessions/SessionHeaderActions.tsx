@@ -1,3 +1,5 @@
+import PageActionMenu from "../../components/PageActionMenu";
+import { PopupMenuItem } from "../../components/PopupMenu";
 import DialogActions from "../../components/DialogActions";
 import { useOperationState, refreshOperationStatus } from "../../hooks/useOperationState";
 import { useState } from "react";
@@ -9,20 +11,20 @@ import { capsOf } from "./sessionFormats";
 import { desktopContinueState, useDesktopOpen, useToolStatus } from "./continueDesktop";
 import type { AgentTool, AgentToolStatusEntry } from "../../types";
 
-export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, cwdExists, toolStatus, className = "btn ghost icon-button", label = "在桌面应用中继续" }: {
+export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, cwdExists, toolStatus, menu, className = "btn ghost icon-button", label = "在桌面应用中继续" }: {
   sessionId: string; agent: AgentTool; sourceKind?: string; archived: boolean; cwdExists?: boolean;
-  toolStatus?: Record<string, AgentToolStatusEntry> | null; className?: string; label?: string;
+  toolStatus?: Record<string, AgentToolStatusEntry> | null; menu?: boolean; className?: string; label?: string;
 }) {
   const localStatus = useToolStatus(toolStatus === undefined);
   const status = toolStatus === undefined ? localStatus : toolStatus;
   const { busy, open } = useDesktopOpen(agent);
   if (!capsOf(agent, sourceKind).desktop) return null;
   const availability = desktopContinueState({ agent, source_kind: sourceKind, archived_at: archived ? "archived" : null, cwd_exists: cwdExists }, status?.[agent]);
-  return <button className={className} aria-label={label} aria-busy={busy} title={busy ? "正在打开桌面应用…" : availability.title}
+  return <button type="button" className={menu ? "popup-menu-item" : className} role={menu ? "menuitem" : undefined} aria-label={label} aria-busy={busy} title={busy ? "正在打开桌面应用…" : availability.title}
     disabled={busy || availability.disabled} onClick={(e) => {
-      e.stopPropagation();
+      if (!menu) e.stopPropagation();
       void open(sessionId);
-    }}><Icon name="desktop" /></button>;
+    }}><Icon name="desktop" />{menu && label}</button>;
 }
 
 /** Record/detail actions. Terminal navigation lives in the shared titlebar switcher. */
@@ -33,8 +35,10 @@ export default function SessionHeaderActions({ sessionId, agent, sourceKind, tit
 }) {
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
+  const toolStatus = useToolStatus(capsOf(agent, sourceKind).desktop);
   const sync = useOperationState("sync", "session", sessionId);
   const [syncing, setSyncing] = useState(false);
+  const syncStatus = sync.queued ? "排队同步中…" : syncing || sync.busy ? "同步中…" : null;
   const handleSync = async () => {
     if (syncing || sync.busy || sync.checking) return;
     setSyncing(true);
@@ -66,35 +70,33 @@ export default function SessionHeaderActions({ sessionId, agent, sourceKind, tit
     }
   };
   return <>
-    <DesktopContinueButton sessionId={sessionId} agent={agent} sourceKind={sourceKind} archived={archived} cwdExists={cwdExists} />
-    <button className="btn ghost icon-button" aria-label="增量同步" title={sync.error ? "无法读取同步状态" : sync.queued ? "排队同步中…" : syncing || sync.busy ? "同步中…" : "同步最新对话"} disabled={syncing || sync.busy || sync.checking}
-      onClick={() => void handleSync()}><Icon name="refresh" className={syncing || sync.busy ? "spinning" : ""} /></button>
-    {!archived ? (
-      <button className="btn ghost icon-button" aria-label="归档" title="归档"
-        disabled={archiveBusy} onClick={() => setConfirmArchive(true)}><Icon name="archive" /></button>
-    ) : (
-      <>
-        <button className="btn ghost icon-button" aria-label="取消归档" title="取消归档"
-          disabled={archiveBusy} onClick={() => void handleRestore()}><Icon name="unarchive" /></button>
-        {onPurge && (
-          <button className="btn ghost icon-button danger" aria-label="永久删除" title="永久删除"
-            disabled={archiveBusy} onClick={onPurge}><Icon name="trash" /></button>
-        )}
-      </>
+    <PageActionMenu busy={archiveBusy}>
+      <DesktopContinueButton menu toolStatus={toolStatus} sessionId={sessionId} agent={agent} sourceKind={sourceKind} archived={archived} cwdExists={cwdExists} />
+      <PopupMenuItem role="menuitem" aria-label="增量同步" title={sync.error ? "无法读取同步状态" : syncStatus ?? "同步最新对话"}
+        disabled={syncing || sync.busy || sync.checking} onClick={() => void handleSync()}>
+        <Icon name="refresh" className={syncStatus ? "spinning" : ""} />{syncStatus ?? "增量同步"}
+      </PopupMenuItem>
+      <div className="popup-menu-divider" />
+      {!archived ? (
+        <PopupMenuItem role="menuitem" disabled={archiveBusy} onClick={() => setConfirmArchive(true)}><Icon name="archive" />归档</PopupMenuItem>
+      ) : <>
+        <PopupMenuItem role="menuitem" disabled={archiveBusy} onClick={() => void handleRestore()}><Icon name="unarchive" />取消归档</PopupMenuItem>
+        {onPurge && <PopupMenuItem role="menuitem" className="danger" disabled={archiveBusy} onClick={onPurge}><Icon name="trash" />永久删除</PopupMenuItem>}
+      </>}
+    </PageActionMenu>
+    {confirmArchive && (
+      <Modal title="归档" onClose={() => { if (!archiveBusy) setConfirmArchive(false); }}>
+        <p style={{ margin: "0 0 10px", maxWidth: "72ch" }}>
+          <b>{title}</b> 会移至「已归档」，归档后不能通过 NoEnding 继续。消息同步、搜索和摘要更新保持可用。
+        </p>
+        <p className="small muted">运行工具 原始会话会保留。</p>
+        <DialogActions>
+          <button className="btn" onClick={() => setConfirmArchive(false)} disabled={archiveBusy}>取消</button>
+          <button className="btn primary" onClick={doArchive} disabled={archiveBusy}>
+            {archiveBusy ? "处理中…" : "归档"}
+          </button>
+        </DialogActions>
+      </Modal>
     )}
-      {confirmArchive && (
-        <Modal title="归档" onClose={() => { if (!archiveBusy) setConfirmArchive(false); }}>
-          <p style={{ margin: "0 0 10px", maxWidth: "72ch" }}>
-            <b>{title}</b> 会移至「已归档」，归档后不能通过 NoEnding 继续。消息同步、搜索和摘要更新保持可用。
-          </p>
-          <p className="small muted">运行工具 原始会话会保留。</p>
-          <DialogActions>
-            <button className="btn" onClick={() => setConfirmArchive(false)} disabled={archiveBusy}>取消</button>
-            <button className="btn primary" onClick={doArchive} disabled={archiveBusy}>
-              {archiveBusy ? "处理中…" : "归档"}
-            </button>
-          </DialogActions>
-        </Modal>
-      )}
   </>;
 }

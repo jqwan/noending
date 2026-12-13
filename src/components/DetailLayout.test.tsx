@@ -1,12 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import PageHeader from "../layout/PageHeader";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import PageHeader, { PageHeaderHost } from "../layout/PageHeader";
 import { viewState } from "../hooks/useViewState";
 import { DetailLayout, DetailPanelProvider } from "./DetailLayout";
 import CustomSelect from "./CustomSelect";
 
 beforeEach(() => { viewState.clear(); localStorage.clear(); });
-afterEach(() => { cleanup(); viewState.clear(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); viewState.clear(); localStorage.clear(); });
 function Page({ kind = "session" }: { kind?: string }) {
   return <DetailPanelProvider kind={kind}><PageHeader title="详情" navigation={<button>任务详情</button>} actions={<button>编辑</button>} />
     <DetailLayout panel={<><input aria-label="右栏草稿" /><CustomSelect ariaLabel="选择" value="one" onChange={() => {}}
@@ -42,7 +42,7 @@ it.each([["task", "collaboration", "session"], ["session", "terminal", "task"]])
     fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
     page.rerender(<Page kind={subpage} />);
     fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
-    expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("480");
+    expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe(detail === "session" ? "1000" : "480");
     fireEvent.keyDown(screen.getByRole("separator", { name: "详情栏宽度" }), { key: "Home" });
     page.unmount(); viewState.clear();
 
@@ -80,13 +80,13 @@ it("resizes within bounds, remembers each page type's width and restores the def
   expect(resizer.getAttribute("aria-valuenow")).toBe("280");
   fireEvent.keyDown(resizer, { key: "End" });
   fireEvent.keyDown(resizer, { key: "ArrowLeft" });
-  expect(resizer.getAttribute("aria-valuenow")).toBe("480");
+  expect(resizer.getAttribute("aria-valuenow")).toBe("1000");
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.queryByRole("separator", { name: "详情栏宽度" })).toBeNull();
   first.unmount(); viewState.clear();
   const restored = render(<Page />);
   fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
-  expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("480");
+  expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("1000");
   restored.unmount(); viewState.clear();
   const project = render(<Page kind="project" />);
   expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("360");
@@ -96,7 +96,7 @@ it("resizes within bounds, remembers each page type's width and restores the def
   expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("360");
 });
 
-it("opens file links over a closed sidebar and keeps the original terminal and mailbox inputs", () => {
+it("opens terminal file links in the regular panel and keeps the original terminal and mailbox inputs", () => {
   const project = { project: { id: "project" } as import("../types").Project, workspace_paths: [] };
   const fileContext = { project, scopeKey: "session:one" };
   const request = { sequence: 1, text: "src/app.ts:12" };
@@ -115,13 +115,61 @@ it("opens file links over a closed sidebar and keeps the original terminal and m
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   terminal.focus();
   page.rerender(<TerminalPage jump />);
-  const close = screen.getByRole("button", { name: "关闭文件预览" });
-  expect(screen.getByRole("button", { name: "固定" })).toBeTruthy();
+  const close = screen.getByRole("button", { name: "文件" });
+  expect(screen.queryByRole("button", { name: "固定" })).toBeNull();
+  expect(screen.getByRole("button", { name: "收起详情栏" })).toBeTruthy();
+  expect(close.closest(".detail-panel-heading")).toBeTruthy();
   fireEvent.keyDown(close, { key: "Escape" });
   expect(document.activeElement).toBe(terminal);
-  expect(screen.queryByRole("complementary")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
+  expect(screen.getByRole("button", { name: "协作" }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByRole("textbox", { name: "信箱草稿" })).toBe(mailbox);
   expect(mailbox).toHaveProperty("value", "待发送的消息");
   expect(screen.getByRole("textbox", { name: "终端输入" })).toBe(terminal);
+});
+
+it("uses the same clamped width for the hosted header, resizer and body and preserves the user's wider preference", () => {
+  let resize!: (width: number) => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private measure: () => void) {}
+    observe(node: HTMLElement) {
+      if (!node.classList.contains("detail-workspace")) return;
+      resize = width => {
+        Object.defineProperty(node, "clientWidth", { configurable: true, value: width });
+        act(() => this.measure());
+      };
+    }
+    disconnect() {}
+  });
+  const project = { project: { id: "p" } as import("../types").Project, workspace_paths: [] };
+  const { container } = render(<PageHeaderHost>
+    <DetailPanelProvider kind="terminal" fileContext={{ project, scopeKey: "session:1" }}>
+      <PageHeader title="长标题测试" />
+      <DetailLayout panel={<textarea aria-label="协作草稿" />}>终端</DetailLayout>
+    </DetailPanelProvider>
+  </PageHeaderHost>);
+  const draft = screen.getByRole("textbox", { name: "协作草稿" });
+  const side = screen.getByRole("complementary");
+  const assertWidth = (width: number) => {
+    const title = container.querySelector<HTMLElement>(".detail-panel-heading")!;
+    expect(title.style.getPropertyValue("--detail-panel-width")).toBe(width + "px");
+    expect(side.style.getPropertyValue("--detail-panel-width")).toBe(width + "px");
+    expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(String(width));
+  };
+  resize(1600);
+  fireEvent.keyDown(screen.getByRole("separator"), { key: "End" });
+  assertWidth(1000);
+  resize(1050);
+  assertWidth(662);
+  fireEvent.click(screen.getByRole("button", { name: "文件" }));
+  assertWidth(662);
+  fireEvent.click(screen.getByRole("button", { name: "协作" }));
+  expect(screen.getByRole("textbox", { name: "协作草稿" })).toBe(draft);
+  assertWidth(662);
+  resize(640);
+  expect(screen.queryByRole("separator")).toBeNull();
+  expect(side.contains(screen.getByRole("button", { name: "协作" }))).toBe(true);
+  resize(1600);
+  assertWidth(1000);
+  expect(side.contains(screen.getByRole("button", { name: "协作" }))).toBe(false);
+  expect(screen.getByRole("textbox", { name: "协作草稿" })).toBe(draft);
 });

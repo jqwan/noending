@@ -907,37 +907,42 @@ fn active_agent(conn: &rusqlite::Connection, agent_id: Uuid) -> Result<bool> {
     )?)
 }
 
-pub(crate) fn session_positions(
-    db: &Db,
-    home: &NoEndingHome,
-    session: &crate::domain::Session,
-    agent_id: Option<Uuid>,
-) -> Result<Vec<TeamPosition>> {
-    Ok(session_appointments(db, home, session, agent_id)?.1)
+/// Both the desktop permission card and the CLI/MCP policy use this identity.
+/// A registered, active profile may read ordinary projects without a team seat.
+#[derive(Default)]
+pub(crate) struct SessionAuthority {
+    pub agent_id: Option<Uuid>,
+    pub active_agent: bool,
+    pub labels: TeamLabels,
+    pub positions: Vec<TeamPosition>,
 }
-pub(crate) fn session_appointments(
+
+pub(crate) fn session_authority(
     db: &Db,
     home: &NoEndingHome,
     session: &crate::domain::Session,
-    agent_id: Option<Uuid>,
-) -> Result<(TeamLabels, Vec<TeamPosition>)> {
-    let Some(agent_id) = agent_id else {
-        return Ok(Default::default());
+) -> Result<SessionAuthority> {
+    let Some(id) = super::session_agent_id(db, &session.id)? else {
+        return Ok(SessionAuthority::default());
     };
-    if !position_authority_active(db, session, agent_id)? {
-        return Ok(Default::default());
-    }
-    let team = list_teams(db, home)?
-        .teams
-        .pop()
-        .ok_or_else(|| other("工作区团队不存在"))?;
-    Ok((
-        team.content.labels,
-        team.positions
+    let mut authority = SessionAuthority {
+        agent_id: Some(id),
+        active_agent: position_authority_active(db, session, id)?,
+        ..Default::default()
+    };
+    if authority.active_agent {
+        let team = list_teams(db, home)?
+            .teams
+            .pop()
+            .ok_or_else(|| other("工作区团队不存在"))?;
+        authority.labels = team.content.labels;
+        authority.positions = team
+            .positions
             .into_iter()
-            .filter(|seat| seat.members.contains(&agent_id))
-            .collect(),
-    ))
+            .filter(|seat| seat.members.contains(&id))
+            .collect();
+    }
+    Ok(authority)
 }
 
 /// Project and task leads share a responsibility projection across the dashboard and heartbeat.

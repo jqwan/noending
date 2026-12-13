@@ -445,7 +445,7 @@ fn status(app: &tauri::AppHandle) -> Value {
 fn busy(app: &tauri::AppHandle, reason: String, offer: bool) -> CliError {
     let mut error = CliError::new(
         "service_busy",
-        format!("{reason} 如需中断工作，请在「设置 → 后台运行」确认完全退出。"),
+        format!("{reason} 如需中断工作，请在「设置 → 后台运行」确认重启或完全退出。"),
     );
     let mut details = json!({"terminals":super::live_terminals(app),"settings":"background"});
     if offer {

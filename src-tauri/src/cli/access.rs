@@ -17,10 +17,11 @@ pub(crate) struct Access {
     chief: bool,
     project_leads: Ids,
     task_leads: Ids,
-    raw_projects: Ids,
+    // Terminal inspection and summary operations keep their narrower scope.
+    base_projects: Ids,
+    base_sessions: Ids,
     projects: Ids,
-    sessions: Ids,
-    session_summaries: Ids,
+    readable_sessions: Ids,
     tasks: Ids,
 }
 
@@ -38,8 +39,8 @@ impl Access {
     pub(crate) fn load(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Self> {
         use agent::TeamPositionKind::*;
         let actor = db.get_session(session)?.ok_or_else(denied)?;
-        let agent_id = agent::session_agent_id(db, session)?;
-        let roles = agent::session_positions(db, home, &actor, agent_id)?;
+        let authority = agent::session_authority(db, home, &actor)?;
+        let agent_id = authority.agent_id;
         let mut access = Self {
             session: session.into(),
             agent_id,
@@ -47,13 +48,13 @@ impl Access {
             chief: false,
             project_leads: Ids::new(),
             task_leads: Ids::new(),
-            raw_projects: Ids::new(),
+            base_projects: Ids::new(),
             projects: Ids::new(),
-            sessions: Ids::new(),
-            session_summaries: Ids::new(),
+            base_sessions: Ids::new(),
+            readable_sessions: Ids::new(),
             tasks: Ids::new(),
         };
-        for position in roles {
+        for position in authority.positions {
             match (position.kind, position.target_id) {
                 (Chief, _) => access.chief = true,
                 (ProjectLead, Some(id)) => {
@@ -75,19 +76,19 @@ impl Access {
         let projects = "SELECT p.id FROM projects p LEFT JOIN project_agents a ON a.project_id=p.id
               WHERE (a.agent_id=?1 AND p.id=?2) OR (a.project_id IS NULL AND
                 (p.id=?2 OR ?3 OR p.id IN (SELECT value FROM json_each(?4))))";
-        access.raw_projects = ids(
+        access.base_projects = ids(
             &tx,
             projects,
             params![agent, access.own_project, false, project_leads],
         )?;
-        access.projects = if access.chief {
+        access.projects = if authority.active_agent {
             ids(
                 &tx,
                 projects,
                 params![agent, access.own_project, true, project_leads],
             )?
         } else {
-            access.raw_projects.clone()
+            access.base_projects.clone()
         };
         let session_sql = "SELECT m.session_id FROM project_session_membership m
           WHERE m.project_id IN (SELECT value FROM json_each(?1))
@@ -97,17 +98,17 @@ impl Access {
           JOIN project_session_membership m ON m.session_id=json_extract(choice.value,'$.session_id')
           WHERE r.task_id IN (SELECT value FROM json_each(?3))
             AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=m.project_id)";
-        access.sessions = ids(
+        access.base_sessions = ids(
             &tx,
             session_sql,
             params![
-                serde_json::to_string(&access.raw_projects)?,
+                serde_json::to_string(&access.base_projects)?,
                 session,
                 task_leads
             ],
         )?;
-        access.session_summaries = if access.projects == access.raw_projects {
-            access.sessions.clone()
+        access.readable_sessions = if access.projects == access.base_projects {
+            access.base_sessions.clone()
         } else {
             ids(
                 &tx,
@@ -119,12 +120,14 @@ impl Access {
                 ],
             )?
         };
+        // Reading project history does not grant discovery of its tasks.
+        let task_projects = access.responsibility_projects();
         access.tasks = ids(&tx, "SELECT w.id FROM workstreams w WHERE
                 w.id IN (SELECT value FROM json_each(?1))
              OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id IN (SELECT value FROM json_each(?2)))
              OR (?3 AND NOT EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id))
              OR EXISTS(SELECT 1 FROM collaboration_rooms r JOIN json_each(r.selected_members) m WHERE r.task_id=w.id AND json_extract(m.value,'$.session_id')=?4)",
-            params![task_leads,serde_json::to_string(&access.projects)?,access.chief,session])?;
+            params![task_leads,serde_json::to_string(task_projects)?,access.chief,session])?;
         tx.commit()?;
         Ok(access)
     }
@@ -144,17 +147,21 @@ impl Access {
     pub(crate) fn project_read(&self, id: &str) -> bool {
         self.projects.contains(id)
     }
-    pub(crate) fn project_raw_read(&self, id: &str) -> bool {
-        self.raw_projects.contains(id)
+    pub(super) fn responsibility_projects(&self) -> &Ids {
+        if self.chief {
+            &self.projects
+        } else {
+            &self.base_projects
+        }
     }
     pub(crate) fn task_read(&self, id: &str) -> bool {
         self.tasks.contains(id)
     }
     pub(crate) fn session_read(&self, id: &str) -> bool {
-        self.sessions.contains(id)
+        self.readable_sessions.contains(id)
     }
-    pub(crate) fn session_summary_read(&self, id: &str) -> bool {
-        self.session_summaries.contains(id)
+    pub(crate) fn base_session_access(&self, id: &str) -> bool {
+        self.base_sessions.contains(id)
     }
     pub(crate) fn summary_read(&self, kind: Kind, id: &str) -> bool {
         self.visible(kind).contains(id)
@@ -162,12 +169,12 @@ impl Access {
     pub(super) fn visible(&self, kind: Kind) -> &Ids {
         match kind {
             Kind::Project => &self.projects,
-            Kind::Session => &self.session_summaries,
+            Kind::Session => &self.readable_sessions,
             Kind::Task => &self.tasks,
         }
     }
     pub(super) fn raw_sessions(&self) -> &Ids {
-        &self.sessions
+        &self.readable_sessions
     }
     pub(crate) fn require(&self, allowed: bool) -> CliResult<()> {
         if allowed {
@@ -224,15 +231,15 @@ impl Access {
     }
     pub(crate) fn can_extract(&self, kind: Kind, id: &str) -> bool {
         match kind {
-            Kind::Project => self.project_raw_read(id),
-            Kind::Session => self.session_read(id),
+            Kind::Project => self.base_projects.contains(id),
+            Kind::Session => self.base_session_access(id),
             Kind::Task => self.leads_task(id) || (self.chief && self.task_read(id)),
         }
     }
     pub(crate) fn can_save_summary(&self, db: &Db, kind: Kind, id: &str) -> CliResult<bool> {
         Ok(match kind {
             Kind::Project => {
-                self.project_raw_read(id)
+                self.base_projects.contains(id)
                     && (self.chief
                         || self.leads_project(id)
                         || (self.agent_id.is_some() && self.own_project.as_deref() == Some(id)))
@@ -240,7 +247,7 @@ impl Access {
             Kind::Task => self.leads_task(id) || (self.chief && self.task_read(id)),
             Kind::Session => {
                 let project = db.get_session(id)?.and_then(|s| s.project_id);
-                self.session_read(id)
+                self.base_session_access(id)
                     && (id == self.session
                         || self.chief
                         || project.as_deref().is_some_and(|p| {

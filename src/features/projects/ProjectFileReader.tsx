@@ -146,6 +146,22 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
   const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 260 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const columnJump = useRef(appliedJump.current);
+  const wasHidden = useRef(false);
+
+  // 快速滚动后立即切走，最后一次 scroll 可能延迟到隐藏之后才送达。
+  // 切回时在绘制前按真实滚动位置补齐虚拟行，不等待 ResizeObserver。
+  useLayoutEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const hidden = Boolean(container.closest("[hidden]"));
+    if (wasHidden.current && !hidden && container.clientHeight) {
+      const top = container.scrollTop;
+      const height = container.clientHeight;
+      if (top !== viewport.top || height !== viewport.height) setViewport({ top, height });
+      viewState.set(scrollKey, { top, left: container.scrollLeft });
+    }
+    wasHidden.current = hidden;
+  });
 
   useLayoutEffect(() => {
     const container = scrollRef.current;
@@ -155,7 +171,10 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
       container.scrollTop = saved.top;
       container.scrollLeft = saved.left;
     }
-    const measure = () => setViewport({ top: container.scrollTop, height: container.clientHeight || 260 });
+    const measure = () => {
+      // 隐藏时浏览器会报告零尺寸和零滚动位置，保留当前虚拟行直到再次可见。
+      if (!container.closest("[hidden]")) setViewport({ top: container.scrollTop, height: container.clientHeight || 260 });
+    };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(container);
@@ -197,6 +216,7 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
   return <div className="project-files-content" role="region" aria-label="预览内容" tabIndex={0} dir="ltr" ref={scrollRef}
     onScroll={event => {
       const container = event.currentTarget;
+      if (container.closest("[hidden]")) return;
       setViewport({ top: container.scrollTop, height: container.clientHeight || 260 });
       viewState.set(scrollKey, { top: container.scrollTop, left: container.scrollLeft });
     }}>
@@ -223,7 +243,7 @@ function TextPreview({ text, lineStarts, file, jump, appliedJump, scrollKey, mat
   </div>;
 }
 
-export default function ProjectFileReader({ projectId, root, file, jump, scrollKey, multipleRoots, onPosition, onBack, onShowTree, treeId, treeHidden, onToggleTree }: {
+export default function ProjectFileReader({ projectId, root, file, jump, scrollKey, multipleRoots, onPosition, onBack, onShowTree, onClose, treeId, treeHidden, onToggleTree }: {
   projectId: string;
   root: WorkspacePath;
   file: FileLocation;
@@ -233,6 +253,7 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
   onPosition: (line: number, column: number, scroll?: boolean) => void;
   onBack?: () => void;
   onShowTree: () => void;
+  onClose: () => void;
   treeId: string;
   treeHidden: boolean;
   onToggleTree: () => void;
@@ -359,7 +380,6 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
   }}>
     <header className="project-files-preview-header">
       <div className="project-files-nav">
-        <PanelToggle side="left" label="文件目录" open={!treeHidden} controls={treeId} onToggle={onToggleTree} />
         <button type="button" className="btn ghost small project-files-show-tree" title="返回目录 (Backspace)"
           aria-label="返回目录" aria-keyshortcuts="Backspace" onClick={onShowTree}><Icon name="chevronLeft" />目录</button>
         {onBack && <button type="button" className="btn ghost small icon-button" title="返回上一位置"
@@ -382,6 +402,8 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
           onClick={() => toolbar === "find" ? closeTool() : setToolbar("find")}><Icon name="search" /></button>
         <button type="button" className="btn ghost small icon-button" title="复制位置" aria-label="复制位置"
           onClick={() => void copyLocation(multipleRoots ? fullPath : file.path.join("/"))}><Icon name="copy" /></button>
+        <PanelToggle side="right" label="文件目录" open={!treeHidden} controls={treeId} onToggle={onToggleTree} />
+        <button type="button" className="btn ghost small icon-button" title="关闭文件预览" aria-label="关闭文件预览" onClick={onClose}><Icon name="close" /></button>
       </div>
     </header>
     {toolbar === "jump" && <form className="project-files-reader-tool" onSubmit={event => {

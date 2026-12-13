@@ -72,7 +72,13 @@
 
 
 /* AgentTool Detail: Models and Effort Fact Display */
-.detail-section-body > .agent-catalog-status { margin: 0; }
+.agent-model-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-block-size: calc(2 * var(--font-size-sm) * var(--line-height-body) + var(--space-md));
+}
+.agent-model-content > .agent-catalog-status { margin: 0; }
 .agent-facts-group {
   display: flex;
   flex-direction: column;

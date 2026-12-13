@@ -66,6 +66,8 @@ for target in "$app" "$app/Contents/MacOS/ne"; do
 done
 ```
 
+本机安装或升级时，先完全退出 NoEnding，再运行 `python3 scripts/install-macos.py`。它将已签名的应用安装到 `~/Applications/NoEnding.app`，在 `.tmp/` 保留旧包，并由新主程序刷新当前工作区已登记的同路径正式版。使用自定义工作区时请保持 `NOENDING_HOME` 一致。首次安装需打开一次应用。安装中断后，请打开安装位置的应用以刷新后台登记。可用 `python3 scripts/test_install_macos.py` 在临时目录验证已签名的构建，包括回执丢失、并发安装和回滚。
+
 构建产物位于 `src-tauri/target/release/bundle/`。前端单独构建使用 `pnpm build`；桌面窗口与打包配置见 [tauri.conf.json](src-tauri/tauri.conf.json)，开发约定见 [AGENTS.md](AGENTS.md)。
 
 ## 支持的运行工具

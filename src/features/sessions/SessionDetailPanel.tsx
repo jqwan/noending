@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import type { Route } from "../../app/routes";
 import { Field, openPath, timeAgo } from "../../components/common";
-import { DetailFields, DetailSection } from "../../components/DetailSection";
+import { DetailFields, DetailIdentifiers, DetailSection } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
 import type { Project, SessionDetail } from "../../types";
@@ -69,7 +69,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
 
   {/* 执行事实：一次会话「在什么时候、哪个目录、源在哪里」。值可整段选中并复制。 */}
   <DetailFields>
-    <Field label="AgentTool">
+    <Field label="运行工具">
       <span className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <button
           type="button"
@@ -181,6 +181,10 @@ export default function SessionDetailPanel({ detail, navigate }: {
         <span title={session.archived_at}>{formatDateTime(session.archived_at)}</span>
       </Field>
     )}
+  </DetailFields>
+</DetailSection>
+<SessionPermissionsSection detail={detail} navigate={navigate} />
+<DetailIdentifiers label="标识与统计">
     <Field label="会话统计">
       <span className="row" style={{ gap: 12, flexWrap: "wrap" }}>
         <span>用户消息 {detail.message_stats?.user_messages ?? detail.messages.filter((m) => m.role === "user").length}</span>
@@ -267,8 +271,6 @@ export default function SessionDetailPanel({ detail, navigate }: {
         )}
       </Field>
     )}
-  </DetailFields>
-</DetailSection>
-    <SessionPermissionsSection detail={detail} navigate={navigate} />
+</DetailIdentifiers>
   </>;
 }

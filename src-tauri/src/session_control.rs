@@ -909,7 +909,10 @@ pub(crate) fn dispatch_verified(
             );
         }
         ControlCommand::List { session: target } => {
-            if target.as_ref().is_some_and(|id| !scope.session_read(id)) {
+            if target
+                .as_ref()
+                .is_some_and(|id| !scope.base_session_access(id))
+            {
                 return Err(CliError::new("permission_denied", "该会话不在可见范围内"));
             }
             let mut result = run(command)?;
@@ -917,7 +920,7 @@ pub(crate) fn dispatch_verified(
                 items.retain(|item| {
                     item["session_id"]
                         .as_str()
-                        .is_some_and(|id| scope.session_read(id))
+                        .is_some_and(|id| scope.base_session_access(id))
                 });
             }
             return Ok(result);

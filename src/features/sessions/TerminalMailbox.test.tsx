@@ -18,7 +18,7 @@ vi.mock("../../api", () => ({ api: {
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
 const message: MailboxMessage = { id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
-const notification: TerminalNotifications = { terminal_id: "t", session_id: "self", managed: false, writing: false, input_revision: 1, identity_revision: 2, revision: 1, error: null };
+const notification: TerminalNotifications = { terminal_id: "t", session_id: "self", managed: false, writing: false, input_revision: 1, draft_revision: null, waiting: false, identity_revision: 2, revision: 1, error: null };
 const navigate = vi.fn();
 const contact = {
   id: "remote-session", workspace: "工作站", address: "peer:pair:remote-session",

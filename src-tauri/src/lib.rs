@@ -376,7 +376,6 @@ pub fn run() {
             schedules::publish_session_schedule,
         commands::mailbox_list,
         commands::get_session_mailbox_message,
-            commands::terminal_management_hint,
             commands::mailbox_send,
             commands::send_summary_delegation,
             commands::latest_summary_delegation,

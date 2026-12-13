@@ -1,27 +1,14 @@
-import { useEffect, useState } from "react";
-import { api } from "../../api";
+import { useEffect } from "react";
+import { desktopAuthorization } from "./agentToolsCache";
 import type { AgentTool } from "../../types";
 
-type Status = Awaited<ReturnType<typeof api.desktopLaunchStatus>>;
-
 export default function DesktopAuthorizationStatus({ agent }: { agent: AgentTool }) {
-  const [status, setStatus] = useState<Status | null>();
-
+  const status = desktopAuthorization.useValue(agent);
   useEffect(() => {
-    let revision = 0;
-    const refresh = () => {
-      const request = ++revision;
-      void api.desktopLaunchStatus(agent).then(
-        result => { if (revision === request) setStatus(result); },
-        () => { if (revision === request) setStatus(null); },
-      );
-    };
-    refresh();
+    const refresh = () => { void desktopAuthorization.refresh(agent); };
+    void desktopAuthorization.revalidate(agent);
     window.addEventListener("focus", refresh);
-    return () => {
-      revision++;
-      window.removeEventListener("focus", refresh);
-    };
+    return () => window.removeEventListener("focus", refresh);
   }, [agent]);
 
   if (status === undefined) return null;

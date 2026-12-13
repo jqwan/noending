@@ -21,6 +21,7 @@ use crate::{
 };
 use instance::Instance;
 use std::{
+    collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
@@ -71,7 +72,7 @@ pub(crate) struct BackgroundStatus {
     pid: u32,
     build_id: &'static str,
     terminals: usize,
-    busy_reason: Option<String>,
+    terminal_ids: BTreeSet<String>,
     ready: bool,
 }
 
@@ -80,6 +81,7 @@ pub(crate) fn background_status(
     app: AppHandle,
     runtime: State<Runtime>,
 ) -> Result<BackgroundStatus> {
+    let (terminal_ids, _) = terminal_snapshot(&app)?;
     Ok(BackgroundStatus {
         keep_running: runtime.keep_running.load(Ordering::Acquire),
         start_on_login: login::enabled()?,
@@ -88,8 +90,8 @@ pub(crate) fn background_status(
         version: env!("CARGO_PKG_VERSION"),
         pid: std::process::id(),
         build_id: service::build_id(),
-        terminals: live_terminals(&app),
-        busy_reason: busy_reason(&app),
+        terminals: terminal_ids.len(),
+        terminal_ids,
         ready: runtime.lifecycle.ready(),
     })
 }
@@ -146,14 +148,14 @@ pub(crate) fn stopping(app: &AppHandle) -> bool {
         .is_some_and(|r| r.lifecycle.stopping())
 }
 
-fn count_terminals(app: &AppHandle) -> Result<(usize, usize)> {
+fn terminal_snapshot(app: &AppHandle) -> Result<(BTreeSet<String>, usize)> {
     app.try_state::<crate::terminal::TerminalRegistry>()
         .ok_or_else(|| other("内嵌终端尚未就绪。"))?
-        .terminal_counts()
+        .terminal_snapshot()
 }
 
 pub(crate) fn live_terminals(app: &AppHandle) -> usize {
-    count_terminals(app).unwrap_or_default().0
+    terminal_snapshot(app).unwrap_or_default().0.len()
 }
 
 pub(crate) fn busy_reason(app: &AppHandle) -> Option<String> {
@@ -161,7 +163,7 @@ pub(crate) fn busy_reason(app: &AppHandle) -> Option<String> {
     if runtime.lifecycle.launching() {
         return Some("内嵌终端正在启动或接收输入，请稍后重试。".into());
     }
-    match count_terminals(app) {
+    match terminal_snapshot(app) {
         Ok((_, 0)) => None,
         Ok((_, busy)) => Some(lifecycle::terminal_busy(busy)),
         Err(error) => Some(error.to_string()),
@@ -176,14 +178,32 @@ fn alert(app: &AppHandle, message: impl ToString) {
         .show(|_| {});
 }
 
-fn schedule_exit(app: &AppHandle, restarting: bool) -> Result<()> {
+enum ExitRequest {
+    Stop,
+    Restart,
+    // Only the desktop confirmation may authorize interrupting these terminals.
+    ConfirmedRestart(BTreeSet<String>),
+}
+
+impl ExitRequest {
+    fn blocking_terminals(&self, live: &BTreeSet<String>, busy: usize) -> Result<usize> {
+        match self {
+            Self::Stop | Self::Restart => Ok(busy),
+            Self::ConfirmedRestart(confirmed) if live.is_subset(confirmed) => Ok(0),
+            Self::ConfirmedRestart(_) => Err(other("有新的内嵌终端正在运行，请重新确认重启。")),
+        }
+    }
+}
+
+fn schedule_exit(app: &AppHandle, request: ExitRequest) -> Result<()> {
     let runtime = app
         .try_state::<Runtime>()
         .ok_or_else(|| other("后台未运行。"))?;
-    let drain = runtime
-        .lifecycle
-        .drain(|| count_terminals(app).map(|(_, busy)| busy))?;
-    let candidate = if restarting {
+    let drain = runtime.lifecycle.drain(|| {
+        let (live, busy) = terminal_snapshot(app)?;
+        request.blocking_terminals(&live, busy)
+    })?;
+    let candidate = if !matches!(request, ExitRequest::Stop) {
         let home = app
             .try_state::<NoEndingHome>()
             .ok_or_else(|| other("工作区尚未就绪。"))?;
@@ -212,41 +232,81 @@ fn schedule_exit(app: &AppHandle, restarting: bool) -> Result<()> {
 }
 
 pub(crate) fn request_stop(app: &AppHandle) -> Result<()> {
-    schedule_exit(app, false)
+    schedule_exit(app, ExitRequest::Stop)
 }
 
 pub(crate) fn request_restart(app: &AppHandle) -> Result<()> {
-    schedule_exit(app, true)
+    schedule_exit(app, ExitRequest::Restart)
 }
 
 #[tauri::command]
-pub(crate) async fn background_restart(app: AppHandle) -> Result<()> {
+pub(crate) async fn background_restart(
+    app: AppHandle,
+    confirmed_terminals: BTreeSet<String>,
+) -> Result<()> {
     let _reply = hold_reply();
-    tauri::async_runtime::spawn_blocking(move || request_restart(&app))
-        .await
-        .map_err(other)?
+    tauri::async_runtime::spawn_blocking(move || {
+        schedule_exit(&app, ExitRequest::ConfirmedRestart(confirmed_terminals))
+    })
+    .await
+    .map_err(other)?
 }
 
-fn confirm_quit(app: &AppHandle) {
+fn confirm_exit(app: &AppHandle, restart: bool) {
     let runtime = app.state::<Runtime>();
-    if runtime.lifecycle.stopping() || runtime.confirming.swap(true, Ordering::AcqRel) {
+    if !runtime.lifecycle.ready() || runtime.confirming.swap(true, Ordering::AcqRel) {
         return;
     }
     let handle = app.clone();
+    let (title, action, message, confirmed) = if restart {
+        let live = match terminal_snapshot(app) {
+            Ok((live, _)) => live,
+            Err(err) => {
+                runtime.confirming.store(false, Ordering::Release);
+                alert(app, err);
+                return;
+            }
+        };
+        let mut message = String::new();
+        if !live.is_empty() {
+            message = format!(
+                "重启将结束 {} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后需手动续接会话。\n\n",
+                live.len()
+            );
+        }
+        message.push_str("会话记录会保留。来信唤醒、定时指令、心跳和远程联机会短暂停顿。");
+        ("重启后台？", "确认重启", message, Some(live))
+    } else {
+        (
+            "完全退出 NoEnding？",
+            "确认退出",
+            "正在运行的内嵌终端将结束，后台服务和远程联机将停止。".into(),
+            None,
+        )
+    };
     app.dialog()
-        .message("正在运行的内嵌终端将结束，后台服务和远程联机将停止。")
-        .title("完全退出 NoEnding？")
+        .message(message)
+        .title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "确认退出".into(),
+            action.into(),
             "取消".into(),
         ))
-        .show(move |confirmed| {
+        .show(move |accepted| {
             handle
                 .state::<Runtime>()
                 .confirming
                 .store(false, Ordering::Release);
-            if confirmed {
+            if !accepted {
+                return;
+            }
+            if let Some(ids) = confirmed {
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(err) = schedule_exit(&handle, ExitRequest::ConfirmedRestart(ids)) {
+                        alert(&handle, err);
+                    }
+                });
+            } else {
                 background_quit(handle);
             }
         });
@@ -344,12 +404,10 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
     runtime
         .keep_running
         .store(preference(&app.state::<NoEndingHome>())?, Ordering::Release);
-    let open =
-        MenuItem::with_id(app, "show-main", "打开 NoEnding", true, None::<&str>).map_err(other)?;
-    let quit = MenuItem::with_id(app, "quit-service", "完全退出 NoEnding", true, None::<&str>)
-        .map_err(other)?;
+    let open = MenuItem::with_id(app, "show-main", "打开", true, None::<&str>).map_err(other)?;
+    let quit = MenuItem::with_id(app, "quit-service", "退出", true, None::<&str>).map_err(other)?;
     let restart =
-        MenuItem::with_id(app, "restart-service", "重启后台", true, None::<&str>).map_err(other)?;
+        MenuItem::with_id(app, "restart-service", "重启", true, None::<&str>).map_err(other)?;
     let separator = PredefinedMenuItem::separator(app).map_err(other)?;
     let menu = Menu::with_items(app, &[&open, &separator, &restart, &quit]).map_err(other)?;
     let icon = app
@@ -365,15 +423,8 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show-main" => request_open(app, false),
-            "restart-service" => {
-                let app = app.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(err) = request_restart(&app) {
-                        alert(&app, err);
-                    }
-                });
-            }
-            "quit-service" => confirm_quit(app),
+            "restart-service" => confirm_exit(app, true),
+            "quit-service" => confirm_exit(app, false),
             _ => {}
         })
         .build(app)
@@ -447,6 +498,25 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_confirmed_desktop_restart_can_interrupt_the_reviewed_terminals() {
+        let life = std::sync::Arc::<lifecycle::Lifecycle>::default();
+        life.started();
+        let live = BTreeSet::from(["active".to_string()]);
+        let check = |request: ExitRequest| life.drain(|| request.blocking_terminals(&live, 1));
+        assert!(check(ExitRequest::Stop).is_err());
+        assert!(check(ExitRequest::Restart).is_err());
+        assert!(check(ExitRequest::ConfirmedRestart(BTreeSet::new())).is_err());
+        let replaced = BTreeSet::from(["previous".to_string()]);
+        assert!(check(ExitRequest::ConfirmedRestart(replaced)).is_err());
+        assert!(life.ready());
+        let pending = check(ExitRequest::ConfirmedRestart(live.clone())).unwrap();
+        assert!(!life.ready());
+        assert!(check(ExitRequest::ConfirmedRestart(live.clone())).is_err());
+        drop(pending);
+        assert!(life.ready());
+    }
+
     #[test]
     fn keeping_the_backend_is_default_on_and_can_be_disabled_per_home() {
         let dir = tempfile::tempdir().unwrap();

@@ -227,7 +227,7 @@ export default function SessionDetailView({
         actions={(
           <>
             <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
-            <SessionHeaderActions
+            <SessionHeaderActions key={`actions:${sessionId}`}
               sessionId={sessionId}
               agent={session.agent}
               sourceKind={session.source_kind}

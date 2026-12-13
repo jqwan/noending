@@ -73,7 +73,7 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
         </>
       }
     >
-      {!availability && <p className="detail-empty" role="status">正在检查内嵌终端可用性…</p>}
+      {!availability && tasks.value && <DetailLoading>正在检查内嵌终端可用性…</DetailLoading>}
       {availability && !canAdd && <p className="detail-empty">{availability.reason ?? "此会话目前无法在内嵌终端续接。"}</p>}
       {tasks.error && <ReadFailure message={tasks.error} retry={tasks.retry} />}
       {!tasks.value && !tasks.error && <DetailLoading>正在读取指令…</DetailLoading>}

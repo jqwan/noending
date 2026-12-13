@@ -656,6 +656,11 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
 .detail-list-compact .detail-list-content { align-items: center; }
 .detail-list-compact .detail-list-icon { margin-top: 0; }
 .detail-list-compact .detail-list-meta { flex-wrap: nowrap; white-space: nowrap; }
+/* 目录扫描不阻塞导航。加载提示、空状态和首行共用一行操作区的高度。 */
+.detail-async-list > .detail-section-body {
+  min-block-size: calc(var(--control-height-xs) + 2 * var(--space-sm));
+  justify-content: center;
+}
 .detail-empty { color: var(--text-muted); font-size: var(--font-size-base); margin: 0; }
 .detail-fields {
   display: grid;
@@ -753,7 +758,7 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
 .rail-button.active { color: var(--accent); background: var(--bg-active); }
 .history-button { color: var(--text-secondary); }
 .history-button:hover:not(:disabled) { color: var(--text-primary); }
-.page-head .settings-seg { border: 0; background: transparent; gap: var(--space-2xs); overflow: visible; }
+.page-head .actions .settings-seg { border: 0; background: transparent; gap: var(--space-2xs); overflow: visible; }
 :is(.history-controls > button, .page-head .actions button.icon-button, .page-head .actions .settings-seg > button) {
   display: inline-flex;
   align-items: center;

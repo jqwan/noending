@@ -50,7 +50,7 @@ export default function AgentToolPackagesSection({ agent, navigate }: {
   const configurable = (entry: PackageEntry) =>
     entry.capabilities.toggle && entry.scopes.some(scope => scope.scope === "user");
 
-  return <DetailSection sectionId="packages" label="插件包" className="agent-packages" title={<>
+  return <DetailSection sectionId="packages" label="插件包" className="agent-packages detail-async-list" title={<>
       <Icon name="puzzle" />
       <span>插件包{packages !== null ? `（${packages.length}）` : ""}</span>
     </>} status={<>
@@ -61,9 +61,7 @@ export default function AgentToolPackagesSection({ agent, navigate }: {
     {packages === null ? (
       !error && <DetailLoading>正在读取插件包…</DetailLoading>
     ) : packages.length === 0 ? (
-      <div className="muted small" style={{ padding: "8px 0" }}>
-        {AGENT_TOOL_LABELS[agent]} 未安装任何插件包。安装与导入请前往插件包看板。
-      </div>
+      <p className="muted small">{AGENT_TOOL_LABELS[agent]} 未安装任何插件包。安装与导入请前往插件包看板。</p>
     ) : (
       <DetailList label="插件包列表">
         {packages.map(entry => (

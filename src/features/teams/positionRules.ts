@@ -21,9 +21,9 @@ export function incompatiblePositions(left: TeamPositionKind, right: TeamPositio
 
 export function permissionDescription(kind: TeamPositionKind, team: Pick<TeamInput, "labels">) {
   const labels = teamLabels(team);
-  if (kind === "task_lead") return "管理所负责的任务和交付，可查阅任务资料和参与协作的普通项目会话。";
-  if (kind === "project_lead") return "管理所负责的项目，可查阅其会话原文和摘要。若负责某项任务关联的全部项目，可按授权任免该任务的负责人。";
+  if (kind === "task_lead") return "管理所负责的任务和事项，更新任务摘要。";
+  if (kind === "project_lead") return "管理所负责的项目，新建或续接项目会话。若负责某项任务关联的全部项目，可管理该任务并按授权任免其负责人。";
   const roles = labels.project_lead === defaultLabels.project_lead && labels.task_lead === defaultLabels.task_lead
     ? "项目和任务负责人" : `${labels.project_lead}和${labels.task_lead}`;
-  return `可编辑团队简介、协作约定和职位职责，管理${labels.member}、为${labels.member}新建会话，按授权任免${roles}。可查阅普通项目的任务和摘要。`;
+  return `可编辑团队简介、协作约定和职位职责，管理${labels.member}、为${labels.member}新建会话，按授权任免${roles}。可管理普通项目和任务，启动或续接普通项目会话。`;
 }

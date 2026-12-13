@@ -32,6 +32,7 @@
   text-align: left;
   cursor: pointer;
 }
+.popup-menu .popup-menu-item.danger { color: var(--danger); }
 .popup-menu .popup-menu-item:hover:not(:disabled),
 .popup-menu .popup-menu-item:focus-visible { background: var(--bg-hover); }
 .popup-menu .popup-menu-item[data-selected="true"] { background: var(--accent-wash); color: var(--accent); }

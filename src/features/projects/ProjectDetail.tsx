@@ -1,6 +1,6 @@
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { recentFirst } from "../../components/detailOrder";
-import { DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import CompactPath from "../../components/CompactPath";
 import DialogActions from "../../components/DialogActions";
 import { removedTargets } from "../../app/removedTargets";
@@ -334,7 +334,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             onClick={() => { setNameInput(project.name); setRenameError(""); setRenaming(true); }}>
             <Icon name="edit" />
           </button>
-          <ProjectLifecycleActions project={{ ...project, purpose: detail.purpose, is_agent: Boolean(agent), session_count: detail.sessions.length }}
+          <ProjectLifecycleActions menu project={{ ...project, purpose: detail.purpose, is_agent: Boolean(agent), session_count: detail.sessions.length }}
             onChanged={() => { clearProjectCardsCache(); refresh(); }}
             replacement={fromAgents ? archiveBoard : undefined}
             onDeleted={() => navigate(archiveBoard)} />
@@ -385,12 +385,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
               </a>
               </Field>
             )}
-            <Field label="项目统计">
-              {detail.workspace_paths.length} 个工作目录 ·{" "}
-              {detail.workstreams.length} 个任务 · {detail.sessions.length} 个会话
-            </Field>
-            <Field label="项目 ID" copyValue={project.id}><code>{project.id}</code></Field>
-            <Field label="创建时间">{timeAgo(project.created_at)}</Field>
             </DetailFields>
           </DetailSection>
         )}
@@ -450,7 +444,16 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         )}
           {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
             archived={project.visibility === "archived"} sessions={displayedSessions} />}
-          <SkillScopeConfig projectId={projectId} navigate={navigate}
+        {!agentView && <DetailIdentifiers label="标识与统计">
+            <Field label="项目统计">
+              {detail.workspace_paths.length} 个工作目录 ·{" "}
+              {detail.workstreams.length} 个任务 · {detail.sessions.length} 个会话
+            </Field>
+            <Field label="项目 ID" copyValue={project.id}><code>{project.id}</code></Field>
+            <Field label="创建时间">{timeAgo(project.created_at)}</Field>
+        </DetailIdentifiers>}
+        {/* 技能目录异步扫描，放在末尾避免推移其他分区。 */}
+        <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
         {!agentView && <ProjectSummary key={projectId} projectId={projectId} sessions={detail.sessions} />}

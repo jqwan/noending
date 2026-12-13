@@ -3,7 +3,7 @@ use super::{new_id, now, Db};
 use crate::error::{other, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailboxSender {
@@ -308,6 +308,18 @@ impl Db {
         })?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
+    /// Prune terminal receipts by globally unique message ID without loading
+    /// every session's inbox or retaining identifiers for deleted mail.
+    pub(crate) fn mailbox_still_unread(&self, ids: &HashSet<String>) -> Result<HashSet<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM mailbox_messages WHERE read_at IS NULL
+             AND id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = stmt.query_map([serde_json::to_string(ids)?], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Remote explicit Resume can start with the fixed read-mail prompt only
     /// for an unread message from the desktop user, not a session sender or
     /// a desktop collaboration invitation (which does not notify terminals).
@@ -437,5 +449,12 @@ mod tests {
             ["z", "collaboration-invite:terminal:2", "a"]
         );
         assert_eq!(db.mailbox_unread("a").unwrap(), 4);
+        let receipts = ["z", "read", "missing", "foreign"]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(
+            db.mailbox_still_unread(&receipts).unwrap(),
+            HashSet::from(["z".to_owned(), "foreign".to_owned()])
+        );
     }
 }

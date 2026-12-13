@@ -200,7 +200,7 @@ export interface BackgroundStatus {
   build_id: string;
   ready: boolean;
   terminals: number;
-  busy_reason: string | null;
+  terminal_ids: string[];
 }
 
 /** Workspace settings surface (backend: get_workspace_settings). */
@@ -554,8 +554,9 @@ export interface SessionPermissions {
   agent_id: string | null;
   project_id: string | null;
   positions: Pick<TeamPosition, "id" | "kind" | "name" | "target_id">[];
-  history_scope: "assigned" | "project" | "self";
-  summary_workspace: boolean;
+  project_name: string | null;
+  history_scope: "ordinary_projects" | "profile" | "project" | "self";
+  task_execution: boolean;
 }
 
 /** 会话消息 + 它在当前会话里的投影序号。会话的顺序就是这个序号：读取方按它排序、
@@ -825,6 +826,8 @@ export interface TerminalNotifications {
   writing: boolean;
   revision: number;
   input_revision: number;
+  draft_revision: number | null;
+  waiting: boolean;
   identity_revision: number;
   error: string | null;
 }
