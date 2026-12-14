@@ -9,6 +9,7 @@ use crate::{
     workspace::home::NoEndingHome,
 };
 use std::{path::PathBuf, sync::Arc};
+mod codex_tls;
 mod compat;
 mod native;
 mod pi;
@@ -93,6 +94,7 @@ pub(super) struct Binding {
     revoked: AtomicBool,
     pi: Option<pi::Admission>,
     native: Option<native::Admission>,
+    codex_tls: Option<codex_tls::Bundle>,
     _scratch: Option<tempfile::TempDir>,
     _boundary: Arc<Boundary>,
     launch_agent: Option<uuid::Uuid>,
@@ -648,6 +650,7 @@ fn prepare(
         revoked: AtomicBool::new(false),
         pi: None,
         native: None,
+        codex_tls: None,
         _scratch: None,
         _boundary: boundary.clone(),
         launch_agent: target.launch_agent_id,
@@ -747,6 +750,9 @@ fn prepare(
         )
         .map_err(crate::error::other)?,
     );
+    if target.agent == AgentTool::Codex && binding.native.is_some() {
+        binding.codex_tls = codex_tls::configure(&mut cmd, sandbox)?;
+    }
     if container {
         use base64::Engine;
         let scratch = if let Some(root) = sandbox.filter(|_| binding.native.is_none()) {
@@ -774,6 +780,9 @@ fn prepare(
             writable.push(native.root());
         }
         let mut readable = vec![worker_dir];
+        if let Some(bundle) = &binding.codex_tls {
+            readable.push(bundle.directory());
+        }
         if let Some(parent) = Path::new(&runtime.program)
             .parent()
             .filter(|p| p.is_absolute())

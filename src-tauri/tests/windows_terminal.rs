@@ -203,6 +203,26 @@ fn relocation_probe() {
 #[test]
 #[ignore = "requires NOENDING_TEST_CODEX pointing to a Windows Codex CLI with features list"]
 fn codex_loads_explicit_home_inside_the_restricted_terminal() {
+    let output = isolated_codex("features list", Duration::from_secs(20));
+    assert!(
+        output
+            .split_whitespace()
+            .any(|word| matches!(word, "true" | "false")),
+        "missing feature list: {output}"
+    );
+}
+
+#[test]
+#[ignore = "requires NOENDING_TEST_CODEX with doctor and anonymous HTTPS access to ChatGPT"]
+fn codex_can_reach_https_inside_the_restricted_terminal() {
+    let output = isolated_codex(
+        "doctor --network-only --no-color --ascii",
+        Duration::from_secs(60),
+    );
+    assert!(output.contains("[ok] reachability"), "{output}");
+}
+
+fn isolated_codex(subcommand: &str, timeout: Duration) -> String {
     let program = std::path::PathBuf::from(std::env::var_os("NOENDING_TEST_CODEX").unwrap());
     assert!(program.is_absolute() && program.is_file());
     let temp = physical_tempdir();
@@ -239,10 +259,12 @@ fn codex_loads_explicit_home_inside_the_restricted_terminal() {
         r#"$ErrorActionPreference = 'Stop'
 $expected = Join-Path (Split-Path $PSScriptRoot) '.codex'
 if ($env:CODEX_HOME -ne $expected) { exit 2 }
+if (Test-Path -LiteralPath (Join-Path $expected 'auth.json')) { exit 3 }
 $cli = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'cli.txt'))
-& $cli @args features list
+& $cli @args __SUBCOMMAND__
 exit $LASTEXITCODE
-"#,
+"#
+        .replace("__SUBCOMMAND__", subcommand),
     )
     .unwrap();
     let cmd = AgentToolCommand {
@@ -270,18 +292,9 @@ exit $LASTEXITCODE
                 .unwrap();
             let output = String::from_utf8_lossy(&bytes);
             assert_eq!(snapshot.summary.exit_code, Some(0), "{output}");
-            assert!(
-                output
-                    .split_whitespace()
-                    .any(|word| matches!(word, "true" | "false")),
-                "missing feature list: {output}"
-            );
-            break;
+            return output.into_owned();
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "Codex did not exit"
-        );
+        assert!(start.elapsed() < timeout, "Codex did not exit");
         std::thread::sleep(Duration::from_millis(50));
     }
 }

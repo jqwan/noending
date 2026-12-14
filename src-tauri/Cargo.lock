@@ -2395,6 +2395,7 @@ dependencies = [
  "rmcp",
  "rrule",
  "rusqlite",
+ "schannel",
  "serde",
  "serde_json",
  "serde_yaml",
