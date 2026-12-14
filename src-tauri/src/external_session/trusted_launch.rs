@@ -103,12 +103,7 @@ impl LaunchAuthorization {
     }
 
     pub(super) fn load(home: &NoEndingHome, host: ExternalHost) -> CliResult<Self> {
-        let enabled = cfg!(target_os = "macos")
-            || cfg!(windows)
-                && matches!(
-                    host.tool(),
-                    crate::domain::AgentTool::Codex | crate::domain::AgentTool::Qoder
-                );
+        let enabled = cfg!(any(target_os = "macos", windows));
         let mut saved: Self =
             match crate::platform::file_lock::read_control(&Self::path(home, host)) {
                 Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -198,6 +193,48 @@ impl LaunchAuthorization {
         }) {
             return Ok(None);
         }
+        let launch_key = VerifyingKey::from_bytes(&request.launch_key).map_err(|_| denied())?;
+        let signature = Signature::from_slice(&request.signature).map_err(|_| denied())?;
+        launch_key
+            .verify_strict(&request.signed_bytes()?, &signature)
+            .map_err(|_| denied())?;
+        // A signature made by the connector alone is never a launch ticket.
+        // An external GUI must independently prove its publisher, runtime and
+        // registration pipe ownership before replacing any stale launch.
+        #[cfg(windows)]
+        let native_peer = if request.launch_key == request.connector_key {
+            use crate::platform::windows_desktop;
+            let bytes = request.signed_bytes()?;
+            let (gui, backend) = match self.host {
+                ExternalHost::Codex => windows_desktop::registered_store_peer(&bytes),
+                ExternalHost::QoderWindows => {
+                    let gui = match self.windows_gui.as_ref().filter(|gui| gui.is_live()) {
+                        Some(gui) => windows_desktop::qoder::registered_gui(&bytes, gui),
+                        None => windows_desktop::qoder::registered_peer(&bytes),
+                    }
+                    .ok_or_else(denied)?;
+                    Some((gui.clone(), gui))
+                }
+                _ => None,
+            }
+            .ok_or_else(denied)?;
+            if self.windows_gui.as_ref() != Some(&gui) {
+                if self
+                    .windows_gui
+                    .as_ref()
+                    .is_some_and(ProcessIdentity::is_live)
+                {
+                    return Err(denied());
+                }
+                self.tickets.clear();
+                self.backends.clear();
+                self.active = None;
+                self.windows_gui = Some(gui);
+            }
+            Some(backend)
+        } else {
+            None
+        };
         let pending = self
             .tickets
             .iter()
@@ -207,18 +244,12 @@ impl LaunchAuthorization {
             .iter_mut()
             .find(|backend| backend.launch_key == request.launch_key);
         #[cfg(windows)]
-        let is_native_peer =
-            self.host == ExternalHost::QoderWindows && request.launch_key == request.connector_key;
+        let is_native_peer = native_peer.is_some();
         #[cfg(not(windows))]
         let is_native_peer = false;
         if !is_native_peer && pending.is_none() && backend.is_none() {
             return Err(denied());
         }
-        let launch_key = VerifyingKey::from_bytes(&request.launch_key).map_err(|_| denied())?;
-        let signature = Signature::from_slice(&request.signature).map_err(|_| denied())?;
-        launch_key
-            .verify_strict(&request.signed_bytes()?, &signature)
-            .map_err(|_| denied())?;
         let approval = Approval {
             connector_id: request.connector_id,
             public_key: request.connector_key,
@@ -232,12 +263,9 @@ impl LaunchAuthorization {
             let gui = self.windows_gui.as_ref().ok_or_else(denied)?;
             let bytes = request.signed_bytes()?;
             match self.host {
-                ExternalHost::QoderWindows if is_native_peer => {
-                    crate::platform::windows_desktop::qoder::registered_gui(&bytes, gui)
-                }
-                ExternalHost::Codex => {
-                    crate::platform::windows_desktop::registered_backend(&bytes, gui)
-                }
+                ExternalHost::QoderWindows => native_peer,
+                ExternalHost::Codex => native_peer
+                    .or_else(|| crate::platform::windows_desktop::registered_backend(&bytes, gui)),
                 _ => None,
             }
             .ok_or_else(denied)?
@@ -371,6 +399,11 @@ impl LaunchAuthorization {
         self.backends.retain_mut(|backend| {
             let live = backend.process.is_live();
             let previous_connectors = backend.connectors.len();
+            #[cfg(windows)]
+            let native_peer = backend
+                .connectors
+                .iter()
+                .any(|a| a.public_key == backend.launch_key);
             backend.connectors.retain(|approval| {
                 Self::open_proof(home, host, approval).is_some_and(|proof| {
                     #[cfg(windows)]
@@ -386,7 +419,8 @@ impl LaunchAuthorization {
             });
             changed |= previous_connectors != backend.connectors.len();
             #[cfg(windows)]
-            if host == ExternalHost::QoderWindows && backend.connectors.is_empty() {
+            if backend.connectors.is_empty() && (host == ExternalHost::QoderWindows || native_peer)
+            {
                 return false;
             }
             live
@@ -705,6 +739,41 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn a_self_signed_connector_with_a_real_pipe_does_not_prove_a_store_launch() {
+        use ed25519_dalek::Signer;
+        let dir = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let host = ExternalHost::Codex;
+        let mut saved = LaunchAuthorization::load(&home, host).unwrap();
+        let directory = connector_directory(&home, host);
+        transport::private_dir(&directory).unwrap();
+        let presence = super::super::ConnectorPresence::new(
+            &directory,
+            crate::platform::connector_process::track_connector,
+        )
+        .unwrap();
+        let key = super::super::new_signing_key();
+        let public = key.verifying_key().to_bytes();
+        let mut registration = Registration {
+            host,
+            epoch: "test-epoch".into(),
+            connector_id: presence.id,
+            connector_key: public,
+            launch_key: public,
+            signature: Vec::new(),
+        };
+        let bytes = registration.signed_bytes().unwrap();
+        registration.signature = key.sign(&bytes).to_vec();
+        let _pipe = crate::platform::windows_desktop::registration_pipe(&bytes).unwrap();
+        let result = saved.register(&home, "test-epoch", registration);
+        assert_eq!(result.err().unwrap().code, "untrusted_codex_launch");
+        assert!(saved.windows_gui.is_none());
+        assert!(!saved.connected(&home));
+    }
+
+    #[test]
     fn existing_codex_registration_keeps_its_wire_shape_and_signature_domain() {
         let mut registration = Registration {
             host: ExternalHost::Codex,
@@ -826,7 +895,7 @@ mod tests {
         let profile = base.join("profile");
         dsh_desktop::ensure_endpoint(&profile, &old, &from.root_str()).unwrap();
         let plugins = base.join("plugins.json");
-        native_desktop::configure(
+        crate::external_session::mcp_config::configure_zcode(
             &plugins,
             &from.data_dir.join("zcode-mailbox-plugin"),
             &old,
@@ -886,7 +955,7 @@ mod tests {
         assert!(!after.contains(&from.root_str()));
         mcp_config::update_servers(&other, ExternalHost::WorkBuddy, &to, &next).unwrap();
         dsh_desktop::ensure_endpoint(&profile, &next, &to.root_str()).unwrap();
-        native_desktop::configure(
+        crate::external_session::mcp_config::configure_zcode(
             &plugins,
             &to.data_dir.join("zcode-mailbox-plugin"),
             &next,

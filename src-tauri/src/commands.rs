@@ -416,18 +416,17 @@ async fn open_desktop_session(
     agent: AgentTool,
     open: crate::adapters::DesktopResume,
 ) -> Result<Option<crate::adapters::DesktopResume>> {
-    #[cfg(target_os = "macos")]
-    if let Ok(runtime) = crate::external_session::ExternalHost::for_tool(agent) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(runtime) = crate::external_session::ExternalHost::native_for_uri(agent, &open.uri) {
         use crate::{platform::desktop_restart, session_control::DesktopHost};
         let _opening = desktop_restart::begin_open(runtime)?;
         let handle = app.clone();
         let mut result = open;
-        if runtime.accepts_native_uri(&result.uri)
-            && app
-                .state::<DesktopHost>()
-                .desktop_launch_status(agent)
-                .map_err(|e| other(e.message))?
-                .enabled
+        if app
+            .state::<DesktopHost>()
+            .desktop_launch_status(agent)
+            .map_err(|e| other(e.message))?
+            .enabled
         {
             if let Err(err) = run_on_blocking_worker(move || {
                 handle

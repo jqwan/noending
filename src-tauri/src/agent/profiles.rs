@@ -775,6 +775,7 @@ pub fn prepare_profile_files(
         &project.name,
         Some(card::positions(&teams.teams, id)),
         &db.read(),
+        &mut IdentityWrite::default(),
     )?;
     files::initialize(&root, None, None)?;
     if !path.exists {
@@ -789,17 +790,27 @@ pub fn prepare_profile_files(
     card::inspect_project(db, home, &root, id, &project.name)
 }
 
+/// Track publication separately from the recovery copy and SQLite commit.
+#[derive(Default)]
+pub(crate) struct IdentityWrite<'a> {
+    pub expected: Option<(uuid::Uuid, &'a str)>,
+    pub published: bool,
+}
+
 /// Synchronize a generated identity while the caller holds the archive lock.
 pub(crate) fn sync_project_identity(
     conn: &rusqlite::Connection,
     home: &NoEndingHome,
     project: &Project,
-) -> Result<bool> {
+    write: &mut IdentityWrite<'_>,
+) -> Result<()> {
     let Some((id, root)) = registered_archive(conn, home, &project.id)? else {
-        return Ok(false);
+        if write.expected.is_some() {
+            return Err(other("智能体档案目录不可用"));
+        }
+        return Ok(());
     };
-    card::sync(home, &root, id, &project.name, None, conn)?;
-    Ok(true)
+    card::sync(home, &root, id, &project.name, None, conn, write)
 }
 
 fn registered_archive(
@@ -835,6 +846,7 @@ pub(super) fn sync_team_cards_locked(db: &Db, home: &NoEndingHome, team: &Team) 
                     &row.name,
                     Some(card::positions(std::slice::from_ref(team), id)),
                     &conn,
+                    &mut IdentityWrite::default(),
                 )
             })();
             if let Err(error) = result {
@@ -851,7 +863,7 @@ pub(crate) fn refresh_contact_owner(db: &Db, home: &NoEndingHome, id: Option<uui
     let result = (|| {
         let _guard = lock(home)?;
         if let Some((project, _)) = project_archive_by_id(db, home, id)? {
-            sync_project_identity(&db.read(), home, &project)?;
+            sync_project_identity(&db.read(), home, &project, &mut IdentityWrite::default())?;
         }
         Ok::<(), AppError>(())
     })();
@@ -917,6 +929,7 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                         &project.name,
                         Some(card::positions(&teams.teams, id)),
                         &db.read(),
+                        &mut IdentityWrite::default(),
                     )?;
                     files::refresh_defaults(db, id, &root, presets.contains(&id))?;
                     files::seed_personal_space(&root)?;

@@ -480,6 +480,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
             | "agent_list"
             | "agent_get"
             | "agent_publish"
+            | "agent_rename"
             | "agent_create"
             | "freshness"
             | "project_resolve"
@@ -546,6 +547,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("session_start", "Start a new ordinary project session with the specified agent tool. The required cwd must be an existing absolute project directory. Requires the desktop app on this Home. Messages over 2000 UTF-16 units use a private UTF-8 text file. Returns terminal ID with pending binding, not a fabricated session ID. Initial text is an ordinary startup prompt; subsequent cross-session messages use mailbox_send.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
         Spec::new("agent_create", "As the workspace chief, create an agent in this NoEnding Home when requested by the user. Name is required. To initialize from an approved template pass template with id and revision from agent_templates. Optionally initialize its personality, public specialty (one line, up to 80 characters) and introduction (at most 200 characters). Returns its public ID and name. Reuse the same request_id when retrying.", true, false, Command::AgentCreate),
         Spec::new("agent_publish", "Publish your own verified agent's introduction and complete contact list using the revision from agent_get. Omit specialty to keep it, or send an empty string to clear it. Only active sessions in your archive may be made public. Empty contacts hides all. Do not include private details.", true, false, Command::AgentPublish),
+        Spec::new("agent_rename", "With user authorization, rename your own active agent by ID, even outside the team. Only the current workspace chief may also rename any other active agent in this Home, regardless of membership. Supply name and the public card revision from agent_get. Keeps IDs, appointments, contacts and history. Reuse request_id and arguments on retries.", true, false, Command::AgentRename),
         Spec::new("agent_list", "Find unarchived agents in this NoEnding Home, optionally by name. Returns their public IDs and names. Use an ID to read the introduction or address a letter.", false, false, |p: AgentList| Command::AgentList { name:p.name }),
         Spec::new("agent_get", "Read a public agent card with name, ID, visible positions, specialty, intro and published contacts. Send mail to contacts[].session_id, not the agent ID. No private history or titles.", false, false, |p: Id| Command::AgentGet { id:p.id }),
         Spec::new("team_update", "With user authorization, the chief can edit the team name, display labels, introduction (description) or guidelines. Supply the team_show revision and only fields to change.", true,false,Command::TeamUpdate),

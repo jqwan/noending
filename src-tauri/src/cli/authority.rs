@@ -165,6 +165,7 @@ impl Service {
             | AgentCreate(_)
             | TeamAddMember(_)
             | TeamRemoveMember(_) => require(access.is_chief()),
+            AgentRename(_) => require(access.active_agent),
             AgentPublish(_) => require(access.agent_id.is_some()),
             CreateTask { projects, .. } => require(manages_projects(&self.db, &access, projects)?),
             Archive {
@@ -271,7 +272,8 @@ pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serd
     let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
         "team_update":a.is_chief(),"manage_members":a.is_chief(),"agent_create":a.is_chief(),
         "agent_session_start":a.is_chief(),"agent_publish":a.agent_id.is_some(),
-        "requires_user_authorization":["appointments","team_changes"],
+        "agent_rename":a.active_agent,"agent_rename_all":a.is_chief(),
+        "requires_user_authorization":["appointments","team_changes","agent_rename"],
         "api_revision":crate::external_session::TOOL_REVISION});
     match (p.task, p.project) {
         (Some(_), Some(_)) => {

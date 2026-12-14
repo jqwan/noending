@@ -135,8 +135,8 @@ pub fn run() {
                     move || commands::notify_mailbox_changed(&mailbox_handle),
                 )?;
                 app.manage(host);
-                #[cfg(target_os="macos")]
-                {
+                #[cfg(any(windows, target_os="macos"))]
+                if cfg!(target_os="macos") || !matches!(startup.source, workspace::home::HomeSource::ExplicitEnv) {
                     let handle=app.handle().clone();
                     std::thread::spawn(move || handle.state::<session_control::DesktopHost>().refresh_desktop_configs());
                 }

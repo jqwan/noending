@@ -883,6 +883,16 @@ pub(crate) fn member_launch_target(
     let Ok(root) = super::profiles::validate_directory(home, &path) else {
         return Ok(None);
     };
+    // canonicalize returns a verbatim path on Windows. cmd.exe treats that
+    // spelling as UNC and silently starts npm shims in the Windows directory.
+    #[cfg(windows)]
+    let root = {
+        let cwd = crate::platform::paths::normalize_external_path(&root);
+        if cwd.canonicalize()? != root {
+            return Ok(None);
+        }
+        cwd
+    };
     Ok(root
         .to_str()
         .map(|cwd| (actor, cwd.to_owned(), team.team.labels)))
@@ -899,7 +909,7 @@ pub(crate) fn position_authority_active(
     active_agent(&db.read(), agent_id)
 }
 
-fn active_agent(conn: &rusqlite::Connection, agent_id: Uuid) -> Result<bool> {
+pub(super) fn active_agent(conn: &rusqlite::Connection, agent_id: Uuid) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
           WHERE a.agent_id=?1 AND p.visibility='normal')",

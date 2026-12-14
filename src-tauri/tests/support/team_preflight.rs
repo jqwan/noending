@@ -2,6 +2,201 @@
 use super::*;
 
 #[test]
+fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
+    use noending_lib::agent;
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "chief");
+    let member = db.get_setting("agent.preset.iris.id").unwrap().unwrap();
+    let root = f.home.root.join("agents").join(&member);
+    db.write().execute(
+        "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+         SELECT 'reviewer','codex','reviewer','jsonl','reviewer',workspace_path_id,?2
+         FROM project_agents WHERE agent_id=?1",
+        [&member, root.to_str().unwrap()],
+    ).unwrap();
+    let _host = support::session_desktop(&f.home, &["chief", "reviewer"]);
+    let mut chief = f.start_as("chief");
+    let mut reviewer = f.start_as("reviewer");
+    let who = chief.ok("agent_self", json!({}))["id"].clone();
+    let powers = chief.ok("session_permissions", json!({}));
+    assert_eq!(powers["agent_rename_all"], true);
+    assert!(powers["requires_user_authorization"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("agent_rename")));
+    let team = chief.ok("team_show", json!({}));
+    let own = chief.ok("agent_get", json!({"id":who}));
+    let request = json!({"id":who,"name":"负责人甲","revision":own["revision"]});
+    assert_eq!(
+        reviewer.call("agent_rename", request.clone())["error"]["code"],
+        "permission_denied"
+    );
+    let mut spoof = request.clone();
+    spoof["session"] = json!("chief");
+    assert_eq!(
+        reviewer.call("agent_rename", spoof)["error"]["code"],
+        "invalid_arguments"
+    );
+    chief.ok("agent_rename", request);
+    let after = chief.ok("agent_get", json!({"id":who}));
+    assert_eq!(after["name"], "负责人甲");
+    assert_eq!(after["positions"], own["positions"]);
+    assert_eq!(chief.ok("team_show", json!({})), team);
+
+    let card = reviewer.ok("agent_get", json!({"id":member}));
+    let mut publish = json!({"revision":card["revision"],"intro":"联络人","specialty":"复核",
+        "contacts":[{"session_id":"reviewer","label":"交付","responsibility":"检查交付"}]});
+    publish["name"] = json!("不能用发布接口更名");
+    assert_eq!(
+        reviewer.call("agent_publish", publish.clone())["error"]["code"],
+        "invalid_arguments"
+    );
+    publish.as_object_mut().unwrap().remove("name");
+    reviewer.ok("agent_publish", publish);
+    let before = reviewer.ok("agent_get", json!({"id":member}));
+    let revision = before["revision"].as_str().unwrap();
+    let out = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
+        .arg("--home")
+        .arg(&f.home.root)
+        .args([
+            "agent",
+            "rename",
+            &member,
+            "--name",
+            "晓雨",
+            "--revision",
+            revision,
+            "--request-id",
+            "rename-member",
+        ])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(response["data"]["name"], "晓雨", "{response}");
+    let mut args =
+        json!({"id":member,"name":"晓雨","revision":revision,"request_id":"rename-member"});
+    assert_eq!(chief.ok("agent_rename", args.clone())["id"], member);
+    args["name"] = json!("另一个名字");
+    assert_eq!(
+        chief.call("agent_rename", args.clone())["error"]["code"],
+        "request_conflict"
+    );
+    args.as_object_mut().unwrap().remove("request_id");
+    assert_eq!(
+        reviewer.call("agent_rename", args)["error"]["code"],
+        "stale_revision"
+    );
+    let renamed = reviewer.ok("agent_get", json!({"id":member}));
+    assert_ne!(renamed["revision"], before["revision"]);
+    for key in ["id", "intro", "contacts", "specialty", "positions"] {
+        assert_eq!(renamed[key], before[key]);
+    }
+    assert_eq!(renamed["contacts"][0]["session_id"], "reviewer");
+    assert_eq!(reviewer.ok("agent_self", json!({}))["name"], "晓雨");
+    let document = std::fs::read_to_string(root.join("IDENTITY.md")).unwrap();
+    assert!(document.starts_with("# 晓雨\n"));
+    assert_eq!(
+        document,
+        std::fs::read_to_string(
+            f.home
+                .data_dir
+                .join("agent-card-recovery")
+                .join(format!("{member}.bak"))
+        )
+        .unwrap()
+    );
+    chief.ok(
+        "team_remove_member",
+        json!({"agent_id":member,"revision":team["revision"]}),
+    );
+    let powers = reviewer.ok("session_permissions", json!({}));
+    assert_eq!(powers["agent_rename"], true);
+    assert_eq!(powers["agent_rename_all"], false);
+    let card = reviewer.ok("agent_get", json!({"id":member}));
+    reviewer.ok(
+        "agent_rename",
+        json!({"id":member,"name":"离队自改","revision":card["revision"]}),
+    );
+    let card = chief.ok("agent_get", json!({"id":member}));
+    assert_eq!(card["name"], "离队自改");
+    let change =
+        json!({"id":member,"name":"离队代改","revision":card["revision"],"request_id":"outside"});
+    chief.ok("agent_rename", change.clone());
+    let profile: String = db
+        .read()
+        .query_row(
+            "SELECT project_id FROM project_agents WHERE agent_id=?1",
+            [&member],
+            |row| row.get(0),
+        )
+        .unwrap();
+    noending_lib::workspace::project::set_project_archived(&db, &profile, true).unwrap();
+    assert_eq!(
+        chief.call("agent_rename", change.clone())["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        reviewer.ok("session_permissions", json!({}))["agent_rename"],
+        false
+    );
+    noending_lib::workspace::project::set_project_archived(&db, &profile, false).unwrap();
+    let team = chief.ok("team_show", json!({}));
+    let seat = team["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "chief")
+        .unwrap();
+    agent::change_team(
+        &db,
+        &f.home,
+        serde_json::from_value(json!({"id":team["id"],"revision":team["revision"]})).unwrap(),
+        agent::TeamEdit::Dismiss {
+            position_id: serde_json::from_value(seat["id"].clone()).unwrap(),
+            agent_id: serde_json::from_value(who).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        chief.ok("session_permissions", json!({}))["agent_rename_all"],
+        false
+    );
+    assert_eq!(
+        chief.call("agent_rename", change)["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(reviewer.ok("agent_self", json!({}))["name"], "离队代改");
+}
+
+#[test]
+fn rename_preserves_the_old_card_when_the_recovery_copy_cannot_be_saved() {
+    let f = Fixture::new();
+    let _host = f.manager();
+    let mut chief = f.start_as("chief");
+    let who = chief.ok("agent_self", json!({}));
+    let id = who["id"].as_str().unwrap();
+    let original = chief.ok("agent_get", json!({"id":id}));
+    let file = f.home.root.join("agents").join(id).join("IDENTITY.md");
+    let before = std::fs::read(&file).unwrap();
+    let rename = |name: &str| json!({"id":id,"name":name,"revision":original["revision"]});
+    assert_eq!(chief.call("agent_rename", rename("  "))["ok"], false);
+    let backup = f
+        .home
+        .data_dir
+        .join("agent-card-recovery")
+        .join(format!("{id}.bak"));
+    if backup.exists() {
+        std::fs::rename(&backup, backup.with_extension("saved")).unwrap();
+    }
+    std::fs::create_dir_all(&backup).unwrap();
+    assert_eq!(chief.call("agent_rename", rename("失败写入"))["ok"], false);
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    assert_eq!(chief.ok("agent_get", json!({"id":id})), original);
+    assert_eq!(chief.ok("agent_self", json!({})), who);
+}
+
+#[test]
 fn published_contact_checks_current_directory_without_disclosing_paths() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
@@ -92,6 +287,17 @@ fn project_and_task_leads_to_invited_member() {
     );
     let task =
         pl.ok("task_create", json!({"title":"Review","projects":["p"]}))["task"]["id"].clone();
+    let rename = json!({"id":member,"name":"越权","revision":"unused"});
+    for client in [&mut pl, &mut inside] {
+        assert_eq!(
+            client.call("agent_rename", rename.clone())["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        inside.ok("session_permissions", json!({}))["agent_rename"],
+        false
+    );
     let item = pl.ok(
         "task_item_create",
         json!({"task":task,"content":{"title":"Check interaction"}}),

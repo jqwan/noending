@@ -13,6 +13,7 @@ type Ids = BTreeSet<String>;
 pub(crate) struct Access {
     pub(crate) session: String,
     pub(crate) agent_id: Option<uuid::Uuid>,
+    pub(super) active_agent: bool,
     pub(crate) own_project: Option<String>,
     chief: bool,
     project_leads: Ids,
@@ -48,6 +49,7 @@ impl Access {
         let mut access = Self {
             session: session.into(),
             agent_id,
+            active_agent: authority.active_agent,
             own_project: actor.project_id,
             chief: false,
             project_leads: Ids::new(),

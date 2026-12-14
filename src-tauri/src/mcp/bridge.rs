@@ -171,12 +171,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_revision_12_catalog_discovers_its_missing_write() {
+        for missing in ["agent_rename", "object_archive"] {
+            let request = BridgeRequest {
+                connector_revision: 12,
+                direct: catalog()
+                    .iter()
+                    .map(|s| s.tool.name.to_string())
+                    .filter(|name| name != missing)
+                    .collect(),
+                operation: Operation::Discover(Lookup { name: None }),
+            };
+            let Resolution::Catalog(index) = request.resolve(None).unwrap() else {
+                panic!()
+            };
+            assert_eq!(index["connector_revision"], 12);
+            assert!(index["api_revision"].as_u64().unwrap() > 12);
+            assert_eq!(
+                index["tools"],
+                json!([{"name": missing, "via": "workspace_write"}])
+            );
+        }
+    }
+
+    #[test]
     fn frozen_catalog_discovers_only_new_public_tools_and_preserves_their_contracts() {
         let mut old = tools::catalog();
         old.retain(|s| {
             !matches!(
                 s.tool.name.as_ref(),
-                "team_add_member" | "session_permissions" | "object_archive" | "sync"
+                "team_add_member"
+                    | "session_permissions"
+                    | "object_archive"
+                    | "agent_rename"
+                    | "sync"
             )
         });
         let bridge = entries(&old);
@@ -194,7 +222,7 @@ mod tests {
             panic!()
         };
         let list = index["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert!(list.contains(&json!({"name":"object_archive","via":"workspace_write"})));
         let archive = json!({"name":"object_archive","arguments":{"kind":"task","id":"task-id","archived":true}});
         let Resolution::Operation(command) = resolve("workspace_write", archive).unwrap() else {
@@ -202,6 +230,17 @@ mod tests {
         };
         assert!(matches!(command, Command::Archive { archived: true, .. }));
         assert!(command.available_to_external_session());
+        assert!(list.contains(&json!({"name":"agent_rename","via":"workspace_write"})));
+        assert!(matches!(
+            resolve(
+                "workspace_write",
+                json!({"name":"agent_rename","arguments":{
+                    "id":crate::storage::new_id(),"name":"复核员","revision":"card-rev"
+                }})
+            )
+            .unwrap(),
+            Resolution::Operation(Command::AgentRename(_))
+        ));
         assert!(list.contains(&json!({"name":"session_permissions","via":"workspace_read"})));
         assert!(list.contains(&json!({"name":"team_add_member","via":"workspace_write"})));
         let args = json!({"name":"team_add_member","arguments":{"agent_id":crate::storage::new_id(),"revision":"team-rev"}});

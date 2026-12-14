@@ -1,12 +1,16 @@
 //! External sessions. macOS verifies live transport peers on each call.
-//! Windows uses the launch-bound signing and presence protocol.
-#[cfg(target_os = "macos")]
+//! Windows verifies the registered app or a signed per-call pipe and live record.
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod dsh_desktop;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod mcp_config;
 #[cfg(target_os = "macos")]
 pub(crate) mod native_desktop;
 pub(crate) mod trusted_launch;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod turn;
+#[cfg(windows)]
+mod windows_peer;
 
 use crate::{
     cli::{receipts, service::Command, CliError, CliResult},
@@ -30,7 +34,8 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-pub(crate) const TOOL_REVISION: u32 = 12;
+// Revision 12 shipped distinct catalogs on Windows and macOS.
+pub(crate) const TOOL_REVISION: u32 = 13;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -54,7 +59,7 @@ impl ExternalHost {
         #[cfg(windows)]
         Self::QoderWindows,
     ];
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     const NATIVE: [Self; 6] = [
         Self::Codex,
         Self::Dsh,
@@ -132,10 +137,11 @@ impl ExternalHost {
 
     pub(crate) fn uses_native_launch(self) -> bool {
         cfg!(target_os = "macos")
-            || matches!(
-                self,
-                Self::ZCode | Self::QoderCn | Self::Antigravity | Self::WorkBuddy
-            )
+            || !cfg!(windows)
+                && matches!(
+                    self,
+                    Self::ZCode | Self::QoderCn | Self::Antigravity | Self::WorkBuddy
+                )
     }
 
     pub(crate) fn connector_name(self) -> &'static str {
@@ -151,24 +157,40 @@ impl ExternalHost {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn accepts_native_uri(self, uri: &str) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn native_for_uri(tool: AgentTool, uri: &str) -> Option<Self> {
+        let host = Self::for_tool(tool).ok()?;
+        #[cfg(windows)]
+        let host = match host {
+            Self::QoderWindows if Self::QoderCn.accepts_native_uri(uri) => Self::QoderCn,
+            Self::Codex | Self::QoderWindows => return None,
+            _ => host,
+        };
+        host.accepts_native_uri(uri).then_some(host)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn accepts_native_uri(self, uri: &str) -> bool {
         let scheme = match self {
             Self::Codex => "codex",
             Self::Dsh => "dsh",
             Self::ZCode => "zcode",
             Self::QoderCn => "qoder-cn",
+            #[cfg(windows)]
+            Self::QoderWindows => "qoder",
             Self::Antigravity => "antigravity",
             Self::WorkBuddy => "workbuddy",
         };
         url::Url::parse(uri).is_ok_and(|destination| destination.scheme() == scheme)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn owns_native_session(self, session: &Session) -> bool {
         match self {
             Self::Codex | Self::Dsh => session.agent == self.tool(),
             Self::ZCode => session.agent == AgentTool::ZCode,
+            #[cfg(windows)]
+            Self::QoderWindows => crate::platform::windows_desktop::qoder::owns_session(session),
             Self::QoderCn => {
                 session.agent == AgentTool::Qoder
                     && std::path::Path::new(&session.source_path)
@@ -189,32 +211,10 @@ impl ExternalHost {
     }
 
     pub(crate) fn access_required(self) -> CliError {
-        if cfg!(target_os = "macos") {
-            return CliError::new(
-                "session_access_required",
-                "未能核验当前会话的宿主或连接器身份。请从原会话重试。",
-            );
-        }
-        match self {
-            Self::Codex => access_required(),
-            #[cfg(windows)]
-            Self::QoderWindows => CliError::new(
-                "session_access_required",
-                "请从 NoEnding 的「在桌面应用中继续」启动 Qoder 国际版",
-            ),
-            Self::Dsh => CliError::new(
-                "session_access_required",
-                "请从 NoEnding 的「在桌面应用中继续」启动 DeepSeek Harness",
-            ),
-            Self::ZCode => CliError::new(
-                "session_access_required",
-                "需要从 NoEnding 启动并核验 ZCode 的正式桌面会话",
-            ),
-            Self::QoderCn | Self::Antigravity | Self::WorkBuddy => CliError::new(
-                "session_access_required",
-                "请通过 NoEnding 的「在桌面应用中继续」启动正式桌面应用。",
-            ),
-        }
+        CliError::new(
+            "session_access_required",
+            "未能核验当前会话的宿主或连接器身份。请从原会话重试。",
+        )
     }
 }
 
@@ -230,6 +230,9 @@ struct Origin {
 struct Payload {
     origin: Origin,
     desktop_epoch: String,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_peer: Option<windows_peer::Evidence>,
     // Keep the v4 wire shape so an already running trusted connector can keep sending.
     connector_id: Option<Uuid>,
     trusted_connector_id: Option<Uuid>,
@@ -260,6 +263,10 @@ pub(crate) struct Connector {
 
 #[derive(Default)]
 struct ConnectorState {
+    #[cfg(windows)]
+    peer: Option<crate::platform::windows_desktop::trust::Link>,
+    #[cfg(windows)]
+    verified_cli: std::sync::OnceLock<bool>,
     trusted_presence: Option<ConnectorPresence>,
     launch_key: Option<SigningKey>,
     sequence: u64,
@@ -364,6 +371,16 @@ impl Connector {
         if host.uses_native_launch() {
             return connector;
         }
+        // Inspect both pipe endpoints before Tokio starts its blocking read.
+        // A synchronous pipe query can otherwise wait for the next MCP frame.
+        #[cfg(windows)]
+        {
+            connector
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .peer = crate::platform::windows_desktop::trust::Link::local();
+        }
         let key = host
             .launch_env()
             .and_then(|name| std::env::var(name).ok())
@@ -374,11 +391,17 @@ impl Connector {
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .map(|seed| SigningKey::from_bytes(&seed));
         #[cfg(windows)]
-        let key = if host == ExternalHost::QoderWindows {
-            crate::platform::windows_desktop::qoder::parent_owns_stdio()
-                .then(|| connector.key.clone())
-        } else {
-            key
+        let key = match host {
+            ExternalHost::QoderWindows => {
+                crate::platform::windows_desktop::parent_owns_stdio("Qoder.exe")
+                    .then(|| connector.key.clone())
+            }
+            ExternalHost::Codex
+                if key.is_none() && crate::platform::windows_desktop::store_owns_stdio() =>
+            {
+                Some(connector.key.clone())
+            }
+            _ => key,
         };
         connector
             .state
@@ -450,7 +473,7 @@ impl Connector {
         &self,
         home: &NoEndingHome,
         native_id: String,
-        #[cfg(target_os = "macos")] turn: Option<native_desktop::external_cli::Turn>,
+        #[cfg(any(windows, target_os = "macos"))] turn: Option<turn::Turn>,
         command: Command,
         request_id: Option<String>,
         notice: &mut bool,
@@ -468,6 +491,11 @@ impl Connector {
             return Err(self.host.access_required());
         }
         if state.trusted_presence.is_none() && state.launch_key.is_none() {
+            #[cfg(windows)]
+            return windows_peer::call(
+                self, &state, home, native_id, turn, command, request_id, notice,
+            );
+            #[cfg(not(windows))]
             return Err(self.host.access_required());
         }
         crate::background::service::ensure_for_connector(home, &command)?;
@@ -485,6 +513,8 @@ impl Connector {
             .ok_or_else(|| self.host.access_required())?;
         let payload = Payload {
             origin: self.origin(native_id),
+            #[cfg(windows)]
+            windows_peer: None,
             desktop_epoch,
             connector_id: None,
             trusted_connector_id: Some(connector_id),
@@ -534,6 +564,8 @@ impl ConnectorProof {
 
 pub(crate) struct ExternalSessions {
     db: Arc<Db>,
+    #[cfg(windows)]
+    peers: windows_peer::Peers,
     home: NoEndingHome,
     proofs: Mutex<HashMap<(ExternalHost, Uuid), ConnectorProof>>,
     hinted: Mutex<HashMap<(String, String), std::collections::HashSet<String>>>,
@@ -544,7 +576,7 @@ pub(crate) struct ExternalSessions {
 fn access_required() -> CliError {
     CliError::new(
         "session_access_required",
-        "请在 NoEnding 的 Codex 运行工具详情页检查桌面会话授权，再从会话的「在桌面应用中继续」启动 ChatGPT",
+        "未能核验 Codex 桌面会话。请先启动 NoEnding，重新加载 noending_mailbox，或从「在桌面应用中继续」启动 ChatGPT",
     )
 }
 
@@ -554,6 +586,8 @@ impl ExternalSessions {
             db,
             home,
             proofs: Default::default(),
+            #[cfg(windows)]
+            peers: Default::default(),
             hinted: Default::default(),
             #[cfg(target_os = "macos")]
             native_desktop: Default::default(),
@@ -586,8 +620,13 @@ impl ExternalSessions {
                         }
                         ExternalHost::QoderWindows => {
                             crate::platform::windows_desktop::qoder::app_path().is_some()
+                                || crate::platform::windows_desktop::release::release(
+                                    ExternalHost::QoderCn,
+                                )
+                                .is_some_and(|spec| spec.present())
                         }
-                        _ => false,
+                        _ => crate::platform::windows_desktop::release::release(host)
+                            .is_some_and(|spec| spec.present()),
                     }
                 }
                 #[cfg(not(windows))]
@@ -596,7 +635,19 @@ impl ExternalSessions {
                 }
             },
             enabled: saved.enabled,
-            connected: saved.connected(&self.home),
+            connected: saved.connected(&self.home) || {
+                #[cfg(windows)]
+                {
+                    saved.enabled
+                        && (self.peers.connected(host)
+                            || host == ExternalHost::QoderWindows
+                                && self.peers.connected(ExternalHost::QoderCn))
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            },
         })
     }
 
@@ -724,6 +775,10 @@ impl ExternalSessions {
     fn authorize(&self, call: &Call, command: &Command) -> CliResult<Session> {
         use std::collections::hash_map::Entry;
 
+        #[cfg(windows)]
+        if let Some(evidence) = &call.payload.windows_peer {
+            return self.peers.authorize(self, call, evidence);
+        }
         let host = ExternalHost::for_tool(call.payload.origin.host)?;
         if host.uses_native_launch() {
             return Err(host.access_required());
@@ -804,6 +859,64 @@ impl ExternalSessions {
         self.native_desktop.prepare(&self.home, host)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn prepare_native_desktop(&self, host: ExternalHost) -> CliResult<()> {
+        if !crate::platform::windows_desktop::release::release(host)
+            .is_some_and(|spec| spec.present())
+        {
+            return Err(CliError::new(
+                "missing_signed_release",
+                "未找到匹配的 Windows 应用和签名安装包，未配置桌面连接器。",
+            ));
+        }
+        self.prepare_connector(host)
+    }
+
+    #[cfg(windows)]
+    fn prepare_connector(&self, host: ExternalHost) -> CliResult<()> {
+        if !LaunchAuthorization::load(&self.home, host)?.enabled {
+            return Err(host.access_required());
+        }
+        mcp_config::prepare_config(host, &self.home, &crate::cli::executable()?)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refresh_desktop_configs(&self) {
+        use crate::platform::{exec_resolver::resolve_executable, paths, windows_desktop};
+        for host in ExternalHost::NATIVE
+            .into_iter()
+            .chain([ExternalHost::QoderWindows])
+        {
+            let cli = match host {
+                ExternalHost::Codex => {
+                    resolve_executable("codex").is_some()
+                        && paths::resolve_agent_data_dir(host.tool()).is_some_and(|p| p.is_dir())
+                }
+                ExternalHost::Antigravity => {
+                    resolve_executable("agy").is_some()
+                        && paths::resolve_antigravity_cli_dir().is_some_and(|p| p.is_dir())
+                }
+                _ => false,
+            };
+            let managed = match host {
+                ExternalHost::Codex => {
+                    !windows_desktop::app_paths().is_empty()
+                        && paths::resolve_agent_data_dir(host.tool()).is_some_and(|p| p.is_dir())
+                }
+                ExternalHost::QoderWindows => {
+                    windows_desktop::qoder::app_path().is_some()
+                        && paths::resolve_home().is_some_and(|p| p.join(".qoder").is_dir())
+                }
+                _ => mcp_config::managed_profile(&self.home, host),
+            };
+            if cli || (managed && self.launch_status(host).is_ok_and(|s| s.supported)) {
+                if let Err(error) = self.prepare_connector(host) {
+                    eprintln!("[noending] {host:?} connector: {error}");
+                }
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn refresh_desktop_configs(&self) {
         for host in ExternalHost::NATIVE {
@@ -870,7 +983,7 @@ impl ExternalSessions {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn resolve_native_session(
         &self,
         host: ExternalHost,
@@ -898,7 +1011,7 @@ impl ExternalSessions {
         Ok(session)
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     fn dispatch(
         &self,
         home: &NoEndingHome,
@@ -1052,7 +1165,7 @@ impl ExternalSessions {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn external_team_home(root: &Path) -> (NoEndingHome, Arc<Db>, String, String) {
         use crate::{agent, workspace::wiring::WorkspaceLayer};
         let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
@@ -1087,7 +1200,7 @@ mod tests {
         (home, db, chief, member)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn mailbox_hint_only_accompanies_a_successful_verified_workspace_operation() {
         let root = tempfile::tempdir().unwrap();
@@ -1147,7 +1260,7 @@ mod tests {
         assert_eq!(db.mailbox_unread(&chief).unwrap(), 2);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn external_membership_commands_recheck_the_resolved_session_before_replay() {
         use crate::{agent, cli::team::Membership};
@@ -1249,7 +1362,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn external_agent_starts_use_the_current_chief_and_the_members_registered_directory() {
         use crate::{agent, session_control::StartAgentSession};
@@ -1316,7 +1429,10 @@ mod tests {
             let calls = launched.borrow();
             assert_eq!(calls.len(), index + 1);
             let options = &calls[index];
-            assert_eq!(Path::new(&options.cwd), target);
+            assert_eq!(
+                Path::new(&options.cwd).canonicalize().unwrap(),
+                target.canonicalize().unwrap()
+            );
             assert_eq!(options.tool, "codex");
             assert!(options.runtime.is_none());
             let message = options.message.as_deref().unwrap();
@@ -1399,7 +1515,7 @@ mod tests {
         check_launch(1, &successor, &next_id);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn desktop_identity_is_resolved_for_every_call_and_mailbox_claims_are_checked() {
         let root = tempfile::tempdir().unwrap();
@@ -1491,7 +1607,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn native_tools_reject_unrelated_sources_with_the_same_id() {
         let root = tempfile::tempdir().unwrap();
@@ -1543,6 +1659,8 @@ mod tests {
         let presence = ConnectorPresence::new(&directory, file_lock::try_lock).unwrap();
         let payload = Payload {
             origin: connector.origin("test-thread".into()),
+            #[cfg(windows)]
+            windows_peer: None,
             desktop_epoch: "desktop".into(),
             connector_id: Some(presence.id),
             trusted_connector_id: None,
