@@ -883,18 +883,22 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
     let after = next.ok("summary_get", json!({"kind":"task","id":task}));
     assert_eq!(after["revision"], 1);
     assert_eq!(after["summary"], summary);
+    for kind in ["session", "project"] {
+        assert_eq!(
+            next.call(
+                "object_archive",
+                json!({"kind":kind,"id":task,"archived":true})
+            )["error"]["code"],
+            "permission_denied"
+        );
+    }
     assert_eq!(
-        next.call(
+        next.ok(
             "object_archive",
             json!({"kind":"task","id":task,"archived":true})
-        )["error"]["code"],
-        "permission_denied"
+        )["task"]["visibility"],
+        "archived"
     );
-    noending_lib::workspace::workstream::archive_workstream(
-        &Db::open(&f.home.db_path).unwrap(),
-        task.as_str().unwrap(),
-    )
-    .unwrap();
     assert_eq!(
         next.ok("object_list", json!({"kind":"task"}))["items"],
         json!([])
@@ -915,8 +919,8 @@ fn mcp_writes_persist_and_share_receipts_with_cli_while_enforcing_revisions_and_
 }
 
 #[test]
-fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management() {
-    use noending_lib::workspace::{project, task_items, workstream};
+fn active_sessions_can_list_tasks_and_read_summaries_without_management_or_room_access() {
+    use noending_lib::workspace::{project, task_items};
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     support::workspace_manager(&db, &f.home, "chief");
@@ -959,7 +963,7 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
         "task",
         id,
         1,
-        noending_lib::domain::Summary::single("private-summary"),
+        noending_lib::domain::Summary::single("published-summary"),
     )
     .unwrap();
     db.write()
@@ -975,10 +979,12 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
     );
     assert_eq!(
         manager.ok("summary_get", target.clone())["summary"]["items"][0]["title"],
-        "private-summary"
+        "published-summary"
     );
     let mut anonymous = f.start();
     for (tool, args) in [
+        ("object_list", json!({"kind":"task"})),
+        ("summary_get", target.clone()),
         ("object_get", target.clone()),
         ("task_items", items.clone()),
         ("task_item_note", note.clone()),
@@ -1015,19 +1021,29 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
         );
         assert_eq!(
             worker.ok("object_count", json!({"kind":"task","scope":"all"}))["count"],
-            0
+            1
         );
+        let listed = worker.ok("object_list", json!({"kind":"task","title":"验收"}));
+        assert_eq!(listed["items"][0]["id"], id);
+        assert!(!listed.to_string().contains("Private project"));
         assert_eq!(
-            worker.ok("object_list", json!({"kind":"task","scope":"all"}))["items"],
+            worker.ok("object_list", json!({"kind":"task","assigned":true}))["items"],
             json!([])
         );
-        assert_eq!(
-            worker.ok(
-                "summary_search",
-                json!({"kind":"task","query":"private-summary"})
-            )["items"],
-            json!([])
+        let hits = worker.ok(
+            "summary_search",
+            json!({"kind":"task","query":"published-summary"}),
         );
+        assert_eq!(hits["items"][0]["id"], id);
+        let summary = worker.ok("summary_get", target.clone());
+        assert_eq!(summary["summary"]["items"][0]["title"], "published-summary");
+        let selected = worker.ok(
+            "summary_get",
+            json!({"kind":"task","id":id,
+            "item_id":hits["items"][0]["item_id"],"revision":summary["revision"]}),
+        );
+        assert_eq!(selected["item"]["title"], "published-summary");
+        assert_eq!(worker.ok("freshness", target.clone())["id"], id);
         assert!(!worker.ok("team_show", json!({})).to_string().contains(id));
         for (tool, args) in [
             ("session_messages", json!({"id":"hidden"})),
@@ -1043,12 +1059,14 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
             }
         }
         for (tool, args) in [
-            ("summary_get", target.clone()),
             ("summary_context", target.clone()),
-            ("freshness", target.clone()),
             ("room_resolve", items.clone()),
             ("room_messages", json!({"room":"restricted"})),
             ("task_update", json!({"id":id,"title":"改目标"})),
+            (
+                "object_archive",
+                json!({"kind":"task","id":id,"archived":true}),
+            ),
             ("task_projects_set", json!({"id":id,"projects":["own"]})),
             (
                 "task_item_create",
@@ -1112,7 +1130,19 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
         assert_eq!(receipt["status"], "completed");
         assert_eq!(receipt["response"]["data_withheld"], true);
         assert!(receipt["response"]["data"].is_null());
+        assert_eq!(
+            worker.ok("object_list", json!({"kind":"task","scope":"all"}))["items"],
+            json!([])
+        );
+        assert_eq!(
+            worker.ok(
+                "summary_search",
+                json!({"kind":"task","query":"published-summary","scope":"all"})
+            )["items"],
+            json!([])
+        );
         for (tool, args) in [
+            ("summary_get", target.clone()),
             ("object_get", target.clone()),
             ("task_items", items.clone()),
             ("task_item_note", note.clone()),
@@ -1128,9 +1158,52 @@ fn known_task_execution_is_attributed_and_does_not_grant_discovery_or_management
     denied(&mut f.start_as("member"));
     noending_lib::lifecycle::archive_session(&db, "independent").unwrap();
     denied(&mut f.start_as("independent"));
-    workstream::archive_workstream(&db, id).unwrap();
-    denied(&mut worker);
-    workstream::restore_workstream(&db, id).unwrap();
+    let archive = |archived: bool| json!({"kind":"task","id":id,"archived":archived});
+    manager.ok("object_archive", archive(true));
+    assert_eq!(
+        worker.ok("object_list", json!({"kind":"task"}))["items"],
+        json!([])
+    );
+    assert_eq!(
+        worker.ok("object_count", json!({"kind":"task","scope":"all"}))["count"],
+        1
+    );
+    assert_eq!(
+        worker.ok("object_list", json!({"kind":"task","scope":"archived"}))["items"][0]["id"],
+        id
+    );
+    assert_eq!(
+        worker.ok(
+            "summary_search",
+            json!({"kind":"task","query":"published-summary","scope":"archived"})
+        )["items"][0]["id"],
+        id
+    );
+    assert_eq!(
+        worker.ok("summary_get", target.clone())["summary"]["items"][0]["title"],
+        "published-summary"
+    );
+    assert_eq!(worker.ok("object_get", target.clone())["task"]["id"], id);
+    assert_eq!(
+        worker.ok("task_items", items)["items"][0]["details"],
+        json!(merged)
+    );
+    let missing = worker.ok("session_permissions", json!({"task":"missing"}));
+    assert_eq!(missing["task"]["read"], false);
+    let rights = worker.ok("session_permissions", json!({"task":id}));
+    assert_eq!(rights["task"]["read"], true);
+    for key in ["append_progress", "manage", "archive", "restore"] {
+        assert_eq!(rights["task"][key], false);
+    }
+    assert_eq!(
+        worker.call("task_item_note", note.clone())["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        worker.call("object_archive", archive(false))["error"]["code"],
+        "permission_denied"
+    );
+    manager.ok("object_archive", archive(false));
     assert_eq!(worker.ok("task_item_note", note)["revision"], 2);
     let stored = task_items::list(&db, id).unwrap().pop().unwrap();
     assert_eq!(stored.details, merged);
@@ -1434,7 +1507,20 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         client.call("task_item_create", item_args.clone())["error"]["code"],
         "permission_denied"
     );
+    let archive = |archived: bool| json!({"kind":"task","id":cross_id,"archived":archived});
+    assert_eq!(
+        client.call("object_archive", archive(true))["error"]["code"],
+        "permission_denied"
+    );
     change("project_lead", Some(&other.project_id), true);
+    client.ok("object_archive", archive(true));
+    change("project_lead", Some(&other.project_id), false);
+    assert_eq!(
+        client.call("object_archive", archive(false))["error"]["code"],
+        "permission_denied"
+    );
+    change("project_lead", Some(&other.project_id), true);
+    client.ok("object_archive", archive(false));
     let item = client.ok("task_item_create", item_args.clone());
     change("project_lead", Some(&other.project_id), false);
     let note = client.ok(
@@ -1460,6 +1546,16 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         json!([])
     );
     change("task_lead", Some(cross_id.as_str().unwrap()), true);
+    assert_eq!(
+        client.ok("session_permissions", json!({"task":cross_id}))["task"]["archive"],
+        true
+    );
+    client.ok("object_archive", archive(true));
+    assert_eq!(
+        client.ok("session_permissions", json!({"task":cross_id}))["task"]["restore"],
+        true
+    );
+    client.ok("object_archive", archive(false));
     let edited = client.ok(
         "task_item_update",
         json!({"task":cross_id,"item_id":item["id"],"revision":2,"patch":{"title":"Done"}}),
@@ -4299,6 +4395,10 @@ fn external_membership_catalog_requires_a_verified_origin() {
         ("agent_health", json!({"id":member})),
         ("agent_templates", json!({})),
         ("agent_session_status", json!({"id":"other"})),
+        (
+            "object_archive",
+            json!({"kind":"task","id":"other","archived":true}),
+        ),
         ("session_permissions", json!({})),
     ] {
         let reply = client.call_with_meta(tool, args, Some(json!({"threadId":"manager"})));

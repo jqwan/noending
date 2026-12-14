@@ -101,7 +101,7 @@ pub(crate) fn position_visible(access: &super::access::Access, seat: &agent::Tea
         agent::TeamPositionKind::TaskLead => seat
             .target_id
             .as_deref()
-            .is_some_and(|id| access.task_read(id)),
+            .is_some_and(|id| access.task_details(id)),
         _ => true,
     }
 }

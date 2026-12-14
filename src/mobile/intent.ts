@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TerminalMessageDelivery } from "../types";
 import { MobileError, type IntentRecord, type MobileApi } from "./contracts";
 
-const key = "noending.mobile.pending.v1";
-function load(): IntentRecord | null {
+const intentKey = (scope?: string) => "noending.mobile.pending.v1" + (scope ? "." + scope : "");
+function load(key: string): IntentRecord | null {
   try {
     const x = JSON.parse(localStorage.getItem(key) ?? "null");
     if (!x || typeof x.request_id !== "string" || typeof x.target !== "string" || x.kind !== "session") return null;
@@ -16,14 +16,15 @@ function load(): IntentRecord | null {
     return x.action === "send" || x.action === "resume" ? x : null;
   } catch { return null; }
 }
-function store(record: IntentRecord | null) {
+function store(key: string, record: IntentRecord | null) {
   try { if (record) localStorage.setItem(key, JSON.stringify(record)); else localStorage.removeItem(key); } catch { /* storage may be disabled */ }
 }
-export function clearIntent() { store(null); }
+export function clearIntent(scope?: string) { store(intentKey(scope), null); }
 const successNotice = (action: IntentRecord["action"]) => action === "send" ? "已保存至信箱；等待智能体查阅。" : action === "message" ? "已提交到终端；请查看会话运行情况。" : "原会话接续请求已确认。";
 type Phase = "checking" | "unknown" | "running" | "missing" | "interrupted" | "sending";
 export function useIntent(api: MobileApi, epoch: number, online: boolean, onError: (e: unknown) => void, onSuccess: () => void) {
-  const [record, setRecord] = useState<IntentRecord | null>(load);
+  const key = intentKey(api.workspaceKey);
+  const [record, setRecord] = useState<IntentRecord | null>(() => load(key));
   const latest = useRef(record);
   const [phase, setPhase] = useState<Phase>("checking");
   const [notice, setNotice] = useState("");
@@ -36,8 +37,8 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
   const success = useRef(onSuccess); success.current = onSuccess;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const clear = useCallback(() => {
-    latest.current = null; body.current = undefined; setRetryable(false); store(null); setRecord(null);
-  }, []);
+    latest.current = null; body.current = undefined; setRetryable(false); store(key, null); setRecord(null);
+  }, [key]);
   const check = useCallback(async () => {
     const current = latest.current;
     if (!current || busy.current || !authorized.current) return;
@@ -90,7 +91,7 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
     const base = { request_id: crypto.randomUUID(), kind: "session" as const, target };
     const current: IntentRecord = action === "message" ? { ...base, action, delivery } : { ...base, action };
     body.current = text; setRetryable(action === "resume" || text !== undefined);
-    latest.current = current; store(current); setRecord(current);
+    latest.current = current; store(key, current); setRecord(current);
     void post(current);
     return true;
   }

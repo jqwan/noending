@@ -1,8 +1,10 @@
 //! Optional desktop-owned, loopback-only HTTP service for the mobile PWA.
 //! Tailscale Serve terminates HTTPS; the HTTP boundary stays separate from IPC.
-mod api;
+pub(crate) mod api;
 mod auth;
+pub(crate) mod client;
 pub(crate) mod peers;
+mod personal;
 mod tailscale;
 
 use crate::{
@@ -240,6 +242,21 @@ impl Inner {
             error: self.error.clone(),
         }
     }
+    fn approve(&mut self, id: &str, allow_project_files: bool) -> CliResult<()> {
+        if !self.active() {
+            return Err(unavailable());
+        }
+        let auth = self.auth.as_mut().ok_or_else(unavailable)?;
+        if auth
+            .pairing()
+            .and_then(|p| p.client_origin)
+            .is_some_and(|origin| !personal::verified(&origin, &self.tailscale))
+        {
+            return Err(fail("forbidden", "配对来源已不在当前私网中。"));
+        }
+        auth.approve(id, allow_project_files)
+    }
+
     fn active(&self) -> bool {
         self.running.is_some() && self.origin.is_some()
     }
@@ -304,17 +321,11 @@ pub(crate) async fn remote_create_pairing(
 pub(crate) async fn remote_approve_pairing(
     remote: State<'_, RemoteState>,
     pairing_id: String,
+    allow_project_files: Option<bool>,
 ) -> Result<RemoteStatus, String> {
     desktop_work(remote, move |remote| {
         let mut inner = remote.lock()?;
-        if !inner.active() {
-            return Err(unavailable());
-        }
-        inner
-            .auth
-            .as_mut()
-            .ok_or_else(unavailable)?
-            .approve(&pairing_id)?;
+        inner.approve(&pairing_id, allow_project_files.unwrap_or(false))?;
         Ok(inner.status())
     })
     .await
@@ -433,7 +444,7 @@ fn json_response(r: CliResult<Value>) -> HttpResponse {
         Ok(v) => (StatusCode::OK, json!({"ok":true,"data":v})),
         Err(e) => {
             let status = match e.code.as_str() {
-                "unauthorized" => StatusCode::UNAUTHORIZED,
+                "unauthorized" | "device_mismatch" => StatusCode::UNAUTHORIZED,
                 "forbidden" | "remote_unavailable" | "pairing_invalid" | "pairing_expired" => {
                     StatusCode::FORBIDDEN
                 }
@@ -494,6 +505,13 @@ fn cookie(headers: &header::HeaderMap) -> Option<String> {
     result
 }
 fn private_host(headers: &header::HeaderMap, expected: &str) -> bool {
+    if headers.get_all(header::HOST).iter().count() != 1
+        || headers.get_all("tailscale-user-login").iter().count() != 1
+        || headers.get_all(header::ORIGIN).iter().count() > 1
+        || headers.get_all("sec-fetch-site").iter().count() > 1
+    {
+        return false;
+    }
     let Some(host) = expected.strip_prefix("https://") else {
         return false;
     };
@@ -512,7 +530,11 @@ fn private_host(headers: &header::HeaderMap, expected: &str) -> bool {
 }
 
 fn allowed_origin(headers: &header::HeaderMap, expected: &str, method: &Method) -> bool {
-    if !private_host(headers, expected) {
+    if !private_host(headers, expected)
+        || headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key(personal::CLIENT)
+        || method == Method::OPTIONS
+    {
         return false;
     }
     if headers
@@ -542,6 +564,11 @@ async fn handle(
     epoch: u64,
 ) -> Result<HttpResponse, Infallible> {
     if req.uri().path() == peers::transport::PATH {
+        if req.headers().contains_key(personal::CLIENT)
+            || req.headers().contains_key(personal::DEVICE)
+        {
+            return Ok(json_response(Err(fail("forbidden", "请求来源未获授权。"))));
+        }
         let db = app.state::<AppState>().db.clone();
         let (reply, arrived) = peers::transport::handle(req, remote, db, epoch).await;
         if arrived {
@@ -549,18 +576,31 @@ async fn handle(
         }
         return Ok(reply);
     }
+    mobile_request(req, move |method, path, headers, q, body| {
+        route(&remote, &app, epoch, method, path, headers, q, body)
+    })
+    .await
+}
+
+async fn mobile_request(
+    req: Request<Incoming>,
+    dispatch: impl FnOnce(&Method, &str, &header::HeaderMap, &HashMap<String, String>, &[u8]) -> HttpResponse
+        + Send
+        + 'static,
+) -> Result<HttpResponse, Infallible> {
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let path = parts.uri.path().to_owned();
     let headers = parts.headers;
-    if method != Method::GET && method != Method::POST {
+    if method != Method::GET && method != Method::POST && method != Method::OPTIONS {
         return Ok(json_response(Err(fail("not_found", "未知接口。"))));
     }
     if method == Method::POST
-        && !headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.split(';').next() == Some("application/json"))
+        && (headers.get_all(header::CONTENT_TYPE).iter().count() != 1
+            || !headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(';').next() == Some("application/json")))
     {
         return Ok(json_response(Err(fail(
             "invalid_arguments",
@@ -591,11 +631,9 @@ async fn handle(
             ))));
         }
     }
-    let res = tokio::task::spawn_blocking(move || {
-        route(&remote, &app, epoch, &method, &path, &headers, &q, &bytes)
-    })
-    .await
-    .unwrap_or_else(|_| json_response(Err(fail("internal_error", "远程请求失败。"))));
+    let res = tokio::task::spawn_blocking(move || dispatch(&method, &path, &headers, &q, &bytes))
+        .await
+        .unwrap_or_else(|_| json_response(Err(fail("internal_error", "远程请求失败。"))));
     Ok(res)
 }
 
@@ -652,8 +690,44 @@ fn route_with(
     if inner.epoch != epoch || !inner.active() {
         return json_response(Err(unavailable()));
     }
-    if !allowed_origin(headers, inner.origin.as_deref().unwrap_or_default(), method) {
-        return json_response(Err(fail("forbidden", "请求来源未获授权。")));
+    let expected = inner.origin.as_deref().unwrap_or_default();
+    let forbidden = || json_response(Err(fail("forbidden", "请求来源未获授权。")));
+    if headers.contains_key(personal::CLIENT) || method == Method::OPTIONS {
+        let Some(rest) = path.strip_prefix(API_PREFIX) else {
+            return forbidden();
+        };
+        if !private_host(headers, expected) {
+            return forbidden();
+        }
+        let Some(origin) = personal::origin(headers, method, &inner.tailscale) else {
+            return forbidden();
+        };
+        if method == Method::OPTIONS {
+            return personal::cors(personal::options(), origin);
+        }
+        // Never downgrade a missing/malformed credential to cookie mode.
+        let secret = personal::bearer(headers);
+        let reply = if headers.contains_key(header::AUTHORIZATION)
+            && (rest == "pair" || secret.is_none())
+        {
+            json_response(Err(fail("unauthorized", "个人设备凭证无效。")))
+        } else {
+            route_api(
+                &mut inner,
+                method,
+                rest,
+                q,
+                body,
+                Some(origin),
+                headers,
+                secret,
+                dispatch,
+            )
+        };
+        return personal::cors(reply, origin);
+    }
+    if !allowed_origin(headers, expected, method) {
+        return forbidden();
     }
     if method == Method::GET && path == "/" {
         return Response::builder()
@@ -664,26 +738,54 @@ fn route_with(
             .unwrap();
     }
     if method == Method::GET && path.starts_with("/mobile/") {
-        return asset(path);
+        let reply = asset(path);
+        return personal::mobile_policy(reply, expected);
     }
     let Some(rest) = path.strip_prefix(API_PREFIX) else {
         return json_response(Err(fail("not_found", "未知接口。")));
     };
+    route_api(
+        &mut inner,
+        method,
+        rest,
+        q,
+        body,
+        None,
+        headers,
+        cookie(headers).as_deref(),
+        dispatch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_api(
+    inner: &mut Inner,
+    method: &Method,
+    rest: &str,
+    q: &HashMap<String, String>,
+    body: &[u8],
+    client_origin: Option<&str>,
+    headers: &header::HeaderMap,
+    secret: Option<&str>,
+    dispatch: impl FnOnce(&str, &[&str]) -> CliResult<Value>,
+) -> HttpResponse {
     let Some(auth) = inner.auth.as_mut() else {
         return json_response(Err(unavailable()));
     };
-    let secret = cookie(headers);
-    let device = auth.authenticate(secret.as_deref());
+    let device = auth.authenticate(secret, client_origin);
     match (method.as_str(), rest) {
         ("GET", "status") => {
             if !q.is_empty() {
                 return json_response(Err(fail("invalid_arguments", "请求参数无效。")));
             }
             let r = json_response(Ok(
-                json!({"authorized":device.is_some(),"pairing_state":auth.state_for(secret.as_deref()),"device_name":device.as_ref().map(|d|&d.name)}),
+                json!({"authorized":device.is_some(),"pairing_state":auth.state_for(secret,client_origin),
+                    "device_id":device.as_ref().map(|d|&d.id),
+                    "device_name":device.as_ref().map(|d|&d.name),
+                    "allow_project_files":device.as_ref().is_some_and(|d|d.allow_project_files)}),
             ));
-            if device.is_some() {
-                return with_cookie(r, secret.as_deref().unwrap_or_default(), 30 * 86400);
+            if device.is_some() && client_origin.is_none() {
+                return with_cookie(r, secret.unwrap_or_default(), 30 * 86400);
             }
             r
         }
@@ -698,7 +800,10 @@ fn route_with(
                 Ok(p) => p,
                 Err(_) => return json_response(Err(fail("invalid_arguments", "配对参数无效。"))),
             };
-            match auth.pair(&p.code, &p.name) {
+            match auth.pair(&p.code, &p.name, client_origin) {
+                Ok(secret) if client_origin.is_some() => {
+                    json_response(Ok(json!({"state":"pending","token":secret})))
+                }
                 Ok(secret) => {
                     with_cookie(json_response(Ok(json!({"state":"pending"}))), &secret, 300)
                 }
@@ -709,11 +814,26 @@ fn route_with(
             let Some(device) = device else {
                 return json_response(Err(fail("unauthorized", "请先完成桌面设备授权。")));
             };
+            if !personal::matches_device(headers, &device.id) {
+                return json_response(Err(fail(
+                    "device_mismatch",
+                    "设备授权已变更，请刷新后重试。",
+                )));
+            }
+            if method == Method::GET && rest == "hosts" {
+                if !q.is_empty() {
+                    return json_response(Err(fail("invalid_arguments", "请求参数无效。")));
+                }
+                return json_response(Ok(json!(inner.tailscale.client_origins())));
+            }
             if method == Method::POST && rest == "logout" {
                 if !q.is_empty() {
                     return json_response(Err(fail("invalid_arguments", "请求参数无效。")));
                 }
                 return match auth.revoke(&device.id) {
+                    Ok(()) if client_origin.is_some() => {
+                        json_response(Ok(json!({"logged_out":true})))
+                    }
                     Ok(()) => with_cookie(json_response(Ok(json!({"logged_out":true}))), "", 0),
                     Err(e) => json_response(Err(e)),
                 };
@@ -727,6 +847,11 @@ fn route_with(
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             }) {
                 return json_response(Err(fail("not_found", "未知接口。")));
+            }
+            if matches!(segments.as_slice(), ["projects", _, "files", ..])
+                && !device.allow_project_files
+            {
+                return json_response(Err(fail("forbidden", "该设备未获项目文件访问权限。")));
             }
             json_response(dispatch(&device.id, &segments))
         }
@@ -957,7 +1082,7 @@ mod tests {
             let mut state = remote.lock().unwrap();
             let auth = state.auth.as_mut().unwrap();
             let id = auth.pairing().unwrap().id;
-            auth.approve(&id).unwrap();
+            auth.approve(&id, false).unwrap();
             id
         };
         let ok = call(&headers, &Method::GET, "/api/v1/sessions", b"", 1);

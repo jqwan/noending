@@ -62,11 +62,9 @@ impl NotificationState {
     }
 
     pub(super) fn can_stop(&self) -> bool {
-        !self.writing
-            && !self.manual_input
-            && !self.manual_check
-            && self.pending.is_empty()
-            && self.queued_inputs == 0
+        // PTY input marks a possible draft, not work in progress. Keep the
+        // marker for takeover and message safety, but not for shutdown.
+        !self.writing && !self.manual_check && self.pending.is_empty() && self.queued_inputs == 0
     }
     pub(super) fn turn_started(&mut self) {
         self.queued_inputs = self.queued_inputs.saturating_sub(1);

@@ -1842,10 +1842,12 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
     );
     let (ok, list) = f.run(exe, &["task", "list", "--scope", "all"]);
     assert!(ok, "{list}");
-    assert_eq!(list["data"]["items"], serde_json::json!([]));
+    assert_eq!(list["data"]["items"][0]["id"], task.id);
+    let (ok, summary) = f.run(exe, &["task", "summary", &task.id]);
+    assert!(ok, "{summary}");
+    assert_eq!(summary["data"]["id"], task.id);
     for args in [
         vec!["task", "project", "list", &task.id],
-        vec!["task", "summary", &task.id],
         vec!["task", "update", &task.id, "--title", "改目标"],
     ] {
         let (ok, response) = f.run(exe, &args);

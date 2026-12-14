@@ -14,9 +14,9 @@
 
 ## 任务事项
 
-拿到任务 ID 后，有效的已核验会话都可以查未归档任务的说明和事项，用 `ne task item note` 或 `task_item_note` 向已有事项追加进展、验证结果或阻碍。服务端自动标记调用会话。不要代填署名。没有对应事项时，请负责人建立。只记录适合执行者查阅的信息。
+所有已核验的有效会话均可列出和统计任务，查看说明、事项，读取和搜索任务摘要，包括已归档任务。只有未归档任务可用 `ne task item note` 或 `task_item_note` 向已有事项追加进展、验证结果或阻碍。服务端自动标记调用会话。不要代填署名。没有对应事项时，请负责人建立。只记录适合执行者查阅的信息。
 
-直接查任务不会扩大任务列表、项目、会话、摘要、文件或协作室权限。修改目标、新建或整体编辑事项由总负责人、任务负责人或负责全部关联项目的项目负责人办理。
+查阅任务不会扩大项目、会话、文件、协作室或摘要更新权限。归档和恢复任务、修改目标、新建或整体编辑事项由总负责人、任务负责人或负责全部关联项目的项目负责人办理。
 
 已有事项时更新对应记录。负责人可以为独立验收的工作新建事项。标题和描述保留目标及验收要求，`details` 记关键成果、证据、阻碍和接续条件。查询或调整关联时按用户指定的操作处理。
 
@@ -40,6 +40,8 @@
 
 | 目的 | CLI | MCP |
 | --- | --- | --- |
+| 全部任务（含归档） | `ne task list --scope all` | `object_list {kind:"task",scope:"all"}` |
+| 任务摘要 | `ne task summary ID` | `summary_get {kind:"task",id}` |
 | 查询任务详情 | `ne task show ID` | `object_get {kind: "task", id}` |
 | 项目任务 | `ne task list --project ID --scope all` | `object_list {kind: "task", project, scope: "all"}` |
 | 任务关联项目 | `ne task project list ID` | `object_get {kind: "task", id}`，读取关联项目 |
@@ -50,6 +52,8 @@
 | --- | --- | --- |
 | 创建任务 | `ne task create --title TEXT --description TEXT --project ID`，`--project` 可重复 | `task_create {title, description, projects: [ID]}` |
 | 编辑标题／描述 | `ne task update ID --title TEXT --description TEXT`，仅传需修改字段 | `task_update {id, title, description}`，仅传需修改字段 |
+| 归档任务 | `ne task archive ID` | `object_archive {kind:"task",id,archived:true}` |
+| 恢复任务 | `ne task unarchive ID` | `object_archive {kind:"task",id,archived:false}` |
 | 替换项目关联 | `ne task project set ID --project ID`，`--project` 可重复 | `task_projects_set {id, projects: [ID]}` |
 
 任务可关联零个或多个项目。`description` 替换整段描述，省略则保持原值。`task project set` 替换完整项目列表，空列表解除全部关联。归档会停止该任务当前的协作。

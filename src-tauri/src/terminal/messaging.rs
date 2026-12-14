@@ -130,6 +130,38 @@ pub(super) fn terminal_reply(data: &[u8]) -> bool {
         && parameters.iter().all(|byte| (0x20..=0x3f).contains(byte))
 }
 
+/// Accept one vertical xterm wheel report. Mask only Shift, Alt and Ctrl.
+/// Clicks, drags, keyboard fallback and concatenated input remain manual.
+pub(super) fn terminal_wheel(data: &[u8]) -> bool {
+    let button = if let [0x1b, b'[', b'M', code @ 32..=255, 33..=255, 33..=255] = data {
+        code - 32
+    } else {
+        let Some(fields) = data
+            .strip_prefix(b"\x1b[<")
+            .and_then(|s| s.strip_suffix(b"M"))
+        else {
+            return false;
+        };
+        let mut parts = fields.split(|b| *b == b';');
+        let Some([a @ b'0'..=b'9', b @ b'0'..=b'9']) = parts.next() else {
+            return false;
+        };
+        for _ in 0..2 {
+            if !parts
+                .next()
+                .is_some_and(|s| (1..=5).contains(&s.len()) && s.iter().all(u8::is_ascii_digit))
+            {
+                return false;
+            }
+        }
+        if parts.next().is_some() {
+            return false;
+        }
+        (a - b'0') * 10 + (b - b'0')
+    };
+    matches!(button & !(4 | 8 | 16), 64 | 65)
+}
+
 pub(super) fn reminder_submit_gap(agent: crate::domain::AgentTool) -> Option<std::time::Duration> {
     // On ConPTY, Codex's Windows key reader can receive pasted text as a key
     // burst. Leave room for its 120 ms Enter suppression window and input

@@ -104,6 +104,7 @@ fn persistent(rel: &Path) -> bool {
             || tail.starts_with("cli-requests")
             || tail.starts_with("remote/requests")
             || tail == Path::new("remote")
+            || tail == Path::new("remote/clients.json")
             || tail == Path::new("remote/devices.json")
             || tail == Path::new("remote/peers.json");
     }

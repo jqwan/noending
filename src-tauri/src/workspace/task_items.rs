@@ -194,7 +194,7 @@ fn update_item(
     })
 }
 
-// Execution by known ID never grants discovery. Only archive profiles carry
+// Recheck the task and caller at write time. Only agent profiles carry
 // an additional lifecycle restriction; sessions need no project or appointment.
 const EXECUTABLE: &str = "EXISTS (
     SELECT 1 FROM workstreams w JOIN sessions s ON s.id=?2

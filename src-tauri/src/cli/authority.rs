@@ -36,7 +36,7 @@ fn manages_projects(db: &Db, access: &Access, projects: &[String]) -> CliResult<
 }
 
 fn manages_task(db: &Db, access: &Access, task: &str) -> CliResult<bool> {
-    if !access.task_read(task) {
+    if !access.task_details(task) {
         return Ok(false);
     }
     if access.leads_task(task) || access.is_chief() {
@@ -134,8 +134,7 @@ impl Service {
                 command: ControlCommand::Identity { .. },
             } => return Ok(()),
             ExecuteOnce { .. } => return Err(CliError::new("invalid_arguments", "不能嵌套写请求")),
-            // read_task binds the caller and checks the restricted projection
-            // in the same snapshot as the task or item data.
+            // read_task checks the caller and selects the appropriate projection.
             Show {
                 kind: Kind::Task, ..
             }
@@ -168,7 +167,12 @@ impl Service {
             | TeamRemoveMember(_) => require(access.is_chief()),
             AgentPublish(_) => require(access.agent_id.is_some()),
             CreateTask { projects, .. } => require(manages_projects(&self.db, &access, projects)?),
-            UpdateTask { id, .. }
+            Archive {
+                kind: Kind::Task,
+                id,
+                ..
+            }
+            | UpdateTask { id, .. }
             | CreateTaskItem { task: id, .. }
             | UpdateTaskItem { task: id, .. } => require(manages_task(&self.db, &access, id)?),
             // Recheck before replaying a receipt, not just at the UPDATE.
@@ -279,8 +283,9 @@ pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serd
         (Some(task), None) => {
             let execute = crate::workspace::task_items::can_execute(&db.read(), &task, &a.session)?;
             let manage = manages_task(db, a, &task)?;
-            info["task"] = json!({"id":task,"read":a.task_read(&task)||execute,"append_progress":execute,
-              "manage":manage,"task_lead":a.leads_task(&task)});
+            let read = a.summary_read(Kind::Task, &task) && db.get_workstream(&task)?.is_some();
+            info["task"] = json!({"id":task,"read":read,"append_progress":execute,
+              "manage":manage,"archive":manage,"restore":manage,"task_lead":a.leads_task(&task)});
         }
         (None, Some(project)) => {
             let read = a.project_read(&project);

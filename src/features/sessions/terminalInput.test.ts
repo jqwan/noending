@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
 import { waitFor } from "@testing-library/react";
-import { connectTerminalInput } from "./terminalInput";
+import { connectTerminalInput, isTerminalWheel } from "./terminalInput";
 import { connectTerminalKeyboard } from "./terminalKeyboard";
 
 // Use the actual xterm renderer/parser and mouse encoder. jsdom supplies no
@@ -67,6 +67,7 @@ it("lets xterm translate a trackpad event into one cursor key in the alternate s
   await write("\x1b[?1h");
   wheel(-1, { deltaMode: WheelEvent.DOM_DELTA_LINE });
   expect(send.mock.calls[1]).toEqual(["\x1bOA"]);
+  expect(send.mock.calls.every(([data]) => !isTerminalWheel(data))).toBe(true);
 });
 
 it("forwards one native SGR mouse report per large wheel event with its modifiers", async () => {
@@ -74,6 +75,7 @@ it("forwards one native SGR mouse report per large wheel event with its modifier
   wheel(3, { deltaMode: WheelEvent.DOM_DELTA_LINE, altKey: true });
   wheel(-2, { deltaMode: WheelEvent.DOM_DELTA_LINE, ctrlKey: true });
   expect(send.mock.calls).toEqual([["\x1b[<73;3;3M"], ["\x1b[<80;3;3M"]]);
+  expect(send.mock.calls.every(([data]) => isTerminalWheel(data))).toBe(true);
   term.input("typed", true);
   expect(send.mock.calls[2]).toEqual(["typed"]);
   stop!();
@@ -95,6 +97,15 @@ it("preserves raw legacy mouse bytes beyond ASCII instead of UTF-8 encoding coor
   await write("\x1b[?1000h");
   wheel(1, { deltaMode: WheelEvent.DOM_DELTA_LINE, clientX: 1005 });
   expect(send.mock.calls).toEqual([["\x1b[Ma\x85#", true]]);
+  expect(isTerminalWheel(send.mock.calls[0][0], true)).toBe(true);
+});
+
+it("rejects clicks, drags, releases and extra input alongside a wheel report", () => {
+  for (const data of ["\x1b[<0;3;3M", "\x1b[<32;3;3M", "\x1b[<64;3;3m", "\x1b[<64;3;3M\r", "\x1b[<65;2;2Mmore"]) {
+    expect(isTerminalWheel(data)).toBe(false);
+  }
+  expect(isTerminalWheel("\x1b[M !!", true)).toBe(false);
+  expect(isTerminalWheel("\x1b[Ma!\r", true)).toBe(false);
 });
 
 function key(key: string, modifiers: KeyboardEventInit = {}) {

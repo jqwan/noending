@@ -74,7 +74,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
-- `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `assigned:true` 按本人现任项目和任务负责人分工筛选。任务详情通过 `responsible_agent` 返回唯一现任负责人。列表只读取元数据。
+- `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `assigned:true` 按本人现任项目和任务负责人分工筛选。有权查阅完整任务详情时，`responsible_agent` 返回唯一现任负责人。列表只读取元数据。
 - `object_count` 沿用 `object_list` 的对象类型和筛选条件，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
 - 优先通过 `summary_search`、`summary_get` 获取事项；需要核对原始依据时，使用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 读取完整内容和前后讨论。
 - `session_messages` 使用当前 Home 中的 NoEnding 会话 ID，默认返回最近 8 条已同步消息，`limit` 按消息计数。每页从旧到新排列。提供 `from` 或 `to` 可从旧到新读取包含端点的编号范围，提供 `query` 可查找本会话中的命中片段。后续页只传 `id` 和 `cursor`（取上一页的 `next_cursor`）。消息的 `truncated` 为 true 时，用 `id` 和 `content_cursor`（取该条的 `next_content_cursor`）继续读正文。
@@ -103,7 +103,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 当前会话通过 `summary_context` 和 `summary_input` 读取材料，自行提取后通过 `summary_submit` 提交。`summary_get` 可整份读取，也可按 item_id／序号与当前摘要版本读取一项。摘要提取不改变独立任务事项。
 
-任务事项独立于摘要。所有已核验的有效会话可凭未归档任务的 ID 读取说明、查看事项和追加进展。超出原有可见范围时，`object_get {kind:"task",id}` 只返回任务 ID、标题和描述。执行权不扩大列表、搜索、摘要、项目、协作室或历史可见范围。只有管理者可以新建或重写事项。
+任务事项独立于摘要。所有已核验的有效会话均可列出和统计任务，查看说明、事项，读取和搜索任务摘要。列表、计数和摘要搜索用 `scope:"all"` 包含已归档任务。只有未归档任务允许追加署名进展。无关联项目和负责人查阅权限时，`object_get {kind:"task",id}` 只返回任务 ID、标题和描述。只有管理者可以新建或重写事项。
 
 | 工具 | 参数与语义 |
 | --- | --- |
@@ -114,7 +114,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 写入返回变更后的任务事项及新版本。任务事项的 revision 与摘要无关，始终按稳定 ID 定位。描述表达目标与验收要求，细则表达真实进展、结果、阻碍和验证依据，不是待办子项。协作摘要提取可把事项标题和描述作为背景。各写操作支持 request_id 去重，版本冲突重读，不影响其他事项或提取进度，也不启动会话或发送通知。
 
-来源枚举与同步、摘要配置、目录登记、归档或恢复对象、永久删除任务事项由用户在桌面操作。会话工具只开放职责范围内的管理动作。见[工作区团队与权限](agent-roles.md#会话的默认权限)。
+总负责人、该任务负责人或负责全部关联项目的项目负责人可调用 `object_archive {kind:"task",id,archived:true}` 归档任务，传 `archived:false` 恢复。归档会停止当前协作。可用 `session_permissions {task:ID}` 查询 `archive` 和 `restore` 权限。
+
+来源枚举与同步、摘要配置、目录登记、项目和会话的归档与恢复、永久删除任务事项由用户在桌面操作。会话工具只开放职责范围内的管理动作。见[工作区团队与权限](agent-roles.md#会话的默认权限)。
 
 ### 协作室
 

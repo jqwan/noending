@@ -22,7 +22,10 @@ pub(crate) struct Access {
     base_sessions: Ids,
     projects: Ids,
     readable_sessions: Ids,
+    // Task details, linked projects, appointments and extraction stay scoped.
     tasks: Ids,
+    // Active sessions can browse all tasks, including archived ones.
+    pub(super) all_tasks: bool,
 }
 
 fn ids(conn: &Connection, sql: &str, bindings: impl Params) -> CliResult<Ids> {
@@ -41,6 +44,7 @@ impl Access {
         let actor = db.get_session(session)?.ok_or_else(denied)?;
         let authority = agent::session_authority(db, home, &actor)?;
         let agent_id = authority.agent_id;
+        let active = authority.can_execute_tasks(&actor);
         let mut access = Self {
             session: session.into(),
             agent_id,
@@ -53,6 +57,7 @@ impl Access {
             base_sessions: Ids::new(),
             readable_sessions: Ids::new(),
             tasks: Ids::new(),
+            all_tasks: active,
         };
         for position in authority.positions {
             match (position.kind, position.target_id) {
@@ -120,7 +125,7 @@ impl Access {
                 ],
             )?
         };
-        // Reading project history does not grant discovery of its tasks.
+        // Project history alone does not grant full task details.
         let task_projects = access.responsibility_projects();
         access.tasks = ids(&tx, "SELECT w.id FROM workstreams w WHERE
                 w.id IN (SELECT value FROM json_each(?1))
@@ -154,7 +159,7 @@ impl Access {
             &self.base_projects
         }
     }
-    pub(crate) fn task_read(&self, id: &str) -> bool {
+    pub(crate) fn task_details(&self, id: &str) -> bool {
         self.tasks.contains(id)
     }
     pub(crate) fn session_read(&self, id: &str) -> bool {
@@ -164,9 +169,9 @@ impl Access {
         self.base_sessions.contains(id)
     }
     pub(crate) fn summary_read(&self, kind: Kind, id: &str) -> bool {
-        self.visible(kind).contains(id)
+        (kind == Kind::Task && self.all_tasks) || self.scoped_ids(kind).contains(id)
     }
-    pub(super) fn visible(&self, kind: Kind) -> &Ids {
+    pub(super) fn scoped_ids(&self, kind: Kind) -> &Ids {
         match kind {
             Kind::Project => &self.projects,
             Kind::Session => &self.readable_sessions,
@@ -194,7 +199,7 @@ impl Access {
                 self.summary_read(*kind, id)
             }
             Command::Messages(r) => self.session_read(&r.id),
-            Command::TaskProjects { id } => self.task_read(id),
+            Command::TaskProjects { id } => self.task_details(id),
             Command::Freshness {
                 kind: Some(kind),
                 id: Some(id),
@@ -217,7 +222,7 @@ impl Access {
             Command::RoomResolve { task } => {
                 let room = db.collaboration_room_by_task(task)?;
                 match room {
-                    None => self.task_read(task),
+                    None => self.task_details(task),
                     Some((room, _)) => self.room_member(db, &room.id, None)?,
                 }
             }
@@ -233,7 +238,7 @@ impl Access {
         match kind {
             Kind::Project => self.base_projects.contains(id),
             Kind::Session => self.base_session_access(id),
-            Kind::Task => self.leads_task(id) || (self.chief && self.task_read(id)),
+            Kind::Task => self.leads_task(id) || (self.chief && self.task_details(id)),
         }
     }
     pub(crate) fn can_save_summary(&self, db: &Db, kind: Kind, id: &str) -> CliResult<bool> {
@@ -244,7 +249,7 @@ impl Access {
                         || self.leads_project(id)
                         || (self.agent_id.is_some() && self.own_project.as_deref() == Some(id)))
             }
-            Kind::Task => self.leads_task(id) || (self.chief && self.task_read(id)),
+            Kind::Task => self.leads_task(id) || (self.chief && self.task_details(id)),
             Kind::Session => {
                 let project = db.get_session(id)?.and_then(|s| s.project_id);
                 self.base_session_access(id)

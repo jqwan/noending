@@ -51,8 +51,6 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
   const projectName = projects.length === 1 ? `「${projects[0].name}」` : "负责的项目";
   const covered = projects.length === 1 ? `仅关联${projectName}的任务`
     : projects.length > 1 ? "全部关联项目均由本人负责的任务" : null;
-  const related = p.history_scope === "project" ? "所属项目的关联任务"
-    : projects.length > 0 && `${projectName}的关联任务`;
   const appointmentScope = projects.length === 1 ? `任务仅关联${projectName}` : "任务的全部关联项目均由本人负责";
   const allTasks = "普通项目关联任务及独立任务";
   const history = {
@@ -69,19 +67,19 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
         onClick={() => navigate({ view: "team-roles" })}>{roles.join("、")}</button></>}
     </Field>
     <Field label="原文与摘要">{history}</Field>
-    <Field label="任务摘要">{chief ? allTasks : join([related, ...taskScope, "本会话的协作任务"])}</Field>
+    {p.task_execution && <Field label="任务查阅">全部任务的列表、说明、事项和摘要，含已归档任务</Field>}
     <Field label="摘要更新">{join([
       p.agent_id ? "本人档案" : "本会话", projects.length > 0 && "负责的项目及其会话",
-      chief ? "可查阅的任务" : tasks.length > 0 && "负责的任务",
+      chief ? allTasks : tasks.length > 0 && "负责的任务",
     ])}</Field>
     {p.history_scope === "ordinary_projects" && <Field label="名片编辑">本人的专长、简介和联系会话</Field>}
-    {p.task_execution && <Field label="任务执行">凭 ID 查未归档任务及事项，追加署名进展</Field>}
+    {p.task_execution && <Field label="任务执行">向未归档任务的已有事项追加署名进展</Field>}
     {(chief || projects.length > 0) && <>
       <Field label="项目管理">{projectScope}</Field>
       <Field label="会话调度">{chief ? `新建或续接普通项目会话，为其他${labels.member}新建会话` : "在负责的项目中新建或续接会话"}</Field>
     </>}
     {(chief || covered || tasks.length > 0) && <Field label="任务管理">
-      {chief ? allTasks : join([...taskScope, covered])}
+      {chief ? allTasks : join([...taskScope, covered])}（可归档和恢复）
     </Field>}
     {chief && <Field label="团队管理">编辑团队和职位，创建智能体，管理{labels.member}</Field>}
     {(chief || covered) && <Field label="职位任免">

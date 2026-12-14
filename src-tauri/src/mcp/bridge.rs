@@ -176,7 +176,7 @@ mod tests {
         old.retain(|s| {
             !matches!(
                 s.tool.name.as_ref(),
-                "team_add_member" | "session_permissions" | "sync"
+                "team_add_member" | "session_permissions" | "object_archive" | "sync"
             )
         });
         let bridge = entries(&old);
@@ -194,7 +194,14 @@ mod tests {
             panic!()
         };
         let list = index["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
+        assert!(list.contains(&json!({"name":"object_archive","via":"workspace_write"})));
+        let archive = json!({"name":"object_archive","arguments":{"kind":"task","id":"task-id","archived":true}});
+        let Resolution::Operation(command) = resolve("workspace_write", archive).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(command, Command::Archive { archived: true, .. }));
+        assert!(command.available_to_external_session());
         assert!(list.contains(&json!({"name":"session_permissions","via":"workspace_read"})));
         assert!(list.contains(&json!({"name":"team_add_member","via":"workspace_write"})));
         let args = json!({"name":"team_add_member","arguments":{"agent_id":crate::storage::new_id(),"revision":"team-rev"}});

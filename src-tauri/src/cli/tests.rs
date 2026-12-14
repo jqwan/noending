@@ -801,7 +801,10 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     let tid = task["task"]["id"].as_str().unwrap();
     let sid = f.session();
     link_project(&f, tid, &sid);
-    crate::workspace::workstream::archive_workstream(f.db(), tid).unwrap();
+    assert_eq!(
+        f.call(&["task", "archive", tid]).unwrap()["task"]["visibility"],
+        "archived"
+    );
     let args = [
         "task",
         "update",
@@ -836,7 +839,10 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     assert_eq!(task.title, "NewTaskMarker");
     assert_eq!(task.description, "");
     assert_eq!(task.visibility, "archived");
-    crate::workspace::workstream::restore_workstream(f.db(), tid).unwrap();
+    assert_eq!(
+        f.call(&["task", "unarchive", tid]).unwrap()["task"]["visibility"],
+        "normal"
+    );
     assert_eq!(f.call(&["task", "list"]).unwrap()["items"][0]["id"], tid);
 
     let agent_messages = f.call(&["session", "messages", &sid]).unwrap();

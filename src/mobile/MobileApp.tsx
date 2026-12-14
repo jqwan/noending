@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import BrandLockup from "../components/BrandLockup";
 import Icon, { type IconName } from "../components/Icon";
 import Notice from "../components/Notice";
@@ -12,12 +12,35 @@ import History, { dateLabel } from "./History";
 import { useRead } from "./hooks";
 import { clearIntent, useIntent } from "./intent";
 
-type Route = { kind: ObjectKind; id?: string; title?: string };
+import type { Connection, Destination as Route } from "../features/workspaces/clients";
+import ProjectBrowser from "./ProjectBrowser";
+
+export interface WorkspaceMemory {
+  route?: Route;
+  grant?: string;
+  intentKey?: string;
+  sent: Map<string, string>;
+  drafts: Map<string, string>;
+  positions: Map<string, number>;
+  browsing: Map<string, import("./contracts").FileRequest>;
+}
+export const createMemory = (): WorkspaceMemory => ({ sent: new Map(), drafts: new Map(), positions: new Map(), browsing: new Map() });
 const tabs: { kind: ObjectKind; label: string; icon: IconName }[] = [
   { kind: "session", label: "会话", icon: "chat" }, { kind: "agent", label: "智能体", icon: "agent" },
   { kind: "project", label: "项目", icon: "project" }, { kind: "task", label: "任务", icon: "tasks" },
 ];
-type ViewProps = { api: MobileApi; epoch: number; onError: (e: unknown) => void; online: boolean };
+export function resetMemory(memory: WorkspaceMemory, scope?: string) {
+  clearIntent(memory.intentKey ?? scope);
+  delete memory.route;
+  delete memory.grant;
+  delete memory.intentKey;
+  memory.drafts.clear();
+  memory.sent.clear();
+  memory.positions.clear();
+  memory.browsing.clear();
+}
+
+type ViewProps = { selected?: string; api: MobileApi; epoch: number; onError: (e: unknown) => void; online: boolean };
 function activityLabel(session: Session) {
   if (session.archived_at) return "已归档";
   if (!session.live) return "未运行";
@@ -30,15 +53,15 @@ function Loading({ loaded, error, empty }: { loaded: boolean; error: string; emp
   return <><NoticeError error={error} />{!loaded && !error && <p className="mobile-placeholder" role="status" data-mobile-loading>正在读取…</p>}
     {loaded && empty && <EmptyState title="暂无内容" />}</>;
 }
-function Row({ title, subtitle, badge, icon, onClick }: { title: string; subtitle?: string; badge?: string; icon: IconName; onClick: () => void }) {
-  return <button className="mobile-row" onClick={onClick}>
+function Row({ title, subtitle, badge, icon, onClick, current }: { current?: boolean; title: string; subtitle?: string; badge?: string; icon: IconName; onClick: () => void }) {
+  return <button className="mobile-row" aria-current={current ? "page" : undefined} onClick={onClick}>
     <span className="mobile-row-icon"><Icon name={icon} /></span>
     <span className="mobile-row-text"><strong>{title}</strong>{subtitle && <span className="muted">{subtitle}</span>}</span>
     {badge && <span className="badge">{badge}</span>}<Icon name="chevronRight" />
   </button>;
 }
-function SessionRows({ sessions, open }: { sessions: Session[]; open: (route: Route) => void }) {
-  return <>{sessions.map(s => <Row key={s.id} icon="chat" title={sessionTitle(s)} subtitle={[s.agent, dateLabel(s.last_activity_at)].filter(Boolean).join(" · ")}
+function SessionRows({ sessions, open, selected }: { selected?: string; sessions: Session[]; open: (route: Route) => void }) {
+  return <>{sessions.map(s => <Row key={s.id} current={selected === s.id} icon="chat" title={sessionTitle(s)} subtitle={[s.agent, dateLabel(s.last_activity_at)].filter(Boolean).join(" · ")}
     badge={activityLabel(s)} onClick={() => open({ kind: "session", id: s.id, title: sessionTitle(s) })} />)}</>;
 }
 function Search({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
@@ -48,7 +71,7 @@ function Search({ label, value, onChange }: { label: string; value: string; onCh
   </div>;
 }
 type SearchableList = ViewProps & { query: string; setQuery: (value: string) => void; open: (route: Route) => void };
-function Sessions({ api, epoch, onError, open, query, setQuery }: SearchableList) {
+function Sessions({ selected, api, epoch, onError, open, query, setQuery }: SearchableList) {
   const { data, error } = useRead(() => api.sessions(), epoch, onError);
   const search = query.trim().toLowerCase();
   const sessions = data?.filter(item => `${sessionTitle(item)} ${item.agent}`.toLowerCase().includes(search)) ?? [];
@@ -56,11 +79,11 @@ function Sessions({ api, epoch, onError, open, query, setQuery }: SearchableList
     <Search label="搜索会话" value={query} onChange={setQuery} />
     <Loading loaded={!!data} error={error} empty={!data?.length} />
     {!!data?.length && !sessions.length && <EmptyState title="未找到匹配的会话" />}
-    <SessionRows sessions={sessions} open={open} />
+    <SessionRows selected={selected} sessions={sessions} open={open} />
     {data && data.length >= 100 && <p className="muted small">这里显示最近 100 个会话，更早的会话可从相关项目查找。</p>}
   </>;
 }
-function Agents({ api, epoch, onError, open, query, setQuery }: SearchableList) {
+function Agents({ selected, api, epoch, onError, open, query, setQuery }: SearchableList) {
   const { data, error } = useRead(api.agents, epoch, onError);
   const search = query.trim().toLowerCase();
   const agents = data?.filter(item => item.name.toLowerCase().includes(search)) ?? [];
@@ -68,26 +91,28 @@ function Agents({ api, epoch, onError, open, query, setQuery }: SearchableList) 
     <Search label="搜索智能体" value={query} onChange={setQuery} />
     <Loading loaded={!!data} error={error} empty={!data?.length} />
     {!!data?.length && !agents.length && <EmptyState title="未找到匹配的智能体" />}
-    {agents.map(a => <Row key={a.id} icon="agent" title={a.name} subtitle={a.intro ?? undefined} onClick={() => open({ kind: "agent", id: a.id, title: a.name })} />)}
+    {agents.map(a => <Row key={a.id} current={selected === a.id} icon="agent" title={a.name} subtitle={a.intro ?? undefined} onClick={() => open({ kind: "agent", id: a.id, title: a.name })} />)}
   </>;
 }
-function Projects({ api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
+function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
   const { data, error } = useRead(api.projects, epoch, onError);
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
-    {data?.map(p => <Row key={p.id} icon="project" title={p.name} onClick={() => open({ kind: "project", id: p.id, title: p.name })} />)}</>;
+    {data?.map(p => <Row key={p.id} current={selected === p.id} icon="project" title={p.name} onClick={() => open({ kind: "project", id: p.id, title: p.name })} />)}</>;
 }
-function Tasks({ api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
+function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
   const { data, error } = useRead(() => api.tasks(), epoch, onError);
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
-    {data?.map(t => <Row key={t.id} icon="tasks" title={t.title} subtitle={t.description} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
+    {data?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={t.description} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
 }
-function ProjectDetail({ api, id, epoch, onError, open }: ViewProps & { id: string; open: (route: Route) => void }) {
+function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewProps & { memory: WorkspaceMemory; files?: boolean; id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
     const [project, sessions, tasks] = await Promise.all([api.project(id), api.sessions(id), api.tasks(id)]);
     return { project, sessions, tasks };
   }, epoch, onError);
   return <><Loading loaded={!!data} error={error} />
-    {data && <><h2 className="mobile-detail-heading">{data.project.name}</h2><h3>项目会话</h3>
+    {data && <><h2 className="mobile-detail-heading">{data.project.name}</h2>
+      {files && api.files && <ProjectBrowser id={id} load={api.files} onError={onError} memory={memory.browsing} />}
+      <h3>项目会话</h3>
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
       <h3>项目任务</h3>
@@ -139,22 +164,32 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
   </div>;
 }
-function Composer({ disabled, onSend, completed, mode, hidden }: {
+function Composer({ disabled, onSend, completed, mode, hidden, drafts, draftKey, sent }: {
+  sent: Map<string, string>;
+  drafts: Map<string, string>;
+  draftKey: string;
   disabled: boolean;
   onSend: (text: string, delivery: TerminalMessageDelivery) => boolean;
   completed?: string;
   mode: "mail" | "message";
   hidden: boolean;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => drafts.get(draftKey) ?? "");
+  useEffect(() => {
+    if (text) drafts.set(draftKey, text);
+    else drafts.delete(draftKey);
+  }, [drafts, draftKey, text]);
   const [delivery, setDelivery] = useState<TerminalMessageDelivery>("queue");
   const input = useRef<HTMLTextAreaElement>(null);
-  const sent = useRef("");
+
   const priorCompletion = useRef(completed);
   useEffect(() => {
-    if (completed && completed !== priorCompletion.current && text === sent.current) setText("");
+    if (completed && completed !== priorCompletion.current) {
+      if (text === sent.get(draftKey)) setText("");
+      sent.delete(draftKey);
+    }
     priorCompletion.current = completed;
-  }, [completed, text]);
+  }, [completed, text, sent, draftKey]);
   useLayoutEffect(() => {
     // Fallback for mobile browsers without field-sizing. CSS caps the height.
     const field = input.current;
@@ -166,7 +201,9 @@ function Composer({ disabled, onSend, completed, mode, hidden }: {
   const mail = mode === "mail";
   return <form hidden={hidden} autoComplete="off" className={mail ? "mobile-composer" : "terminal-message-composer"} onSubmit={e => {
     e.preventDefault();
-    if (!hidden && text.trim() && !disabled && !oversize && onSend(text, delivery)) sent.current = text;
+    if (!hidden && text.trim() && !disabled && !oversize && onSend(text, delivery)) {
+      sent.set(draftKey, text);
+    }
   }}>
     <label className="mobile-sr-only" htmlFor={`mobile-composer-${mode}`}>{mail ? "信件正文" : "消息内容"}</label>
     <textarea ref={input} id={`mobile-composer-${mode}`} rows={1} autoComplete="off" placeholder={mail ? "给当前会话写信…" : "给终端发消息…"} value={text} onChange={e => setText(e.target.value)} />
@@ -177,7 +214,7 @@ function Composer({ disabled, onSend, completed, mode, hidden }: {
   </form>;
 }
 type Intents = ReturnType<typeof useIntent>;
-function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps & { id: string; intents: Intents }) {
+function SessionDetail({ api, id, epoch, onError, online, intents, memory }: ViewProps & { id: string; intents: Intents; memory: WorkspaceMemory }) {
   const { data: session, error } = useRead(() => api.session(id), epoch, onError);
   const [tab, setTab] = useState<"history" | "mailbox">("history");
   const [writing, setWriting] = useState(false);
@@ -206,9 +243,9 @@ function SessionDetail({ api, id, epoch, onError, online, intents }: ViewProps &
     {session && !writingMail && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
       {session.archived_at ? "归档会话仅供查阅。" : session.can_resume ? "接续会话后即可发送消息。" : "终端未运行，可在信箱中写信。"}
     </p>}
-    <Composer mode="mail" hidden={!writingMail} completed={mailCompleted} disabled={locked}
+    <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"mail:" + id} mode="mail" hidden={!writingMail} completed={mailCompleted} disabled={locked}
       onSend={text => intents.start(id, "send", text)} />
-    <Composer mode="message" hidden={writingMail || !!session?.archived_at}
+    <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"message:" + id} mode="message" hidden={writingMail || !!session?.archived_at}
       completed={intents.completed?.target === id && intents.completed.action === "message" ? intents.completed.request_id : undefined}
       disabled={locked || !session?.live || session.activity?.state === "waiting"} onSend={(text, delivery) => {
       const accepted = intents.start(id, "message", text, delivery);
@@ -242,8 +279,8 @@ function HomeScreenSteps() {
   </ul>;
 }
 
-function PairView({ api, status, reconnect, online }: { api: MobileApi; status: Status; reconnect: () => void; online: boolean }) {
-  const [code, setCode] = useState(""); const [name, setName] = useState("");
+function PairView({ api, status, reconnect, online, desktop, initialCode }: { initialCode?: string; desktop?: boolean; api: MobileApi; status: Status; reconnect: () => void; online: boolean }) {
+  const [code, setCode] = useState(initialCode ?? ""); const [name, setName] = useState("");
   const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const [submitted, setSubmitted] = useState(false);
@@ -275,7 +312,7 @@ function PairView({ api, status, reconnect, online }: { api: MobileApi; status: 
       <button className="btn primary" type="submit" disabled={busy || !online || !canPair}>{busy ? "正在请求…" : "请求配对"}</button>
     </form>}
     {pending && <><button className="btn" onClick={reconnect}>查看确认状态</button>{status.pairing_state === "none" && <button className="btn" onClick={() => setSubmitted(false)}>重新配对</button>}</>}
-    <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>
+    {!desktop && <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>}
   </main>;
 }
 
@@ -299,20 +336,28 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
   </dialog>;
 }
 
-function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceName }: ViewProps & { onRefresh: () => void; onLogout: () => void; deviceName: string | null }) {
+function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceName, memory, files, desktop }: ViewProps & { desktop?: boolean; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; onLogout: () => void; deviceName: string | null }) {
   // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
   // Old entries cannot name a route after logout, re-pairing or a full reload.
   const [navigationId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
-  const entries = useRef<Route[]>([{ kind: "session" }]);
+  const entries = useRef<Route[]>([memory.route ?? { kind: "session" }]);
   const position = useRef(0);
   const [route, setRoute] = useState<Route>(entries.current[0]);
   const [query, setQuery] = useState({ session: "", agent: "" });
   const scroller = useRef<HTMLElement>(null);
-  const scrollTops = useRef(new Map<string, number>());
+  const scrollTops = useRef(memory.positions);
+  useLayoutEffect(() => { memory.route = route; }, [route, memory]);
   const [dialog, setDialog] = useState<"connection" | "logout" | "discard" | null>(null);
   const leavingOverlay = useRef(false);
   const routeKey = `${route.kind}:${route.id ?? ""}`;
   const intents = useIntent(api, epoch, online, onError, onRefresh);
+  useEffect(() => {
+    const done = intents.completed;
+    if (!done || done.action === "resume") return;
+    const key = (done.action === "send" ? "mail:" : "message:") + done.target;
+    if (memory.drafts.get(key) === memory.sent.get(key)) memory.drafts.delete(key);
+    memory.sent.delete(key);
+  }, [intents.completed, memory]);
   function openDialog(next: "connection" | "discard") {
     // A system Back dismisses the overlay without navigating away from a draft.
     history.pushState({ mobileNavigation: navigationId, index: position.current, overlay: true }, "");
@@ -370,6 +415,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
     return () => observer.disconnect();
   }, [routeKey, online]);
   function open(next: Route) {
+    if (next.kind === route.kind && next.id === route.id) return;
     if (scroller.current) scrollTops.current.set(routeKey, scroller.current.scrollTop);
     const index = position.current + 1;
     history.pushState({ mobileNavigation: navigationId, index }, "");
@@ -380,26 +426,32 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
   function select(kind: ObjectKind) {
     if (scroller.current) scrollTops.current.set(routeKey, scroller.current.scrollTop);
     const next = { kind };
+    position.current = 0;
+    history.replaceState({ mobileNavigation: navigationId, index: 0 }, "");
     entries.current = [next];
     setRoute(next);
   }
   const props = { api, epoch, onError, online };
   const pageTitle = route.title ?? tabs.find(t => t.kind === route.kind)?.label;
-  let content: ReactNode;
+  let content: ReactNode = null;
   if (route.id) {
     const detailProps = { ...props, id: route.id };
-    content = route.kind === "session" ? <SessionDetail {...detailProps} intents={intents} /> :
+    content = route.kind === "session" ? <SessionDetail memory={memory} {...detailProps} intents={intents} /> :
       route.kind === "agent" ? <AgentDetail {...detailProps} open={open} /> :
-      route.kind === "project" ? <ProjectDetail {...detailProps} open={open} /> : <TaskDetail {...detailProps} />;
-  } else {
-    content = route.kind === "session" ? <Sessions {...props} open={open} query={query.session} setQuery={session => setQuery(prev => ({ ...prev, session }))} />
-      : route.kind === "agent" ? <Agents {...props} open={open} query={query.agent} setQuery={agent => setQuery(prev => ({ ...prev, agent }))} />
-      : route.kind === "project" ? <Projects {...props} open={open} /> : <Tasks {...props} open={open} />;
+      route.kind === "project" ? <ProjectDetail files={files} memory={memory} {...detailProps} open={open} /> : <TaskDetail {...detailProps} />;
   }
+  const listProps = { ...props, selected: route.id };
+  const listing = route.kind === "session" ? <Sessions {...listProps} open={open} query={query.session} setQuery={session => setQuery(prev => ({ ...prev, session }))} />
+      : route.kind === "agent" ? <Agents {...listProps} open={open} query={query.agent} setQuery={agent => setQuery(prev => ({ ...prev, agent }))} />
+      : route.kind === "project" ? <Projects {...listProps} open={open} /> : <Tasks {...listProps} open={open} />;
   return <div className="mobile-workspace" hidden={!online}>
+    {desktop && route.id && <aside className="remote-list-pane" aria-label="工作区列表">
+      <h2>{tabs.find(t => t.kind === route.kind)?.label}</h2>{listing}
+    </aside>}
+    <div className="remote-reader">
     <header className="mobile-header">
       {route.id ? <>
-        <button className="btn ghost mobile-icon-button" aria-label="返回" onClick={() => history.back()}><Icon name="arrowLeft" /></button>
+        <button className="btn ghost mobile-icon-button" aria-label="返回" onClick={() => position.current ? history.back() : select(route.kind)}><Icon name="arrowLeft" /></button>
         <h1 className="mobile-header-title">{pageTitle}</h1>
         <button className="btn ghost mobile-icon-button" aria-label="刷新" onClick={onRefresh}><Icon name="refresh" /></button>
       </> : <>
@@ -420,15 +472,19 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
     </div>}
     <main ref={scroller} key={routeKey} className={`mobile-main ${route.id && route.kind === "session" ? "mobile-main-session" : ""}`}
       onScroll={event => { if (online) scrollTops.current.set(routeKey, event.currentTarget.scrollTop); }}>
-      {!route.id && <h1 className="mobile-list-title">{pageTitle}</h1>}{content}
+      {!route.id && <h1 className="mobile-list-title">{pageTitle}</h1>}{route.id ? content : listing}
     </main>
-    {!route.id && <nav className="mobile-nav" aria-label="主导航">
+    </div>
+    {(desktop || !route.id) && <nav className="mobile-nav" aria-label="主导航">
       {tabs.map(tab => <button key={tab.kind} className="mobile-nav-button" aria-current={route.kind === tab.kind ? "page" : undefined}
         onClick={() => select(tab.kind)}><Icon name={tab.icon} />{tab.label}</button>)}
+      {desktop && route.id && <button className="mobile-nav-button" aria-label="设备与连接" onClick={() => openDialog("connection")}>
+        <Icon name="desktop" />连接
+      </button>}
     </nav>}
     {dialog === "connection" && <MobileDialog title="设备与连接" onClose={closeDialog}>
       <p className="mobile-device-name"><span className="mobile-connection-dot" />{deviceName || "此设备已授权"}</p>
-      <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>
+      {!desktop && <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>}
       <div className="mobile-dialog-actions">
         <button className="btn" onClick={() => { closeDialog(); onRefresh(); }}><Icon name="refresh" />重新检测</button>
         <button className="btn ghost danger" onClick={() => setDialog("logout")}>退出授权</button>
@@ -451,13 +507,18 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
     </MobileDialog>}
   </div>;
 }
-export default function MobileApp({ api = mobileApi }: { api?: MobileApi }) {
+export default function MobileApp({ api = mobileApi, memory: saved, onState, desktop, initialCode }: {
+  initialCode?: string;
+  api?: MobileApi; memory?: WorkspaceMemory; desktop?: boolean; onState?: (state: Connection) => void;
+}) {
+  const [memory] = useState(() => saved ?? createMemory());
+  const reset = useCallback(() => resetMemory(memory, api.workspaceKey), [api, memory]);
   const [status, setStatus] = useState<Status | null>(null);
   const [connection, setConnection] = useState<"checking" | "online" | "offline">("checking");
   const [epoch, setEpoch] = useState(0);
   const [error, setError] = useState("");
   const loggingOut = useRef(false);
-  const lastDevice = useRef<string | null>();
+
   const active = useRef(false); const inFlight = useRef(false); const dirty = useRef(false); const version = useRef(0);
   const reconnect = useCallback((verify = false) => {
     if (loggingOut.current) return;
@@ -472,8 +533,12 @@ export default function MobileApp({ api = mobileApi }: { api?: MobileApi }) {
           const next = await api.status();
           if (active.current && currentVersion === version.current) {
             // A second tab can replace the authorized device while this page is asleep.
-            if (!next.authorized || (lastDevice.current !== undefined && lastDevice.current !== next.device_name)) clearIntent();
-            lastDevice.current = next.authorized ? next.device_name : undefined;
+            const grant = next.device_id ?? next.device_name ?? "";
+            if (!next.authorized || (memory.grant !== undefined && memory.grant !== grant)) reset();
+            if (next.authorized) {
+              memory.grant = grant;
+              memory.intentKey = next.device_id ? api.forDevice?.(next.device_id).workspaceKey : api.workspaceKey;
+            }
             setStatus(next); setConnection("online"); setError(""); setEpoch(n => n + 1);
           }
         } catch (e) {
@@ -484,7 +549,7 @@ export default function MobileApp({ api = mobileApi }: { api?: MobileApi }) {
       }
       inFlight.current = false;
     })();
-  }, [api]);
+  }, [api, memory, reset]);
   useEffect(() => {
     active.current = true; reconnect();
     const suspend = () => { version.current++; dirty.current = false; setConnection("checking"); };
@@ -519,20 +584,23 @@ export default function MobileApp({ api = mobileApi }: { api?: MobileApi }) {
     resize(); viewport.addEventListener("resize", resize);
     return () => viewport.removeEventListener("resize", resize);
   }, []);
+  const bound = useMemo(() => status?.device_id && api.forDevice ? api.forDevice(status.device_id) : api, [api, status?.device_id]);
   const online = connection === "online";
+  const state = online ? status?.authorized ? "online" : status?.pairing_state === "pending" ? "pending" : "unauthorized" : connection;
+  useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
-    {status?.authorized && <Workspace key={status.device_name} api={api} epoch={epoch} onError={onError} online={online} onRefresh={() => reconnect(true)}
+    {status?.authorized && <Workspace memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={() => reconnect(true)}
       deviceName={status.device_name} onLogout={async () => {
         loggingOut.current = true; version.current++; setConnection("checking");
-        try { await api.logout(); clearIntent(); lastDevice.current = undefined; setStatus(null); } catch (e) { setError(e instanceof Error ? e.message : "退出失败"); }
+        try { await bound.logout(); reset(); setStatus(null); } catch (e) { setError(e instanceof Error ? e.message : "退出失败"); }
         finally { loggingOut.current = false; reconnect(true); }
       }} />}
     {online && status && !status.authorized && <><header className="mobile-header"><BrandLockup cap={19} /><span className="badge">远程联机</span></header>
-      <PairView api={api} status={status} reconnect={() => reconnect()} online={online} /></>}
+      <PairView initialCode={initialCode} desktop={desktop} api={api} status={status} reconnect={() => reconnect()} online={online} /></>}
     {!online && <main className="mobile-offline" aria-live="polite">
       <BrandLockup cap={19} /><h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
       {error && <Notice tone="warning">{error}</Notice>}
-      <p className="muted">请检查手机 Tailscale VPN、私网权限、电脑是否在线以及 NoEnding 远程联机服务。恢复连接后会重新核对设备授权。</p>
+      <p className="muted">请检查 Tailscale 和目标电脑的远程联机服务。恢复连接后会重新核对设备授权。</p>
       <button className="btn primary" onClick={() => reconnect(true)}>重新连接</button>
     </main>}
   </div>;

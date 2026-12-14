@@ -1042,6 +1042,16 @@ it("managed terminals block user input but still answer terminal queries and res
   act(() => { FakeTerminal.last!.dataHandler("user typing"); FakeTerminal.last!.dataHandler("\x1b[1;1R"); });
   expect(api.terminalInput).toHaveBeenCalledWith("t-1", "\x1b[1;1R", undefined, 1);
   expect(api.terminalInput).not.toHaveBeenCalledWith("t-1", "user typing", undefined, 1);
+  vi.mocked(api.terminalInput).mockClear();
+  act(() => {
+    term.dataHandler("\x1b[<64;3;3M"); // no application mouse tracking
+    term.modes.mouseTrackingMode = "vt200";
+    term.dataHandler("\x1b[<65;3;3M");
+    term.dataHandler("\x1b[<0;3;3M");
+    term.dataHandler("\x1b[A");
+  });
+  expect(vi.mocked(api.terminalInput).mock.calls).toEqual([["t-1", "\x1b[<65;3;3M", undefined, 1]]);
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "发送消息" }));
   vi.mocked(api.terminalSetManaged).mockResolvedValueOnce({ ...base, revision: 2, input_revision: 2, managed: false });
   const takeControl = screen.getByRole("button", { name: "接管终端" });
   expect(takeControl.querySelector("svg")?.outerHTML).toBe(renderToStaticMarkup(<Icon name="lock" />));

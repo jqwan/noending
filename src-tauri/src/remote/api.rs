@@ -313,6 +313,88 @@ fn send_terminal_message(
     )
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum FileQuery {
+    Roots,
+    List {
+        root: String,
+        path: Vec<String>,
+        cursor: Option<String>,
+    },
+    Read {
+        root: String,
+        path: Vec<String>,
+    },
+}
+
+fn project_files(db: &Db, home: &NoEndingHome, id: &str, body: &[u8]) -> CliResult<Value> {
+    use crate::workspace::files;
+    let query: FileQuery = decode(body)?;
+    visible_project(db, id)?;
+    if crate::storage::agent_profiles::path_for_project(&db.read(), id)
+        .map_err(|_| rejected())?
+        .is_some()
+    {
+        return Err(rejected());
+    }
+    let mut roots = db
+        .list_workspace_paths_for_project(id)
+        .map_err(|_| rejected())?;
+    roots.retain(|row| files::remote_root_allowed(home, &row.canonical_path));
+    let root_id = match &query {
+        FileQuery::Roots => {
+            let roots: Vec<_> = roots
+                .iter()
+                .map(|row| {
+                    let name = std::path::Path::new(&row.canonical_path)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    json!({"id":row.id, "name":name})
+                })
+                .collect();
+            return Ok(json!({"roots":roots}));
+        }
+        FileQuery::List { root, .. } | FileQuery::Read { root, .. } => root,
+    };
+    if !roots.iter().any(|p| &p.id == root_id) {
+        return Err(missing());
+    }
+    match query {
+        FileQuery::List { root, path, cursor } => {
+            files::list(db, home, id, &root, &path, cursor.as_deref())
+                .map(|page| json!(page))
+                .map_err(|_| rejected())
+        }
+        FileQuery::Read { root, path } => files::read(db, home, id, &root, &path)
+            .map(|preview| json!(preview))
+            .map_err(|_| rejected()),
+        FileQuery::Roots => Err(invalid()),
+    }
+}
+
+/// Share the list projections with the desktop overview. This command
+/// cannot dispatch arbitrary requests or impersonate a paired device.
+#[tauri::command]
+pub(crate) async fn remote_local_list(app: AppHandle, kind: String) -> Result<Value, String> {
+    let path = match kind.as_str() {
+        "session" => "sessions",
+        "running" => "running",
+        "project" => "projects",
+        "task" => "tasks",
+        "agent" => "agents",
+        _ => return Err("不支持的列表".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = app.state::<super::RemoteState>();
+        dispatch(&app, &remote.home, "", "GET", &[path], &HashMap::new(), &[])
+            .map_err(|_| "无法读取本机工作区".to_owned())
+    })
+    .await
+    .map_err(|_| "无法读取本机工作区".to_owned())?
+}
+
 pub(super) fn dispatch(
     app: &AppHandle,
     home: &NoEndingHome,
@@ -342,6 +424,29 @@ pub(super) fn dispatch(
                 }
             }
             Ok(json!(rows))
+        }
+        ("GET", ["running"]) => {
+            query_allowed(q, &[])?;
+            let mut live = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for terminal in registry.list().into_iter().filter(|t| t.live) {
+                let Some(id) = terminal.session_id else {
+                    continue;
+                };
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Some(row) = db.get_session(&id).map_err(|_| rejected())? else {
+                    continue;
+                };
+                if row.is_archived() {
+                    continue;
+                }
+                live.push(json!({"id":row.id,"title":row.title,"agent":row.agent,
+                    "project_id":row.project_id,"archived_at":row.archived_at,
+                    "last_activity_at":row.last_activity_at,"live":true,"activity":terminal.activity}));
+            }
+            Ok(json!(live))
         }
         ("GET", ["sessions"]) => {
             query_allowed(q, &["project_id", "limit"])?;
@@ -439,6 +544,10 @@ pub(super) fn dispatch(
                 .map(|p| json!({"id":p.id,"name":p.name}))
                 .collect::<Vec<_>>()))
         }
+        ("POST", ["projects", id, "files"]) => {
+            query_allowed(q, &[])?;
+            project_files(db, home, id, body)
+        }
         ("GET", ["projects", id]) => {
             query_allowed(q, &[])?;
             let p = visible_project(db, id)?;
@@ -478,6 +587,54 @@ pub(super) fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn personal_files_are_confined_to_current_ordinary_project_roots() {
+        use crate::storage::workspace::insert_workspace_path_conn;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let storage = root.join("store");
+        let work = root.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("example.txt"), "ordinary").unwrap();
+        let home = NoEndingHome::new(storage.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let now = crate::storage::now();
+        db.upsert_project(&crate::domain::Project {
+            id: "a".into(),
+            name: "a".into(),
+            git_id: None,
+            name_customized: false,
+            visibility: "normal".into(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .unwrap();
+        let register = |path: &std::path::Path| {
+            db.tx(|tx| insert_workspace_path_conn(tx, path.to_str().unwrap(), "a"))
+                .unwrap()
+        };
+        let allowed = register(&work);
+        let protected = register(&home.root);
+        let read =
+            |value: Value| project_files(&db, &home, "a", &serde_json::to_vec(&value).unwrap());
+        let roots = read(json!({"action":"roots"})).unwrap();
+        assert_eq!(roots["roots"], json!([{"id":allowed,"name":"project"}]));
+        let list = read(json!({"action":"list","path":[],"root":allowed})).unwrap();
+        assert_eq!(list["entries"][0]["name"], "example.txt");
+        assert_eq!(
+            read(json!({"action":"read","path":["example.txt"],"root":allowed})).unwrap()["text"],
+            "ordinary"
+        );
+        assert!(read(json!({"action":"list","path":[],"root":protected})).is_err());
+        assert!(read(json!({"action":"list","path":[".."],"root":allowed})).is_err());
+        assert!(read(json!({"action":"read","path":["../store"],"root":allowed})).is_err());
+        assert!(!crate::workspace::files::remote_root_allowed(
+            &home,
+            root.to_str().unwrap()
+        ));
+    }
+
     #[test]
     fn history_preserves_all_ingested_prose_and_generation_on_rewrite() {
         use crate::domain::{

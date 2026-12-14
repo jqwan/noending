@@ -158,3 +158,22 @@ it("allows canceling an active pairing and shows failed commands", async () => {
   await screen.findByRole("alert");
   expect(screen.getByText(/无法创建配对码/)).toBeTruthy();
 });
+
+it("keeps QR auto-fill out of the shareable URL and scopes file consent to the current approval", async () => {
+  const qr = await import("qrcode");
+  const { client, set } = mock(ready);
+  render(<RemoteSettings client={client} />);
+  await act(async () => expand());
+  await act(async () => addDevice());
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "生成配对码" })));
+  expect(qr.default.toDataURL).toHaveBeenCalledWith(ready.access_url + "#pair=84C71AB3", expect.anything());
+  expect(screen.getByText(ready.access_url!)).toBeTruthy();
+  const pairing = { id: "r", name: "Mac", expires_at: new Date(Date.now() + 60000).toISOString(), client_origin: "https://a.test.ts.net" };
+  set({ ...ready, pairing });
+  fireEvent.click(screen.getByRole("button", { name: "重新检测远程联机" }));
+  const files = await screen.findByRole("checkbox", { name: /允许预览普通项目文件/ });
+  expect(files).toHaveProperty("checked", false);
+  fireEvent.click(files);
+  fireEvent.click(screen.getByRole("button", { name: "确认设备" }));
+  await waitFor(() => expect(client.decidePair).toHaveBeenCalledWith("r", true, true));
+});

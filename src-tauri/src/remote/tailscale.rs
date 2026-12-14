@@ -11,6 +11,10 @@ pub(super) struct Status {
     // Internal routing only. Never expose other machines through remote_status.
     #[serde(skip)]
     routes: Arc<BTreeMap<String, Vec<IpAddr>>>,
+    // Personal clients require an unambiguous peer in our own tailnet. The
+    // collaboration protocol's legacy DNS fallback must never apply here.
+    #[serde(skip)]
+    clients: Arc<BTreeMap<String, Vec<IpAddr>>>,
 }
 impl Status {
     pub fn new(state: &'static str, message: &'static str) -> Self {
@@ -19,6 +23,7 @@ impl Status {
             message,
             dns_name: None,
             routes: Arc::default(),
+            clients: Arc::default(),
         }
     }
 
@@ -33,6 +38,14 @@ impl Status {
             return None;
         }
         Some(self.routes.get(host).map(Vec::as_slice).unwrap_or_default())
+    }
+
+    pub(super) fn client_origins(&self) -> Vec<String> {
+        self.clients.keys().cloned().collect()
+    }
+
+    pub(super) fn client_addresses(&self, origin: &str) -> Option<&[IpAddr]> {
+        self.clients.get(origin).map(Vec::as_slice)
     }
 }
 
@@ -97,6 +110,75 @@ pub(super) fn probe(port: Option<u16>) -> (Status, Option<String>) {
     detect(&status, port, || run(&["serve", "status", "--json"]).ok())
 }
 
+// Outbound access does not require Serve or a running local HTTP listener.
+pub(super) fn client_network() -> Result<Status, String> {
+    let raw = run(&["status", "--json"]).map_err(|status| status.message.to_owned())?;
+    let (status, _) = detect(&raw, None, || None);
+    if status.state == "not_logged_in" {
+        return Err(status.message.to_owned());
+    }
+    Ok(status)
+}
+
+fn client_routes(
+    status: &Value,
+    routes: &BTreeMap<String, Vec<IpAddr>>,
+) -> BTreeMap<String, Vec<IpAddr>> {
+    let mut clients = BTreeMap::new();
+    let normalize = |s: &str| s.strip_suffix('.').unwrap_or(s).to_ascii_lowercase();
+    let Some(local) = status["Self"]["DNSName"].as_str().map(normalize) else {
+        return clients;
+    };
+    let Some((_, suffix)) = local.split_once('.') else {
+        return clients;
+    };
+    if !valid_dns(&local)
+        || !valid_dns(suffix)
+        || status["CurrentTailnet"]["MagicDNSSuffix"]
+            .as_str()
+            .or_else(|| status["MagicDNSSuffix"].as_str())
+            .is_some_and(|s| !s.is_empty() && normalize(s) != suffix)
+    {
+        return clients;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut conflicts = std::collections::HashSet::new();
+    for ip in routes.values().flatten() {
+        if !seen.insert(ip) {
+            conflicts.insert(ip);
+        }
+    }
+    for node in status["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|p| p.values())
+    {
+        let Some(host) = node["DNSName"].as_str().map(normalize) else {
+            continue;
+        };
+        let Some(ips) = routes.get(&host) else {
+            continue;
+        };
+        if host == local
+            || host.split_once('.').map(|p| p.1) != Some(suffix)
+            || ips.is_empty()
+            || ips.iter().any(|ip| conflicts.contains(ip))
+            || !node["TailscaleIPs"].as_array().is_some_and(|values| {
+                values.iter().all(|value| {
+                    value
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .is_some_and(private)
+                })
+            })
+        {
+            continue;
+        }
+        clients.insert(format!("https://{host}"), ips.clone());
+    }
+    clients
+}
+
 // A joining workspace only needs outbound access. Keep its current network
 // map even if this machine has no Serve rule or the Serve query failed.
 pub(super) fn detect(
@@ -121,6 +203,7 @@ pub(super) fn detect(
         ),
     };
     verdict.routes = Arc::new(snapshot(status));
+    verdict.clients = Arc::new(client_routes(status, &verdict.routes));
     (verdict, origin)
 }
 
@@ -341,6 +424,55 @@ mod tests {
         serve["AllowFunnel"] = json!({(format!("{name}:443")):true});
         assert_eq!(inspect(&state, &serve, Some(17863)).0.state, "conflict");
         assert!(inspect(&state, &serve, Some(17863)).1.is_none());
+    }
+
+    #[test]
+    fn personal_routes_require_same_tailnet_unique_peer_and_private_addresses() {
+        let mut raw = json!({
+            "BackendState":"Running",
+            "CurrentTailnet":{"MagicDNSSuffix":"tail.ts.net"},
+            "Self":{"DNSName":"desk.tail.ts.net.", "TailscaleIPs":["100.64.1.1"]},
+            "Peer":{
+                "a":{"DNSName":"Z.tail.ts.net.", "TailscaleIPs":["100.64.1.2","fd7a:115c:a1e0::2"]},
+                "b":{"DNSName":"a.tail.ts.net.", "TailscaleIPs":["100.64.1.3"], "Online":false},
+                "c":{"DNSName":"bad.tail.ts.net.", "TailscaleIPs":["100.64.1.4","127.0.0.1"]},
+                "d":{"DNSName":"foreign.other.ts.net.", "TailscaleIPs":["100.64.2.1"]},
+                "e":{"DNSName":"alias.tail.ts.net.", "TailscaleIPs":["100.64.1.1"]},
+                "f":{"DNSName":"unknown.tail.ts.net."},
+                "g":{"DNSName":"dup.tail.ts.net.", "TailscaleIPs":["100.64.1.5"]},
+                "h":{"DNSName":"DUP.tail.ts.net", "TailscaleIPs":["100.64.1.6"]}
+            }
+        });
+        let discover = |status: &Value| detect(status, None, || None).0;
+        let routes = discover(&raw);
+        assert_eq!(
+            routes.client_origins(),
+            ["https://a.tail.ts.net", "https://z.tail.ts.net"]
+        );
+        assert_eq!(
+            routes.client_addresses("https://z.tail.ts.net").unwrap(),
+            [
+                "100.64.1.2".parse::<IpAddr>().unwrap(),
+                "fd7a:115c:a1e0::2".parse().unwrap()
+            ]
+        );
+        for origin in [
+            "https://desk.tail.ts.net",
+            "https://z.tail.ts.net:443",
+            "https://z.tail.ts.net/",
+            "https://Z.tail.ts.net",
+            "http://z.tail.ts.net",
+        ] {
+            assert!(routes.client_addresses(origin).is_none());
+        }
+        assert!(!serde_json::to_string(&routes)
+            .unwrap()
+            .contains("z.tail.ts.net"));
+        raw["CurrentTailnet"]["MagicDNSSuffix"] = json!("other.ts.net");
+        assert!(discover(&raw).client_origins().is_empty());
+        raw["CurrentTailnet"] = Value::Null;
+        raw["BackendState"] = json!("Stopped");
+        assert!(discover(&raw).client_origins().is_empty());
     }
 
     #[test]

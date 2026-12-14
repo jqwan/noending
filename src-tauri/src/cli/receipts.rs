@@ -65,15 +65,15 @@ pub(crate) fn show_for(
 ) -> CliResult<Value> {
     let mut receipt = show_at(id, &path(home, id, Some(session))?)?;
     // A completed item write carries a snapshot of *all* prior progress.
-    // Recheck it just like task_items, without changing the stored receipt,
-    // its completion status or its exact replay after restoration.
+    // Require execution or full task details to read this snapshot. Leave the
+    // stored result untouched for exact replay after restoration.
     let data = &receipt["response"]["data"];
     if let Some(task) = data["task_id"]
         .as_str()
         .filter(|_| data["details"].is_array())
     {
         let active = crate::workspace::task_items::can_execute(&db.read(), task, session)?;
-        if !active && !super::access::Access::load(db, home, session)?.task_read(task) {
+        if !active && !super::access::Access::load(db, home, session)?.task_details(task) {
             receipt["response"]["data"] = Value::Null;
             receipt["response"]["data_withheld"] = json!(true);
         }

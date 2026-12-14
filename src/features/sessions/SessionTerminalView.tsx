@@ -29,7 +29,7 @@ import type { AgentTool, TerminalBound, TerminalSnapshot } from "../../types";
 import { type Route } from "../../app/routes";
 import { liveTerminals, disposeTerminal, applyNotificationInputOwnership } from "./terminalCache";
 import { observeTerminalTheme } from "./terminalTheme";
-import { connectTerminalInput } from "./terminalInput";
+import { connectTerminalInput, isTerminalWheel } from "./terminalInput";
 import { connectWindowsClipboard, isWindowsTerminal } from "./terminalWindows";
 import { connectTerminalLayout } from "./terminalLayout";
 import { connectTerminalViewport } from "./terminalViewport";
@@ -293,7 +293,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       const stopInput = connectTerminalInput(term, (data, binary) => {
         const liveNow = liveTerminals.get(id);
         if (!liveNow || liveNow.exited) return;
-        if (!isTerminalReply(data) && (liveNow.managed || !liveNow.inputReady)) return;
+        if (!isTerminalReply(data)) {
+          if (!liveNow.inputReady) return;
+          if (liveNow.managed && (term.modes.mouseTrackingMode === "none" || !isTerminalWheel(data, binary))) return;
+        }
         api.terminalInput(id, data, binary, liveNow.inputRevision ?? 0).catch(() => {
           // 已退出的终端拒绝输入：横幅已说明，不再打扰。
         });

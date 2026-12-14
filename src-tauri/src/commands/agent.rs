@@ -129,8 +129,7 @@ fn session_permissions(
     Ok(json!({
         "session_id":session_id, "agent_id":authority.agent_id,
         "project_id":session.project_id, "project_name":project.map(|p|p.name),
-        "history_scope":history, "task_execution":!session.is_archived()
-            && (authority.agent_id.is_none() || authority.active_agent),
+        "history_scope":history, "task_execution":authority.can_execute_tasks(&session),
         "labels":authority.labels, "positions":positions
     }))
 }

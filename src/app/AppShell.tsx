@@ -1,3 +1,6 @@
+import WorkspaceHub from "../features/workspaces/WorkspaceHub";
+import { desktopProvider } from "../features/workspaces/desktop";
+import type { Destination } from "../features/workspaces/clients";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -62,6 +65,13 @@ function sameRoute(a: Route, b: Route): boolean {
  * CommandPalette、全局事件与 Toast。导航先准备代码和首屏数据，页面保留后台刷新能力。
  */
 export default function AppShell() {
+  return <WorkspaceHub provider={desktopProvider} windowControls={/Windows/.test(navigator.userAgent) && <WindowsWindowControls />}
+    renderLocal={props => <LocalShell {...props} />} />;
+}
+
+function LocalShell({ picker, visible, destination }: {
+  picker: React.ReactNode; visible: boolean; destination?: Destination;
+}) {
   useAutoHideScrollbars();
   const [, startTransition] = useTransition();
   const [preparing, setPreparing] = useState(false);
@@ -167,6 +177,15 @@ export default function AppShell() {
   }, [prepareDestination, startTransition]);
 
   useEffect(() => {
+    if (!destination?.id) return;
+    const { kind, id, title: initialTitle, projectId } = destination;
+    if (kind === "session") navigate({ view: "session", sessionId: id, initialTitle });
+    if (kind === "task") navigate({ view: "workstream", workstreamId: id, initialTitle });
+    if (kind === "project") navigate({ view: "project", projectId: id, initialTitle });
+    if (kind === "agent" && projectId) navigate({ view: "project", projectId, initialTitle, fromAgents: true, entry: "agent" });
+  }, [destination, navigate]);
+
+  useEffect(() => {
     let active = true;
     const report = (error: unknown) => {
       if (active) console.error("无法读取后台设置定位请求", error);
@@ -254,6 +273,7 @@ export default function AppShell() {
   }, [navigation, prepareDestination, startTransition]);
 
   useEffect(() => {
+    if (!visible) return;
     const h = (e: KeyboardEvent) => {
       const back = (e.altKey && e.key === "ArrowLeft") || (e.metaKey && e.key === "[");
       const forward = (e.altKey && e.key === "ArrowRight") || (e.metaKey && e.key === "]");
@@ -264,10 +284,11 @@ export default function AppShell() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [goBack, goForward]);
+  }, [goBack, goForward, visible]);
 
   // ⌘K / Ctrl+K opens global search.
   useEffect(() => {
+    if (!visible) return;
     const h = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.isComposing && e.keyCode !== 229) {
         if (!paletteOpen && document.querySelector(".modal-backdrop:not([hidden] *)")) return;
@@ -277,7 +298,7 @@ export default function AppShell() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [paletteOpen]);
+  }, [paletteOpen, visible]);
 
   // Background ingestion / reconcile completion → 通知页面做定向刷新，
   // 不做整页刷新：页面通过 window 事件自行 invalidate。
@@ -308,7 +329,7 @@ export default function AppShell() {
   }, []);
 
   return (
-    <div style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties} className={`app${isMac ? " mac-titlebar" : ""}${isWindows ? " windows-titlebar" : ""}${sidebarCollapsed ? " sidebar-collapsed without-session-sidebar" : ""}`}>
+    <div hidden={!visible} style={{ display: visible ? undefined : "none", "--sidebar-width": `${sidebarWidth}px` } as CSSProperties} className={`app${isMac ? " mac-titlebar" : ""}${isWindows ? " windows-titlebar" : ""}${sidebarCollapsed ? " sidebar-collapsed without-session-sidebar" : ""}`}>
       {showNavigationProgress && preparing && <div className="navigation-progress" role="status" aria-label="正在打开页面" />}
       <header className="app-titlebar">
         {(isMac || isWindows) && <div className="window-drag-region" data-tauri-drag-region />}
@@ -354,7 +375,7 @@ export default function AppShell() {
         </div>
       </header>
       {isWindows && <WindowsWindowControls />}
-      <NavigationRail route={route} navigate={navigate} />
+      <NavigationRail workspacePicker={picker} route={route} navigate={navigate} />
       <Sidebar
         route={route}
         navigate={navigate}

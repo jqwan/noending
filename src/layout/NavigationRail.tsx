@@ -47,7 +47,8 @@ function getSectionRootRoute(section: RailSection): Route {
   }
 }
 
-export default function NavigationRail({ route, navigate }: {
+export default function NavigationRail({ route, navigate, workspacePicker }: {
+  workspacePicker?: React.ReactNode;
   route: Route;
   navigate: (route: Route) => void;
 }) {
@@ -99,6 +100,7 @@ export default function NavigationRail({ route, navigate }: {
   return (
     <nav className="navigation-rail" aria-label="工作区导航">
       <div className="navigation-rail-items">
+        {workspacePicker}
         {items.map((item) => (
           <button
             key={item.section}

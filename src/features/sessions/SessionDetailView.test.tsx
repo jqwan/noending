@@ -205,7 +205,7 @@ it("reads session permissions on demand and shows their current sources and scop
   expect(permissions.queryByText("agent-one")).toBeNull();
   expect(permissions.getByText("本人档案和全部普通项目")).toBeTruthy();
   expect(permissions.getByText("项目负责人")).toBeTruthy();
-  expect(permissions.getByText("仅关联「发布项目」的任务")).toBeTruthy();
+  expect(permissions.getByText("仅关联「发布项目」的任务（可归档和恢复）")).toBeTruthy();
   expect(permissions.queryByText("团队管理")).toBeNull();
   expect(permissions.getByText("任务负责人（任务仅关联「发布项目」），须用户授权")).toBeTruthy();
   fireEvent.click(permissions.getByRole("button", { name: "发布项目" }));
@@ -234,6 +234,9 @@ it("keeps agent history independent of appointments and limits ordinary sessions
   const toggle = permissions.getByRole("button", { name: "会话权限" });
   if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
   expect(await permissions.findByText("Iris")).toBeTruthy();
+  const allTasks = "全部任务的列表、说明、事项和摘要，含已归档任务";
+  expect(permissions.getByText(allTasks)).toBeTruthy();
+  expect(permissions.queryByText("任务管理")).toBeNull();
   expect(permissions.getByText("本人档案和全部普通项目")).toBeTruthy();
   expect(permissions.queryByText("项目管理")).toBeNull();
   expect(permissions.queryByText("会话调度")).toBeNull();
@@ -246,15 +249,20 @@ it("keeps agent history independent of appointments and limits ordinary sessions
   fireEvent.click(await permissions.findByRole("button", { name: "当前仓库" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p", initialTitle: "当前仓库" });
   expect(permissions.queryByText("本人档案和全部普通项目")).toBeNull();
-  vi.mocked(api.getSessionPermissions).mockResolvedValue({
-    ...base, agent_id: null, project_id: null, project_name: null, history_scope: "self", task_execution: false,
-  });
+  expect(permissions.getByText(allTasks)).toBeTruthy();
+  const independent = { ...base, agent_id: null, project_id: null, project_name: null, history_scope: "self" as const };
+  vi.mocked(api.getSessionPermissions).mockResolvedValue(independent);
   fireEvent.click(refresh);
   expect(await permissions.findByText("仅本会话")).toBeTruthy();
+  expect(permissions.getByText(allTasks)).toBeTruthy();
+  vi.mocked(api.getSessionPermissions).mockResolvedValue({ ...independent, task_execution: false });
+  fireEvent.click(refresh);
+  expect(await permissions.findByText("仅本会话")).toBeTruthy();
+  expect(permissions.queryByText(allTasks)).toBeNull();
   expect(permissions.queryByText("任务执行")).toBeNull();
 });
 
-it("shows only the assigned task for a task lead and respects custom labels", async () => {
+it("limits task management to the assigned task and respects custom labels", async () => {
   vi.mocked(api.getSessionPermissions).mockResolvedValue({
     session_id: "s1", agent_id: "agent-two", project_id: "p", project_name: "Quinn",
     history_scope: "ordinary_projects", task_execution: true,
@@ -266,7 +274,7 @@ it("shows only the assigned task for a task lead and respects custom labels", as
   const toggle = permissions.getByRole("button", { name: "会话权限" });
   if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
   expect(await permissions.findByText("验收人")).toBeTruthy();
-  fireEvent.click(permissions.getAllByRole("button", { name: "首版验证" })[0]);
+  fireEvent.click(permissions.getByRole("button", { name: "首版验证" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "check", initialTitle: "首版验证" });
   expect(permissions.getByText("任务管理")).toBeTruthy();
   expect(permissions.queryByText("职位任免")).toBeNull();

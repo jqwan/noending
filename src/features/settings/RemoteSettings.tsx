@@ -43,25 +43,25 @@ function ConnectionGuide({ state, onClose }: { state: RemoteSettingsState; onClo
       <li><strong>配置 Tailscale Serve</strong><p>启用本地服务后，将私有 HTTPS 映射到本机端口{state.local_port ? ` ${state.local_port}` : ""}。保留已有规则，避免使用 Funnel。关闭联机后可按需手动移除映射。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/features/tailscale-serve")}>Serve 文档</button></p>
         {command && <div className="settings-storage-path-box"><code className="settings-storage-path-text">{command}</code><Copy value={command} label="复制命令" /></div>}
       </li>
-      <li><strong>连接手机</strong><p>重新检测后，点击「添加设备」，用手机扫码、输入配对码，再回到电脑确认。连接后可从手机浏览器添加到主屏幕。切换到蜂窝网络后如无法访问，请检查手机 VPN、电脑是否在线以及私网访问权限。</p></li>
+      <li><strong>连接手机</strong><p>重新检测后，点击「添加设备」并生成配对码，用手机扫码提交，再回到电脑确认。连接后可从手机浏览器添加到主屏幕。切换到蜂窝网络后如无法访问，请检查手机 VPN、电脑是否在线以及私网访问权限。</p></li>
     </ol>
   </Modal>;
 }
 
-function AccessAddress({ url }: { url: string }) {
+function AccessAddress({ url, code }: { url: string; code?: string }) {
   const [qr, setQr] = useState("");
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let current = true;
-    void QRCode.toDataURL(url, { width: 176, margin: 4 })
+    void QRCode.toDataURL(code ? url + "#pair=" + code : url, { width: 176, margin: 4 })
       .then(result => { if (current) setQr(result); })
       .catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [url]);
+  }, [url, code]);
   return <div className="remote-address">
     {qr && <img src={qr} alt="手机访问地址二维码" width="132" height="132" />}
     <div><strong>用手机打开访问地址</strong>
-      <p className="muted small">{failed ? "二维码生成失败，可复制地址到手机浏览器打开。" : "接入同一 Tailscale 私网后扫码，或复制地址。"}</p>
+      <p className="muted small">{failed ? "二维码生成失败，可复制地址到手机浏览器打开。" : code ? "扫码自动填入配对码。请勿分享此二维码。" : "生成配对码后扫码，可免去手动输入。"}</p>
       <div className="remote-address-link"><code>{url}</code><Copy value={url} label="复制地址" /></div>
     </div>
   </div>;
@@ -160,14 +160,21 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
     });
   }
 
+  const [filesFor, setFilesFor] = useState<string>();
   const request = state?.pairing;
   const pendingDevice = request && <DetailListRow icon={<Icon name="userPlus" />} title={request.name}
-    description={`请求配对 · 有效至 ${new Date(request.expires_at).toLocaleTimeString()}`}
+    description={<>
+      请求配对 · 有效至 {new Date(request.expires_at).toLocaleTimeString()}
+      <br />{request.client_origin === "tauri://localhost" ? "NoEnding 桌面端" : request.client_origin || "本站网页"}
+      <br />可查看会话、项目和任务，向信箱和终端发消息，接续会话。
+      <label className="remote-file-consent"><input type="checkbox" checked={filesFor === request.id}
+        onChange={e => setFilesFor(e.target.checked ? request.id : undefined)} />允许预览普通项目文件（含隐藏文件）</label>
+    </>}
     actions={<>
       <IconAction icon="close" label={`拒绝 ${request.name}`} disabled={busy}
         onClick={() => void perform(async () => setState(await client.decidePair(request.id, false)))} />
       <button className="btn small primary" disabled={busy} onClick={() => void perform(async () => {
-        setState(await client.decidePair(request.id, true));
+        setState(await (filesFor === request.id ? client.decidePair(request.id, true, true) : client.decidePair(request.id, true)));
         setPanel(null);
       })}><Icon name="check" />确认设备</button>
     </>} />;
@@ -177,7 +184,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
       <div><h3 id="remote-settings-title"><button type="button" className="detail-section-toggle" aria-expanded={expanded}
         aria-controls="remote-settings-body" onClick={() => setExpanded(value => !value)}>
         <Icon name="lock" />远程联机<Icon name={expanded ? "chevronDown" : "chevronRight"} />
-      </button></h3><p className="muted small">通过 Tailscale 私网连接手机，或与另一台 NoEnding 互通信箱。</p></div>
+      </button></h3><p className="muted small">通过 Tailscale 私网连接手机和电脑，或与另一台 NoEnding 互通信箱。</p></div>
       {expanded && state && <IconAction icon="info" label="联机配置指南" onClick={() => setPanel("guide")} />}
     </header>
     <div id="remote-settings-body" hidden={!expanded}>
@@ -207,7 +214,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
         {panel !== "pair" && pendingDevice}
         {state.devices.length ? <DetailList label="已授权设备" compact>{state.devices.map(device =>
           <DetailListRow key={device.id} icon={<Icon name="shieldCheck" />} title={device.name}
-            description={`授权于 ${new Date(device.created_at).toLocaleString()}`}
+            description={[`授权于 ${new Date(device.created_at).toLocaleString()}`, device.client_origin === "tauri://localhost" ? "桌面端" : device.client_origin, device.allow_project_files && "可预览文件"].filter(Boolean).join(" · ")}
             actions={<IconAction icon="trash" label={`撤销 ${device.name} 的授权`} danger disabled={busy}
               onClick={() => setConfirm({ title: "撤销设备授权？", text: `${device.name} 将无法继续访问 NoEnding，需重新配对。`,
                 button: "撤销授权", run: async () => setState(await client.revoke(device.id)),
@@ -218,10 +225,10 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
     {state && panel === "guide" && <ConnectionGuide state={state} onClose={() => setPanel(null)} />}
     {state?.enabled && state.access_url && panel === "pair" && <Modal title="添加设备" onClose={() => setPanel(null)} closeDisabled={busy}>
       {(error || readError) && <Notice tone="error">{error || readError}</Notice>}
-      <AccessAddress key={state.access_url} url={state.access_url} />
+      <AccessAddress key={ticket?.pairing_id ?? state.access_url} url={state.access_url} code={ticket?.code} />
       {pendingDevice ?? <div className="remote-ticket">
         <div><strong>{ticket ? "一次性配对码" : "手机配对"}</strong><p className="muted small">{ticket
-          ? `有效至 ${new Date(ticket.expires_at).toLocaleTimeString()}` : "在手机端输入配对码，再回到这里确认设备。"}</p></div>
+          ? `有效至 ${new Date(ticket.expires_at).toLocaleTimeString()}` : "也可以在另一台电脑的工作区切换器中添加。"}</p></div>
         {ticket ? <div className="remote-code-actions"><code>{ticket.code}</code>
           <Copy value={ticket.code} label="复制配对码" /><IconAction icon="close" label="取消配对" disabled={busy}
             onClick={() => void perform(async () => { setState(await client.cancelPair(ticket.pairing_id)); setTicket(null); })} /></div>

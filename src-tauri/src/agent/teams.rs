@@ -918,6 +918,12 @@ pub(crate) struct SessionAuthority {
     pub positions: Vec<TeamPosition>,
 }
 
+impl SessionAuthority {
+    pub(crate) fn can_execute_tasks(&self, session: &crate::domain::Session) -> bool {
+        !session.is_archived() && (self.agent_id.is_none() || self.active_agent)
+    }
+}
+
 pub(crate) fn session_authority(
     db: &Db,
     home: &NoEndingHome,

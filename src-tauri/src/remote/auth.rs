@@ -13,6 +13,10 @@ pub(super) struct Device {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_origin: Option<String>,
+    #[serde(default)]
+    allow_project_files: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     token_hash: String,
 }
@@ -22,6 +26,9 @@ pub(super) struct DeviceView {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_origin: Option<String>,
+    pub allow_project_files: bool,
 }
 impl Device {
     fn view(&self) -> DeviceView {
@@ -29,6 +36,8 @@ impl Device {
             id: self.id.clone(),
             name: self.name.clone(),
             created_at: self.created_at.clone(),
+            client_origin: self.client_origin.clone(),
+            allow_project_files: self.allow_project_files,
         }
     }
 }
@@ -43,6 +52,8 @@ pub(crate) struct PairingCode {
 pub(super) struct PairingView {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_origin: Option<String>,
     pub expires_at: DateTime<Utc>,
 }
 struct Pairing {
@@ -56,6 +67,7 @@ struct Pending {
     id: String,
     name: String,
     token_hash: String,
+    client_origin: Option<String>,
     denied: bool,
 }
 
@@ -78,6 +90,14 @@ fn token() -> String {
 }
 pub(super) fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+// Separate the two credential formats even for older builds that ignore
+// client_origin when decoding a device record.
+fn device_digest(secret: &str, origin: Option<&str>) -> String {
+    match origin {
+        None => digest(secret),
+        Some(origin) => digest(&format!("noending-client-v1\0{origin}\0{secret}")),
+    }
 }
 fn matches_digest(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
@@ -135,6 +155,7 @@ impl Auth {
         Some(PairingView {
             id: d.id.clone(),
             name: d.name.clone(),
+            client_origin: d.client_origin.clone(),
             expires_at: p.expires_at,
         })
     }
@@ -155,7 +176,7 @@ impl Auth {
             pairing_id,
         }
     }
-    pub fn pair(&mut self, code: &str, name: &str) -> CliResult<String> {
+    pub fn pair(&mut self, code: &str, name: &str, origin: Option<&str>) -> CliResult<String> {
         let p = self
             .pairing
             .as_mut()
@@ -182,12 +203,13 @@ impl Auth {
         p.pending = Some(Pending {
             id: p.id.clone(),
             name: name.into(),
-            token_hash: digest(&secret),
+            token_hash: device_digest(&secret, origin),
+            client_origin: origin.map(str::to_owned),
             denied: false,
         });
         Ok(secret)
     }
-    pub fn approve(&mut self, id: &str) -> CliResult<()> {
+    pub fn approve(&mut self, id: &str, allow_project_files: bool) -> CliResult<()> {
         let p = self
             .pairing
             .as_ref()
@@ -204,6 +226,8 @@ impl Auth {
             name: p.name.clone(),
             created_at: Utc::now().to_rfc3339(),
             token_hash: p.token_hash.clone(),
+            client_origin: p.client_origin.clone(),
+            allow_project_files,
         });
         self.commit(devices)?;
         self.pairing = None;
@@ -230,15 +254,15 @@ impl Auth {
             .collect();
         self.commit(devices)
     }
-    pub fn authenticate(&self, secret: Option<&str>) -> Option<DeviceView> {
-        let hash = digest(secret.filter(|s| s.len() == 64)?);
+    pub fn authenticate(&self, secret: Option<&str>, origin: Option<&str>) -> Option<DeviceView> {
+        let hash = device_digest(secret.filter(|s| s.len() == 64)?, origin);
         self.devices
             .iter()
-            .find(|d| matches_digest(&d.token_hash, &hash))
+            .find(|d| d.client_origin.as_deref() == origin && matches_digest(&d.token_hash, &hash))
             .map(Device::view)
     }
-    pub fn state_for(&self, secret: Option<&str>) -> &'static str {
-        if self.authenticate(secret).is_some() {
+    pub fn state_for(&self, secret: Option<&str>, origin: Option<&str>) -> &'static str {
+        if self.authenticate(secret, origin).is_some() {
             return "approved";
         }
         let Some(secret) = secret else {
@@ -250,7 +274,10 @@ impl Auth {
         let Some(d) = p.pending.as_ref() else {
             return "expired";
         };
-        if !matches_digest(&d.token_hash, &digest(secret)) || p.expires_at <= Utc::now() {
+        if d.client_origin.as_deref() != origin
+            || !matches_digest(&d.token_hash, &device_digest(secret, origin))
+            || p.expires_at <= Utc::now()
+        {
             return "expired";
         }
         if d.denied {
@@ -271,20 +298,20 @@ mod tests {
         let mut auth = Auth::load(&root.join("devices.json")).unwrap();
         let ticket = auth.create();
         auth.cancel(&ticket.pairing_id).unwrap();
-        assert!(auth.pair(&ticket.code, "手机").is_err());
+        assert!(auth.pair(&ticket.code, "手机", None).is_err());
         let ticket = auth.create();
-        let secret = auth.pair(&ticket.code, "手机").unwrap();
+        let secret = auth.pair(&ticket.code, "手机", None).unwrap();
         auth.cancel(&ticket.pairing_id).unwrap();
-        assert_eq!(auth.state_for(Some(&secret)), "denied");
-        assert!(auth.approve(&ticket.pairing_id).is_err());
+        assert_eq!(auth.state_for(Some(&secret), None), "denied");
+        assert!(auth.approve(&ticket.pairing_id, false).is_err());
         let ticket = auth.create();
         auth.pairing.as_mut().unwrap().expires_at = Utc::now() - Duration::seconds(1);
-        assert!(auth.pair(&ticket.code, "手机").is_err());
+        assert!(auth.pair(&ticket.code, "手机", None).is_err());
         let ticket = auth.create();
         for _ in 0..8 {
-            assert!(auth.pair("invalid", "手机").is_err());
+            assert!(auth.pair("invalid", "手机", None).is_err());
         }
-        assert!(auth.pair(&ticket.code, "手机").is_err());
+        assert!(auth.pair(&ticket.code, "手机", None).is_err());
         assert!(auth.devices().is_empty());
     }
 
@@ -317,27 +344,65 @@ mod tests {
         let file = root.path().join("devices.json");
         let mut auth = Auth::load(&file).unwrap();
         let code = auth.create().code;
-        let secret = auth.pair(&code, "phone").unwrap();
+        let secret = auth.pair(&code, "phone", None).unwrap();
         let id = auth.pairing().unwrap().id;
-        auth.approve(&id).unwrap();
+        auth.approve(&id, false).unwrap();
         let lock = std::fs::File::options()
             .read(true)
             .share_mode(1)
             .open(&file)
             .unwrap();
         assert!(auth.revoke(&id).is_err());
-        assert!(auth.authenticate(Some(&secret)).is_some());
+        assert!(auth.authenticate(Some(&secret), None).is_some());
         assert!(Auth::load(&file)
             .unwrap()
-            .authenticate(Some(&secret))
+            .authenticate(Some(&secret), None)
             .is_some());
         assert_eq!(root.path().read_dir().unwrap().count(), 1);
         drop(lock);
         auth.revoke(&id).unwrap();
         assert!(Auth::load(&file)
             .unwrap()
-            .authenticate(Some(&secret))
+            .authenticate(Some(&secret), None)
             .is_none());
+    }
+
+    #[test]
+    fn legacy_devices_keep_cookie_access_only_and_default_to_no_project_files() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("devices.json");
+        let cookie = token();
+        let saved = serde_json::json!([{
+            "id":uuid::Uuid::new_v4().to_string(),"name":"original","created_at":"2026-01-01",
+            "token_hash":digest(&cookie)
+        }]);
+        transport::publish_private(&file, &saved.to_string()).unwrap();
+        let mut auth = Auth::load(&file).unwrap();
+        let original = auth.authenticate(Some(&cookie), None).unwrap();
+        assert!(!original.allow_project_files);
+        assert!(auth
+            .authenticate(Some(&cookie), Some("tauri://localhost"))
+            .is_none());
+        let ticket = auth.create();
+        let other = auth
+            .pair(&ticket.code, "new", Some("tauri://localhost"))
+            .unwrap();
+        auth.approve(&ticket.pairing_id, true).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(&other));
+        assert!(!saved.contains(&digest(&other)));
+        let auth = Auth::load(&file).unwrap();
+        assert!(
+            !auth
+                .authenticate(Some(&cookie), None)
+                .unwrap()
+                .allow_project_files
+        );
+        assert!(
+            auth.authenticate(Some(&other), Some("tauri://localhost"))
+                .unwrap()
+                .allow_project_files
+        );
     }
 
     #[test]
@@ -347,20 +412,20 @@ mod tests {
         let file = root.join("devices.json");
         let mut auth = Auth::load(&file).unwrap();
         let code = auth.create().code;
-        let secret = auth.pair(&code, "手机").unwrap();
-        assert!(auth.pair(&code, "其他").is_err());
-        assert!(auth.authenticate(Some(&secret)).is_none());
-        assert_eq!(auth.state_for(Some(&secret)), "pending");
+        let secret = auth.pair(&code, "手机", None).unwrap();
+        assert!(auth.pair(&code, "其他", None).is_err());
+        assert!(auth.authenticate(Some(&secret), None).is_none());
+        assert_eq!(auth.state_for(Some(&secret), None), "pending");
         let id = auth.pairing().unwrap().id;
-        auth.approve(&id).unwrap();
-        assert!(auth.authenticate(Some(&secret)).is_some());
+        auth.approve(&id, false).unwrap();
+        assert!(auth.authenticate(Some(&secret), None).is_some());
         assert!(!std::fs::read_to_string(&file).unwrap().contains(&secret));
         let mut reopened = Auth::load(&file).unwrap();
-        assert!(reopened.authenticate(Some(&secret)).is_some());
+        assert!(reopened.authenticate(Some(&secret), None).is_some());
         reopened.revoke(&id).unwrap();
         assert!(Auth::load(&file)
             .unwrap()
-            .authenticate(Some(&secret))
+            .authenticate(Some(&secret), None)
             .is_none());
         let _ = std::fs::remove_dir_all(root);
     }

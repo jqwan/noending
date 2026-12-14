@@ -23,8 +23,10 @@ export type Letter = {
 export type LettersPage = { items: Letter[]; next_cursor: number | null; unread: number; total?: number };
 export type Status = {
   authorized: boolean;
+  allow_project_files?: boolean;
   pairing_state: "none" | "pending" | "approved" | "expired" | "denied";
   device_name: string | null;
+  device_id?: string | null;
 };
 export type IntentRecord = { request_id: string; kind: "session"; target: string } & (
   { action: "send" | "resume" } | { action: "message"; delivery: TerminalMessageDelivery }
@@ -33,10 +35,24 @@ export type Receipt = {
   status: "running" | "completed" | "interrupted";
   response?: { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null;
 };
+export type FileRequest = { action: "roots" } | { action: "list" | "read"; root: string; path: string[]; cursor?: string };
+export type FileResult = {
+  roots?: { id: string; name: string }[];
+  entries?: { name: string; kind: "directory" | "file" | "unavailable" }[];
+  next_cursor?: string | null;
+  kind?: "text" | "binary";
+  text?: string;
+  truncated?: boolean;
+};
 export interface MobileApi {
+  readonly workspaceKey?: string;
+  forDevice?(id: string): MobileApi;
+  hosts?(): Promise<string[]>;
+  files?(id: string, request: FileRequest): Promise<FileResult>;
   status(): Promise<Status>;
   pair(code: string, name: string): Promise<{ state: "pending" }>;
   logout(): Promise<unknown>;
+  running?(): Promise<Session[]>;
   agents(): Promise<Agent[]>;
   sessions(projectId?: string): Promise<Session[]>;
   session(id: string): Promise<Session>;

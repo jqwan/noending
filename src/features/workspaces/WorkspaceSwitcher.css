@@ -1,0 +1,90 @@
+button.workspace-trigger {
+  min-width: 0;
+  max-width: 100%;
+  -webkit-app-region: no-drag;
+}
+.workspace-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-trigger > .ui-icon:last-child:not(:only-child) {
+  width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
+  color: var(--text-muted);
+}
+
+dialog.workspace-layer::backdrop { background: transparent; }
+dialog.workspace-layer {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  color: var(--text-primary);
+  top: var(--switcher-top, 0px);
+  bottom: auto;
+  height: var(--switcher-height, 100dvh);
+  padding-block: max(var(--space-sm), env(safe-area-inset-top)) max(var(--space-sm), env(safe-area-inset-bottom));
+}
+.workspace-layer .modal {
+  width: 460px;
+  max-height: 100%;
+  scroll-padding-block: calc(var(--control-height) + var(--space-4xl));
+}
+.workspace-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xs);
+}
+.workspace-option { display: flex; align-items: center; gap: var(--space-xs); }
+.workspace-options .dialog-choice {
+  flex: 1;
+  min-height: var(--space-4xl);
+  font: inherit;
+  text-align: start;
+  color: var(--text-primary);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.workspace-options .dialog-choice:hover { background: var(--bg-hover); }
+.workspace-options .dialog-choice:active { background: var(--bg-active); }
+.workspace-options .dialog-choice[aria-current="true"] { background: var(--accent-wash); }
+.workspace-options .dialog-choice[aria-current="true"]:hover { background: var(--accent-wash-hover); }
+.workspace-options .dialog-choice[aria-current="true"] > .ui-icon { color: var(--accent); }
+.workspace-options .dialog-choice-text > :first-child { font-weight: var(--weight-medium); }
+.workspace-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.workspace-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-icon);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+.workspace-state::before {
+  content: "";
+  width: var(--space-icon);
+  height: var(--space-icon);
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+}
+.workspace-state[data-state="online"]::before { background: var(--success); }
+.workspace-state[data-state="pending"]::before { background: var(--warning); }
+.workspace-state[data-state="unauthorized"]::before { background: var(--danger); }
+.workspace-state[data-state="checking"]::before { background: var(--accent); }
+.workspace-option .btn.workspace-remove:hover:not(:disabled) { color: var(--danger); background: var(--danger-wash); }
+.workspace-add { display: grid; gap: var(--space-md); grid-template-columns: minmax(0, 1fr); }
+.workspace-add > :is(div:not(.modal-actions), label) { display: grid; gap: var(--space-icon); min-width: 0; }
+.workspace-add .modal-actions { margin-top: var(--space-xs); }
+.workspace-address-label { display: flex; align-items: center; justify-content: space-between; }
+.workspace-add .workspace-code:not(:placeholder-shown) { font-family: var(--mono); letter-spacing: .14em; }
+.workspace-address-label select { width: 8em; background: var(--bg-surface); }
+.workspace-layer .notice { margin-bottom: var(--space-md); }
+
+@media (max-width: 600px), (pointer: coarse) {
+  .workspace-layer .modal { --modal-padding-inline: var(--space-lg); --modal-padding-block: var(--space-lg); }
+  .workspace-layer button.btn, .workspace-layer input[type="text"], .workspace-layer select,
+  .workspace-options .dialog-choice { min-height: 44px; font-size: var(--font-size-page); }
+  .workspace-layer button.btn.icon-button { width: 44px; min-height: 44px; min-width: 44px; }
+  .workspace-options .dialog-choice { gap: var(--space-icon); padding-inline: var(--space-sm); }
+  .workspace-layer .modal-actions > :only-child { width: 100%; }
+  .workspace-layer .modal-header { padding-block: var(--space-sm); margin-top: calc(-1 * var(--space-sm)); }
+}

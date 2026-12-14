@@ -21,7 +21,7 @@
 
 ## 核对团队任命
 
-已知对象 ID 时直接查 `ne project show PROJECT_ID`、`ne task show TASK_ID` 或 MCP `object_get`。常规可见范围内的 `responsible_agent` 是现任负责人的 ID 和名称，空缺时为 `null`。跨范围按 ID 查询的未归档任务只提供说明，不要把省略的字段当作空缺。
+已知对象 ID 时直接查 `ne project show PROJECT_ID`、`ne task show TASK_ID` 或 MCP `object_get`。常规可见范围内的 `responsible_agent` 是现任负责人的 ID 和名称，空缺时为 `null`。跨范围按 ID 查询的任务只提供说明，不要把省略的字段当作空缺。
 
 用同一份 `team_show` 结果，按智能体 ID 匹配 `positions[].members`。总负责人为 `chief`，项目和任务负责人分别为 `project_lead`、`task_lead`，`target_id` 是对应对象 ID。任命只返回本会话可见的部分。按[当前任命接手任务](task.md#从当前任命接手任务)。
 

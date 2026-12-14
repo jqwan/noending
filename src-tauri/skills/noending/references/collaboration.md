@@ -34,4 +34,4 @@ NoEnding 使用已核验的调用会话填写身份。查询房间限当前所�
 
 ## 协作摘要
 
-恢复背景时可用 `ne task summary TASK_ID` 查看现有协作摘要。摘要跨运行延续，覆盖位置 `processed_through_seq` 与个人已读位置各自记录。需要更新时走[摘要提取](extraction.md)的 `kind=task`，会话须有任务摘要权限并参与本次提取材料涵盖的每一轮协作。
+恢复背景时可用 `ne task summary TASK_ID` 查看现有协作摘要。摘要跨运行延续，覆盖位置 `processed_through_seq` 与个人已读位置各自记录。需要更新时走[摘要提取](extraction.md)的 `kind=task`，会话须有任务摘要更新权限并参与本次提取材料涵盖的每一轮协作。

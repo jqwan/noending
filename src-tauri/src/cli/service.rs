@@ -288,6 +288,10 @@ impl Command {
                 | TaskProjects { .. }
                 | CreateTask { .. }
                 | UpdateTask { .. }
+                | Archive {
+                    kind: Kind::Task,
+                    ..
+                }
                 | CreateTaskItem { .. }
                 | UpdateTaskItem { .. }
                 | AppendTaskItemNote { .. }
@@ -1185,13 +1189,11 @@ impl Service {
             workspace::task_items,
         };
         let access = self.access()?;
-        let scoped = access.task_read(id);
+        let scoped = access.task_details(id);
+        access.require(scoped || access.all_tasks)?;
         let task = {
             let conn = self.db.read();
             let tx = conn.unchecked_transaction()?;
-            if !scoped {
-                access.require(task_items::can_execute(&tx, id, &access.session)?)?;
-            }
             if items {
                 return Ok(json!({"items":task_items::list_conn(&tx, id)?}));
             }
@@ -1199,8 +1201,7 @@ impl Service {
                 .ok_or_else(|| CliError::new("not_found", format!("task {id} 不存在")))?
         };
         if !scoped {
-            // Do not add the task to the caller's visible set, even temporarily:
-            // summaries, project links, rooms and team positions use that set.
+            // Listing and summary access do not expose project links or appointments.
             return Ok(
                 json!({"task":{"id":task.id,"title":task.title,"description":task.description}}),
             );
@@ -1356,7 +1357,8 @@ impl Service {
             })
             .transpose()?;
         filters.tool = parse_tool(filters.tool.take())?;
-        let visible = access.visible(filters.kind);
+        let visible = access.scoped_ids(filters.kind);
+        let all_tasks = filters.kind == Kind::Task && access.all_tasks && !filters.assigned;
         let objects = if filters.assigned {
             let mut assigned = match access.responsible_agent_id() {
                 Some(id) => crate::agent::responsibility_task_ids(&self.db, &self.home, id)?,
@@ -1364,6 +1366,8 @@ impl Service {
             };
             assigned.retain(|id| visible.contains(id));
             json!(assigned)
+        } else if all_tasks {
+            Value::Null
         } else {
             json!(visible)
         };
@@ -1405,11 +1409,12 @@ impl Service {
                 "COLLATE BINARY"
             },
         );
-        Ok((
-            format!("{sql} AND s.id IN (SELECT value FROM json_each(?6,'$.objects'))"),
-            filters,
-            allowed,
-        ))
+        let sql = if all_tasks {
+            sql
+        } else {
+            format!("{sql} AND s.id IN (SELECT value FROM json_each(?6,'$.objects'))")
+        };
+        Ok((sql, filters, allowed))
     }
 
     fn count(&self, filters: ObjectFilters) -> CliResult<Value> {

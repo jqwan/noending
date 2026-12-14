@@ -30,7 +30,7 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-pub(crate) const TOOL_REVISION: u32 = 11;
+pub(crate) const TOOL_REVISION: u32 = 12;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

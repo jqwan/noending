@@ -1198,14 +1198,17 @@ impl TerminalRegistry {
             return Err(other("该终端中的 运行工具 已退出"));
         }
         let reply = messaging::terminal_reply(data);
+        // Scrolling can reach mouse-aware TUIs during management, but still
+        // belongs to the current input generation and cannot interrupt a write.
+        let wheel = input_revision.is_some() && messaging::terminal_wheel(data);
         if !reply
-            && (record.notification.managed
+            && ((record.notification.managed && !wheel)
                 || record.notification.writing
                 || input_revision.is_some_and(|epoch| epoch != record.notification.input_revision))
         {
             return Err(other("终端处于自动托管或输入状态已变化，请使用信箱"));
         }
-        if !reply && !data.is_empty() {
+        if !reply && !wheel && !data.is_empty() {
             // PTY bytes cannot tell us whether the editor still has a draft.
             // A submit key alone is not evidence: require the subsequent
             // native user-input event, with no intervening manual bytes.
@@ -3487,7 +3490,7 @@ mod tests {
     }
 
     #[test]
-    fn only_bound_idle_terminals_without_drafts_or_queued_input_can_stop() {
+    fn only_bound_idle_terminals_without_pending_delivery_can_stop() {
         use activity::{ActivitySignal, ActivityState::*};
         let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Codex);
         let counts = || {
@@ -3539,8 +3542,23 @@ mod tests {
         notify(Working, "3");
         notify(Completed, "3");
         assert_eq!(counts(), (1, 0));
+        // Possible draft bytes must not turn a completed terminal into a
+        // busy one. Checking for shutdown must not grant managed input.
         registry.write(&id, "draft").unwrap();
+        let draft = registry.notification_state(&id).unwrap();
+        assert!(!draft.managed && draft.draft_revision.is_some());
+        assert_eq!(counts(), (1, 0));
+        assert!(registry.set_managed(&db, &id, identity, true).is_err());
+        assert_eq!(
+            registry.notification_state(&id).unwrap().draft_revision,
+            draft.draft_revision
+        );
+        notify(Working, "4");
         assert_eq!(counts(), (1, 1));
+        notify(Waiting, "4");
+        assert_eq!(counts(), (1, 1));
+        notify(Completed, "4");
+        assert_eq!(counts(), (1, 0));
         registry.close(&id).unwrap();
         assert_eq!(counts(), (0, 0));
     }
@@ -4434,6 +4452,66 @@ mod tests {
             assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
             assert!(!registry.notification_state(&id).unwrap().writing);
         }
+    }
+
+    #[test]
+    fn managed_wheel_reports_preserve_input_ownership_and_draft_state() {
+        let (registry, db, id, _, out) = mailbox_terminal(AgentTool::Codex);
+        let state = || registry.notification_state(&id).unwrap();
+        let toggle = |managed| {
+            registry
+                .set_managed(&db, &id, state().identity_revision, managed)
+                .unwrap()
+        };
+        let manual = toggle(false);
+        let up = "\x1b[<64;3;3M";
+        registry
+            .write_guarded(&id, up, false, manual.input_revision)
+            .unwrap();
+        assert_eq!(state().draft_revision, None);
+        let managed = toggle(true);
+        let send = |s, binary| registry.write_guarded(&id, s, binary, managed.input_revision);
+        send("\x1b[<73;1240;70M", false).unwrap();
+        send("\x1b[Ma\u{85}#", true).unwrap();
+        assert!(registry
+            .write_guarded(&id, up, false, manual.input_revision)
+            .is_err());
+        for data in [
+            "text",
+            "\r",
+            "\x1b[A",
+            "\x1bOB",
+            "\x1b[<0;3;3M",
+            "\x1b[<32;3;3M",
+            "\x1b[<64;3;3m",
+            "\x1b[<64;3M",
+            "\x1b[<64;3;3M\r",
+            "\x1b[<64;3;3M\x1b[<65;3;3M",
+        ] {
+            assert!(send(data, false).is_err(), "{data:?}");
+        }
+        assert!(send("\x1b[M !!", true).is_err());
+        assert!(send("\x1b[Ma!\r", true).is_err());
+        let record = registry.records.lock().unwrap()[&id].clone();
+        record.lock().unwrap().notification.writing = true;
+        assert!(send(up, false).is_err());
+        record.lock().unwrap().notification.writing = false;
+        assert!(state().managed);
+        assert_eq!(state().draft_revision, None);
+        assert_eq!(
+            *out.lock().unwrap(),
+            b"\x1b[<64;3;3M\x1b[<73;1240;70M\x1b[Ma\x85#"
+        );
+        let manual = toggle(false);
+        assert!(send(up, false).is_err());
+        registry
+            .write_guarded(&id, "draft", false, manual.input_revision)
+            .unwrap();
+        let draft = state().draft_revision.unwrap();
+        registry
+            .write_guarded(&id, up, false, manual.input_revision)
+            .unwrap();
+        assert_eq!(state().draft_revision, Some(draft));
     }
 
     #[test]

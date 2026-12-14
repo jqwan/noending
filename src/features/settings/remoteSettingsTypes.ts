@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type RemoteDevice = { id: string; name: string; created_at: string };
-export type PairRequest = { id: string; name: string; expires_at: string };
+export type RemoteDevice = { id: string; name: string; created_at: string; client_origin?: string; allow_project_files?: boolean };
+export type PairRequest = { id: string; name: string; expires_at: string; client_origin?: string };
 export type PairTicket = { code: string; expires_at: string; pairing_id: string };
 export type RemoteSettingsState = {
   enabled: boolean;
@@ -25,7 +25,7 @@ export interface RemoteSettingsApi {
   stop(): Promise<RemoteSettingsState>;
   createPair(): Promise<PairTicket>;
   cancelPair(id: string): Promise<RemoteSettingsState>;
-  decidePair(id: string, accept: boolean): Promise<RemoteSettingsState>;
+  decidePair(id: string, accept: boolean, allowProjectFiles?: boolean): Promise<RemoteSettingsState>;
   revoke(id: string): Promise<RemoteSettingsState>;
 }
 export const remoteSettingsClient: RemoteSettingsApi = {
@@ -36,6 +36,6 @@ export const remoteSettingsClient: RemoteSettingsApi = {
   stop: () => invoke("remote_stop"),
   createPair: () => invoke("remote_create_pairing"),
   cancelPair: pairingId => invoke("remote_cancel_pairing", { pairingId }),
-  decidePair: (pairingId, accept) => invoke(accept ? "remote_approve_pairing" : "remote_cancel_pairing", { pairingId }),
+  decidePair: (pairingId, accept, allowProjectFiles) => invoke(accept ? "remote_approve_pairing" : "remote_cancel_pairing", { pairingId, ...(allowProjectFiles && { allowProjectFiles }) }),
   revoke: deviceId => invoke("remote_revoke_device", { deviceId }),
 };
