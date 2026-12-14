@@ -286,16 +286,18 @@ function AccessView({ api, status, reconnect, online }: {
   const [error, setError] = useState("");
   const state = status.pairing_state;
   const pending = state === "pending";
+  const canApply = state === "none" && !!status.device_name;
   const text = pending ? "请在目标电脑的「远程联机」中确认设备，获准后将自动进入。"
     : state === "disabled" ? "在目标电脑的「远程联机」中开启「允许同账号设备直连」，即可自动进入。"
     : state === "denied" ? "此设备已被阻止。可在目标电脑的「设备访问」中恢复。"
-    : "此设备使用其他 Tailscale 账号。申请后，请工作区所有者确认你的账号和设备。";
+    : canApply ? "此设备使用其他 Tailscale 账号。申请后，请工作区所有者确认你的账号和设备。"
+    : "目标工作区没有返回设备身份，请在目标电脑更新 NoEnding 后重试。";
   return <main className="mobile-pair">
     <div className="mobile-pair-icon"><Icon name={pending ? "clock" : "shield"} /></div>
     <h1>{pending ? "等待确认" : state === "denied" ? "访问受限" : "连接工作区"}</h1>
     <p>{text}</p>
     <NoticeError error={error} />
-    {state === "none" ? <button className="btn primary" disabled={!online || busy} onClick={async () => {
+    {canApply ? <button className="btn primary" disabled={!online || busy} onClick={async () => {
       setBusy(true); setError("");
       try { await api.requestAccess(); reconnect(); }
       catch (e) { setError(e instanceof Error ? e.message : "申请失败，请重试。"); }

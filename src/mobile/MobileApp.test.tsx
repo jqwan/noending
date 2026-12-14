@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import MobileApp from "./MobileApp";
 import { MobileError, type MobileApi, type Session, type Status, type HistoryPage } from "./contracts";
 const authorized: Status = { authorized: true, pairing_state: "approved", device_name: "测试手机" };
-const denied: Status = { authorized: false, pairing_state: "none", device_name: null };
+const denied: Status = { authorized: false, pairing_state: "none", device_name: "测试手机" };
 const session: Session = { id: "a", title: "原会话 A", agent: "codex", project_id: null, archived_at: null,
   last_activity_at: null, activity: { state: "working", revision: 1, unread: false }, live: true, can_resume: true };
 const message = (ordinal: number, content: string) => ({ id: "m" + ordinal, ordinal, content, role: "assistant", ts: null });
@@ -334,4 +334,18 @@ it("invalidates old browser entries, query and drafts on revocation and a new au
   await screen.findByRole("searchbox");
   expect(screen.queryByText("历史消息甲")).toBeNull();
   expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
+it("never mistakes a previous server without a verified node for a different account", async () => {
+  const { api, setStatus } = mock({ ...denied, device_name: null });
+  render(<MobileApp api={api} />);
+  await screen.findByText(/更新 NoEnding/);
+  expect(screen.queryByRole("button", { name: "申请访问" })).toBeNull();
+  setStatus({ ...denied, pairing_state: "disabled" }); online();
+  await screen.findByText(/允许同账号设备直连/);
+  setStatus({ ...denied, pairing_state: "denied" }); online();
+  await screen.findByRole("heading", { name: "访问受限" });
+  expect(screen.queryByRole("button", { name: "申请访问" })).toBeNull();
+  expect(api.requestAccess).not.toHaveBeenCalled();
+  expect(api.sessions).not.toHaveBeenCalled();
 });
