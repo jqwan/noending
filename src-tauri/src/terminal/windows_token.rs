@@ -389,6 +389,7 @@ fn check_dacl(token: &OwnedHandle, pin: &std::fs::File, mask: u32) -> io::Result
 
 fn verify_denied(token: &OwnedHandle, home: &Path, mask: u32) -> io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
     use windows_sys::Win32::Storage::FileSystem::*;
     if !home.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -416,7 +417,7 @@ fn verify_denied(token: &OwnedHandle, home: &Path, mask: u32) -> io::Result<std:
     unsafe {
         check(ImpersonateLoggedOnUser(token.as_raw_handle()))?;
     }
-    let denied = [
+    let unexpected = [
         FILE_TRAVERSE,
         FILE_LIST_DIRECTORY,
         FILE_ADD_FILE,
@@ -428,13 +429,29 @@ fn verify_denied(token: &OwnedHandle, home: &Path, mask: u32) -> io::Result<std:
     ]
     .into_iter()
     .filter(|rights| rights & mask != 0)
-    .find(|rights| !matches!(open(*rights),Err(ref e) if e.raw_os_error()==Some(5)));
+    .find_map(|rights| {
+        let error = open(rights).err();
+        match error
+            .as_ref()
+            .and_then(io::Error::raw_os_error)
+            .map(|code| code as u32)
+        {
+            Some(ERROR_ACCESS_DENIED) => None,
+            // DELETE_CHILD on the parent can authorize a DELETE open even
+            // when check_dacl confirmed the object denies it. Our directory
+            // pin excludes FILE_SHARE_DELETE until the job exits. File pins
+            // are transient, so sharing conflicts cannot protect files.
+            Some(ERROR_SHARING_VIOLATION) if rights == DELETE && meta.is_dir() => None,
+            _ => Some((rights, error)),
+        }
+    });
     // SAFETY: Never continue the worker if the OS cannot revert the thread.
     if unsafe { RevertToSelf() } == 0 {
         std::process::abort();
     }
-    if let Some(rights) = denied {
-        eprintln!("NoEnding: Home 隔离检查失败 (0x{rights:x})");
+    if let Some((rights, error)) = unexpected {
+        let reason = error.map_or_else(|| "仍可访问".to_owned(), |e| e.to_string());
+        eprintln!("NoEnding: Home 隔离检查失败 (0x{rights:x}) {reason}");
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(pin)
@@ -635,6 +652,51 @@ impl Job {
         }
         self.wait_for_count(0)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_home_survives_parent_delete_child_access() {
+    use super::{isolation::windows::PROTECT_NAMES, windows_acl::Lease};
+    use std::{fs, process::Command};
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+    let tmp = tempfile::tempdir().unwrap();
+    // Like a Windows user profile, grant the owner DELETE_CHILD on the
+    // parent only. Do not rely on the permissions inherited from CI's TEMP.
+    let result = Command::new(
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/icacls.exe"),
+    )
+    .arg(tmp.path())
+    .args(["/grant", "*S-1-3-4:(DC,RC,WDAC)"])
+    .output()
+    .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let parent = tmp.path().canonicalize().unwrap();
+    let home = parent.join("home");
+    let moved = parent.join("moved");
+    let replacement = parent.join("replacement");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    let mut lease = Lease::new().unwrap();
+    let token = restricted(&lease.marker, false).unwrap();
+    // A sharing conflict alone must never hide a missing deny entry.
+    assert!(verify_denied(&token, &home, DELETE).is_err());
+    let file = parent.join("file");
+    fs::write(&file, b"fixture").unwrap();
+    lease.protect_object(&file, DELETE).unwrap();
+    assert!(verify_denied(&token, &file, DELETE).is_err());
+    lease.protect_object(&home, PROTECT_NAMES).unwrap();
+    let pin = verify_denied(&token, &home, PROTECT_NAMES).unwrap();
+    // Leave only the worker's handle, even if the host has exited.
+    lease.release().unwrap();
+    assert!(fs::remove_dir(&home).is_err());
+    assert!(fs::rename(&home, &moved).is_err());
+    assert!(fs::rename(&replacement, &home).is_err());
+    drop(pin);
+    fs::rename(&home, &moved).unwrap();
+    fs::rename(&replacement, &home).unwrap();
+    fs::remove_dir(&home).unwrap();
 }
 
 #[cfg(test)]
