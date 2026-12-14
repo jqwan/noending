@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
 #[derive(Clone, Serialize)]
 pub(super) struct Status {
+    #[serde(skip)]
+    pub network: Arc<super::identity::Network>,
     pub state: &'static str,
     pub message: &'static str,
     pub dns_name: Option<String>,
@@ -20,6 +22,7 @@ impl Status {
     pub fn new(state: &'static str, message: &'static str) -> Self {
         Self {
             state,
+            network: Arc::default(),
             message,
             dns_name: None,
             routes: Arc::default(),
@@ -40,6 +43,7 @@ impl Status {
         Some(self.routes.get(host).map(Vec::as_slice).unwrap_or_default())
     }
 
+    #[cfg(test)]
     pub(super) fn client_origins(&self) -> Vec<String> {
         self.clients.keys().cloned().collect()
     }
@@ -204,6 +208,7 @@ pub(super) fn detect(
     };
     verdict.routes = Arc::new(snapshot(status));
     verdict.clients = Arc::new(client_routes(status, &verdict.routes));
+    verdict.network = Arc::new(super::identity::Network::from_map(status, &verdict.clients));
     (verdict, origin)
 }
 
@@ -215,13 +220,13 @@ fn run(args: &[&str]) -> Result<Value, Status> {
     };
     // No shell, no config writes, no interactive login. GUI installs may not
     // populate the desktop process PATH.
-    let mut candidates = vec![std::path::PathBuf::from("tailscale")];
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     candidates.extend(
         [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
             "/opt/homebrew/bin/tailscale",
             "/usr/local/bin/tailscale",
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
         ]
         .map(Into::into),
     );
@@ -233,6 +238,8 @@ fn run(args: &[&str]) -> Result<Value, Status> {
                 .join("tailscale.exe"),
         );
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    candidates.push("tailscale".into());
     let unavailable = || Status::new("unavailable", "Tailscale 当前不可用，请检查应用状态。");
     let mut child = None;
     for executable in candidates {

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import MobileApp from "./MobileApp";
 import { MobileError, type MobileApi, type Session, type Status, type HistoryPage } from "./contracts";
@@ -12,8 +12,10 @@ const page = (messages: HistoryPage["messages"], gen = 1, tail = messages[messag
 function mock(initial = authorized) {
   let status = initial;
   const api: MobileApi = {
-    status: vi.fn(async () => status), pair: vi.fn(async () => { status = { ...denied, pairing_state: "pending" }; return { state: "pending" as const }; }),
-    logout: vi.fn(async () => { status = denied; }), agents: vi.fn(async () => [{ id: "agent", name: "测试智能体", intro: "", project_id: null }]),
+    status: vi.fn(async () => status),
+    discover: vi.fn(async () => ({ service: "noending", version: 1 })),
+    requestAccess: vi.fn(async () => status = { ...denied, pairing_state: "pending" as const }),
+    agents: vi.fn(async () => [{ id: "agent", name: "测试智能体", intro: "", project_id: null }]),
     sessions: vi.fn(async () => [session]), session: vi.fn(async () => session),
     history: vi.fn(async (_id, params) => params?.after_ordinal == null ? page([message(1, "历史消息甲")]) : page([], 1, 1)),
     mailbox: vi.fn(async () => ({ items: [], unread: 0, next_cursor: null })),
@@ -36,19 +38,12 @@ async function openSession() { fireEvent.click(await screen.findByRole("button",
 it("does not read business data before pairing; waits for desktop approval and clears visible data and pending metadata after revocation", async () => {
   const { api, setStatus } = mock(denied);
   render(<MobileApp api={api} />);
-  await screen.findByRole("heading", { name: "授权此设备" });
+  await screen.findByRole("heading", { name: "连接工作区" });
   expect(api.sessions).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "测试手机" } });
-  fireEvent.change(screen.getByLabelText("配对码"), { target: { value: "ABCDEFGH" } });
-  expect(screen.getByRole("button", { name: "请求配对" })).toHaveProperty("disabled", true);
-  fireEvent.change(screen.getByLabelText("配对码"), { target: { value: "abcd ef09" } });
-  fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "机".repeat(65) } });
-  expect(screen.getByRole("button", { name: "请求配对" })).toHaveProperty("disabled", true);
-  expect(api.pair).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("设备名称"), { target: { value: "  测试手机  " } });
-  fireEvent.click(screen.getByRole("button", { name: "请求配对" }));
-  await screen.findByRole("heading", { name: "等待电脑确认" });
-  expect(api.pair).toHaveBeenCalledWith("ABCDEF09", "测试手机");
+  expect(api.requestAccess).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "申请访问" }));
+  await screen.findByRole("heading", { name: "等待确认" });
+  expect(api.requestAccess).toHaveBeenCalledOnce();
   expect(api.sessions).not.toHaveBeenCalled();
   setStatus(authorized); online();
   await openSession();
@@ -57,7 +52,7 @@ it("does not read business data before pairing; waits for desktop approval and c
   expect(screen.getByRole("heading", { name: "暂时无法连接电脑" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
   setStatus(denied); online();
-  await screen.findByRole("heading", { name: "授权此设备" });
+  await screen.findByRole("heading", { name: "连接工作区" });
   expect(screen.queryByText("历史消息甲")).toBeNull();
   expect(localStorage.getItem("noending.mobile.pending.v1")).toBeNull();
 });
@@ -196,7 +191,6 @@ it("pops a connection dialog only once if authorization resolves before browser 
   await screen.findByRole("searchbox");
   expect(api.status).toHaveBeenCalledTimes(2);
   expect(back).toHaveBeenCalledTimes(1);
-  expect(api.logout).not.toHaveBeenCalled();
 });
 
 it("labels remote workspace users and sessions separately from local senders without issuing a command", async () => {
@@ -312,7 +306,7 @@ it("retains older history and independent drafts across tabs, then catches up wi
   expect(api.sendMessage).not.toHaveBeenCalled();
 });
 
-it("invalidates old browser entries, query and drafts on logout and a new authorization", async () => {
+it("invalidates old browser entries, query and drafts on revocation and a new authorization", async () => {
   const { api, setStatus } = mock();
   render(<MobileApp api={api} />);
   const search = await screen.findByRole("searchbox");
@@ -322,10 +316,8 @@ it("invalidates old browser entries, query and drafts on logout and a new author
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "原始草稿" } });
   act(() => history.back());
   fireEvent.click(await screen.findByRole("button", { name: "设备与连接" }));
-  fireEvent.click(screen.getByRole("button", { name: "退出授权" }));
-  expect(api.logout).not.toHaveBeenCalled();
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "退出授权" }));
-  await screen.findByRole("heading", { name: "授权此设备" });
+  setStatus(denied); online();
+  await screen.findByRole("heading", { name: "连接工作区" });
   setStatus(authorized); online();
   expect(await screen.findByRole("searchbox")).toHaveProperty("value", "");
   expect(history.state.mobileNavigation).not.toBe(previous.mobileNavigation);

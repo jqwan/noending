@@ -7,7 +7,7 @@ pub(super) const DEVICE: &str = "x-noending-device";
 const DESKTOP: &str = "tauri://localhost";
 
 pub(super) fn verified(origin: &str, status: &tailscale::Status) -> bool {
-    origin == DESKTOP || status.client_addresses(origin).is_some()
+    origin == DESKTOP || status.network.has_site(origin)
 }
 
 fn one<'a>(headers: &'a header::HeaderMap, key: &str) -> Option<&'a str> {
@@ -36,10 +36,7 @@ fn preflight(headers: &header::HeaderMap) -> bool {
     for name in names.split(',').map(str::trim) {
         if name.eq_ignore_ascii_case(CLIENT) {
             client = true;
-        } else if !name.eq_ignore_ascii_case(DEVICE)
-            && !name.eq_ignore_ascii_case("authorization")
-            && !name.eq_ignore_ascii_case("content-type")
-        {
+        } else if !name.eq_ignore_ascii_case(DEVICE) && !name.eq_ignore_ascii_case("content-type") {
             return false;
         }
     }
@@ -85,11 +82,6 @@ pub(super) fn matches_device(headers: &header::HeaderMap, id: &str) -> bool {
     !headers.contains_key(DEVICE) || one(headers, DEVICE) == Some(id)
 }
 
-pub(super) fn bearer(headers: &header::HeaderMap) -> Option<&str> {
-    let secret = one(headers, "authorization")?.strip_prefix("Bearer ")?;
-    (secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit())).then_some(secret)
-}
-
 pub(super) fn options() -> HttpResponse {
     let mut reply = response(StatusCode::NO_CONTENT, "text/plain", "");
     let fields = reply.headers_mut();
@@ -99,9 +91,7 @@ pub(super) fn options() -> HttpResponse {
     );
     fields.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        header::HeaderValue::from_static(
-            "X-NoEnding-Client, X-NoEnding-Device, Authorization, Content-Type",
-        ),
+        header::HeaderValue::from_static("X-NoEnding-Client, X-NoEnding-Device, Content-Type"),
     );
     reply
 }

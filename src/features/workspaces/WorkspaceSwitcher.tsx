@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
-import { normalizeOrigin } from "./clients";
 import "./WorkspaceSwitcher.css";
 
 const states = {
@@ -17,7 +16,8 @@ type Props = {
   hosts: string[];
   compact?: boolean;
   onSelect: (id: string) => void;
-  onAdd: (origin: string, name: string, code: string) => Promise<void>;
+  searching?: boolean;
+  onAdd: (origin: string) => void;
   onForget: (id: string) => Promise<void>;
   onRefresh: () => void;
 };
@@ -26,79 +26,10 @@ function isLocal(workspace: Workspace) {
   return workspace.id === "local" ? !workspace.origin : !!workspace.local;
 }
 
-function originOf(input: string, discovered = false) {
-  const address = input.trim();
-  try {
-    return normalizeOrigin(discovered && !address.includes("://") ? "https://" + address : address);
-  } catch {
-    return "";
-  }
-}
-
-function AddWorkspace({ hosts, workspaces, onAdd, busy, onBack }: Pick<Props, "hosts" | "workspaces" | "onAdd"> & {
-  busy: boolean; onBack: () => void;
-}) {
-  const [address, setAddress] = useState("");
-  const [device, setDevice] = useState("");
-  const [code, setCode] = useState("");
-  const known = new Set(workspaces.map(w => w.origin));
-  const origins = [...new Set(hosts.map(host => originOf(host, true)).filter(o => o && !known.has(o)))];
-  const origin = originOf(address);
-  const duplicate = !!origin && known.has(origin);
-  const name = device.trim();
-  const tooLong = Array.from(name).length > 64;
-  const validCode = /^[A-F0-9]{8}$/.test(code);
-  const ready = !!origin && !duplicate && !!name && !tooLong && validCode && !busy;
-  function changeAddress(value: string) {
-    if (originOf(value) !== origin) setCode("");
-    setAddress(value);
-  }
-
-  return <form className="workspace-add" autoComplete="off" onSubmit={event => {
-    event.preventDefault();
-    if (ready) void onAdd(origin, name, code);
-  }} onKeyDown={event => {
-    if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
-  }}>
-    <div>
-      <div className="workspace-address-label">
-        <label htmlFor="workspace-address">工作区地址</label>
-        {!!origins.length && <select aria-label="选择设备" disabled={busy} value=""
-          onChange={event => changeAddress(event.target.value)}>
-          <option value="" disabled>选择设备</option>
-          {origins.map(value => <option key={value} value={value}>{value.slice(8)}</option>)}
-        </select>}
-      </div>
-      <input id="workspace-address" type="text" inputMode="url" placeholder="https://mac.example.ts.net"
-        autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} data-dialog-autofocus
-        value={address} aria-invalid={!!address && (!origin || duplicate)} onChange={e => changeAddress(e.target.value)} />
-      {address && !origin && <span className="danger small" role="alert">请输入另一台电脑的 Tailscale HTTPS 地址，不含路径或端口。</span>}
-      {duplicate && <span className="danger small" role="alert">已添加该工作区，请从列表中选择。</span>}
-    </div>
-    <label>设备名称
-      <input type="text" placeholder="例如我的手机" maxLength={128} value={device} disabled={busy}
-        aria-invalid={tooLong} onChange={e => setDevice(e.target.value)} />
-      {tooLong && <span className="danger small" role="alert">设备名称最多 64 个字符。</span>}
-    </label>
-    <label>授权码
-      <input type="text" className="workspace-code" placeholder="8 位数字或字母 A–F" autoComplete="one-time-code"
-        spellCheck={false} autoCorrect="off" autoCapitalize="characters" disabled={busy} maxLength={32}
-        value={code} aria-invalid={!!code && !validCode} onChange={e => setCode(e.target.value.replace(/\s/g, "").toUpperCase())} />
-    </label>
-    {code && !validCode
-      ? <span className="danger small" role="status">授权码需要 8 位，只能包含数字和字母 A–F。</span>
-      : <span className="muted small">在目标电脑生成 8 位配对码，提交后回到该电脑确认设备。</span>}
-    <DialogActions>
-      <button type="button" className="btn" disabled={busy} onClick={onBack}>取消</button>
-      <button type="submit" className="btn primary" disabled={!ready}>{busy ? "正在连接…" : "连接工作区"}</button>
-    </DialogActions>
-  </form>;
-}
-
-function WorkspaceDialog({ workspaces, activeId, hosts, onSelect, onRefresh, onAdd, onForget, onClose }: Props & {
+function WorkspaceDialog({ workspaces, activeId, hosts, searching, onSelect, onRefresh, onAdd, onForget, onClose }: Props & {
   onClose: () => void;
 }) {
-  const [page, setPage] = useState<"list" | "add" | Workspace>("list");
+  const [page, setPage] = useState<"list" | Workspace>("list");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const layer = useRef<HTMLDialogElement>(null);
@@ -157,13 +88,13 @@ function WorkspaceDialog({ workspaces, activeId, hosts, onSelect, onRefresh, onA
       back();
     } catch {
       // 接入层的异常可能包含请求信息，不直接回显。
-      setError(page === "add" ? "连接失败，请检查地址、设备网络和授权码后重试。" : "移除失败，请重试。");
+      setError("移除失败，请重试。");
     } finally {
       setBusy(false);
     }
   }
 
-  const title = page === "list" ? "切换工作区" : page === "add" ? "添加工作区" : "移除工作区";
+  const title = page === "list" ? "切换工作区" : "移除工作区";
   function dismiss() {
     if (busy) return;
     if (page === "list") onClose();
@@ -216,12 +147,19 @@ function WorkspaceDialog({ workspaces, activeId, hosts, onSelect, onRefresh, onA
             </div>;
           })}
         </div>
-        <DialogActions>
-          <button type="button" className="btn primary" onClick={() => setPage("add")}><Icon name="plus" />添加工作区</button>
-        </DialogActions>
-      </> : page === "add" ? <AddWorkspace hosts={hosts} workspaces={workspaces} busy={busy} onBack={back}
-        onAdd={(origin, name, code) => submit(() => onAdd(origin, name, code))} /> : <>
-        <p className="dialog-confirm-copy">从此设备移除「{page.name}」？目标工作区的数据会保留。</p>
+        <div className="workspace-options" role="group" aria-label="发现的工作区">
+          <span className="small muted" role="status">{searching ? "正在查找工作区…" :
+            hosts.length ? "发现的工作区" : "未发现其他已开启远程联机的工作区"}</span>
+          {hosts.filter(host => !workspaces.some(w => w.origin === host)).map(host => <button type="button" key={host} className="dialog-choice"
+            onClick={() => { onAdd(host); onClose(); }}>
+            <Icon name="desktop" /><span className="dialog-choice-text">
+              <span>{new URL(host).hostname.split(".")[0]}</span>
+              <span className="small muted">{host}</span>
+            </span><Icon name="chevronRight" />
+          </button>)}
+        </div>
+      </> : <>
+        <p className="dialog-confirm-copy">从此设备移除「{page.name}」？仅移除快捷入口，仍可重新发现。</p>
         <p className="dialog-confirm-copy mono">{page.origin}</p>
         <DialogActions>
           <button type="button" className="btn" disabled={busy} data-dialog-autofocus onClick={back}>取消</button>

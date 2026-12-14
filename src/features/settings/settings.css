@@ -191,7 +191,7 @@
 .remote-settings .settings-section-header { align-items: center; }
 .remote-settings header p { margin: var(--space-xs) 0 0; }
 .remote-settings .detail-list-row { padding-block: var(--space-sm); }
-.remote-devices-heading, .remote-ticket, .remote-code-actions, .remote-address-link {
+.remote-devices-heading, .remote-address-link {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm);
 }
 .settings-start-option .settings-row-hint { display: block; }
@@ -245,7 +245,7 @@
 .background-option .settings-row-hint { display: block; color: var(--text-secondary); }
 .background-option .detail-list-icon { align-self: start; margin-top: var(--space-2xs); }
 
-.remote-devices-heading, .remote-ticket {
+.remote-devices-heading {
   border-top: 1px solid var(--border-subtle); margin-top: var(--space-md); padding-top: var(--space-md);
 }
 .remote-devices-heading h4 { margin: 0; font-size: var(--font-size-base); }
@@ -253,15 +253,13 @@
 .remote-settings .detail-list { margin-top: var(--space-xs); }
 .remote-settings-guide { margin: 0; padding-inline-start: var(--space-xl); }
 .remote-settings-guide li + li { margin-top: var(--space-md); }
-.remote-settings-guide p, .remote-ticket p, .remote-address p { margin: var(--space-xs) 0; }
+.remote-settings-guide p, .remote-address p { margin: var(--space-xs) 0; }
 .remote-settings-guide p { color: var(--text-secondary); }
 .remote-address { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-lg); }
 .remote-address > div { flex: 1 1 16rem; min-width: 0; }
 .remote-address img { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
 .remote-address-link { justify-content: flex-start; }
 .remote-address-link code { overflow-wrap: anywhere; font-size: var(--font-size-sm); }
-.remote-ticket { flex-wrap: wrap; }
-.remote-code-actions code { font-size: var(--font-size-title); letter-spacing: .1em; }
 .workspace-links .remote-devices-heading, .workspace-link-toolbar {
   display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap;
 }

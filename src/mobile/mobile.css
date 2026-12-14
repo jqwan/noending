@@ -333,10 +333,7 @@
   color: var(--accent);
   border-radius: var(--radius-md);
 }
-.mobile-pair-form { display: grid; gap: var(--space-md); margin: var(--space-lg) 0; }
-.mobile-pair-form label { display: grid; gap: var(--space-xs); }
-.mobile-pair-form input { min-height: 44px; background: var(--bg-surface); }
-.mobile-pair-code { font-family: var(--mono); letter-spacing: .08em; }
+.mobile-pair p { margin: var(--space-md) 0; color: var(--text-muted); }
 .mobile-install-steps { padding-inline-start: var(--space-xl); color: var(--text-secondary); }
 .mobile-install-steps li + li { margin-top: var(--space-sm); }
 .mobile-device-name { display: flex; align-items: center; gap: var(--space-sm); overflow-wrap: anywhere; }

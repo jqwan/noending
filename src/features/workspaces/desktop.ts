@@ -5,7 +5,6 @@ import { normalizeOrigin, type ClientProvider } from "./clients";
 
 export const desktopProvider: ClientProvider = {
   discover: () => invoke("remote_client_hosts"),
-  forget: origin => invoke("remote_client_forget", { origin: normalizeOrigin(origin) }),
   connect(value) {
     const origin = normalizeOrigin(value);
     return createMobileApi(async <T>(path: string, body?: unknown, deviceId?: string) => {

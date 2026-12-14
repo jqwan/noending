@@ -26,20 +26,19 @@ type Props = {
   renderLocal?: (local: Local) => ReactNode;
   windowControls?: ReactNode;
   original?: MobileApi;
-  initialCode?: string;
 };
 
-export default function WorkspaceHub({ provider, renderLocal, windowControls, initialCode, original = mobileApi }: Props) {
+export default function WorkspaceHub({ provider, renderLocal, windowControls, original = mobileApi }: Props) {
   const desktop = !!renderLocal;
   const [origins, setOrigins] = useState(savedOrigins);
   const [active, setActive] = useState(() => {
-    if (initialCode) return "local";
     try {
       const saved = localStorage.getItem(key + ".view");
       if (saved && (saved === "all" || origins.includes(saved))) return saved;
     } catch { /* no storage */ }
     return "local";
   });
+  const [searching, setSearching] = useState(false);
   const [hosts, setHosts] = useState<string[]>([]);
   const [states, setStates] = useState<Record<string, Connection>>({});
   const [destination, setDestination] = useState<Destination>();
@@ -74,10 +73,33 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, in
 
   function refresh() {
     const seq = ++refreshSeq.current;
+    setSearching(true);
+    setHosts([]);
     const discover = desktop ? provider.discover : client(active === "all" ? "local" : active).hosts;
-    void discover?.().then(result => {
-      if (seq === refreshSeq.current) setHosts(result.filter(h => h !== location.origin && !origins.includes(h)));
-    }).catch(() => { if (seq === refreshSeq.current) setHosts([]); });
+    void (async () => {
+      const candidates = await discover?.() ?? [];
+      const queue = new Set<string>();
+      for (const host of candidates) {
+        try {
+          const origin = normalizeOrigin(host);
+          if (!origins.includes(origin)) queue.add(origin);
+        } catch { /* Skip malformed and local addresses. */ }
+      }
+      // Probe only the marker. Checking status would register every device.
+      const jobs = queue.values();
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        for (const id of jobs) {
+          if (seq !== refreshSeq.current) return;
+          try {
+            const response = await client(id).discover();
+            if (seq === refreshSeq.current && response.service === "noending" && response.version === 1)
+              setHosts(previous => [...previous, id].sort());
+          } catch { /* Not a reachable NoEnding service. */ }
+        }
+      }));
+    })().catch(() => {}).finally(() => {
+      if (seq === refreshSeq.current) setSearching(false);
+    });
     for (const { id, local } of workspaces) {
       if (local || id === active) continue;
       void client(id).status().then(s => {
@@ -95,22 +117,19 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, in
     setActive(id);
     try { localStorage.setItem(key + ".view", id); } catch { /* session only */ }
   }
-  async function add(value: string, name: string, code: string) {
-    const id = normalizeOrigin(value);
-    if (origins.includes(id)) throw new Error("已连接该地址。");
+  function add(id: string) {
+    if (!hosts.includes(id) || origins.includes(id)) return;
     const next = [...origins, id];
-    await client(id).pair(code, name);
-    try { localStorage.setItem(key, JSON.stringify(next)); }
-    catch (error) { await provider.forget(id); throw error; }
+    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* session only */ }
     setOrigins(next);
-    mark(id, "pending");
+    setHosts([]);
     select(id);
   }
   async function forget(id: string) {
     if (!origins.includes(id)) return;
     refreshSeq.current++;
     const next = origins.filter(x => x !== id);
-    await provider.forget(id);
+    setSearching(false);
     localStorage.setItem(key, JSON.stringify(next));
     clients.current.delete(id);
     mark(id, "unauthorized");
@@ -118,7 +137,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, in
     setOrigins(next);
     if (id === active) select("local");
   }
-  const picker = <WorkspaceSwitcher key={active} workspaces={workspaces} activeId={active} hosts={hosts}
+  const picker = <WorkspaceSwitcher key={active} workspaces={workspaces} activeId={active} hosts={hosts} searching={searching}
     compact={desktop && active === "local"} onSelect={select} onRefresh={refresh} onAdd={add} onForget={forget} />;
   const localVisible = desktop && active === "local";
   return <>
@@ -132,7 +151,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, in
       </header>
       {active === "all" ? <Overview sources={workspaces.map(w => ({ ...w,
         api: w.local ? provider.local! : client(w.id) }))} select={select} mark={mark} /> :
-        <MobileApp key={active} initialCode={active === "local" ? initialCode : undefined} desktop={desktop} api={client(active)} memory={memory(active)} onState={onState} />}
+        <MobileApp key={active} desktop={desktop} api={client(active)} memory={memory(active)} onState={onState} />}
     </div>}
   </>;
 }

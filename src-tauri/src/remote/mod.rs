@@ -3,8 +3,13 @@
 pub(crate) mod api;
 mod auth;
 pub(crate) mod client;
+mod identity;
 pub(crate) mod peers;
 mod personal;
+#[cfg(target_os = "macos")]
+mod serve_macos;
+#[cfg(windows)]
+mod serve_windows;
 mod tailscale;
 
 use crate::{
@@ -13,7 +18,7 @@ use crate::{
     storage::Db,
     workspace::home::NoEndingHome,
 };
-use auth::{Auth, DeviceView, PairingCode, PairingView};
+use auth::{Access, Auth, Device};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -23,7 +28,7 @@ use hyper::{
     Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -48,8 +53,9 @@ pub(crate) struct RemoteStatus {
     local_port: Option<u16>,
     access_url: Option<String>,
     tailscale: tailscale::Status,
-    pairing: Option<PairingView>,
-    devices: Vec<DeviceView>,
+    account: Option<String>,
+    auto_connect: bool,
+    devices: Vec<Device>,
     error: Option<String>,
 }
 
@@ -93,11 +99,8 @@ impl RemoteState {
                 (false, Some("无法读取远程联机的启动设置。".into()))
             }
         };
-        #[cfg(windows)]
         let remote =
             crate::workspace::vault::physical(&home.root, std::path::Path::new("runtime/remote"));
-        #[cfg(not(windows))]
-        let remote = home.runtime_dir.join("remote");
         let (auth, error) = match Auth::load(&remote.join("devices.json")) {
             Ok(auth) => (Some(auth), None),
             Err(_) => (None, Some("设备授权记录无法读取；远程联机已禁用。".into())),
@@ -173,9 +176,6 @@ impl RemoteState {
                     inner.running = None;
                     inner.origin = None;
                     inner.tailscale = tailscale::Status::new("unknown", "远程服务意外停止。");
-                    if let Some(auth) = inner.auth.as_mut() {
-                        auth.clear_pairing();
-                    }
                     inner.error = Some("远程服务意外停止。".into());
                 }
             }
@@ -193,9 +193,6 @@ impl RemoteState {
             inner.epoch = inner.epoch.wrapping_add(1);
             inner.origin = None;
             inner.tailscale = tailscale::Status::new("unknown", "远程联机已停止。");
-            if let Some(auth) = inner.auth.as_mut() {
-                auth.clear_pairing();
-            }
             running
         };
         // Epoch invalidation blocks requests immediately; wait briefly for
@@ -218,11 +215,6 @@ impl RemoteState {
         let (status, origin) = tailscale::probe(port);
         let mut inner = self.lock()?;
         if inner.epoch == epoch {
-            if inner.origin != origin {
-                if let Some(auth) = inner.auth.as_mut() {
-                    auth.clear_pairing();
-                }
-            }
             inner.tailscale = status;
             inner.origin = origin;
         }
@@ -231,32 +223,25 @@ impl RemoteState {
 }
 impl Inner {
     fn status(&self) -> RemoteStatus {
+        let owner = self.tailscale.network.owner.as_ref();
+        let (auto_connect, devices) = self
+            .auth
+            .as_ref()
+            .zip(owner)
+            .map(|(a, o)| a.summary(o))
+            .unwrap_or_default();
         RemoteStatus {
             enabled: self.running.is_some(),
             start_on_launch: self.start_on_launch,
             local_port: self.running.as_ref().map(|r| r.port),
             access_url: self.origin.as_ref().map(|url| format!("{url}/mobile/")),
             tailscale: self.tailscale.clone(),
-            pairing: self.auth.as_ref().and_then(Auth::pairing),
-            devices: self.auth.as_ref().map(Auth::devices).unwrap_or_default(),
+            account: owner.map(|n| n.login.clone()),
+            auto_connect,
+            devices,
             error: self.error.clone(),
         }
     }
-    fn approve(&mut self, id: &str, allow_project_files: bool) -> CliResult<()> {
-        if !self.active() {
-            return Err(unavailable());
-        }
-        let auth = self.auth.as_mut().ok_or_else(unavailable)?;
-        if auth
-            .pairing()
-            .and_then(|p| p.client_origin)
-            .is_some_and(|origin| !personal::verified(&origin, &self.tailscale))
-        {
-            return Err(fail("forbidden", "配对来源已不在当前私网中。"));
-        }
-        auth.approve(id, allow_project_files)
-    }
-
     fn active(&self) -> bool {
         self.running.is_some() && self.origin.is_some()
     }
@@ -305,62 +290,60 @@ pub(crate) async fn remote_probe_tailscale(
     desktop_work(remote, |remote| remote.probe(None)).await
 }
 #[tauri::command]
-pub(crate) async fn remote_create_pairing(
+pub(crate) async fn remote_set_access(
     remote: State<'_, RemoteState>,
-) -> Result<PairingCode, String> {
-    desktop_work(remote, |remote| {
-        let mut inner = remote.lock()?;
-        if !inner.active() {
-            return Err(unavailable());
-        }
-        Ok(inner.auth.as_mut().ok_or_else(unavailable)?.create())
-    })
-    .await
-}
-#[tauri::command]
-pub(crate) async fn remote_approve_pairing(
-    remote: State<'_, RemoteState>,
-    pairing_id: String,
+    account: String,
+    enabled: bool,
+    device_id: Option<String>,
     allow_project_files: Option<bool>,
 ) -> Result<RemoteStatus, String> {
     desktop_work(remote, move |remote| {
+        remote.probe(None)?;
         let mut inner = remote.lock()?;
-        inner.approve(&pairing_id, allow_project_files.unwrap_or(false))?;
+        let owner = inner
+            .tailscale
+            .network
+            .owner
+            .clone()
+            .filter(|o| o.login == account && inner.active())
+            .ok_or_else(unavailable)?;
+        let auth = inner.auth.as_mut().ok_or_else(unavailable)?;
+        if let Some(id) = device_id {
+            auth.change(
+                &owner,
+                &id,
+                if enabled {
+                    Access::Approved
+                } else {
+                    Access::Blocked
+                },
+                allow_project_files.unwrap_or(false),
+            )?;
+        } else {
+            auth.set_auto(&owner, enabled)?;
+        }
         Ok(inner.status())
     })
     .await
 }
-#[tauri::command]
-pub(crate) async fn remote_cancel_pairing(
-    remote: State<'_, RemoteState>,
-    pairing_id: String,
-) -> Result<RemoteStatus, String> {
-    desktop_work(remote, move |remote| {
-        let mut inner = remote.lock()?;
-        inner
-            .auth
-            .as_mut()
-            .ok_or_else(unavailable)?
-            .cancel(&pairing_id)?;
-        Ok(inner.status())
-    })
-    .await
-}
-#[tauri::command]
-pub(crate) async fn remote_revoke_device(
-    remote: State<'_, RemoteState>,
-    device_id: String,
-) -> Result<RemoteStatus, String> {
-    desktop_work(remote, move |remote| {
-        let mut inner = remote.lock()?;
-        inner
-            .auth
-            .as_mut()
-            .ok_or_else(unavailable)?
-            .revoke(&device_id)?;
-        Ok(inner.status())
-    })
-    .await
+
+#[derive(Clone, Copy)]
+struct Endpoint(std::net::SocketAddr, std::net::SocketAddr);
+impl Endpoint {
+    fn trusted(self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            serve_macos::trusted_proxy(self.0, self.1)
+        }
+        #[cfg(windows)]
+        {
+            serve_windows::trusted_proxy(self.0, self.1)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            false
+        }
+    }
 }
 
 async fn serve(
@@ -416,7 +399,8 @@ async fn accept_loop<F, Fut>(
                 if !peer.ip().is_loopback(){continue;}
                 let route=route.clone();
                 connections.spawn(async move{
-                    let service=service_fn(route);
+                    let Ok(local)=stream.local_addr() else {return};
+                    let service=service_fn(move |mut req:Request<Incoming>|{req.extensions_mut().insert(Endpoint(peer,local));route(req)});
                     let mut http=http1::Builder::new();
                     http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(5))
                         .max_buf_size(16*1024).keep_alive(false);
@@ -484,26 +468,6 @@ fn with_cookie(mut r: HttpResponse, value: &str, max_age: u64) -> HttpResponse {
     }
     r
 }
-fn cookie(headers: &header::HeaderMap) -> Option<String> {
-    let mut result = None;
-    for value in headers.get_all(header::COOKIE) {
-        for part in value.to_str().ok()?.split(';') {
-            let Some((key, value)) = part.trim().split_once('=') else {
-                continue;
-            };
-            if key == COOKIE {
-                if result.is_some()
-                    || value.len() != 64
-                    || !value.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return None;
-                }
-                result = Some(value.to_owned());
-            }
-        }
-    }
-    result
-}
 fn private_host(headers: &header::HeaderMap, expected: &str) -> bool {
     if headers.get_all(header::HOST).iter().count() != 1
         || headers.get_all("tailscale-user-login").iter().count() != 1
@@ -550,13 +514,6 @@ fn allowed_origin(headers: &header::HeaderMap, expected: &str, method: &Method) 
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pair {
-    code: String,
-    name: String,
-}
-
 async fn handle(
     req: Request<Incoming>,
     remote: RemoteState,
@@ -575,6 +532,18 @@ async fn handle(
             crate::commands::notify_mailbox_changed(&app);
         }
         return Ok(reply);
+    }
+    if req.uri().path().starts_with(API_PREFIX) {
+        let endpoint = req.extensions().get::<Endpoint>().copied();
+        let valid = tokio::task::spawn_blocking(move || endpoint.is_some_and(Endpoint::trusted))
+            .await
+            .unwrap_or(false);
+        if !valid {
+            return Ok(json_response(Err(fail(
+                "forbidden",
+                "无法核验 Tailscale 转发进程。",
+            ))));
+        }
     }
     mobile_request(req, move |method, path, headers, q, body| {
         route(&remote, &app, epoch, method, path, headers, q, body)
@@ -647,8 +616,19 @@ fn route(
     q: &HashMap<String, String>,
     body: &[u8],
 ) -> HttpResponse {
+    // The 30-second Serve monitor is for settings and connection health.
+    // Do not use that stale identity map to authorize a network request.
+    let snapshot = if path.starts_with(API_PREFIX) {
+        match tailscale::client_network() {
+            Ok(status) => Some(status),
+            Err(_) => return json_response(Err(unavailable())),
+        }
+    } else {
+        None
+    };
     route_with(
         remote,
+        snapshot.as_ref(),
         epoch,
         method,
         path,
@@ -673,6 +653,7 @@ fn route(
 #[allow(clippy::too_many_arguments)]
 fn route_with(
     remote: &RemoteState,
+    snapshot: Option<&tailscale::Status>,
     epoch: u64,
     method: &Method,
     path: &str,
@@ -691,6 +672,13 @@ fn route_with(
         return json_response(Err(unavailable()));
     }
     let expected = inner.origin.as_deref().unwrap_or_default();
+    let network = snapshot.unwrap_or(&inner.tailscale).network.clone();
+    if path.starts_with(API_PREFIX)
+        && network.owner.as_ref().map(|node| &node.key)
+            != inner.tailscale.network.owner.as_ref().map(|node| &node.key)
+    {
+        return json_response(Err(unavailable()));
+    }
     let forbidden = || json_response(Err(fail("forbidden", "请求来源未获授权。")));
     if headers.contains_key(personal::CLIENT) || method == Method::OPTIONS {
         let Some(rest) = path.strip_prefix(API_PREFIX) else {
@@ -699,31 +687,29 @@ fn route_with(
         if !private_host(headers, expected) {
             return forbidden();
         }
-        let Some(origin) = personal::origin(headers, method, &inner.tailscale) else {
+        let Some(origin) = personal::origin(headers, method, snapshot.unwrap_or(&inner.tailscale))
+        else {
             return forbidden();
         };
+        if headers.contains_key(header::AUTHORIZATION)
+            || network.verify(headers, expected, Some(origin)).is_none()
+        {
+            return forbidden();
+        }
         if method == Method::OPTIONS {
             return personal::cors(personal::options(), origin);
         }
-        // Never downgrade a missing/malformed credential to cookie mode.
-        let secret = personal::bearer(headers);
-        let reply = if headers.contains_key(header::AUTHORIZATION)
-            && (rest == "pair" || secret.is_none())
-        {
-            json_response(Err(fail("unauthorized", "个人设备凭证无效。")))
-        } else {
-            route_api(
-                &mut inner,
-                method,
-                rest,
-                q,
-                body,
-                Some(origin),
-                headers,
-                secret,
-                dispatch,
-            )
-        };
+        let reply = route_api(
+            &mut inner,
+            &network,
+            method,
+            rest,
+            q,
+            body,
+            Some(origin),
+            headers,
+            dispatch,
+        );
         return personal::cors(reply, origin);
     }
     if !allowed_origin(headers, expected, method) {
@@ -744,118 +730,107 @@ fn route_with(
     let Some(rest) = path.strip_prefix(API_PREFIX) else {
         return json_response(Err(fail("not_found", "未知接口。")));
     };
-    route_api(
-        &mut inner,
-        method,
-        rest,
-        q,
-        body,
-        None,
-        headers,
-        cookie(headers).as_deref(),
-        dispatch,
-    )
+    let reply = route_api(
+        &mut inner, &network, method, rest, q, body, None, headers, dispatch,
+    );
+    if headers.contains_key(header::COOKIE) {
+        with_cookie(reply, "", 0)
+    } else {
+        reply
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn route_api(
     inner: &mut Inner,
+    network: &identity::Network,
     method: &Method,
     rest: &str,
     q: &HashMap<String, String>,
     body: &[u8],
     client_origin: Option<&str>,
     headers: &header::HeaderMap,
-    secret: Option<&str>,
     dispatch: impl FnOnce(&str, &[&str]) -> CliResult<Value>,
 ) -> HttpResponse {
+    let Some(owner) = network.owner.as_ref() else {
+        return json_response(Err(unavailable()));
+    };
+    let Some(node) = network.verify(
+        headers,
+        inner.origin.as_deref().unwrap_or_default(),
+        client_origin,
+    ) else {
+        return json_response(Err(fail("forbidden", "无法核验设备的 Tailscale 账号。")));
+    };
     let Some(auth) = inner.auth.as_mut() else {
         return json_response(Err(unavailable()));
     };
-    let device = auth.authenticate(secret, client_origin);
-    match (method.as_str(), rest) {
-        ("GET", "status") => {
-            if !q.is_empty() {
-                return json_response(Err(fail("invalid_arguments", "请求参数无效。")));
-            }
-            let r = json_response(Ok(
-                json!({"authorized":device.is_some(),"pairing_state":auth.state_for(secret,client_origin),
-                    "device_id":device.as_ref().map(|d|&d.id),
-                    "device_name":device.as_ref().map(|d|&d.name),
-                    "allow_project_files":device.as_ref().is_some_and(|d|d.allow_project_files)}),
-            ));
-            if device.is_some() && client_origin.is_none() {
-                return with_cookie(r, secret.unwrap_or_default(), 30 * 86400);
-            }
-            r
+    let invalid = || json_response(Err(fail("invalid_arguments", "请求参数无效。")));
+    let request = rest == "access" && method == Method::POST;
+    if rest == "discover" && method == Method::GET {
+        if !q.is_empty() {
+            return invalid();
         }
-        ("POST", "pair") => {
-            if device.is_some() || !q.is_empty() {
-                return json_response(Err(fail(
-                    "operation_rejected",
-                    "当前设备已授权或请求参数无效。",
-                )));
-            }
-            let p: Pair = match serde_json::from_slice(body) {
-                Ok(p) => p,
-                Err(_) => return json_response(Err(fail("invalid_arguments", "配对参数无效。"))),
-            };
-            match auth.pair(&p.code, &p.name, client_origin) {
-                Ok(secret) if client_origin.is_some() => {
-                    json_response(Ok(json!({"state":"pending","token":secret})))
-                }
-                Ok(secret) => {
-                    with_cookie(json_response(Ok(json!({"state":"pending"}))), &secret, 300)
-                }
-                Err(e) => json_response(Err(e)),
-            }
-        }
-        _ => {
-            let Some(device) = device else {
-                return json_response(Err(fail("unauthorized", "请先完成桌面设备授权。")));
-            };
-            if !personal::matches_device(headers, &device.id) {
-                return json_response(Err(fail(
-                    "device_mismatch",
-                    "设备授权已变更，请刷新后重试。",
-                )));
-            }
-            if method == Method::GET && rest == "hosts" {
-                if !q.is_empty() {
-                    return json_response(Err(fail("invalid_arguments", "请求参数无效。")));
-                }
-                return json_response(Ok(json!(inner.tailscale.client_origins())));
-            }
-            if method == Method::POST && rest == "logout" {
-                if !q.is_empty() {
-                    return json_response(Err(fail("invalid_arguments", "请求参数无效。")));
-                }
-                return match auth.revoke(&device.id) {
-                    Ok(()) if client_origin.is_some() => {
-                        json_response(Ok(json!({"logged_out":true})))
-                    }
-                    Ok(()) => with_cookie(json_response(Ok(json!({"logged_out":true}))), "", 0),
-                    Err(e) => json_response(Err(e)),
-                };
-            }
-            let segments: Vec<_> = rest.split('/').collect();
-            if segments.iter().any(|s| {
-                s.is_empty()
-                    || s.len() > 128
-                    || !s
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            }) {
-                return json_response(Err(fail("not_found", "未知接口。")));
-            }
-            if matches!(segments.as_slice(), ["projects", _, "files", ..])
-                && !device.allow_project_files
-            {
-                return json_response(Err(fail("forbidden", "该设备未获项目文件访问权限。")));
-            }
-            json_response(dispatch(&device.id, &segments))
-        }
+        return json_response(Ok(json!({"service":"noending","version":1})));
     }
+    if rest == "status" && method == Method::GET || request {
+        if !q.is_empty() || request && serde_json::from_slice::<Value>(body).ok() != Some(json!({}))
+        {
+            return invalid();
+        }
+        let d = match auth.visit(owner, node, request) {
+            Ok(v) => v,
+            Err(e) => return json_response(Err(e)),
+        };
+        let grant = d.as_ref().filter(|d| d.access == Access::Approved);
+        let state = match d.as_ref().map(|d| d.access) {
+            Some(Access::Blocked) => "denied",
+            Some(Access::Pending) => "pending",
+            Some(Access::Approved) => "approved",
+            None if owner.user == node.user => "disabled",
+            None => "none",
+        };
+        return json_response(Ok(
+            json!({"authorized":grant.is_some(),"pairing_state":state,
+            "device_id":grant.map(|v|&v.id),"device_name":node.name,"allow_project_files":grant.is_some_and(|v|v.allow_project_files)}),
+        ));
+    }
+    let Some(device) = auth
+        .current(owner, node)
+        .filter(|d| d.access == Access::Approved)
+    else {
+        return json_response(Err(fail("unauthorized", "当前设备没有访问权限。")));
+    };
+    if !personal::matches_device(headers, &device.id)
+        || (method == Method::POST && !headers.contains_key(personal::DEVICE))
+    {
+        return json_response(Err(fail(
+            "device_mismatch",
+            "设备授权已变更，请刷新后重试。",
+        )));
+    }
+    if method == Method::GET && rest == "hosts" {
+        if !q.is_empty() {
+            return invalid();
+        }
+        return json_response(Ok(json!(network.candidates())));
+    }
+    let segments: Vec<_> = rest.split('/').collect();
+    if matches!(rest, "pair" | "logout")
+        || segments.iter().any(|s| {
+            s.is_empty()
+                || s.len() > 128
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        return json_response(Err(fail("not_found", "未知接口。")));
+    }
+    if matches!(segments.as_slice(), ["projects", _, "files", ..]) && !device.allow_project_files {
+        return json_response(Err(fail("forbidden", "该设备未获项目文件访问权限。")));
+    }
+    json_response(dispatch(&device.id, &segments))
 }
 
 fn asset(app: &AppHandle, path: &str) -> HttpResponse {
@@ -991,127 +966,6 @@ mod tests {
         assert!(
             std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err()
         );
-    }
-
-    #[test]
-    fn pairing_confirmation_and_revocation_guard_all_business_dispatch() {
-        let root =
-            std::env::temp_dir().join(format!("noending-remote-route-{}", uuid::Uuid::new_v4()));
-        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
-        #[cfg(windows)]
-        crate::workspace::vault::windows::prepare(&home).unwrap();
-        let db = Db::open(&home.db_path).unwrap();
-        let remote = RemoteState::new(&home, &db);
-        assert!(!remote.lock().unwrap().status().enabled);
-        let (tx, _rx) = tokio::sync::watch::channel(false);
-        let (done, stopped) = std::sync::mpsc::channel();
-        done.send(()).unwrap();
-        let code = {
-            let mut state = remote.lock().unwrap();
-            state.running = Some(Running {
-                port: 17863,
-                stop: tx,
-                stopped,
-            });
-            state.epoch = 1;
-            state.origin = Some("https://demo.tail.ts.net".into());
-            state.tailscale = tailscale::detect(
-                &json!({"BackendState":"Running",
-                "Self":{"DNSName":"demo.tail.ts.net.","TailscaleIPs":["100.65.0.1"]}}),
-                Some(17863),
-                || Some(json!({})),
-            )
-            .0;
-            assert_eq!(
-                state.tailscale.addresses("demo.tail.ts.net").unwrap().len(),
-                1
-            );
-            state.auth.as_mut().unwrap().create().code
-        };
-        let mut headers = header::HeaderMap::new();
-        headers.insert(header::HOST, "demo.tail.ts.net".parse().unwrap());
-        headers.insert(
-            "tailscale-user-login",
-            "sample@example.invalid".parse().unwrap(),
-        );
-        headers.insert(header::ORIGIN, "https://demo.tail.ts.net".parse().unwrap());
-        let called = std::cell::Cell::new(0);
-        let call =
-            |headers: &header::HeaderMap, method: &Method, path: &str, body: &[u8], epoch: u64| {
-                route_with(
-                    &remote,
-                    epoch,
-                    method,
-                    path,
-                    headers,
-                    &HashMap::new(),
-                    body,
-                    |_, _| {
-                        called.set(called.get() + 1);
-                        Ok(json!({"synthetic":true}))
-                    },
-                    |_| panic!("asset route was not requested"),
-                )
-            };
-        assert_eq!(
-            call(&headers, &Method::GET, "/api/v1/sessions", b"", 1).status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let paired = call(
-            &headers,
-            &Method::POST,
-            "/api/v1/pair",
-            serde_json::to_vec(&json!({"code":code,"name":"合成手机"}))
-                .unwrap()
-                .as_slice(),
-            1,
-        );
-        assert_eq!(paired.status(), StatusCode::OK);
-        let set_cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
-        assert!(set_cookie.contains("HttpOnly; Secure; SameSite=Strict"));
-        headers.insert(
-            header::COOKIE,
-            set_cookie.split(';').next().unwrap().parse().unwrap(),
-        );
-        assert_eq!(
-            call(&headers, &Method::GET, "/api/v1/sessions", b"", 1).status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(called.get(), 0);
-        let id = {
-            let mut state = remote.lock().unwrap();
-            let auth = state.auth.as_mut().unwrap();
-            let id = auth.pairing().unwrap().id;
-            auth.approve(&id, false).unwrap();
-            id
-        };
-        let ok = call(&headers, &Method::GET, "/api/v1/sessions", b"", 1);
-        assert_eq!(ok.status(), StatusCode::OK);
-        assert_eq!(ok.headers()[header::CACHE_CONTROL], "no-store");
-        assert_eq!(called.get(), 1);
-        remote
-            .lock()
-            .unwrap()
-            .auth
-            .as_mut()
-            .unwrap()
-            .revoke(&id)
-            .unwrap();
-        assert_eq!(
-            call(&headers, &Method::GET, "/api/v1/sessions", b"", 1).status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(called.get(), 1);
-        let stopped = remote.stop().unwrap();
-        assert!(stopped.tailscale.addresses("demo.tail.ts.net").is_none());
-        assert_eq!(
-            call(&headers, &Method::GET, "/api/v1/sessions", b"", 1).status(),
-            StatusCode::FORBIDDEN
-        );
-        assert!(!remote.lock().unwrap().status().enabled);
-        drop(remote);
-        drop(db);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

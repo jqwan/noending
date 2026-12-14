@@ -37,7 +37,7 @@ function setup(active = "all", native = false) {
   const a = source(alpha), b = source(beta), local = source("here");
   const provider: ClientProvider = {
     local: local.api, connect: origin => origin === alpha ? a.api : b.api,
-    discover: async () => [], forget: vi.fn(async () => {}),
+    discover: async () => [],
   };
   localStorage.setItem(storage, JSON.stringify([alpha, beta]));
   localStorage.setItem(storage + ".view", active);
@@ -125,16 +125,16 @@ it("keeps a delayed response and authorization failure out of the new workspace"
   expect(screen.getByText("历史 " + beta)).toBeTruthy();
 });
 
-it("uses an origin-bound token without cookies, redirects or fallback to the original host", async () => {
+it("uses a device generation without bearer credentials, cookies, redirects or fallback to the original host", async () => {
   for (const invalid of ["https://other.net", "https://x@alpha.lab.ts.net", alpha + ":443", alpha + "/api", "http://alpha.lab.ts.net"])
     expect(() => normalizeOrigin(invalid)).toThrow();
   const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: [] })));
   vi.stubGlobal("fetch", fetcher);
-  const provider = browserProvider(source("here").api, async () => ({ revision: 1, token: "a".repeat(64) }));
+  const provider = browserProvider(source("here").api);
   await provider.connect(alpha).forDevice!("grant").sessions();
   expect(fetcher).toHaveBeenCalledWith(alpha + "/api/v1/sessions?limit=100", expect.objectContaining({
     redirect: "error", credentials: "omit", cache: "no-store",
-    headers: { Authorization: "Bearer " + "a".repeat(64), "X-NoEnding-Client": "v1", "X-NoEnding-Device": "grant" },
+    headers: { "X-NoEnding-Client": "v1", "X-NoEnding-Device": "grant" },
   }));
 });
 
@@ -152,4 +152,24 @@ it("shows every bound running session using the independent live list", async ()
   fireEvent.click(button("运行中"));
   await screen.findAllByText("同名会话");
   expect(a.call.mock.calls.filter(([path]) => path === "/running")).toHaveLength(1);
+});
+
+it("deduplicates valid peers, probes only the marker and opens the chosen workspace", async () => {
+  const a = source(alpha), b = source(beta);
+  const provider: ClientProvider = {
+    connect: vi.fn(origin => origin === alpha ? a.api : b.api),
+    discover: async () => [alpha, alpha + "/", "https://bad.example", beta],
+  };
+  vi.spyOn(a.api, "discover").mockResolvedValue({ service: "noending", version: 1 });
+  render(<WorkspaceHub provider={provider} renderLocal={({ picker }) => picker} />);
+  fireEvent.click(button(/^切换工作区/));
+  const row = await screen.findByRole("button", { name: /alpha.lab.ts.net/ });
+  expect(provider.connect).toHaveBeenCalledTimes(2);
+  expect(a.api.discover).toHaveBeenCalledOnce();
+  expect(a.call).not.toHaveBeenCalled();
+  expect(screen.queryByText(beta)).toBeNull();
+  fireEvent.click(row);
+  await screen.findByText("同名会话");
+  expect(JSON.parse(localStorage.getItem(storage)!)).toEqual([alpha]);
+  expect(b.call.mock.calls.every(([path]) => path === "/discover")).toBe(true);
 });

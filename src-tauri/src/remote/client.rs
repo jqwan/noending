@@ -1,26 +1,18 @@
 //! Desktop access to the personal HTTPS API. No cookies, ambient proxies,
 //! general-purpose HTTP bridge or credentials in the webview.
-use super::{tailscale, RemoteState, API_PREFIX, MAX_BODY, MAX_RESPONSE};
-use crate::{
-    cli::{transport, CliResult},
-    workspace::{home::NoEndingHome, vault},
-};
+use super::{tailscale, API_PREFIX, MAX_BODY, MAX_RESPONSE};
 use reqwest::{header, Client, RequestBuilder, Response};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     future::Future,
     net::SocketAddr,
-    path::Path,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tauri::State;
-use tokio::sync::{OnceCell, RwLock};
+use tokio::sync::OnceCell;
 
 const INVALID: &str = "无效的工作区地址或接口。";
 const OFFLINE: &str = "无法连接该工作区，请检查 Tailscale 和对方的远程联机状态。";
-const STORE_ERROR: &str = "无法安全访问此工作区的本地授权。";
 const BAD_REPLY: &str = "工作区响应无效或超过大小上限。";
 
 fn host(origin: &str) -> Result<&str, String> {
@@ -56,9 +48,9 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         (false, ["tasks"]) => &["project_id"],
         (false, ["sessions", _, "messages"]) => &["before_ordinal", "after_ordinal", "limit"],
         (false, ["sessions", _, "mailbox"]) => &["cursor", "limit"],
-        (false, ["status" | "hosts" | "running" | "agents" | "projects"])
+        (false, ["discover" | "status" | "hosts" | "running" | "agents" | "projects"])
         | (false, ["sessions" | "projects" | "tasks" | "requests", _])
-        | (true, ["pair" | "logout"])
+        | (true, ["access"])
         | (true, ["sessions", _, "mailbox" | "terminal-message" | "resume"])
         | (true, ["projects", _, "files"]) => &[],
         _ => return Err(INVALID.into()),
@@ -77,141 +69,6 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         return Err(INVALID.into());
     }
     Ok(())
-}
-
-fn valid_token(secret: &str) -> bool {
-    secret.len() == 64
-        && secret
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-enum Credential {
-    Read,
-    Save(String),
-    Forget,
-}
-
-// The desktop is the only writer. Serialize the short read/modify/publish
-// step, never unrelated network operations. Resolve only the known vault alias.
-fn credentials(home: &NoEndingHome, origin: &str, op: Credential) -> CliResult<Option<String>> {
-    static STORE: Mutex<()> = Mutex::new(());
-    let denied = || super::fail("client_store", STORE_ERROR);
-    let _guard = STORE.lock().map_err(|_| denied())?;
-    let _access = home.acquire_access()?;
-    let root = home.root.canonicalize()?;
-    let dir = vault::physical(&root, Path::new("runtime/remote"));
-    let parent = dir.parent().ok_or_else(denied)?;
-    if parent.canonicalize()? != parent {
-        return Err(denied());
-    }
-    if !dir.try_exists()? {
-        if !matches!(op, Credential::Save(_)) {
-            return Ok(None);
-        }
-        std::fs::create_dir(&dir).or_else(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        })?;
-    }
-    if dir.canonicalize()? != dir || !dir.symlink_metadata()?.is_dir() {
-        return Err(denied());
-    }
-    let path = dir.join("clients.json");
-    #[cfg(windows)]
-    let _pin = crate::platform::file_lock::pin_store(&path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if dir.metadata()?.mode() & 0o077 != 0 {
-            transport::private_dir(&dir)?;
-        }
-    }
-    let mut records: BTreeMap<String, String> = match path.symlink_metadata() {
-        Ok(meta) => {
-            if !meta.is_file() || meta.len() > 1024 * 1024 {
-                return Err(denied());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
-                    return Err(denied());
-                }
-            }
-            #[cfg(target_os = "macos")]
-            let bytes = {
-                use std::{
-                    io::Read,
-                    os::unix::fs::{MetadataExt, OpenOptionsExt},
-                };
-                let file = std::fs::File::options()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(&path)?;
-                let current = file.metadata()?;
-                if current.dev() != meta.dev()
-                    || current.ino() != meta.ino()
-                    || current.nlink() != 1
-                    || current.mode() & 0o077 != 0
-                {
-                    return Err(denied());
-                }
-                let mut bytes = vec![];
-                file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-                if bytes.len() > 1024 * 1024 {
-                    return Err(denied());
-                }
-                bytes
-            };
-            #[cfg(not(target_os = "macos"))]
-            let bytes = crate::platform::file_lock::read_control(&path)?;
-            serde_json::from_slice(&bytes)?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => return Err(e.into()),
-    };
-    if records
-        .iter()
-        .any(|(key, value)| host(key).is_err() || !valid_token(value))
-    {
-        return Err(denied());
-    }
-    let previous = records.remove(origin);
-    match op {
-        Credential::Read => return Ok(previous),
-        Credential::Forget if previous.is_none() => return Ok(None),
-        Credential::Forget => {}
-        Credential::Save(secret) => {
-            if !valid_token(&secret) {
-                return Err(denied());
-            }
-            records.insert(origin.to_owned(), secret);
-        }
-    }
-    let encoded = serde_json::to_string(&records)?;
-    if encoded.len() > 1024 * 1024 {
-        return Err(denied());
-    }
-    transport::publish_private(&path, &encoded)?;
-    Ok(previous)
-}
-
-// A late pairing must not restore a forgotten token. Reads for the same
-// workspace run concurrently, and a slow peer never holds another peer's gate.
-fn gate(origin: &str) -> Result<Arc<RwLock<()>>, String> {
-    static GATES: Mutex<BTreeMap<String, Weak<RwLock<()>>>> = Mutex::new(BTreeMap::new());
-    let mut gates = GATES.lock().map_err(|_| STORE_ERROR)?;
-    gates.retain(|_, v| v.strong_count() != 0);
-    if let Some(lock) = gates.get(origin).and_then(Weak::upgrade) {
-        return Ok(lock);
-    }
-    let lock = Arc::new(RwLock::new(()));
-    gates.insert(origin.to_owned(), Arc::downgrade(&lock));
-    Ok(lock)
 }
 
 async fn network() -> Result<tailscale::Status, String> {
@@ -244,7 +101,6 @@ fn request(
     origin: &str,
     path: &str,
     body: Option<Vec<u8>>,
-    token: Option<&str>,
 ) -> Result<RequestBuilder, String> {
     let addresses: Vec<_> = status
         .client_addresses(origin)
@@ -266,7 +122,7 @@ fn request(
         .build()
         .map_err(|_| OFFLINE)?;
     let url = format!("{origin}{API_PREFIX}{}", &path[1..]);
-    let mut builder = match body {
+    let builder = match body {
         None => client.get(url),
         Some(bytes) => client
             .post(url)
@@ -275,9 +131,6 @@ fn request(
     }
     .header(header::ORIGIN, "tauri://localhost")
     .header("X-NoEnding-Client", "v1");
-    if let Some(token) = token {
-        builder = builder.bearer_auth(token);
-    }
     Ok(builder)
 }
 
@@ -315,7 +168,6 @@ async fn envelope(mut response: Response) -> Result<Value, String> {
 }
 
 async fn perform<F: Future<Output = Result<Response, String>>>(
-    home: &NoEndingHome,
     origin: &str,
     path: &str,
     body: Option<Value>,
@@ -335,80 +187,34 @@ async fn perform<F: Future<Output = Result<Response, String>>>(
     if bytes.as_ref().is_some_and(|v| v.len() > MAX_BODY) {
         return Err(INVALID.into());
     }
-    let lock = gate(origin)?;
-    let pairing = path == "/pair";
-    let logout = path == "/logout";
-    let (_write, _read) = if pairing || logout {
-        (Some(lock.write().await), None)
-    } else {
-        (None, Some(lock.read().await))
-    };
-    // An old page cannot remove a replacement device's local grant. If it
-    // specifies the device, wait for the server to confirm before detaching.
-    let token = if pairing {
-        None
-    } else {
-        credentials(
-            home,
-            origin,
-            if logout && device_id.is_none() {
-                Credential::Forget
-            } else {
-                Credential::Read
-            },
-        )
-        .map_err(|_| STORE_ERROR)?
-    };
-    if !pairing && path != "/status" && token.is_none() {
-        return Ok(
-            json!({"ok":false,"error":{"code":"unauthorized","message":"请先完成桌面设备授权。"}}),
-        );
+    let net = discover.await?;
+    if !net.network.has_site(origin) {
+        return Err(OFFLINE.into());
     }
-    let mut builder = request(&discover.await?, origin, path, bytes, token.as_deref())?;
+    let mut builder = request(&net, origin, path, bytes)?;
     if let Some(id) = device_id {
         builder = builder.header("X-NoEnding-Device", id);
     }
     let reply = envelope(send(builder).await?).await?;
-    if pairing && reply["ok"] == true {
-        let secret = reply["data"]["token"]
-            .as_str()
-            .filter(|s| valid_token(s))
-            .ok_or(BAD_REPLY)?;
-        if reply["data"]["state"] != "pending" {
-            return Err(BAD_REPLY.into());
-        }
-        credentials(home, origin, Credential::Save(secret.into())).map_err(|_| STORE_ERROR)?;
-        return Ok(json!({"ok":true,"data":{"state":"pending"}}));
-    }
-    if reply.get("token").is_some()
-        || reply["data"].get("token").is_some()
-        || token
-            .as_ref()
-            .is_some_and(|secret| reply.to_string().contains(secret))
-    {
+    if reply.get("token").is_some() || reply["data"].get("token").is_some() {
         return Err(BAD_REPLY.into());
-    }
-    if logout && device_id.is_some() && reply["ok"] == true && reply["data"]["logged_out"] == true {
-        credentials(home, origin, Credential::Forget).map_err(|_| STORE_ERROR)?;
     }
     Ok(reply)
 }
 
 #[tauri::command]
 pub(crate) async fn remote_client_hosts() -> Result<Vec<String>, String> {
-    Ok(network().await?.client_origins())
+    Ok(network().await?.network.candidates())
 }
 
 #[tauri::command]
 pub(crate) async fn remote_client_request(
-    remote: State<'_, RemoteState>,
     origin: String,
     path: String,
     body: Option<Value>,
     device_id: Option<String>,
 ) -> Result<Value, String> {
     perform(
-        &remote.home,
         &origin,
         &path,
         body,
@@ -417,22 +223,6 @@ pub(crate) async fn remote_client_request(
         |request| async { request.send().await.map_err(|_| OFFLINE.to_owned()) },
     )
     .await
-}
-
-#[tauri::command]
-pub(crate) async fn remote_client_forget(
-    remote: State<'_, RemoteState>,
-    origin: String,
-) -> Result<(), String> {
-    forget(&remote.home, &origin).await
-}
-
-async fn forget(home: &NoEndingHome, origin: &str) -> Result<(), String> {
-    host(origin)?;
-    let lock = gate(origin)?;
-    let _write = lock.write().await;
-    credentials(home, origin, Credential::Forget).map_err(|_| STORE_ERROR)?;
-    Ok(())
 }
 
 #[cfg(test)]

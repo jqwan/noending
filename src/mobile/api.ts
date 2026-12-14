@@ -19,9 +19,9 @@ export function unwrap<T>(json: Envelope, status?: number): T {
   return json.data as T;
 }
 
-export async function fetchRemote<T>(path: string, body?: unknown, client?: { origin: string; token?: string }, device?: string): Promise<T> {
+export async function fetchRemote<T>(path: string, body?: unknown, client?: { origin: string }, device?: string): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  const timeout = window.setTimeout(() => controller.abort(), path === "/discover" ? 3500 : 12000);
   try {
     const response = await fetch((client?.origin ?? "") + endpoint + path, {
       method: body === undefined ? "GET" : "POST", credentials: client ? "omit" : "same-origin",
@@ -30,7 +30,6 @@ export async function fetchRemote<T>(path: string, body?: unknown, client?: { or
         ...(device && { "X-NoEnding-Device": device }),
         ...(body !== undefined && { "Content-Type": "application/json" }),
         ...(client && { "X-NoEnding-Client": "v1" }),
-        ...(client?.token && { Authorization: "Bearer " + client.token }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -53,8 +52,8 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     hosts: () => request("/hosts"),
     files: (id, body) => request("/projects/" + enc(id) + "/files", body),
     status: () => request("/status"),
-    pair: (code, name) => request("/pair", { code, name }),
-    logout: () => request("/logout", {}),
+    discover: () => request("/discover"),
+    requestAccess: () => request("/access", {}),
     running: () => request("/running"),
     agents: () => request("/agents"),
     sessions: projectId => request("/sessions" + query({ project_id: projectId, limit: 100 })),

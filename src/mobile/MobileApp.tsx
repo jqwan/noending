@@ -275,48 +275,36 @@ function HomeScreenSteps() {
   return <ul className="mobile-install-steps">
     <li><strong>iPhone</strong> · Safari 的分享菜单 → 添加到主屏幕。如有“作为 Web App 打开”选项请开启。</li>
     <li><strong>Android</strong> · 浏览器菜单 → 安装应用、添加应用到主屏幕或创建快捷方式。</li>
-    <li>主屏幕首次打开若需授权，请重新配对。应用仅在前台更新。</li>
+    <li>打开前请保持 Tailscale 已连接。应用仅在前台更新。</li>
   </ul>;
 }
 
-function PairView({ api, status, reconnect, online, desktop, initialCode }: { initialCode?: string; desktop?: boolean; api: MobileApi; status: Status; reconnect: () => void; online: boolean }) {
-  const [code, setCode] = useState(initialCode ?? ""); const [name, setName] = useState("");
-  const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
-  const submitting = useRef(false);
-  const [submitted, setSubmitted] = useState(false);
-  const pending = status.pairing_state === "pending" || submitted && status.pairing_state === "none";
-  const deviceName = name.trim();
-  const nameTooLong = Array.from(deviceName).length > 64;
-  const validCode = /^[0-9A-F]{8}$/.test(code);
-  const canPair = validCode && !!deviceName && !nameTooLong;
-  useEffect(() => { if (status.pairing_state === "denied" || status.pairing_state === "expired") setSubmitted(false); }, [status.pairing_state]);
+function AccessView({ api, status, reconnect, online }: {
+  api: MobileApi; status: Status; reconnect: () => void; online: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const state = status.pairing_state;
+  const pending = state === "pending";
+  const text = pending ? "请在目标电脑的「远程联机」中确认设备，获准后将自动进入。"
+    : state === "disabled" ? "在目标电脑的「远程联机」中开启「允许同账号设备直连」，即可自动进入。"
+    : state === "denied" ? "此设备已被阻止。可在目标电脑的「设备访问」中恢复。"
+    : "此设备使用其他 Tailscale 账号。申请后，请工作区所有者确认你的账号和设备。";
   return <main className="mobile-pair">
-    <div className="mobile-pair-icon"><Icon name={pending ? "clock" : "lock"} /></div>
-    <h1>{pending ? "等待电脑确认" : "授权此设备"}</h1>
-    <p className="muted">{pending ? "请在电脑上确认设备，手机会自动进入。" : "手机接入同一 Tailscale 私网后，在电脑「设置 → 远程联机 → 添加设备」生成配对码。"}</p>
-    {status.pairing_state === "denied" && <Notice tone="warning">电脑拒绝了本次配对，请重新生成配对码。</Notice>}
-    {status.pairing_state === "expired" && <Notice tone="warning">配对已过期，请重新生成配对码。</Notice>}
+    <div className="mobile-pair-icon"><Icon name={pending ? "clock" : "shield"} /></div>
+    <h1>{pending ? "等待确认" : state === "denied" ? "访问受限" : "连接工作区"}</h1>
+    <p>{text}</p>
     <NoticeError error={error} />
-    {!pending && <form className="mobile-pair-form" onSubmit={async e => {
-      e.preventDefault(); if (submitting.current || !online || !canPair) return;
-      submitting.current = true; setBusy(true); setError("");
-      try { await api.pair(code, deviceName); setCode(""); setSubmitted(true); reconnect(); }
-      catch (e) { setError(e instanceof Error ? e.message : "配对失败"); reconnect(); }
-      finally { setBusy(false); submitting.current = false; }
-    }}>
-      <label>设备名称<input type="text" value={name} placeholder="例如我的手机" autoComplete="off" onChange={e => setName(e.target.value)} maxLength={128} aria-invalid={nameTooLong} /></label>
-      {nameTooLong && <p className="danger small">设备名称最多 64 个字符。</p>}
-      <label>配对码<input className="mobile-pair-code" type="text" value={code} placeholder="8 位配对码" maxLength={32} aria-invalid={!!code && !validCode} autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false}
-        onChange={e => setCode(e.target.value.replace(/\s+/g, "").toUpperCase())} /></label>
-      {code && !validCode && <span className="muted small">请输入 8 位数字或字母 A–F。</span>}
-      <button className="btn primary" type="submit" disabled={busy || !online || !canPair}>{busy ? "正在请求…" : "请求配对"}</button>
-    </form>}
-    {pending && <><button className="btn" onClick={reconnect}>查看确认状态</button>{status.pairing_state === "none" && <button className="btn" onClick={() => setSubmitted(false)}>重新配对</button>}</>}
-    {!desktop && <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>}
+    {state === "none" ? <button className="btn primary" disabled={!online || busy} onClick={async () => {
+      setBusy(true); setError("");
+      try { await api.requestAccess(); reconnect(); }
+      catch (e) { setError(e instanceof Error ? e.message : "申请失败，请重试。"); }
+      finally { setBusy(false); }
+    }}>{busy ? "正在申请…" : "申请访问"}</button> :
+      <button className="btn" disabled={!online} onClick={reconnect}>刷新状态</button>}
   </main>;
 }
 
-// The desktop dialog module also imports the Tauri client. Keep this build browser-only.
 function MobileDialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -336,9 +324,9 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
   </dialog>;
 }
 
-function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceName, memory, files, desktop }: ViewProps & { desktop?: boolean; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; onLogout: () => void; deviceName: string | null }) {
+function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, desktop }: ViewProps & { desktop?: boolean; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
   // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
-  // Old entries cannot name a route after logout, re-pairing or a full reload.
+  // Old entries cannot name a route after access changes or a full reload.
   const [navigationId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
   const entries = useRef<Route[]>([memory.route ?? { kind: "session" }]);
   const position = useRef(0);
@@ -347,7 +335,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
   const scroller = useRef<HTMLElement>(null);
   const scrollTops = useRef(memory.positions);
   useLayoutEffect(() => { memory.route = route; }, [route, memory]);
-  const [dialog, setDialog] = useState<"connection" | "logout" | "discard" | null>(null);
+  const [dialog, setDialog] = useState<"connection" | "discard" | null>(null);
   const leavingOverlay = useRef(false);
   const routeKey = `${route.kind}:${route.id ?? ""}`;
   const intents = useIntent(api, epoch, online, onError, onRefresh);
@@ -487,14 +475,6 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
       {!desktop && <details className="mobile-install-guide"><summary>添加到主屏幕</summary><HomeScreenSteps /></details>}
       <div className="mobile-dialog-actions">
         <button className="btn" onClick={() => { closeDialog(); onRefresh(); }}><Icon name="refresh" />重新检测</button>
-        <button className="btn ghost danger" onClick={() => setDialog("logout")}>退出授权</button>
-      </div>
-    </MobileDialog>}
-    {dialog === "logout" && <MobileDialog title="退出此设备的授权？" onClose={closeDialog}>
-      <p>此设备下次访问时需要重新配对。</p>
-      <div className="mobile-dialog-actions">
-        <button className="btn" onClick={closeDialog}>取消</button>
-        <button className="btn danger" onClick={() => { closeDialog(); onLogout(); }}>退出授权</button>
       </div>
     </MobileDialog>}
     {dialog === "discard" && intents.record && <MobileDialog title="结束待确认操作？" onClose={closeDialog}>
@@ -507,8 +487,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, onLogout, deviceNam
     </MobileDialog>}
   </div>;
 }
-export default function MobileApp({ api = mobileApi, memory: saved, onState, desktop, initialCode }: {
-  initialCode?: string;
+export default function MobileApp({ api = mobileApi, memory: saved, onState, desktop }: {
   api?: MobileApi; memory?: WorkspaceMemory; desktop?: boolean; onState?: (state: Connection) => void;
 }) {
   const [memory] = useState(() => saved ?? createMemory());
@@ -517,11 +496,9 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   const [connection, setConnection] = useState<"checking" | "online" | "offline">("checking");
   const [epoch, setEpoch] = useState(0);
   const [error, setError] = useState("");
-  const loggingOut = useRef(false);
 
   const active = useRef(false); const inFlight = useRef(false); const dirty = useRef(false); const version = useRef(0);
   const reconnect = useCallback((verify = false) => {
-    if (loggingOut.current) return;
     if (verify) { version.current++; setConnection("checking"); }
     dirty.current = true;
     if (inFlight.current) return;
@@ -590,13 +567,9 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
     {status?.authorized && <Workspace memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={() => reconnect(true)}
-      deviceName={status.device_name} onLogout={async () => {
-        loggingOut.current = true; version.current++; setConnection("checking");
-        try { await bound.logout(); reset(); setStatus(null); } catch (e) { setError(e instanceof Error ? e.message : "退出失败"); }
-        finally { loggingOut.current = false; reconnect(true); }
-      }} />}
+      deviceName={status.device_name} />}
     {online && status && !status.authorized && <><header className="mobile-header"><BrandLockup cap={19} /><span className="badge">远程联机</span></header>
-      <PairView initialCode={initialCode} desktop={desktop} api={api} status={status} reconnect={() => reconnect()} online={online} /></>}
+      <AccessView api={api} status={status} reconnect={() => reconnect()} online={online} /></>}
     {!online && <main className="mobile-offline" aria-live="polite">
       <BrandLockup cap={19} /><h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
       {error && <Notice tone="warning">{error}</Notice>}

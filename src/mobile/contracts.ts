@@ -24,7 +24,7 @@ export type LettersPage = { items: Letter[]; next_cursor: number | null; unread:
 export type Status = {
   authorized: boolean;
   allow_project_files?: boolean;
-  pairing_state: "none" | "pending" | "approved" | "expired" | "denied";
+  pairing_state: "none" | "pending" | "approved" | "disabled" | "denied";
   device_name: string | null;
   device_id?: string | null;
 };
@@ -50,8 +50,8 @@ export interface MobileApi {
   hosts?(): Promise<string[]>;
   files?(id: string, request: FileRequest): Promise<FileResult>;
   status(): Promise<Status>;
-  pair(code: string, name: string): Promise<{ state: "pending" }>;
-  logout(): Promise<unknown>;
+  discover(): Promise<{ service: string; version: number }>;
+  requestAccess(): Promise<Status>;
   running?(): Promise<Session[]>;
   agents(): Promise<Agent[]>;
   sessions(projectId?: string): Promise<Session[]>;

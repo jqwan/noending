@@ -5,7 +5,7 @@ import { MobileError } from "./contracts";
 afterEach(() => vi.unstubAllGlobals());
 const good = (data: unknown) => new Response(JSON.stringify({ ok: true, data }), { status: 200 });
 
-it("uses the independent same-origin API paths, no cache and cookie-only authentication", async () => {
+it("uses the independent same-origin API paths, no cache and no reusable token", async () => {
   const fetcher = vi.fn().mockImplementation(async () => good({ authorized: true }));
   vi.stubGlobal("fetch", fetcher);
   await mobileApi.status();
@@ -22,9 +22,9 @@ it("uses the independent same-origin API paths, no cache and cookie-only authent
   await mobileApi.sendMessage({ request_id: "direct", kind: "session", target: "session/id", action: "message", delivery: "steer" }, "直接消息");
   expect(fetcher.mock.calls[3][0]).toBe("/api/v1/sessions/session%2Fid/terminal-message");
   expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({ request_id: "direct", body: "直接消息", delivery: "steer" });
-  await mobileApi.pair("ABCD", "手机");
-  expect(fetcher.mock.calls[4][0]).toBe("/api/v1/pair");
-  expect(JSON.parse(fetcher.mock.calls[4][1].body)).toEqual({ code: "ABCD", name: "手机" });
+  await mobileApi.requestAccess();
+  expect(fetcher.mock.calls[4][0]).toBe("/api/v1/access");
+  expect(JSON.parse(fetcher.mock.calls[4][1].body)).toEqual({});
 });
 
 it("distinguishes a server rejection, a missing receipt and lost connection", async () => {

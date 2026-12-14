@@ -71,12 +71,6 @@ dialog.workspace-layer {
 .workspace-state[data-state="unauthorized"]::before { background: var(--danger); }
 .workspace-state[data-state="checking"]::before { background: var(--accent); }
 .workspace-option .btn.workspace-remove:hover:not(:disabled) { color: var(--danger); background: var(--danger-wash); }
-.workspace-add { display: grid; gap: var(--space-md); grid-template-columns: minmax(0, 1fr); }
-.workspace-add > :is(div:not(.modal-actions), label) { display: grid; gap: var(--space-icon); min-width: 0; }
-.workspace-add .modal-actions { margin-top: var(--space-xs); }
-.workspace-address-label { display: flex; align-items: center; justify-content: space-between; }
-.workspace-add .workspace-code:not(:placeholder-shown) { font-family: var(--mono); letter-spacing: .14em; }
-.workspace-address-label select { width: 8em; background: var(--bg-surface); }
 .workspace-layer .notice { margin-bottom: var(--space-md); }
 
 @media (max-width: 600px), (pointer: coarse) {
@@ -88,3 +82,10 @@ dialog.workspace-layer {
   .workspace-layer .modal-actions > :only-child { width: 100%; }
   .workspace-layer .modal-header { padding-block: var(--space-sm); margin-top: calc(-1 * var(--space-sm)); }
 }
+
+.workspace-options + .workspace-options {
+  border-top: 1px solid var(--border);
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+}
+.workspace-options > [role="status"] { padding: var(--space-xs) var(--space-sm); }

@@ -8,10 +8,10 @@ import "../styles/global.css";
 import "../styles/components.css";
 import "./mobile.css";
 
-// The QR fragment never reaches the HTTP server, logs or cache keys.
-const initialCode = /^#pair=([0-9A-F]{8})$/i.exec(location.hash)?.[1].toUpperCase();
+// Previous versions saved personal tokens in this database.
+try { indexedDB.deleteDatabase("noending.devices"); } catch { /* storage disabled */ }
 if (location.hash.startsWith("#pair=")) history.replaceState(null, "", location.pathname);
-ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><WorkspaceHub provider={browserProvider(mobileApi)} initialCode={initialCode} /></React.StrictMode>);
+ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><WorkspaceHub provider={browserProvider(mobileApi)} /></React.StrictMode>);
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   void navigator.serviceWorker.register("/mobile/sw.js", { scope: "/mobile/" }).catch(() => {
