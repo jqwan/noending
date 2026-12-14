@@ -1,6 +1,7 @@
 //! The transport belongs to one Home and one wire revision. A desktop update
 //! (including swapping debug/release) must not invalidate an open MCP process.
 use super::*;
+use crate::external_session::mcp_config::config_conflict;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use super::CONNECTOR_REVISION as REVISION;
