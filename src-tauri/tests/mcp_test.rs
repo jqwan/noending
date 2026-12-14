@@ -206,7 +206,7 @@ fn restricted_terminal_contract(program: &std::ffi::OsStr, legacy_revision: Opti
 }
 
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     let fixture = Fixture::new();
     let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
@@ -230,7 +230,11 @@ fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     );
     assert_eq!(
         client.call_with_meta("session_identity", args, metadata("one", "one"))["error"]["code"],
-        "service_stopped",
+        if cfg!(windows) {
+            "session_access_required"
+        } else {
+            "service_stopped"
+        },
     );
 }
 
@@ -249,9 +253,7 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
     let cases = [
         #[cfg(windows)]
         ("qoder_windows", qoder(other), qoder(root)),
-        #[cfg(target_os = "macos")]
         ("qoder_cn", qoder(other), qoder(root)),
-        #[cfg(target_os = "macos")]
         (
             "antigravity",
             json!({"antigravity.google/conversation_id": root}),
@@ -260,7 +262,6 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
                 "antigravity.google/conversation_id": other,
             }),
         ),
-        #[cfg(target_os = "macos")]
         (
             "workbuddy",
             json!({"workbuddy.ai/conversationId": root}),
@@ -305,7 +306,7 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
 }
 
 #[test]
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn unsupported_zcode_desktop_connector_cannot_start_mcp() {
     let fixture = Fixture::new();
     let output = fixture
@@ -561,12 +562,26 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
                 "agent_health",
                 "agent_list",
                 "agent_publish",
+                "agent_rename",
                 "agent_self",
                 "agent_session_start",
                 "agent_session_status",
                 "agent_templates",
             ]
         );
+        let rename = tools
+            .iter()
+            .find(|tool| tool["name"] == "agent_rename")
+            .unwrap();
+        assert_eq!(
+            rename["inputSchema"]["required"],
+            json!(["id", "name", "revision"])
+        );
+        assert_eq!(
+            rename["inputSchema"]["properties"]["request_id"]["type"],
+            "string"
+        );
+        assert_eq!(rename["annotations"]["readOnlyHint"], false);
         let member_start = tools
             .iter()
             .find(|tool| tool["name"] == "agent_session_start")
@@ -2936,6 +2951,7 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
         .collect();
     for tool in [
         "agent_self",
+        "agent_rename",
         "mailbox_peers",
         "mailbox_list",
         "mailbox_mark",
@@ -2953,6 +2969,10 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     assert!(!names.contains("team_delegations"));
     for (tool, arguments) in [
         ("session_identity", json!({})),
+        (
+            "agent_rename",
+            json!({"id":noending_lib::storage::new_id(),"name":"未核验","revision":"fake"}),
+        ),
         ("mailbox_list", json!({"session":session})),
         ("team_show", json!({})),
         (
@@ -2998,6 +3018,10 @@ fn desktop_support_is_automatic_for_new_and_previously_disabled_tools() {
     let tools = [
         (AgentTool::Codex, "codex-windows-desktop-mailbox"),
         (AgentTool::Qoder, "qoder-windows-desktop-mailbox"),
+        (AgentTool::Dsh, "dsh-desktop-session"),
+        (AgentTool::ZCode, "zcode-native-session"),
+        (AgentTool::Antigravity, "antigravity-native-session"),
+        (AgentTool::WorkBuddy, "workbuddy-native-session"),
     ];
     for legacy in [false, true] {
         if legacy {
@@ -4425,7 +4449,7 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
     );
     assert_eq!(options.tool, "codex");
     assert!(options.runtime.is_none());
-    assert_eq!(PathBuf::from(options.cwd), archive);
+    assert_eq!(PathBuf::from(options.cwd).canonicalize().unwrap(), archive);
     let prompt = options.message.unwrap();
     assert!(
         prompt.contains(&caller) && prompt.contains(&chief) && prompt.ends_with(message),

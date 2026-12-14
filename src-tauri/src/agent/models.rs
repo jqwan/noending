@@ -67,6 +67,16 @@ pub(crate) struct PublishCard {
     pub contacts: Vec<CardContact>,
 }
 
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RenameAgent {
+    /// Your own stable ID, or another active agent's ID for the workspace chief.
+    pub id: String,
+    pub name: String,
+    /// Public card revision from agent_get, not the team revision.
+    pub revision: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectAgent {
     pub agents: AgentFile,

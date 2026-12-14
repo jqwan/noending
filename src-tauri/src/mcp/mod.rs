@@ -243,9 +243,9 @@ impl ServerHandler for Server {
                 ErrorData::invalid_params(format!("Unknown tool: {}", request.name), None)
             })?;
         let args = Value::Object(request.arguments.unwrap_or_default());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let turn = self.backend.connector().and_then(|c| {
-            use crate::external_session::native_desktop::external_cli::Turn;
+            use crate::external_session::turn::Turn;
             let m = &context.meta;
             if c.host() == ExternalHost::Antigravity
                 && m.get("antigravity.google/conversation_id")?
@@ -317,7 +317,7 @@ impl ServerHandler for Server {
                     Backend::Desktop { home, connector } => connector.call(
                         &home,
                         external.ok_or_else(|| connector.host().access_required())?,
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(windows, target_os = "macos"))]
                         turn,
                         command,
                         id,

@@ -54,7 +54,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
-| 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish` |
+| 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish`、`agent_rename` |
 | 团队调度和任免 | `team_show`、`team_add_member`、`team_remove_member`、`agent_session_start`、`team_appoint`、`team_dismiss`、`team_transfer` |
 | 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
@@ -149,13 +149,14 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。用户在终端右侧栏发送消息时，直接提交正文而非写入信箱，可选排队发送或立即插队；手机端同样支持。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
-### macOS 系统终端中的会话
+### macOS 和 Windows 系统终端中的会话
 
 在本机先完成运行工具的初始化，让 NoEnding 后台能找到命令及其原生数据目录。启动同一 Home 的 NoEnding 时，后台会为已识别的 Codex 和 Antigravity CLI 准备各自的受管 MCP 配置。照常在系统终端运行 `codex` 或 `agy`，也可以恢复原生会话。无需包装命令、别名或逐条配对。若工具提示确认 MCP 或写入操作，请按工具自己的流程处理。
 
 在会话内调用 `session_identity {}` 确认 NoEnding ID。同一工具的同一条可核验原生记录沿用同一 ID。每次调用都核对宿主签名、直接连接的双向标准流、当前请求元数据、正在写入的原生记录和所属项目。内嵌终端继续使用独立终端凭证，两种外部入口分别核实来源。核验后统一按当前会话、项目及任命检查权限。外部接入不启用终端托管或自动唤醒，NoEnding 也不会限制系统终端的本地文件访问。
 
-- 已验证 Codex CLI 0.177.3 和 agy 1.5.30 的根会话。Codex 要求当前轮次、调用及参数能在原生记录末尾 8 MiB 内核对，agy 要求根会话与当前会话一致。分支、缺少记录、工作目录不一致、已撤权或元数据不足时拒绝访问。无交互的命令可能被工具本身取消写操作。
+- macOS 已验证 Codex CLI 0.177.3 和 agy 1.5.30 的根会话。Codex 要求当前轮次、调用及参数能在原生记录末尾 8 MiB 内核对，agy 要求根会话与当前会话一致。分支、缺少记录、工作目录不一致、已撤权或元数据不足时拒绝访问。无交互的命令可能被工具本身取消写操作。
+- Windows 通过系统管道核对与 `ne` 直连的签名程序，再核对该进程正在写入的原生记录、当前调用与项目路径。Codex 核对当前活动卷，agy 核对根会话、产物目录和会话数据库。多个进程同时占用同一份记录、无法确定当前记录或原生目录不在已登记的数据源中时会拒绝授权。外部终端连接不会点亮桌面应用的「已连接」状态。
 - Claude Code 2.1.304 和 Pi 1.7.0 的实测 MCP 调用缺少可核验的原生会话 ID。需要会话权限时请使用 NoEnding 内嵌终端。直接从外部 shell 执行 `ne` 也不会获得宿主身份。
 - macOS 升级受管连接器时保留已经运行的旧连接。v2 仅接受桌面核验，v3 起可核验受支持的外部 CLI。缺少工作区工具时，先查 `workspace_tools`。若要更新宿主的原生列表，先让 NoEnding 后台完成启动，再在工具中重新加载受管 MCP 服务，或退出对应 CLI 后用原命令恢复原会话。Codex 的服务名是 `noending_mailbox`，agy 的服务名是 `noending_session_mailbox`。若工具自带常驻服务仍缓存旧配置，请在保存工作后通过工具自己的管理入口重启该服务。无需删除会话、重建 Home 或关闭其他桌面应用。
 - 自定义同名配置冲突时后台会保留用户配置。请先核对该服务的命令、Home 和是否启用。不要把其他会话 ID、环境变量或钩子输出当作调用凭证。
@@ -178,7 +179,13 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。NoEnding 启动时会更新已有的受管配置。首次安装或连接器协议升级后，正在运行的工具可能需要重新加载连接器或重开应用。WorkBuddy 可能要求在「自定义连接器」中信任 `noending_session_mailbox`。
 
-Windows 支持 Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版。从 NoEnding 会话选择「在桌面应用中继续」，再在应用中选定目标会话。如果确认当前只有一个未授权的应用实例，可以选择「直接打开」「重启并授权」或「取消」。ChatGPT 通过已注册的应用入口启动并沿用当前用户的登录配置。Store 更新后，NoEnding 按应用包族识别实际启动的版本，并使用该版本随附的后端核验连接。Qoder 每次冷启动会校验发布者签名的更新清单和运行文件，调用时核对应用实例及两个宿主会话标识。
+在 Windows 上启动 NoEnding 时，后台会为已初始化的 Codex 和 agy 检查受管 MCP 配置。Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版也可以在应用已从外部启动后核验。显式指定 `NOENDING_HOME` 时跳过自动配置。配置更新后可能需要在应用中重新加载 MCP 或重新打开应用。
+
+从开始菜单直接打开的 ChatGPT 也可接入。NoEnding 会核验唯一运行的 Store 应用实例、随包后端或其完全相同的副本、进程关系、连接器与标准输入输出管道。单独运行的 CLI 或自行传入的 `threadId` 无法取得桌面授权。若无法核验，可从 NoEnding 会话选择「在桌面应用中继续」。确认只有一个未授权的应用实例时，可选择「直接打开」「重启并授权」或「取消」。Qoder 每次冷启动会校验发布者签名的更新清单和运行文件，调用时核对应用实例及两个宿主会话标识。
+
+Windows 首次接入 ZCode、DeepSeek Harness、Qoder CN、Antigravity 桌面或 WorkBuddy 时，在 NoEnding 选择「在桌面应用中继续」。应用需已注册对应的 Windows 打开方式，且可核验其桌面进程和会话组件。两种 Qoder 使用各自发布者签名的更新清单，授权只适用于对应版本的会话目录。
+
+ZCode、DeepSeek Harness、Antigravity 和 WorkBuddy 需要与实际安装内容匹配的厂商签名安装包。NoEnding 会查找本机更新缓存，只读取安装包，逐项核对程序与会话相关资源。缓存缺失时也可将同版官方安装包放入 `%LOCALAPPDATA%\NoEnding\installers`，文件名分别为 `zcode.exe`、`dsh.exe`、`antigravity.exe`、`workbuddy.exe`。不会自动下载或执行安装包。若无法验证签名、资源或进程归属，连接器拒绝调用。
 
 macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接缺少进程管理工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
 
@@ -190,10 +197,12 @@ macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。�
 | --- | --- | --- |
 | ChatGPT 中的 Codex | `threadId` | 定位目标会话 |
 | DeepSeek Harness | Cordis 工具执行上下文中的会话 ID | 在应用内选择会话，使用带 `noending_` 前缀的原生工具 |
-| ZCode 桌面（Apple 芯片） | MCP 请求上下文中的 `session_id` | 在 ZCode 中选择已同步的旧会话 |
-| Qoder CN（Apple 芯片） | 请求中的 `com.qoder/turnContext.sessionId` | 定位已同步的 Qoder CN 会话 |
-| Antigravity 桌面（Apple 芯片） | 请求中的 `antigravity.google/root_conversation_id` | 在 Antigravity 中选择已同步的桌面会话 |
-| WorkBuddy（Apple 芯片） | 请求中的 `workbuddy.ai/conversationId` | 定位已同步的 WorkBuddy 会话，首次使用时在自定义连接器中信任 `noending_session_mailbox` |
+| ZCode 桌面 | MCP 请求上下文中的 `session_id` | 在 ZCode 中选择已同步的旧会话 |
+| Qoder CN、Windows 上的 Qoder 国际版 | 请求中的 `com.qoder/turnContext.sessionId` 和 `com.qoder/sessionResourceContext.sessionId` | 在对应版本中打开已同步的会话 |
+| Antigravity 桌面 | 请求中的 `antigravity.google/root_conversation_id` | 在 Antigravity 中选择已同步的桌面会话 |
+| WorkBuddy | 请求中的 `workbuddy.ai/conversationId` | 定位已同步的 WorkBuddy 会话，首次使用时在自定义连接器中信任 `noending_session_mailbox` |
+
+表中 ZCode、Qoder CN、Antigravity 桌面和 WorkBuddy 的 macOS 适配面向 Apple 芯片设备。Windows 桌面应用需有正在运行的图形界面实例，窗口可最小化。
 
 NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件的签名资源。每次请求都检查当前桌面服务、连接器、应用进程链和双向通信管道，并根据运行工具及其提供的原生会话标识查找本工作区的未归档会话。权限取决于当前项目和现任职位。单独提交会话 ID、在命令行运行连接器或使用旧启动凭证都无法获得授权。应用更新后如果无法核验，仍可打开会话，工作区工具会拒绝请求。
 
@@ -218,6 +227,9 @@ macOS 连接器唤醒后台前会核对主程序的文件身份和签名。本�
 | `agent_get` | `{id}` |
 | `agent_self` | `{}` |
 | `agent_publish` | `{revision,intro,contacts,specialty?,request_id?}` |
+| `agent_rename` | `{id,name,revision,request_id?}` |
+
+更名前按用户授权核对 `session_permissions`。`agent_rename` 表示当前活跃档案会话可以自改，不要求在队。`agent_rename_all` 表示现任团队总负责人可为本工作区任一未归档智能体改名，包含非成员。项目或任务负责人没有额外的代改权限。使用目标 `agent_get` 返回的名片版本，不能使用团队版本。收到 `stale_revision` 时重读名片并用新的请求编号提交。更名保留 ID、任命、联系人和历史。`agent_publish` 不接受名称字段。
 
 仅可用已核验的档案会话更新自己的名片。省略 `specialty` 保留原专长，传空字符串可清除。先读 `agent_get`，提交最新版本、简介和**完整**联系会话列表。每项包含档案下未归档的 `session_id`、公开名称 `label`（1 至 32 字）、`responsibility`（1 至 120 字）和可选的 `is_default`。仅一条可设为默认，未指定时用首条。空数组撤下全部联系方式。
 

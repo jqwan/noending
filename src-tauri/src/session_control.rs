@@ -706,14 +706,14 @@ impl DesktopHost {
             .launch_status(host)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn refresh_desktop_configs(&self) {
         if let Some(external) = &self.external_sessions {
             external.refresh_desktop_configs();
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn prepare_native_desktop(
         &self,
         host: crate::external_session::ExternalHost,

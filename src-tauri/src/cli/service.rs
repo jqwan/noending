@@ -62,6 +62,7 @@ pub(crate) enum Command {
     MailboxWait(crate::mailbox::Wait),
     AgentCreate(crate::agent::AgentProfileInput),
     AgentPublish(crate::agent::PublishCard),
+    AgentRename(crate::agent::RenameAgent),
     AgentList {
         name: Option<String>,
     },
@@ -272,6 +273,7 @@ impl Command {
                 | TeamUpdatePosition(_)
                 | AgentCreate(_)
                 | AgentPublish(_)
+                | AgentRename(_)
                 | TeamAddMember(_)
                 | TeamRemoveMember(_)
                 | Freshness { .. }
@@ -317,6 +319,7 @@ impl Command {
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
                 | Self::AgentPublish(_)
+                | Self::AgentRename(_)
                 | Self::TeamUpdate(_)
                 | Self::TeamUpdatePosition(_)
                 | Self::TeamAddMember(_)
@@ -618,7 +621,8 @@ impl Service {
             Command::TeamShow => {
                 super::team::show(&self.db, &self.home, &self.verified_session(None)?)
             }
-            Command::TeamUpdate(_)
+            Command::AgentRename(_)
+            | Command::TeamUpdate(_)
             | Command::TeamUpdatePosition(_)
             | Command::TeamAddMember(_)
             | Command::TeamRemoveMember(_)
@@ -1250,6 +1254,17 @@ impl Service {
             return Err(CliError::new("invalid_arguments", "请求编号只支持写操作"));
         }
         let command = match command {
+            Command::AgentRename(ref input) => {
+                let session = self.verified_session(None)?;
+                return crate::agent::rename_as_session(
+                    &self.db,
+                    &self.home,
+                    &session,
+                    id,
+                    input,
+                    &serde_json::to_vec(&command)?,
+                );
+            }
             Command::SessionControl { command } => {
                 return crate::session_control::request(&self.home, command, Some(id.to_string()));
             }

@@ -1,6 +1,8 @@
 //! Windows desktop launches and MCP connector registration for Codex and Qoder.
 //! Process creation times and pipe ownership bind connectors to the launched instance.
 pub(crate) mod qoder;
+pub(crate) mod release;
+pub(crate) mod trust;
 use super::connector_process::ProcessIdentity;
 use crate::external_session::trusted_launch::LAUNCH_KEY_ENV;
 use sha2::{Digest, Sha256};
@@ -171,6 +173,37 @@ pub(crate) fn parent(pid: u32) -> Option<u32> {
         .iter()
         .find(|entry| entry.th32ProcessID == pid)
         .map(|entry| entry.th32ParentProcessID)
+}
+
+/// Only the host that created both pipes of the MCP transport may supply
+/// session metadata. An inherited terminal or a shell wrapper is insufficient.
+pub(crate) fn parent_owns_stdio(expected_image: &str) -> bool {
+    let Some(pid) = parent(std::process::id()) else {
+        return false;
+    };
+    if !process_image(pid).is_some_and(|path| {
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(expected_image))
+    }) {
+        return false;
+    }
+    [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()]
+        .into_iter()
+        .all(|handle| {
+            let mut owner = 0;
+            unsafe { GetNamedPipeServerProcessId(handle, &mut owner) != 0 && owner == pid }
+        })
+}
+
+fn codex_package(process: &OwnedHandle) -> bool {
+    let mut family = [0u16; 256];
+    let mut len = family.len() as u32;
+    (unsafe { GetPackageFamilyName(process.as_raw_handle(), &mut len, family.as_mut_ptr()) == 0 })
+        && family
+            .get(..len.saturating_sub(1) as usize)
+            .map(String::from_utf16_lossy)
+            .as_deref()
+            == Some(FAMILY)
 }
 
 fn processes() -> io::Result<Vec<PROCESSENTRY32W>> {
@@ -351,15 +384,8 @@ pub(crate) fn launch(apps: &[PathBuf], key: &str) -> io::Result<ProcessIdentity>
         }
         let process = OwnedHandle::from_raw_handle(info.hProcess);
         let thread = OwnedHandle::from_raw_handle(info.hThread);
-        let mut family = [0u16; 256];
-        let mut len = family.len() as u32;
         let identity = ProcessIdentity::for_pid(info.dwProcessId);
-        if GetPackageFamilyName(process.as_raw_handle(), &mut len, family.as_mut_ptr()) != 0
-            || family
-                .get(..len.saturating_sub(1) as usize)
-                .map(String::from_utf16_lossy)
-                .as_deref()
-                != Some(FAMILY)
+        if !codex_package(&process)
             || !Process::open(info.dwProcessId)
                 .and_then(|p| p.image())
                 .is_some_and(|image| apps.contains(&image))
@@ -459,11 +485,45 @@ fn same_backend(image: &Path, bundled: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Do not start the workspace service on behalf of an unrelated CLI.
+/// The service independently verifies the owner of the registration pipe.
+pub(crate) fn store_owns_stdio() -> bool {
+    parent_owns_stdio("codex.exe") && store_peer(std::process::id()).is_some()
+}
+
+pub(crate) fn registered_store_peer(
+    registration: &[u8],
+) -> Option<(ProcessIdentity, ProcessIdentity)> {
+    let (_pipe, connector) = pipe_owner(registration)?;
+    store_peer(connector)
+}
+
+/// A Store app started outside NoEnding has no launch ticket. Require the
+/// registered package in this logon session plus the same backend, connector
+/// and ancestry proofs used for a launch initiated by NoEnding.
+fn store_peer(connector: u32) -> Option<(ProcessIdentity, ProcessIdentity)> {
+    let apps = app_paths();
+    let instances = running_instances(&apps).ok()?;
+    let [gui] = instances.as_slice() else {
+        return None;
+    };
+    let process = Process::open(gui.pid())?;
+    if !codex_package(&process.handle) || !gui.is_live() {
+        return None;
+    }
+    let backend = verified_backend(connector, gui)?;
+    Some((gui.clone(), backend))
+}
+
 pub(crate) fn registered_backend(
     registration: &[u8],
     launched: &ProcessIdentity,
 ) -> Option<ProcessIdentity> {
     let (_pipe, connector) = pipe_owner(registration)?;
+    verified_backend(connector, launched)
+}
+
+fn verified_backend(connector: u32, launched: &ProcessIdentity) -> Option<ProcessIdentity> {
     // Use the package which owns this authorized instance. The Store may
     // already have registered the next version while the old GUI is still live.
     let gui = Process::open(launched.pid())?;
@@ -509,6 +569,19 @@ fn verify_ancestry(
     let backend_id = ProcessIdentity::for_pid(backend)?;
     // Electron may place one or more of its own utility processes between the GUI
     // and app-server. A shell, standalone CLI or different instance breaks the chain.
+    backend_ancestry(backend, &process, launched, app, &parents)?;
+    same_backend(&process.image()?, bundled)
+        .ok()?
+        .then_some(backend_id)
+}
+
+fn backend_ancestry(
+    backend: u32,
+    process: &Process,
+    gui: &ProcessIdentity,
+    app: &Path,
+    parents: &HashMap<u32, u32>,
+) -> Option<()> {
     let mut child = backend;
     let mut child_started = process.created;
     for _ in 0..8 {
@@ -517,10 +590,8 @@ fn verify_ancestry(
         if parent.created > child_started || parent.image()? != app {
             return None;
         }
-        if ProcessIdentity::for_pid(pid).as_ref() == Some(launched) {
-            return same_backend(&process.image()?, bundled)
-                .ok()?
-                .then_some(backend_id);
+        if ProcessIdentity::for_pid(pid).as_ref() == Some(gui) {
+            return Some(());
         }
         child = pid;
         child_started = parent.created;
@@ -582,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a running Microsoft Store ChatGPT desktop"]
+    #[ignore = "requires a running Microsoft Store ChatGPT desktop with its Codex backend"]
     fn registered_store_package_includes_the_running_chatgpt_image() {
         let paths = app_paths();
         let running = paths
@@ -593,11 +664,55 @@ mod tests {
                     .is_empty()
             })
             .unwrap();
-        assert!(running
+        let gui = running_instances(&paths).unwrap();
+        let [gui] = gui.as_slice() else {
+            panic!("expected one Store instance")
+        };
+        assert!(codex_package(&Process::open(gui.pid()).unwrap().handle));
+        let bundled = running
             .parent()
             .unwrap()
             .join("resources/codex.exe")
-            .is_file());
+            .canonicalize()
+            .unwrap();
+        let entries = processes().unwrap();
+        let parents: HashMap<_, _> = entries
+            .iter()
+            .map(|p| (p.th32ProcessID, p.th32ParentProcessID))
+            .collect();
+        assert!(entries.iter().any(|entry| {
+            let name = entry.szExeFile.split(|c| *c == 0).next().unwrap();
+            if !OsString::from_wide(name).eq_ignore_ascii_case("codex.exe") {
+                return false;
+            }
+            let pid = entry.th32ProcessID;
+            let Some(process) = Process::open(pid) else {
+                return false;
+            };
+            process
+                .image()
+                .is_some_and(|image| same_backend(&image, &bundled).unwrap_or(false))
+                && backend_ancestry(pid, &process, gui, running, &parents).is_some()
+        }));
+    }
+
+    #[test]
+    fn mcp_requires_both_pipes_from_the_same_parent() {
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe().unwrap();
+        let case = "NOENDING_TEST_STDIO_OWNER";
+        if let Ok(expected) = std::env::var(case) {
+            let name = exe.file_name().unwrap().to_str().unwrap();
+            assert_eq!(parent_owns_stdio(name), expected == "both");
+            assert!(!store_owns_stdio());
+            return;
+        }
+        for (kind, input) in [("both", Stdio::piped()), ("only-output", Stdio::null())] {
+            let output = Command::new(&exe)
+                .args(["--exact", "platform::windows_desktop::tests::mcp_requires_both_pipes_from_the_same_parent"])
+                .env(case,kind).stdin(input).stdout(Stdio::piped()).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
     }
 
     #[test]

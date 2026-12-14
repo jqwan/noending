@@ -32,23 +32,33 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
     let managed = current.as_ref().is_some_and(|entry| {
         // Upgrade only the exact connector for this Home, preserving all
         // unrelated or manually edited desktop registrations.
-        let root = Path::new(home);
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
-        let relative = Path::new("data/desktop-connector");
-        use super::native_desktop::{connector_revision, CONNECTOR_REVISION};
-        let dirs = [
-            canonical.join(relative),
-            root.join(relative),
-            crate::workspace::vault::physical(&canonical, relative),
-        ];
-        let revision = |path: &Path| dirs.iter().find_map(|dir| connector_revision(dir, path));
-        if revision(executable) == Some(CONNECTOR_REVISION)
-            && entry["executable"].as_str().is_some_and(|old| {
-                revision(Path::new(old)).is_some_and(|v| v < CONNECTOR_REVISION)
-                    && *entry == serde_json::json!({"home":home,"executable":old})
-            })
-        {
+        #[cfg(windows)]
+        if entry["executable"].as_str().is_some_and(|old| {
+            super::trusted_launch::managed_connector_path(old)
+                && *entry == serde_json::json!({"home":home,"executable":old})
+        }) {
             return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let root = Path::new(home);
+            let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+            let relative = Path::new("data/desktop-connector");
+            use super::native_desktop::{connector_revision, CONNECTOR_REVISION};
+            let dirs = [
+                canonical.join(relative),
+                root.join(relative),
+                crate::workspace::vault::physical(&canonical, relative),
+            ];
+            let revision = |path: &Path| dirs.iter().find_map(|dir| connector_revision(dir, path));
+            if revision(executable) == Some(CONNECTOR_REVISION)
+                && entry["executable"].as_str().is_some_and(|old| {
+                    revision(Path::new(old)).is_some_and(|v| v < CONNECTOR_REVISION)
+                        && *entry == serde_json::json!({"home":home,"executable":old})
+                })
+            {
+                return true;
+            }
         }
         crate::workspace::home::relocation::connectors::origins(home)
             .iter()
@@ -231,7 +241,12 @@ mod tests {
     fn bridge_binds_one_home_and_cannot_be_retargeted_by_a_second_workspace() {
         let profile = tempfile::tempdir().unwrap();
         let path = profile.path();
-        let executable = Path::new("/qa/data/desktop-connector/ne");
+        let initial = if cfg!(windows) {
+            path.join("ne.exe")
+        } else {
+            PathBuf::from("/qa/data/desktop-connector/ne")
+        };
+        let executable = initial.as_path();
         ensure_endpoint(path, executable, "/qa").unwrap();
         let original = fs::read(path.join("noending-connector.json")).unwrap();
         ensure_endpoint(path, executable, "/qa").unwrap();
@@ -249,17 +264,24 @@ mod tests {
             "/qa/data/desktop-connector/v{}/ne",
             crate::external_session::TOOL_REVISION
         );
-        let current = Path::new(&path_name);
+        let next = if cfg!(windows) {
+            path.join("upgrade/ne.exe")
+        } else {
+            PathBuf::from(path_name)
+        };
+        let current = next.as_path();
         ensure_endpoint(path, current, "/qa").unwrap();
         let installed: serde_json::Value =
             serde_json::from_slice(&fs::read(path.join("noending-connector.json")).unwrap())
                 .unwrap();
         assert_eq!(installed["executable"], serde_json::json!(current));
+        #[cfg(target_os = "macos")]
         assert!(ensure_endpoint(path, executable, "/qa").is_err());
         assert!(!SOURCE.contains("LAUNCH_KEY"));
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn upgrades_only_the_previous_managed_endpoint_in_the_same_vault() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();

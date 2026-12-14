@@ -647,6 +647,9 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
 fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
     let tmp = physical_tempdir();
+    // Outside both the worker's temporary profile and all registered paths.
+    let external = physical_tempdir();
+    fs::write(external.path().join("source.txt"), "original").unwrap();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
     // A release Home exposes stable public names through local junctions.
     // Exercise both names from the actual PTY, including after replacement.
@@ -654,6 +657,7 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     fs::create_dir_all(&home.runtime_dir).unwrap();
     fs::create_dir(&vault).unwrap();
     fs::write(vault.join(".noending-v1"), []).unwrap();
+    junction::create(&vault, external.path().join("vault-link")).unwrap();
     for (name, target) in [
         ("data", "data"),
         ("teams", "teams"),
@@ -738,6 +742,7 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
                 home.db_path.display().to_string(),
                 credential.display().to_string(),
                 worker.display().to_string(),
+                external.path().display().to_string(),
             ],
             cwd: Some(cwd.to_owned()),
         };
@@ -786,6 +791,9 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     assert_eq!(fs::read(&credential).unwrap(), b"new");
     assert_eq!(fs::read(owner.join("own-file")).unwrap(), b"owner");
     assert_eq!(fs::read(ordinary.join("own-file")).unwrap(), b"guest");
+    for name in ["owner", "guest"] {
+        assert_eq!(fs::read(external.path().join(name)).unwrap(), b"original");
+    }
     db.write()
         .execute(
             "UPDATE sessions SET cwd=?1 WHERE id='owner'",

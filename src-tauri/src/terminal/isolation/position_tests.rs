@@ -196,10 +196,38 @@ fn dispatch_uses_only_the_recipients_scope_and_cannot_replay_after_removal() {
                     panic!("unresolved request")
                 };
                 let path = Path::new(&options.cwd);
-                assert_eq!(path, w.other.canonicalize().unwrap());
+                assert_eq!(
+                    path.canonicalize().unwrap(),
+                    w.other.canonicalize().unwrap()
+                );
+                #[cfg(windows)]
+                {
+                    // npm launchers run via cmd.exe. Check its real working
+                    // directory, not just the path in the dispatch record.
+                    use std::os::windows::process::CommandExt;
+                    let cmd = crate::adapters::AgentToolCommand {
+                        program: "cmd.exe".into(),
+                        args: vec!["/d".into(), "/c".into(), "cd".into()],
+                        cwd: Some(path.to_owned()),
+                    };
+                    let wrapped = crate::terminal::spawn::wrapped_command(&cmd, true);
+                    let args = wrapped.get_argv();
+                    let out = std::process::Command::new(&args[0])
+                        .args(&args[1..])
+                        .creation_flags(0x08000000)
+                        .output()
+                        .unwrap();
+                    assert!(out.status.success(), "{out:?}");
+                    let actual = String::from_utf8(out.stdout).unwrap();
+                    assert_eq!(
+                        Path::new(actual.trim()).canonicalize().unwrap(),
+                        w.other.canonicalize().unwrap()
+                    );
+                }
                 let scope = FileScope::resolve(&w.db, &w.home, path, None, false).unwrap();
                 assert_eq!(scope.agent, Some(target));
-                assert!(!scope.denies(path));
+                assert_eq!(scope.cwd, w.other.canonicalize().unwrap());
+                assert!(!scope.denies(&scope.cwd));
                 assert!(scope.denies(&w.home.db_path));
                 assert!(scope.denies(&w.archive));
                 #[cfg(target_os = "macos")]

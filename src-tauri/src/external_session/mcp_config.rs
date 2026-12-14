@@ -1,10 +1,83 @@
 use super::{trusted_launch, ExternalHost};
 use crate::{
     cli::{CliError, CliResult},
+    domain::AgentTool,
+    platform::paths,
     workspace::home::NoEndingHome,
 };
 use serde_json::{json, Value};
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+fn config_path(host: ExternalHost) -> Option<PathBuf> {
+    let home = paths::resolve_home()?;
+    match host {
+        ExternalHost::QoderCn => Some(home.join(".qoder-cn/settings.json")),
+        ExternalHost::Antigravity => Some(home.join(".gemini/config/mcp_config.json")),
+        ExternalHost::WorkBuddy => Some(home.join(".workbuddy/mcp.json")),
+        _ => None,
+    }
+}
+
+pub(super) fn prepare_config(
+    host: ExternalHost,
+    home: &NoEndingHome,
+    executable: &Path,
+) -> CliResult<()> {
+    if host == ExternalHost::Codex {
+        return super::trusted_launch::prepare_codex_config(
+            home,
+            #[cfg(target_os = "macos")]
+            executable,
+        );
+    }
+    #[cfg(windows)]
+    if host == ExternalHost::QoderWindows {
+        return crate::platform::windows_desktop::qoder::prepare_config(home);
+    }
+    if host == ExternalHost::Dsh {
+        return crate::external_session::dsh_desktop::prepare_config(home, executable);
+    }
+    if host == ExternalHost::ZCode {
+        let profile = paths::resolve_agent_data_dir(AgentTool::ZCode)
+            .ok_or_else(|| CliError::new("missing_zcode_profile", "找不到 ZCode 用户配置目录"))?;
+        return configure_zcode(
+            &profile.join("cli/config.json"),
+            &home.data_dir.join("zcode-mailbox-plugin"),
+            executable,
+            &home.root_str(),
+        );
+    }
+    let path = config_path(host)
+        .ok_or_else(|| CliError::new("missing_mcp_profile", "找不到桌面应用的 MCP 配置目录"))?;
+    update_servers(&path, host, home, executable)
+}
+
+pub(super) fn managed_profile(home: &NoEndingHome, host: ExternalHost) -> bool {
+    let path = match host {
+        ExternalHost::Codex => {
+            paths::resolve_agent_data_dir(AgentTool::Codex).map(|root| root.join("config.toml"))
+        }
+        ExternalHost::Dsh => {
+            return crate::external_session::dsh_desktop::runtime_home().is_ok_and(|path| {
+                path.join("profiles/desktop/noending-connector.json")
+                    .is_file()
+            })
+        }
+        ExternalHost::ZCode => return home.data_dir.join("zcode-mailbox-plugin").is_dir(),
+        _ => config_path(host),
+    };
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|text| {
+            text.contains(if host == ExternalHost::Codex {
+                "noending_mailbox"
+            } else {
+                "noending_session_mailbox"
+            })
+        })
+}
 
 pub(super) fn config_conflict() -> CliError {
     CliError::new(
@@ -104,6 +177,152 @@ pub(crate) fn update_servers(
     Ok(())
 }
 
+const PLUGIN_NAME: &str = "noending-session-mailbox";
+const LEGACY_SERVER: &str = "noending_session_mailbox";
+pub(super) fn configure_zcode(
+    path: &Path,
+    plugin: &Path,
+    executable: &Path,
+    home: &str,
+) -> CliResult<()> {
+    let path = if path.is_symlink() {
+        fs::canonicalize(path)?
+    } else {
+        path.to_owned()
+    };
+    let before = read_config(&path)?;
+    let mut config: Value = before
+        .as_deref()
+        .map_or_else(|| Ok(json!({})), serde_json::from_str)
+        .map_err(|_| config_conflict())?;
+    let original = config.clone();
+    let connector = json!({
+        "type": "stdio", "command": executable,
+        "args": ["--home", home, "mcp", "serve"],
+        "env": {"NOENDING_EXTERNAL_HOST": "zcode"}, "isolation": "session",
+    });
+    // Remove only our exact entry left by the earlier implementation.
+    if let Some(servers) = config
+        .pointer_mut("/mcp/servers")
+        .and_then(Value::as_object_mut)
+    {
+        if servers.get(LEGACY_SERVER).is_some_and(|existing| {
+            managed_server_matches(existing, &connector)
+                || relocated_server_matches(existing, &connector)
+        }) {
+            servers.remove(LEGACY_SERVER);
+        }
+    }
+    let plugins = config
+        .as_object_mut()
+        .ok_or_else(config_conflict)?
+        .entry("plugins")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(config_conflict)?;
+    if plugins.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return Err(CliError::new(
+            "zcode_plugins_disabled",
+            "ZCode 已关闭插件，请在 ZCode 中启用插件后重试会话授权",
+        ));
+    }
+    let dirs = plugins
+        .entry("dirs")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(config_conflict)?;
+    for origin in crate::workspace::home::relocation::connectors::origins(home) {
+        let old = Path::new(&origin.root).join("data/zcode-mailbox-plugin");
+        if !dirs.contains(&json!(old)) {
+            continue;
+        }
+        // Only replace a complete, generated plugin. Never load two Homes.
+        let inspect = |rel: &str| -> CliResult<Value> {
+            let file = old.join(rel);
+            if old.is_symlink() || file.is_symlink() {
+                return Err(config_conflict());
+            }
+            serde_json::from_str(&read_config(&file)?.ok_or_else(config_conflict)?)
+                .map_err(|_| config_conflict())
+        };
+        let existing = inspect(".mcp.json")?;
+        let server = &existing["mcpServers"]["mailbox"];
+        if inspect(".zcode-plugin/plugin.json")? != json!({"name":PLUGIN_NAME,"version":"1.0.0"})
+            || existing != json!({"mcpServers":{"mailbox":server}})
+            || server["args"][1] != origin.root
+            || !relocated_server_matches(server, &connector)
+        {
+            return Err(config_conflict());
+        }
+        dirs.retain(|item| *item != json!(old));
+    }
+    let plugin_dir = json!(plugin);
+    if !dirs.contains(&plugin_dir) {
+        dirs.push(plugin_dir);
+    }
+
+    ensure_plugin_file(
+        &plugin.join(".zcode-plugin/plugin.json"),
+        &json!({
+            "name": PLUGIN_NAME, "version": "1.0.0",
+        }),
+    )?;
+    ensure_plugin_file(
+        &plugin.join(".mcp.json"),
+        &json!({
+            "mcpServers": {"mailbox": connector},
+        }),
+    )?;
+    if original == config {
+        return Ok(());
+    }
+    fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
+    if read_config(&path)? != before {
+        return Err(config_conflict());
+    }
+    trusted_launch::write_private_atomic(&path, &serde_json::to_string_pretty(&config)?)
+}
+
+fn ensure_plugin_file(path: &Path, expected: &Value) -> CliResult<()> {
+    if path.is_symlink() {
+        return Err(config_conflict());
+    }
+    if let Some(text) = read_config(path)? {
+        let current: Value = serde_json::from_str(&text).map_err(|_| config_conflict())?;
+        if current == *expected {
+            return Ok(());
+        }
+        let mut migrated = current.clone();
+        let updated = migrated
+            .pointer_mut("/mcpServers/mailbox")
+            .zip(expected.pointer("/mcpServers/mailbox"))
+            .is_some_and(|(server, target)| {
+                if !managed_server_matches(server, target) {
+                    return false;
+                }
+                *server = target.clone();
+                true
+            });
+        if !updated || migrated != *expected || read_config(path)?.as_deref() != Some(&text) {
+            return Err(config_conflict());
+        }
+        return trusted_launch::write_private_atomic(
+            path,
+            &serde_json::to_string_pretty(expected)?,
+        );
+    }
+    fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
+    trusted_launch::write_private_atomic(path, &serde_json::to_string_pretty(expected)?)
+}
+
+fn read_config(path: &Path) -> CliResult<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +365,47 @@ mod tests {
             migrated["mcpServers"]["user_tool"],
             previous["mcpServers"]["user_tool"]
         );
+    }
+
+    #[test]
+    fn zcode_plugin_append_preserves_existing_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config.json");
+        let plugin = root.path().join("plugin");
+        let executable = &root.path().join(if cfg!(windows) {
+            "noending.exe"
+        } else {
+            "noending"
+        });
+        let home = "/fixture/home";
+        let old = json!({
+            "mcp": {"servers": {"existing": {"command": "existing-tool"}}},
+            "plugins": {"dirs": ["/other-plugin"]},
+        });
+        fs::write(&config, old.to_string()).unwrap();
+        configure_zcode(&config, &plugin, executable, home).unwrap();
+        let after = fs::read_to_string(&config).unwrap();
+        let parsed: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed["mcp"], old["mcp"]);
+        assert_eq!(parsed["plugins"]["dirs"], json!(["/other-plugin", plugin]));
+        let managed: Value =
+            serde_json::from_slice(&fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(
+            managed["mcpServers"]["mailbox"]["env"],
+            json!({"NOENDING_EXTERNAL_HOST": "zcode"})
+        );
+        configure_zcode(&config, &plugin, executable, home).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), after);
+        let replacement = &root
+            .path()
+            .join(if cfg!(windows) { "ne.exe" } else { "ne" });
+        configure_zcode(&config, &plugin, replacement, home).unwrap();
+        let changed: Value =
+            serde_json::from_slice(&fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(
+            changed["mcpServers"]["mailbox"]["command"],
+            json!(replacement)
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), after);
     }
 }

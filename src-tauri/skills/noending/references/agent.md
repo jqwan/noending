@@ -54,6 +54,8 @@
 
 用 `ne agent list` 或 `agent_list {}` 找同一 Home 内的智能体。已知名字的一部分时，用 `ne agent list --name TEXT` 或 `agent_list {name:TEXT}` 筛选。重名时，用 `ne agent show ID` 或 `agent_get {id}` 查阅职业专长、公开简介、可见职位和联系会话。优先选择与事项匹配的分工，未明确分工时用默认联系会话。用该条目的 `session_id` [发信](mailbox.md)。无公开联系会话时不要猜测会话 ID。
 
+按用户授权更名时，先核对 `agent_self` 和 `session_permissions`。`agent_rename` 允许活跃的智能体自改，包括非团队成员。仅团队总负责人的 `agent_rename_all` 允许代改本工作区任一未归档智能体。用目标 ID 读取公开名片的 `revision`，再调用 `ne agent rename AGENT_ID --name NAME --revision CARD_REV [--request-id ID]` 或 `agent_rename {id,name,revision,request_id?}`。原样重试沿用请求编号。名片过期则重读，确认后用新请求编号提交。不要通过发布名片或编辑文件更名。
+
 档案会话可通过 `ne agent publish --file CARD.json --request-id ID` 或 `agent_publish` 更新自己的名片。可选 `specialty` 省略时保留原值，传空字符串可清除。先用 `agent_self` 核实身份，再按 ID 取 `agent_get` 的 `revision`。提交该版本、最多 200 字的 `intro` 与完整的 `contacts`。每项包括自己的有效档案会话 `session_id`、公开名称 `label`、分工 `responsibility` 和 `is_default`。只公开适合协作的信息。空列表会撤下所有联系方式。版本冲突时重读名片后再合并。
 
 ## 印象记录

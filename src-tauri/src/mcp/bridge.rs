@@ -176,7 +176,7 @@ mod tests {
         old.retain(|s| {
             !matches!(
                 s.tool.name.as_ref(),
-                "team_add_member" | "session_permissions" | "sync"
+                "team_add_member" | "session_permissions" | "agent_rename" | "sync"
             )
         });
         let bridge = entries(&old);
@@ -194,7 +194,18 @@ mod tests {
             panic!()
         };
         let list = index["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
+        assert!(list.contains(&json!({"name":"agent_rename","via":"workspace_write"})));
+        assert!(matches!(
+            resolve(
+                "workspace_write",
+                json!({"name":"agent_rename","arguments":{
+                    "id":crate::storage::new_id(),"name":"复核员","revision":"card-rev"
+                }})
+            )
+            .unwrap(),
+            Resolution::Operation(Command::AgentRename(_))
+        ));
         assert!(list.contains(&json!({"name":"session_permissions","via":"workspace_read"})));
         assert!(list.contains(&json!({"name":"team_add_member","via":"workspace_write"})));
         let args = json!({"name":"team_add_member","arguments":{"agent_id":crate::storage::new_id(),"revision":"team-rev"}});

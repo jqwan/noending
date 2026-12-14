@@ -439,20 +439,42 @@ pub(crate) fn rename_project_locked(
     id: &str,
     name: &str,
 ) -> Result<Project> {
-    let mut identity_written = false;
+    rename_project_checked_locked(db, home, id, name, None, |_| Ok(()))
+}
+
+/// Check session/target preconditions in the same transaction as the rename.
+/// The caller holds the profile lock, which also serializes team edits.
+pub(crate) fn rename_project_checked_locked(
+    db: &Db,
+    home: &super::home::NoEndingHome,
+    id: &str,
+    name: &str,
+    expected: Option<(uuid::Uuid, &str)>,
+    check: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<Project> {
+    let mut write = crate::agent::IdentityWrite {
+        expected,
+        ..Default::default()
+    };
     let renamed = db.tx(|tx| {
+        check(tx)?;
         let project = crate::storage::workspace::rename_project_conn(tx, id, name)?;
-        identity_written = crate::agent::sync_project_identity(tx, home, &project)?;
+        crate::agent::sync_project_identity(tx, home, &project, &mut write)?;
         Ok(project)
     });
     match renamed {
-        // If SQLite failed to commit after the file write, restore the projection
+        // If recovery or SQLite failed after the file write, restore the projection
         // from the committed Project name while still holding the archive lock.
-        Err(error) if identity_written => {
+        Err(error) if write.published => {
             let conn = db.read();
             let restore = get_project_conn(&conn, id).and_then(|project| {
                 if let Some(project) = project {
-                    crate::agent::sync_project_identity(&conn, home, &project)?;
+                    crate::agent::sync_project_identity(
+                        &conn,
+                        home,
+                        &project,
+                        &mut Default::default(),
+                    )?;
                 }
                 Ok(())
             });

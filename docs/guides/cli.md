@@ -221,10 +221,13 @@ ne agent create --file profile.json --request-id create-reviewer
 ne agent list
 ne agent list --name "协调"
 ne agent show AGENT_ID
+ne agent rename AGENT_ID --name "晓雨" --revision CARD_REV --request-id rename-reviewer
 ne agent start AGENT_ID --tool codex --message "请复核这次交付，完成后回信。" --request-id start-review
 ne agent self
 ne agent publish --file card.json --request-id publish-card
 ```
+
+按用户授权更名时，先用 `ne agent show AGENT_ID` 读取该名片的 `revision`，再将它传给 `--revision`。已核验的活跃智能体会话可改自己的显示名，无需入队。团队总负责人还可改当前工作区内其他未归档智能体的名字，包括非成员。改名保留 ID、任命、联系人和会话历史。重试同一请求时保留原参数和请求编号。版本过期时重读名片，用新请求编号提交。
 
 创建时选用 `--name` 或 `--file`。文件是 UTF-8 JSON，例如：
 

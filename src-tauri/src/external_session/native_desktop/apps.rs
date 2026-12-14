@@ -1,12 +1,4 @@
-use crate::external_session::mcp_config::update_servers;
-use crate::{
-    cli::{CliError, CliResult},
-    domain::AgentTool,
-    external_session::ExternalHost,
-    platform::paths,
-    workspace::home::NoEndingHome,
-};
-use std::path::{Path, PathBuf};
+use crate::external_session::ExternalHost;
 
 pub(super) struct ProcessSpec {
     pub executable: &'static str,
@@ -132,66 +124,3 @@ const WORKBUDDY: AppSpec = AppSpec {
         "Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs",
     ],
 };
-
-fn config_path(host: ExternalHost) -> Option<PathBuf> {
-    let home = paths::resolve_home()?;
-    match host {
-        ExternalHost::QoderCn => Some(home.join(".qoder-cn/settings.json")),
-        ExternalHost::Antigravity => Some(home.join(".gemini/config/mcp_config.json")),
-        ExternalHost::WorkBuddy => Some(home.join(".workbuddy/mcp.json")),
-        _ => None,
-    }
-}
-
-pub(super) fn prepare_config(
-    host: ExternalHost,
-    home: &NoEndingHome,
-    executable: &Path,
-) -> CliResult<()> {
-    if host == ExternalHost::Codex {
-        return super::trusted_launch::prepare_codex_config(home, executable);
-    }
-    if host == ExternalHost::Dsh {
-        return crate::external_session::dsh_desktop::prepare_config(home, executable);
-    }
-    if host == ExternalHost::ZCode {
-        let profile = paths::resolve_agent_data_dir(AgentTool::ZCode)
-            .ok_or_else(|| CliError::new("missing_zcode_profile", "找不到 ZCode 用户配置目录"))?;
-        return super::configure(
-            &profile.join("cli/config.json"),
-            &home.data_dir.join("zcode-mailbox-plugin"),
-            executable,
-            &home.root_str(),
-        );
-    }
-    let path = config_path(host)
-        .ok_or_else(|| CliError::new("missing_mcp_profile", "找不到桌面应用的 MCP 配置目录"))?;
-    update_servers(&path, host, home, executable)
-}
-
-pub(in crate::external_session) fn managed_profile(
-    home: &NoEndingHome,
-    host: ExternalHost,
-) -> bool {
-    let path = match host {
-        ExternalHost::Codex => {
-            paths::resolve_agent_data_dir(AgentTool::Codex).map(|root| root.join("config.toml"))
-        }
-        ExternalHost::Dsh => {
-            return crate::external_session::dsh_desktop::runtime_home().is_ok_and(|path| {
-                path.join("profiles/desktop/noending-connector.json")
-                    .is_file()
-            })
-        }
-        ExternalHost::ZCode => return home.data_dir.join("zcode-mailbox-plugin").is_dir(),
-        _ => config_path(host),
-    };
-    path.and_then(|p| std::fs::read_to_string(p).ok())
-        .is_some_and(|text| {
-            text.contains(if host == ExternalHost::Codex {
-                "noending_mailbox"
-            } else {
-                "noending_session_mailbox"
-            })
-        })
-}

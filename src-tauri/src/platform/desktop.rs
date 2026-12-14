@@ -24,8 +24,19 @@ fn protocol_handler_present(scheme: &str) -> bool {
     // Query the effective shell association, including per-user defaults and
     // packaged apps. Codex's Store handler has no ordinary open command or exe,
     // but Windows can resolve its friendly application name.
+    association(scheme, 4).is_some() // ASSOCSTR_FRIENDLYAPPNAME
+}
+
+#[cfg(windows)]
+pub(crate) fn protocol_image(scheme: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(association(scheme, 2)?); // ASSOCSTR_EXECUTABLE
+    path.is_absolute().then(|| path.canonicalize().ok())?
+}
+
+#[cfg(windows)]
+fn association(scheme: &str, query: u32) -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
     const ASSOCF_IS_PROTOCOL: u32 = 0x1000;
-    const ASSOCSTR_FRIENDLYAPPNAME: u32 = 4;
     #[link(name = "shlwapi")]
     unsafe extern "system" {
         fn AssocQueryStringW(
@@ -44,7 +55,7 @@ fn protocol_handler_present(scheme: &str) -> bool {
     let result = unsafe {
         AssocQueryStringW(
             ASSOCF_IS_PROTOCOL,
-            ASSOCSTR_FRIENDLYAPPNAME,
+            query,
             scheme.as_ptr(),
             std::ptr::null(),
             std::ptr::null_mut(),
@@ -52,7 +63,7 @@ fn protocol_handler_present(scheme: &str) -> bool {
         )
     };
     if result < 0 || length <= 1 {
-        return false;
+        return None;
     }
     let mut output = vec![0u16; length as usize];
     // SAFETY: the output buffer has the size supplied by Windows; all pointers
@@ -60,14 +71,15 @@ fn protocol_handler_present(scheme: &str) -> bool {
     let result = unsafe {
         AssocQueryStringW(
             ASSOCF_IS_PROTOCOL,
-            ASSOCSTR_FRIENDLYAPPNAME,
+            query,
             scheme.as_ptr(),
             std::ptr::null(),
             output.as_mut_ptr(),
             &mut length,
         )
     };
-    result == 0 && output[0] != 0
+    (result == 0 && output[0] != 0)
+        .then(|| std::ffi::OsString::from_wide(&output[..length as usize - 1]))
 }
 
 #[cfg(all(test, target_os = "windows"))]

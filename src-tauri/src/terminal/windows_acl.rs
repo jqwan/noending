@@ -33,7 +33,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn pin(path: &Path, directory: bool) -> Result<File> {
+pub(super) fn pin(path: &Path, directory: bool) -> Result<File> {
     let file = File::options()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
@@ -789,16 +789,15 @@ fn prepare(
         {
             readable.push(parent);
         }
-        if let Some((_, hook)) = environment
+        let hook = environment
             .iter()
             .find(|(k, _)| k == super::identity::WINDOWS_HOOK_ENV)
-        {
-            readable.push(
-                Path::new(hook)
+            .map(|(_, path)| {
+                Path::new(path)
                     .parent()
-                    .ok_or_else(|| other("无法定位终端身份脚本。"))?,
-            );
-        }
+                    .ok_or_else(|| other("无法定位终端身份脚本。"))
+            })
+            .transpose()?;
         // npm shims can delegate to Node in a separate installation.
         let dirs = std::env::split_paths(&path)
             .filter(|p| p.is_absolute())
@@ -814,6 +813,7 @@ fn prepare(
             own.as_deref(),
             &writable,
             &readable,
+            hook,
         )?;
         cmd.arg(base64::engine::general_purpose::STANDARD.encode(policy));
     } else if compat {

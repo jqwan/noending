@@ -15,7 +15,7 @@ description: 使用 NoEnding 查询工作区、确认团队成员身份、接续
 | 按当前职位或项目查任务 | [从当前任命接手任务](references/task.md#从当前任命接手任务) |
 | 接续工作、记录 `personal/WORK.md` 或移交 | [事项接手](references/task.md#事项接手) |
 | 判断是否在队、核对分工或收到 `【NoEnding · 团队调度】` | [确认团队成员身份](references/agent.md#确认团队成员身份)与[团队调度](references/agent.md#团队调度) |
-| 查询或创建智能体、调度成员会话、按用户授权任免 | [智能体工具](references/agent.md) |
+| 查询、创建或更名智能体、调度成员会话、按用户授权任免 | [智能体工具](references/agent.md) |
 | `【定时指令】` | 按标签下方的提示词处理。 |
 | `【来信提醒】` 或用户要求收发信 | [查信与回信](references/mailbox.md) |
 | 收到协作室邀请、在房间内分工或协调收尾 | [在协作室工作](references/collaboration.md) |

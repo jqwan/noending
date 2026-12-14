@@ -303,8 +303,14 @@ pub(super) fn sync(
     name: &str,
     positions: Option<Vec<String>>,
     conn: &Connection,
+    write: &mut super::IdentityWrite<'_>,
 ) -> Result<()> {
     let (mut card, rev) = load(root)?;
+    if let Some((target, revision)) = write.expected {
+        if target != id || rev.as_deref() != Some(revision) {
+            return Err(other("名片已变化，请重新读取"));
+        }
+    }
     if let Some(recovered) = recover(home, root, id)? {
         card = recovered;
     }
@@ -330,6 +336,7 @@ pub(super) fn sync(
     normalize(&mut retained)?;
     card.contacts = retained;
     store(root, id, name, &card, rev.as_deref())?;
+    write.published = true;
     remember(home, root, id)?;
     finish_intro_migration(root, id, name, &card)
 }
