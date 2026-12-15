@@ -33,13 +33,13 @@ function source(origin: string) {
   const api = createMobileApi(<T,>(path: string, body?: unknown, device?: string) => call(path, body, device) as Promise<T>, origin);
   return { call, status, api };
 }
-function setup(active = "all", native = false) {
+function setup(active = "all", native = false, origins = [alpha, beta]) {
   const a = source(alpha), b = source(beta), local = source("here");
   const provider: ClientProvider = {
     local: local.api, connect: origin => origin === alpha ? a.api : b.api,
     discover: async () => [],
   };
-  localStorage.setItem(storage, JSON.stringify([alpha, beta]));
+  localStorage.setItem(storage, JSON.stringify(origins));
   localStorage.setItem(storage + ".view", active);
   render(<WorkspaceHub provider={provider} original={local.api} renderLocal={native ?
     ({ visible, picker, destination }) => <div hidden={!visible}>{picker}本机页面 {destination?.id}</div> : undefined} />);
@@ -53,11 +53,23 @@ async function switchTo(name: RegExp) {
 }
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
+it("keeps both hostnames visible when workspaces share a device name", async () => {
+  setup("all", true, [alpha, "https://alpha.other.ts.net"]);
+  expect(await screen.findAllByText("同名会话")).toHaveLength(3);
+  for (const name of ["alpha.lab.ts.net", "alpha.other.ts.net"]) {
+    expect(screen.getByRole("region", { name })).toBeTruthy();
+  }
+});
+
 it("routes a native overview selection by origin, preserving the mounted local shell", async () => {
   const { local } = setup("all", true);
   expect(await screen.findAllByText("同名会话")).toHaveLength(3);
-  fireEvent.click(within(screen.getByRole("region", { name: "alpha.lab" })).getByText("同名会话"));
+  fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByText("同名会话"));
   await screen.findByText("历史 " + alpha);
+  fireEvent.click(button("设备与连接"));
+  const dialog = await screen.findByRole("dialog", { name: "设备与连接" });
+  expect(within(dialog).getByText("同名设备")).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "重新检测" }));
   expect(local.call.mock.calls.some(([p]) => p.startsWith("/sessions/same"))).toBe(false);
   await switchTo(/^全部工作区/);
   fireEvent.click(await within(screen.getByRole("region", { name: "本机" })).findByText("同名会话"));
@@ -71,12 +83,12 @@ it("isolates drafts, lost receipts and pending sends even for identical object I
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "只发甲" } });
   fireEvent.click(button("发送"));
   await screen.findByText(/回执丢失/);
-  await switchTo(/^beta.lab/);
+  await switchTo(/^beta /);
   fireEvent.click(await screen.findByText("同名会话"));
   await screen.findByText("历史 " + beta);
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "只留乙" } });
-  await switchTo(/^alpha.lab/);
+  await switchTo(/^alpha /);
   await screen.findByText("历史 " + alpha);
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只发甲");
   expect(a.call.mock.calls.filter(([p]) => p.endsWith("/terminal-message"))).toEqual([
@@ -85,7 +97,7 @@ it("isolates drafts, lost receipts and pending sends even for identical object I
   expect(a.call.mock.calls.filter(([p]) => p.startsWith("/requests/"))).toHaveLength(1);
   expect(b.call.mock.calls.some(([p]) => p.startsWith("/requests/") || p.endsWith("/terminal-message"))).toBe(false);
   expect(JSON.stringify(localStorage)).not.toContain("只发甲");
-  await switchTo(/^beta.lab/);
+  await switchTo(/^beta /);
   await screen.findByText("历史 " + beta);
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只留乙");
 });
@@ -98,11 +110,11 @@ it("resets cached routes and previews when the same device name has a different 
   fireEvent.click(await screen.findByText(/1 · src/));
   fireEvent.click(await screen.findByText("index.ts"));
   await screen.findByText("文件 " + alpha);
-  await switchTo(/^beta.lab/);
+  await switchTo(/^beta /);
   await screen.findByText("同名会话");
   expect(screen.queryByText("文件 " + alpha)).toBeNull();
   expect(b.call.mock.calls.some(([p]) => p.includes("/files"))).toBe(false);
-  await switchTo(/^alpha.lab/);
+  await switchTo(/^alpha /);
   await screen.findByText("文件 " + alpha);
   a.status.device_id = "device2";
   a.status.allow_project_files = false;
@@ -117,7 +129,7 @@ it("keeps a delayed response and authorization failure out of the new workspace"
   let reject!: (error: Error) => void;
   a.call.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
   fireEvent.click(screen.getByText("同名会话"));
-  await switchTo(/^beta.lab/);
+  await switchTo(/^beta /);
   fireEvent.click(await screen.findByText("同名会话"));
   await screen.findByText("历史 " + beta);
   await act(async () => reject(new MobileError("旧请求", 401)));

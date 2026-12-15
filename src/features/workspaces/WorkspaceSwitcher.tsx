@@ -17,6 +17,7 @@ type Props = {
   compact?: boolean;
   onSelect: (id: string) => void;
   searching?: boolean;
+  discoveryError?: boolean;
   onAdd: (origin: string) => void;
   onForget: (id: string) => Promise<void>;
   onRefresh: () => void;
@@ -26,13 +27,14 @@ function isLocal(workspace: Workspace) {
   return workspace.id === "local" ? !workspace.origin : !!workspace.local;
 }
 
-function WorkspaceDialog({ workspaces, activeId, hosts, searching, onSelect, onRefresh, onAdd, onForget, onClose }: Props & {
+function WorkspaceDialog({ workspaces, activeId, hosts, searching, discoveryError, onSelect, onRefresh, onAdd, onForget, onClose }: Props & {
   onClose: () => void;
 }) {
   const [page, setPage] = useState<"list" | Workspace>("list");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const layer = useRef<HTMLDialogElement>(null);
+  const discovered = hosts.filter(host => !workspaces.some(w => w.origin === host));
   const current = workspaces.find(w => w.id === activeId);
 
   // 与移动端一致，使用原生模态层，避免引入桌面 IPC 依赖。
@@ -114,7 +116,7 @@ function WorkspaceDialog({ workspaces, activeId, hosts, searching, onSelect, onR
         <h2>{title}</h2>
         <div className="modal-header-actions">
           {page === "list" && <button type="button" className="btn ghost icon-button" aria-label="刷新工作区"
-            title="刷新工作区" onClick={onRefresh}><Icon name="refresh" /></button>}
+            title="刷新工作区" aria-busy={searching} onClick={onRefresh}><Icon name="refresh" /></button>}
           <button type="button" className="btn ghost icon-button" aria-label="关闭弹窗" title="关闭"
             disabled={busy} onClick={onClose}><Icon name="close" /></button>
         </div>
@@ -130,27 +132,25 @@ function WorkspaceDialog({ workspaces, activeId, hosts, searching, onSelect, onR
           {workspaces.map(w => {
             const local = isLocal(w);
             const selected = activeId === w.id;
-            return <div className="workspace-option" key={w.id}>
+            return <div className="workspace-option" data-current={selected} key={w.id}>
               <button type="button" className="dialog-choice" aria-current={selected} data-dialog-autofocus={selected || undefined}
                 onClick={() => select(w.id)}>
-                <Icon name={selected ? "check" : local ? "desktop" : "database"} />
+                <Icon name={selected ? "check" : "desktop"} />
                 <span className="dialog-choice-text">
-                  <span className="workspace-line">
-                    <span>{w.name}</span>
-                    <span className="workspace-state" data-state={w.state}>{states[w.state]}</span>
-                  </span>
+                  <span className="truncate" title={w.name}>{w.name}</span>
                   {(!local || w.name !== "本机") && <span className="small muted">{local ? "本机" : w.origin}</span>}
                 </span>
+                <span className="workspace-state" data-state={w.state}>{states[w.state]}</span>
               </button>
               {!local && w.id !== "local" && <button type="button" className="btn ghost icon-button workspace-remove"
-                aria-label={`移除 ${w.name} ${w.origin}`} title="移除工作区" onClick={() => setPage(w)}><Icon name="trash" /></button>}
+                aria-label={`移除 ${w.name} ${w.origin}`} title="移除快捷入口" onClick={() => setPage(w)}><Icon name="close" /></button>}
             </div>;
           })}
         </div>
         <div className="workspace-options" role="group" aria-label="发现的工作区">
-          <span className="small muted" role="status">{searching ? "正在查找工作区…" :
-            hosts.length ? "发现的工作区" : "未发现其他已开启远程联机的工作区"}</span>
-          {hosts.filter(host => !workspaces.some(w => w.origin === host)).map(host => <button type="button" key={host} className="dialog-choice"
+          <span className="small muted" role="status">{discovered.length ? "发现的工作区" :
+            searching ? "正在查找工作区…" : discoveryError ? "无法查找工作区，请检查 Tailscale 连接" : "暂无其他在线工作区"}</span>
+          {discovered.map(host => <button type="button" key={host} className="dialog-choice"
             onClick={() => { onAdd(host); onClose(); }}>
             <Icon name="desktop" /><span className="dialog-choice-text">
               <span>{new URL(host).hostname.split(".")[0]}</span>
@@ -179,10 +179,10 @@ export default function WorkspaceSwitcher(props: Props) {
   const name = activeId === "all" ? "全部工作区" : active?.name ?? (activeId === "local" ? "本机" : "选择工作区");
   const label = [name, active?.origin, active && states[active.state]].filter(Boolean).join(" · ");
   return <>
-    <button type="button" className={`btn workspace-trigger${compact ? " ghost icon-button" : ""}`}
+    <button type="button" className={`btn ghost workspace-trigger${compact ? " icon-button" : ""}`}
       aria-label={`切换工作区，${label}`} title={label} aria-haspopup="dialog" aria-expanded={open}
       onClick={() => { setOpen(true); props.onRefresh(); }}>
-      <Icon name={activeId === "all" ? "grid" : (active ? isLocal(active) : activeId === "local") ? "desktop" : "database"} />
+      <Icon name={activeId === "all" ? "grid" : "desktop"} />
       {!compact && <><span className="workspace-name">{name}</span><Icon name="chevronDown" /></>}
     </button>
     {open && createPortal(<WorkspaceDialog {...props} onClose={() => setOpen(false)} />, document.body)}

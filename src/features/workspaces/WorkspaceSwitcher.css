@@ -34,7 +34,19 @@ dialog.workspace-layer {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-xs);
 }
-.workspace-option { display: flex; align-items: center; gap: var(--space-xs); }
+.workspace-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--control-height);
+  align-items: center;
+  border-radius: var(--radius-md);
+}
+.workspace-option[data-current="true"] { background: var(--accent-wash); }
+.workspace-option .workspace-remove { justify-self: center; color: var(--text-muted); }
+.workspace-options .dialog-choice-text { text-align: start; gap: var(--space-xs); }
+.workspace-options .dialog-choice-text .muted { color: var(--text-secondary); font-weight: normal; }
+.workspace-layer .modal-header-actions [aria-busy="true"] { color: var(--accent); }
+.workspace-layer .modal-header { margin-bottom: var(--space-md); }
+
 .workspace-options .dialog-choice {
   flex: 1;
   min-height: var(--space-4xl);
@@ -50,7 +62,7 @@ dialog.workspace-layer {
 .workspace-options .dialog-choice[aria-current="true"]:hover { background: var(--accent-wash-hover); }
 .workspace-options .dialog-choice[aria-current="true"] > .ui-icon { color: var(--accent); }
 .workspace-options .dialog-choice-text > :first-child { font-weight: var(--weight-medium); }
-.workspace-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+
 .workspace-state {
   display: inline-flex;
   align-items: center;
@@ -75,6 +87,16 @@ dialog.workspace-layer {
 
 @media (max-width: 600px), (pointer: coarse) {
   .workspace-layer .modal { --modal-padding-inline: var(--space-lg); --modal-padding-block: var(--space-lg); }
+  .workspace-option { grid-template-columns: minmax(0, 1fr) 44px; }
+  .workspace-option .dialog-choice {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .workspace-option .dialog-choice-text { display: contents; }
+  .workspace-option .dialog-choice-text .muted { grid-column: 2 / -1; grid-row: 2; }
+  .workspace-option .workspace-state { grid-column: 3; grid-row: 1; font-size: var(--font-size-base); }
+  .workspace-options .dialog-choice-text .muted { font-size: var(--font-size-base); }
   .workspace-layer button.btn, .workspace-layer input[type="text"], .workspace-layer select,
   .workspace-options .dialog-choice { min-height: 44px; font-size: var(--font-size-page); }
   .workspace-layer button.btn.icon-button { width: 44px; min-height: 44px; min-width: 44px; }
@@ -84,8 +106,21 @@ dialog.workspace-layer {
 }
 
 .workspace-options + .workspace-options {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   margin-top: var(--space-sm);
   padding-top: var(--space-sm);
 }
 .workspace-options > [role="status"] { padding: var(--space-xs) var(--space-sm); }
+
+@media (max-width: 600px) {
+  dialog.workspace-layer[open] { padding: env(safe-area-inset-top, 0px) 0 0; align-items: flex-end; }
+  .workspace-layer .modal {
+    width: 100%;
+    max-width: none;
+    max-height: min(85dvh, 100%);
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    padding-bottom: calc(var(--space-lg) + env(safe-area-inset-bottom, 0px));
+  }
+  .workspace-layer .modal-header { margin-bottom: var(--space-xs); }
+  .workspace-options .dialog-choice-text { overflow-wrap: anywhere; }
+}

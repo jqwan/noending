@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import BrandLockup from "../components/BrandLockup";
 import Icon, { type IconName } from "../components/Icon";
@@ -8,7 +9,7 @@ import type { TerminalMessageDelivery } from "../types";
 import { remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status } from "./contracts";
-import History, { dateLabel } from "./History";
+import History, { dateLabel, sessionTimeLabel } from "./History";
 import { useRead } from "./hooks";
 import { clearIntent, useIntent } from "./intent";
 
@@ -61,7 +62,7 @@ function Row({ title, subtitle, badge, icon, onClick, current }: { current?: boo
   </button>;
 }
 function SessionRows({ sessions, open, selected }: { selected?: string; sessions: Session[]; open: (route: Route) => void }) {
-  return <>{sessions.map(s => <Row key={s.id} current={selected === s.id} icon="chat" title={sessionTitle(s)} subtitle={[s.agent, dateLabel(s.last_activity_at)].filter(Boolean).join(" · ")}
+  return <>{sessions.map(s => <Row key={s.id} current={selected === s.id} icon="chat" title={sessionTitle(s)} subtitle={[s.agent, sessionTimeLabel(s.last_activity_at)].filter(Boolean).join(" · ")}
     badge={activityLabel(s)} onClick={() => open({ kind: "session", id: s.id, title: sessionTitle(s) })} />)}</>;
 }
 function Search({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
@@ -326,7 +327,7 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
   </dialog>;
 }
 
-function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, desktop }: ViewProps & { desktop?: boolean; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
+function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, desktop, connectionSlot }: ViewProps & { connectionSlot?: HTMLElement | null; desktop?: boolean; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
   // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
   // Old entries cannot name a route after access changes or a full reload.
   const [navigationId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
@@ -434,21 +435,19 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
   const listing = route.kind === "session" ? <Sessions {...listProps} open={open} query={query.session} setQuery={session => setQuery(prev => ({ ...prev, session }))} />
       : route.kind === "agent" ? <Agents {...listProps} open={open} query={query.agent} setQuery={agent => setQuery(prev => ({ ...prev, agent }))} />
       : route.kind === "project" ? <Projects {...listProps} open={open} /> : <Tasks {...listProps} open={open} />;
+  const connection = <button className="btn ghost mobile-connection-button" aria-label="设备与连接" title="设备与连接"
+    onClick={() => openDialog("connection")}><span className="mobile-connection-dot" />已连接<Icon name="chevronDown" /></button>;
   return <div className="mobile-workspace" hidden={!online}>
     {desktop && route.id && <aside className="remote-list-pane" aria-label="工作区列表">
       <h2>{tabs.find(t => t.kind === route.kind)?.label}</h2>{listing}
     </aside>}
     <div className="remote-reader">
-    <header className="mobile-header">
-      {route.id ? <>
-        <button className="btn ghost mobile-icon-button" aria-label="返回" onClick={() => position.current ? history.back() : select(route.kind)}><Icon name="arrowLeft" /></button>
-        <h1 className="mobile-header-title">{pageTitle}</h1>
-        <button className="btn ghost mobile-icon-button" aria-label="刷新" onClick={onRefresh}><Icon name="refresh" /></button>
-      </> : <>
-        <BrandLockup cap={17} />
-        <button className="btn ghost mobile-connection-button" aria-label="设备与连接" onClick={() => openDialog("connection")}><span className="mobile-connection-dot" />已连接<Icon name="chevronDown" /></button>
-      </>}
-    </header>
+    {online && connectionSlot && createPortal(connection, connectionSlot)}
+    {route.id ? <header className="mobile-header">
+      <button className="btn ghost mobile-icon-button" aria-label="返回" onClick={() => position.current ? history.back() : select(route.kind)}><Icon name="arrowLeft" /></button>
+      <h1 className="mobile-header-title">{pageTitle}</h1>
+      <button className="btn ghost mobile-icon-button" aria-label="刷新" onClick={onRefresh}><Icon name="refresh" /></button>
+    </header> : !connectionSlot && <header className="mobile-header"><BrandLockup cap={17} />{connection}</header>}
     {intents.notice && <div className="mobile-operation" role="status">
       <div className="mobile-operation-heading">
         <span>{intents.notice}</span>
@@ -468,7 +467,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     {(desktop || !route.id) && <nav className="mobile-nav" aria-label="主导航">
       {tabs.map(tab => <button key={tab.kind} className="mobile-nav-button" aria-current={route.kind === tab.kind ? "page" : undefined}
         onClick={() => select(tab.kind)}><Icon name={tab.icon} />{tab.label}</button>)}
-      {desktop && route.id && <button className="mobile-nav-button" aria-label="设备与连接" onClick={() => openDialog("connection")}>
+      {desktop && route.id && !connectionSlot && <button className="mobile-nav-button" aria-label="设备与连接" onClick={() => openDialog("connection")}>
         <Icon name="desktop" />连接
       </button>}
     </nav>}
@@ -489,7 +488,8 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     </MobileDialog>}
   </div>;
 }
-export default function MobileApp({ api = mobileApi, memory: saved, onState, desktop }: {
+export default function MobileApp({ api = mobileApi, memory: saved, onState, desktop, connectionSlot }: {
+  connectionSlot?: HTMLElement | null;
   api?: MobileApi; memory?: WorkspaceMemory; desktop?: boolean; onState?: (state: Connection) => void;
 }) {
   const [memory] = useState(() => saved ?? createMemory());
@@ -568,10 +568,9 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   const state = online ? status?.authorized ? "online" : status?.pairing_state === "pending" ? "pending" : "unauthorized" : connection;
   useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
-    {status?.authorized && <Workspace memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={() => reconnect(true)}
+    {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={() => reconnect(true)}
       deviceName={status.device_name} />}
-    {online && status && !status.authorized && <><header className="mobile-header"><BrandLockup cap={19} /><span className="badge">远程联机</span></header>
-      <AccessView api={api} status={status} reconnect={() => reconnect()} online={online} /></>}
+    {online && status && !status.authorized && <AccessView api={api} status={status} reconnect={() => reconnect()} online={online} />}
     {!online && <main className="mobile-offline" aria-live="polite">
       <BrandLockup cap={19} /><h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
       {error && <Notice tone="warning">{error}</Notice>}

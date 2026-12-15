@@ -153,12 +153,15 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
     void perform(async () => setState(await client.setAccess(account, enabled, id, files)));
   }
 
+  const devices = [...(state?.devices ?? [])].sort((a, b) =>
+    Number(b.access === "pending") - Number(a.access === "pending") ||
+    Number(a.access === "blocked") - Number(b.access === "blocked") || a.name.localeCompare(b.name));
   return <section className="ui-section remote-settings" aria-labelledby="remote-settings-title">
     <header className="settings-section-header">
       <div><h3 id="remote-settings-title"><button type="button" className="detail-section-toggle" aria-expanded={expanded}
         aria-controls="remote-settings-body" onClick={() => setExpanded(value => !value)}>
-        <Icon name="lock" />远程联机<Icon name={expanded ? "chevronDown" : "chevronRight"} />
-      </button></h3><p className="muted small">通过 Tailscale 私网连接手机和电脑，或与另一台 NoEnding 互通信箱。</p></div>
+        <Icon name="desktop" />远程联机<Icon name={expanded ? "chevronDown" : "chevronRight"} />
+      </button></h3><p className="muted small">通过 Tailscale 访问工作区或互通信箱。</p></div>
       {expanded && state && <IconAction icon="info" label="联机配置指南" onClick={() => setPanel("guide")} />}
     </header>
     <div id="remote-settings-body" hidden={!expanded}>
@@ -167,50 +170,56 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
         : expanded && <DetailLoading>正在读取联机状态…</DetailLoading>)}
       {state && <>
         {state.error && <Notice tone="error">{state.error}</Notice>}
-        <DetailListRow icon={<Icon name="desktop" />} title="本地服务"
+        <DetailListRow icon={<Icon name="power" />} title="本地服务"
           meta={<span className={state.enabled ? "badge success" : "badge"}>{state.enabled ? "运行中" : "已关闭"}</span>}
-          actions={<IconAction icon="power" label={state.enabled ? "关闭联机" : "启用联机"} disabled={busy} onClick={toggleService} />} />
-        <label className="settings-start-option">
-          <span className="detail-list-icon"><Icon name="bolt" /></span>
-          <span>启动 NoEnding 时自动恢复远程联机</span>
-          <input className="setting-switch" type="checkbox" checked={state.start_on_launch} disabled={busy} onChange={event => {
-            const enabled = event.currentTarget.checked;
-            void perform(async () => setState(await client.setStartOnLaunch(enabled)));
-          }} />
-        </label>
+          actions={<button className={state.enabled ? "btn small" : "btn small primary"} disabled={busy}
+            onClick={toggleService}>{state.enabled ? "关闭联机" : "启用联机"}</button>} />
         <DetailListRow icon={<Icon name="shield" />} title="Tailscale" description={state.tailscale.state === "ready" ? state.tailscale.dns_name
             : state.tailscale.state !== "unknown" && state.tailscale.message}
           meta={probing ? "正在检测…" : statusLabels[state.tailscale.state]} actions={<IconAction icon="refresh" label="重新检测远程联机" disabled={busy}
             onClick={probe} />} />
         <label className="settings-start-option">
+          <span className="detail-list-icon"><Icon name="bolt" /></span>
+          <span>启动时恢复远程联机</span>
+          <input className="setting-switch" type="checkbox" aria-label="启动 NoEnding 时自动恢复远程联机" checked={state.start_on_launch} disabled={busy} onChange={event => {
+            const enabled = event.currentTarget.checked;
+            void perform(async () => setState(await client.setStartOnLaunch(enabled)));
+          }} />
+        </label>
+        <label className="settings-start-option">
           <span className="detail-list-icon"><Icon name="shieldCheck" /></span>
-          <span>允许同账号设备直连{state.account && <small className="muted"> · {state.account}</small>}</span>
+          <span>允许同账号设备直连{state.account && <span className="settings-row-hint">{state.account}</span>}</span>
           <input className="setting-switch" type="checkbox" checked={state.auto_connect}
             disabled={busy || !state.enabled || !state.account} onChange={event => change(event.currentTarget.checked)} />
         </label>
-        <p className="muted small">直连或获准的设备可查看工作区、接续会话和发送消息。其他 Tailscale 账号需申请访问。文件预览默认关闭。</p>
+        <p className="remote-access-hint">开启后，同账号的所有设备均可直连。其他账号需你确认。获准设备可查看工作区、接续会话和发消息。</p>
         <div className="remote-devices-heading"><h4>设备访问 <span className="muted">{state.devices.length}</span></h4>
           <button className="btn small" disabled={busy || !state.enabled || !state.access_url} onClick={() => setPanel("address")}>
             手机访问</button></div>
-        {state.devices.length ? <DetailList label="设备访问" compact>{state.devices.map(device => {
-          const pending = device.access === "pending";
-          const approved = device.access === "approved";
-          const disabled = busy || !state.account || !state.enabled;
-          return <DetailListRow key={device.id} icon={<Icon name={pending ? "userPlus" : approved ? "shieldCheck" : "shield"} />}
-            title={device.name} description={<>
-              {device.account} · {pending ? "待确认" : approved ? device.own ? "同账号直连" : "已授权" : "已阻止"}
-              {approved && <label className="remote-file-consent">
-                <input type="checkbox" checked={device.allow_project_files} disabled={disabled}
+        {devices.length ? <>
+          <p className="remote-device-hint">文件预览默认关闭。开启后可查看普通项目中的文件，包括隐藏文件。</p>
+          <DetailList label="设备访问" compact>{devices.map(device => {
+            const pending = device.access === "pending";
+            const approved = device.access === "approved";
+            const disabled = busy || !state.account || !state.enabled;
+            const status = pending ? "待确认" : approved ? device.own ? "同账号直连" : "已授权" : "已阻止";
+            return <DetailListRow key={device.id} icon={<Icon name={pending ? "userPlus" : approved ? "shieldCheck" : "shield"} />}
+              title={device.name}
+              description={device.own ? status : device.account + " · " + status}
+              meta={approved && <label className="remote-file-consent" title="允许预览普通项目文件（含隐藏文件）">
+                文件预览
+                <input type="checkbox" className="setting-switch" checked={device.allow_project_files} disabled={disabled}
+                  aria-label={`允许预览普通项目文件（含隐藏文件）· ${device.name}`}
                   onChange={event => change(true, device.id, event.currentTarget.checked)} />
-                允许预览普通项目文件（含隐藏文件）</label>}
-            </>}
-            actions={<>
-              {(pending || approved) && <button className="btn small ghost danger" disabled={disabled}
-                onClick={() => change(false, device.id)}>{pending ? "拒绝" : "阻止"}</button>}
-              {!approved && <button className="btn small" disabled={disabled || (device.own && !state.auto_connect)}
-                onClick={() => change(true, device.id)}>{pending ? "允许访问" : "恢复访问"}</button>}
-            </>} />;
-        })}</DetailList> : <p className="muted small">暂无访问设备。</p>}
+              </label>}
+              actions={<>
+                {(pending || approved) && <button className="btn small ghost danger" disabled={disabled}
+                  onClick={() => change(false, device.id)}>{pending ? "拒绝" : "阻止"}</button>}
+                {!approved && <button className={pending ? "btn small primary" : "btn small"} disabled={disabled || (device.own && !state.auto_connect)}
+                  onClick={() => change(true, device.id)}>{pending ? "允许访问" : "恢复访问"}</button>}
+              </>} />;
+          })}</DetailList>
+        </> : <p className="remote-device-hint">暂无访问设备。</p>}
         {expanded && <WorkspaceLinksSettings enabled={state.enabled} canInvite={!!state.access_url} />}
       </>}
     </div>

@@ -38,7 +38,9 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
     } catch { /* no storage */ }
     return "local";
   });
+  const [connectionSlot, setConnectionSlot] = useState<HTMLDivElement | null>(null);
   const [searching, setSearching] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState(false);
   const [hosts, setHosts] = useState<string[]>([]);
   const [states, setStates] = useState<Record<string, Connection>>({});
   const [destination, setDestination] = useState<Destination>();
@@ -63,10 +65,18 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
   }, []);
   const onState = useCallback((state: Connection) => mark(active, state), [active, mark]);
 
+  // Keep the network suffix only when two devices share a short name.
+  const names = new Map<string, number>();
+  for (const url of desktop ? origins : [location.origin, ...origins]) {
+    const short = new URL(url).hostname.split(".")[0];
+    names.set(short, (names.get(short) ?? 0) + 1);
+  }
   const workspaces = ["local", ...origins].map(id => {
     const local = desktop && id === "local";
     const origin = id === "local" ? local ? "" : location.origin : id;
-    const name = local ? "本机" : new URL(origin).hostname.replace(/\.ts\.net$/, "");
+    const host = local ? "" : new URL(origin).hostname;
+    const short = host.split(".")[0];
+    const name = local ? "本机" : host.endsWith(".ts.net") && names.get(short) === 1 ? short : host;
     const state: Connection = local ? "online" : states[id] ?? "checking";
     return { id, name, origin, state, local };
   });
@@ -74,7 +84,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
   function refresh() {
     const seq = ++refreshSeq.current;
     setSearching(true);
-    setHosts([]);
+    setDiscoveryError(false);
     const discover = desktop ? provider.discover : client(active === "all" ? "local" : active).hosts;
     void (async () => {
       const candidates = await discover?.() ?? [];
@@ -85,6 +95,9 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
           if (!origins.includes(origin)) queue.add(origin);
         } catch { /* Skip malformed and local addresses. */ }
       }
+      if (seq !== refreshSeq.current) return;
+      setHosts(previous => previous.filter(host => queue.has(host)));
+      const found = new Set<string>();
       // Probe only the marker. Checking status would register every device.
       const jobs = queue.values();
       await Promise.all(Array.from({ length: 4 }, async () => {
@@ -92,12 +105,17 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
           if (seq !== refreshSeq.current) return;
           try {
             const response = await client(id).discover();
-            if (seq === refreshSeq.current && response.service === "noending" && response.version === 1)
-              setHosts(previous => [...previous, id].sort());
+            if (seq === refreshSeq.current && response.service === "noending" && response.version === 1) {
+              found.add(id);
+              setHosts(previous => previous.includes(id) ? previous : [...previous, id].sort());
+            }
           } catch { /* Not a reachable NoEnding service. */ }
         }
       }));
-    })().catch(() => {}).finally(() => {
+      if (seq === refreshSeq.current) setHosts([...found].sort());
+    })().catch(() => {
+      if (seq === refreshSeq.current) { setDiscoveryError(true); setHosts([]); }
+    }).finally(() => {
       if (seq === refreshSeq.current) setSearching(false);
     });
     for (const { id, local } of workspaces) {
@@ -122,7 +140,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
     const next = [...origins, id];
     try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* session only */ }
     setOrigins(next);
-    setHosts([]);
+    setHosts(previous => previous.filter(host => host !== id));
     select(id);
   }
   async function forget(id: string) {
@@ -137,7 +155,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
     setOrigins(next);
     if (id === active) select("local");
   }
-  const picker = <WorkspaceSwitcher key={active} workspaces={workspaces} activeId={active} hosts={hosts} searching={searching}
+  const picker = <WorkspaceSwitcher key={active} workspaces={workspaces} activeId={active} hosts={hosts} searching={searching} discoveryError={discoveryError}
     compact={desktop && active === "local"} onSelect={select} onRefresh={refresh} onAdd={add} onForget={forget} />;
   const localVisible = desktop && active === "local";
   return <>
@@ -146,12 +164,13 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
       <header className="workspace-bar">
         {desktop && <div className="window-drag-region" data-tauri-drag-region />}
         {picker}
+        <div className="workspace-connection" ref={setConnectionSlot} />
         {desktop && <button className="btn ghost small" onClick={() => select("local")}>返回本机</button>}
         {windowControls}
       </header>
       {active === "all" ? <Overview sources={workspaces.map(w => ({ ...w,
         api: w.local ? provider.local! : client(w.id) }))} select={select} mark={mark} /> :
-        <MobileApp key={active} desktop={desktop} api={client(active)} memory={memory(active)} onState={onState} />}
+        <MobileApp connectionSlot={connectionSlot} key={active} desktop={desktop} api={client(active)} memory={memory(active)} onState={onState} />}
     </div>}
   </>;
 }

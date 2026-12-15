@@ -12,6 +12,17 @@ export function mergeHistory(current: ConversationMessage[], next: ConversationM
   next.forEach(message => rows.set(message.ordinal, message));
   return [...rows.values()].sort((a, b) => a.ordinal - b.ordinal);
 }
+export function sessionTimeLabel(time?: string | null) {
+  if (!time) return "";
+  const date = new Date(time);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const day = `${date.getMonth() + 1}/${date.getDate()}`;
+  if (date.getFullYear() !== now.getFullYear()) return `${date.getFullYear()}/${day}`;
+  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return date.getMonth() === now.getMonth() && date.getDate() === now.getDate() ? clock : `${day} ${clock}`;
+}
+
 export function dateLabel(time?: string | null) { return time ? new Date(time).toLocaleString() : ""; }
 
 export default function History({ api, id, epoch, onError, online, hidden }: { api: MobileApi; id: string; epoch: number; onError: (e: unknown) => void; online: boolean; hidden: boolean }) {

@@ -56,9 +56,22 @@ it("enables the current account separately and shares only the URL", async () =>
   await screen.findByRole("checkbox", { name: /允许同账号设备直连/, checked: true });
   expect(client.setAccess).toHaveBeenCalledWith("owner", true, undefined, undefined);
   fireEvent.click(screen.getByRole("button", { name: "手机访问" }));
+  await screen.findByRole("img", { name: "手机访问地址二维码" });
   const qr = await import("qrcode");
   await waitFor(() => expect(qr.default.toDataURL).toHaveBeenCalledWith(ready.access_url, expect.anything()));
   expect(screen.queryByText(/配对码/)).toBeNull();
+});
+
+it("puts requests before connected and blocked devices without changing the source order", async () => {
+  const devices = (["blocked", "approved", "pending"] as const).map(access => ({
+    id: access, name: "device-" + access, account: "guest", created_at: "", own: false, access, allow_project_files: false,
+  }));
+  const { client } = mock({ ...ready, devices });
+  render(<RemoteSettings client={client} />);
+  expand();
+  const names = await screen.findAllByText(/^device-/);
+  expect(names.map(node => node.textContent)).toEqual(["device-pending", "device-approved", "device-blocked"]);
+  expect(devices.map(device => device.access)).toEqual(["blocked", "approved", "pending"]);
 });
 
 it("approves the identified guest, scopes file access and blocks the device", async () => {

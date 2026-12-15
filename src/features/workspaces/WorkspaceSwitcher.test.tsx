@@ -30,7 +30,7 @@ const button = (name: string | RegExp) => screen.getByRole("button", { name }) a
 it("opens outside the sidebar, distinguishes identical names and switches by ID with focus restored", () => {
   const { container, trigger, onSelect, onRefresh } = setup(true);
   expect(container.contains(screen.getByRole("dialog"))).toBe(false);
-  const active = button(/^办公室.*在线.*two.ts.net/);
+  const active = button(/^办公室.*two.ts.net.*在线/);
   expect(active.getAttribute("aria-current")).toBe("true");
   expect(document.activeElement).toBe(active);
   for (const state of ["离线", "等待确认", "未授权", "检查中"]) expect(screen.getByText(state)).toBeTruthy();

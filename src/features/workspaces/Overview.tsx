@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import Icon, { type IconName } from "../../components/Icon";
 import { MobileError, type ObjectKind } from "../../mobile/contracts";
 import { useRead } from "../../mobile/hooks";
-import { dateLabel } from "../../mobile/History";
+import { sessionTimeLabel } from "../../mobile/History";
 import type { Connection, Destination, Lists } from "./clients";
 
 type Source = { id: string; name: string; api: Lists; local: boolean };
@@ -21,7 +21,7 @@ async function rows(api: Lists, tab: Tab): Promise<(Destination & { detail?: str
     case "task": return (await api.tasks()).map(t => ({ kind: tab, id: t.id, title: t.title, detail: t.description }));
     default: return (await (tab === "running" && api.running ? api.running() : api.sessions())).filter(s => tab !== "running" || s.live).map(s => ({
       kind: "session", id: s.id, title: s.title?.trim() || "未命名会话",
-      detail: [s.agent, s.live && "运行中", dateLabel(s.last_activity_at)].filter(Boolean).join(" · "),
+      detail: [s.agent, s.live && "运行中", sessionTimeLabel(s.last_activity_at)].filter(Boolean).join(" · "),
     }));
   }
 }
@@ -30,21 +30,31 @@ function Group({ source, tab, epoch, filter, select, mark }: Actions & {
   source: Source; tab: Tab; epoch: number; filter: string;
 }) {
   const { api, id, name } = source;
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => setExpanded(false), [filter]);
   const { data, error } = useRead(() => rows(api, tab), epoch,
     e => mark(id, e instanceof MobileError && [401, 403].includes(e.status) ? "unauthorized" : "offline"));
   useEffect(() => { if (data && !error) mark(id, "online"); }, [id, data, error, mark]);
   const visible = data?.filter(item => [name, item.title, item.detail].join(" ").toLowerCase().includes(filter));
+  const previewCount = 4;
   return <section className="workspace-group" aria-label={name}>
     <button className="workspace-group-title" onClick={() => select(id)}>
-      <Icon name={source.local ? "desktop" : "database"} /><strong className="truncate">{name}</strong>
-      {!error && visible && <span className="muted">{visible.length}</span>}<Icon name="chevronRight" />
+      <Icon name="desktop" /><strong className="truncate">{name}</strong>
+      {!error && visible && <span className="muted small">{visible.length}</span>}<Icon name="chevronRight" />
     </button>
     {error ? <button className="btn ghost" onClick={() => select(id)}>连接不可用，查看详情</button> :
       !visible?.length ? <p className="muted">{!data ? "正在读取…" : filter ? "未找到匹配项" : "暂无内容"}</p> :
-        visible.map(item => <button className="workspace-overview-row" key={item.id} onClick={() => select(id, item)}>
-          <span className="truncate">{item.title}</span>
-          {item.detail && <span className="muted small truncate">{item.detail}</span>}
-        </button>)}
+        <>
+          {visible.map((item, index) => <button className="workspace-overview-row" key={item.id}
+            data-collapsed={!expanded && index >= previewCount ? true : undefined} onClick={() => select(id, item)}>
+            <span className="truncate">{item.title}</span>
+            {item.detail && <span className="muted small truncate">{item.detail}</span>}
+          </button>)}
+          {visible.length > previewCount && <button className="btn small ghost workspace-more"
+            aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? "收起" : `再显示 ${visible.length - previewCount} 条`}
+          </button>}
+        </>}
   </section>;
 }
 
@@ -64,14 +74,14 @@ export default function Overview({ sources, ...actions }: Actions & { sources: S
     <div className="workspace-overview-tools">
       <nav aria-label="跨工作区浏览">{sections.map(s => <button key={s.id} className="btn ghost"
         aria-pressed={tab === s.id} onClick={() => { setQuery(""); setTab(s.id); }}><Icon name={s.icon} />{s.name}</button>)}</nav>
-      <input type="search" autoComplete="off" placeholder="搜索全部工作区" aria-label="搜索全部工作区"
-        value={query} onChange={e => setQuery(e.target.value)} />
-      <button className="btn ghost icon-button" aria-label="刷新列表" onClick={() => setEpoch(v => v + 1)}><Icon name="refresh" /></button>
+      <div className="mobile-search"><Icon name="search" /><input type="search" autoComplete="off" placeholder="搜索全部工作区" aria-label="搜索全部工作区"
+        value={query} onChange={e => setQuery(e.target.value)} /></div>
+      <button className="btn ghost icon-button" aria-label="刷新列表" title="刷新列表" onClick={() => setEpoch(v => v + 1)}><Icon name="refresh" /></button>
     </div>
-    {tab === "session" && <p className="muted small">每个工作区最近 100 条会话</p>}
     <div className="workspace-groups">
       {!hidden && sources.map(source => <Group key={tab + source.id} {...actions} source={source}
         tab={tab} filter={query.trim().toLowerCase()} epoch={epoch} />)}
     </div>
+    {tab === "session" && <p className="muted small">每个工作区最多显示最近 100 条会话</p>}
   </main>;
 }

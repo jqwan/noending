@@ -251,6 +251,30 @@
 .remote-devices-heading h4 { margin: 0; font-size: var(--font-size-base); }
 .remote-devices-heading h4 span { margin-inline-start: var(--space-xs); font-weight: var(--weight-medium); }
 .remote-settings .detail-list { margin-top: var(--space-xs); }
+.remote-settings { container: remote-settings / inline-size; }
+.remote-access-hint, .remote-device-hint {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+  margin: var(--space-xs) 0;
+}
+.remote-access-hint { margin-inline-start: calc(var(--icon-size-sm) + var(--space-sm)); }
+.remote-file-consent {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.remote-file-consent input { margin: 0; }
+.remote-settings .detail-list-description { color: var(--text-secondary); }
+@container remote-settings (max-width: 400px) {
+  .remote-settings .detail-list-compact .detail-list-row { flex-wrap: wrap; gap: var(--space-xs); }
+  .remote-settings .detail-list-compact .detail-list-content { flex-basis: 100%; }
+  .remote-settings .detail-list-compact .detail-list-trailing { flex: 1; max-width: none; }
+  .remote-settings .detail-list-compact .detail-list-meta { margin-inline-end: auto; }
+  .remote-settings .detail-list-title { white-space: normal; overflow-wrap: anywhere; }
+}
 .remote-settings-guide { margin: 0; padding-inline-start: var(--space-xl); }
 .remote-settings-guide li + li { margin-top: var(--space-md); }
 .remote-settings-guide p, .remote-address p { margin: var(--space-xs) 0; }
