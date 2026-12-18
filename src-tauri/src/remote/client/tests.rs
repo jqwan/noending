@@ -97,3 +97,20 @@ async fn only_known_origins_and_business_paths_reach_the_transport() {
     .unwrap();
     assert_eq!(reply["data"]["authorized"], false);
 }
+
+#[tokio::test]
+async fn gateway_outage_is_not_an_invalid_workspace_or_a_revocation() {
+    for code in [502, 503, 504] {
+        let reply = hyper::Response::builder()
+            .status(code)
+            .body("gateway".to_string())
+            .unwrap()
+            .into();
+        let message = envelope(reply).await.unwrap_err();
+        assert!(message.contains(if code == 504 {
+            "超时"
+        } else {
+            "私网入口"
+        }));
+    }
+}

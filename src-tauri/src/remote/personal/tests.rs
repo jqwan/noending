@@ -252,6 +252,70 @@ fn control(remote: &RemoteState, f: impl FnOnce(&mut Auth, &identity::Node)) {
     let owner = inner.tailscale.network.owner.clone().unwrap();
     f(inner.auth.as_mut().unwrap(), &owner)
 }
+
+#[tokio::test]
+async fn cold_page_and_status_can_recover_before_the_next_monitor_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = site(dir.path());
+    let h = headers(LOCAL, None);
+    let status = "/api/v1/status";
+    let no_probe = |_| panic!("unexpected Serve probe");
+    let ready = |port| {
+        assert_eq!(port, Some(PORT));
+        (network(), Some(LOCAL.into()))
+    };
+    let disconnect = || {
+        remote
+            .probe(Probe::Monitor(0), |_| {
+                (tailscale::Status::new("unavailable", "offline"), None)
+            })
+            .unwrap();
+    };
+    disconnect();
+    assert_eq!(get(&remote, &h, "/mobile/").status(), StatusCode::FORBIDDEN);
+    assert!(!remote.check_incoming(0, false, || false, no_probe));
+    assert!(remote.check_incoming(0, false, || true, ready));
+    assert_eq!(get(&remote, &h, "/mobile/").status(), StatusCode::OK);
+    assert!(!remote.check_incoming(0, true, || false, no_probe));
+    assert!(remote.check_incoming(0, true, || true, no_probe));
+    assert_eq!(data(get(&remote, &h, status)).await["authorized"], false);
+
+    control(&remote, |auth, owner| auth.set_auto(owner, true).unwrap());
+    disconnect();
+    assert!(remote.check_incoming(0, true, || true, ready));
+    assert_eq!(data(get(&remote, &h, status)).await["authorized"], true);
+
+    disconnect();
+    assert!(remote.check_incoming(
+        0,
+        true,
+        || true,
+        |_| (tailscale::Status::new("conflict", "conflict"), None)
+    ));
+    assert!(remote.check_incoming(0, true, || true, no_probe));
+    assert_eq!(get(&remote, &h, status).status(), StatusCode::FORBIDDEN);
+    // A scheduled check is not throttled. A stop during the probe wins.
+    let result = remote
+        .probe(Probe::Monitor(0), |port| {
+            remote.stop().unwrap();
+            ready(port)
+        })
+        .unwrap();
+    assert!(!result.enabled && result.access_url.is_none());
+    assert!(remote.check_incoming(0, true, || true, no_probe));
+    assert_eq!(get(&remote, &h, status).status(), StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn offline_monitor_retries_quickly_then_returns_to_steady_interval() {
+    let mut retry = Duration::from_secs(1);
+    for seconds in [1, 2, 4, 8, 16, 30, 30] {
+        assert_eq!(next_probe_delay(false, &mut retry).as_secs(), seconds);
+    }
+    assert_eq!(next_probe_delay(true, &mut retry).as_secs(), 30);
+    assert_eq!(next_probe_delay(false, &mut retry).as_secs(), 1);
+}
+
 #[tokio::test]
 async fn owner_auto_access_is_explicit_and_block_is_durable() {
     let dir = tempfile::tempdir().unwrap();

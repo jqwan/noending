@@ -37,3 +37,25 @@ it("distinguishes a server rejection, a missing receipt and lost connection", as
   await expect(mobileApi.receipt("req")).rejects.toMatchObject({ status: 404, code: "not_found" });
   await expect(mobileApi.status()).rejects.toBeInstanceOf(MobileError);
 });
+
+it("cancels a stalled status read independently of a write and gives discovery time to connect", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      if (url.endsWith("/access")) setTimeout(() => resolve(good({ pairing_state: "pending" })), 100);
+      if (url.endsWith("/discover")) setTimeout(() => resolve(good({ service: "noending", version: 1 })), 10000);
+    }));
+    vi.stubGlobal("fetch", fetcher);
+    const old = new AbortController();
+    const check = mobileApi.status(old.signal);
+    const send = mobileApi.requestAccess();
+    const discover = mobileApi.discover();
+    old.abort();
+    await expect(check).rejects.toBeInstanceOf(MobileError);
+    await vi.advanceTimersByTimeAsync(10000);
+    await expect(send).resolves.toMatchObject({ pairing_state: "pending" });
+    await expect(discover).resolves.toMatchObject({ service: "noending" });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});

@@ -111,14 +111,15 @@ fn request(
     if addresses.is_empty() {
         return Err(OFFLINE.into());
     }
+    let handshake = matches!(path, "/discover" | "/status");
     let client = Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .resolve_to_addrs(host(origin)?, &addresses)
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(if handshake { 12 } else { 4 }))
+        .timeout(Duration::from_secs(if handshake { 15 } else { 10 }))
         .build()
         .map_err(|_| OFFLINE)?;
     let url = format!("{origin}{API_PREFIX}{}", &path[1..]);
@@ -136,6 +137,11 @@ fn request(
 
 async fn envelope(mut response: Response) -> Result<Value, String> {
     let status = response.status();
+    match status.as_u16() {
+        502 | 503 => return Err("已连接到电脑的私网入口，NoEnding 暂时没有响应。".into()),
+        504 => return Err("等待电脑响应超时。".into()),
+        _ => {}
+    }
     if status.is_redirection()
         || response
             .content_length()

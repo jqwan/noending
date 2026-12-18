@@ -49,7 +49,7 @@ export interface MobileApi {
   forDevice?(id: string): MobileApi;
   hosts?(): Promise<string[]>;
   files?(id: string, request: FileRequest): Promise<FileResult>;
-  status(): Promise<Status>;
+  status(signal?: AbortSignal): Promise<Status>;
   discover(): Promise<{ service: string; version: number }>;
   requestAccess(): Promise<Status>;
   running?(): Promise<Session[]>;

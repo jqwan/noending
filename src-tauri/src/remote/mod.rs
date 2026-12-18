@@ -35,7 +35,7 @@ use std::{
     convert::Infallible,
     net::{Ipv4Addr, TcpListener},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -76,8 +76,16 @@ struct Inner {
 #[derive(Clone)]
 pub(crate) struct RemoteState {
     inner: Arc<Mutex<Inner>>,
-    probe_guard: Arc<Mutex<()>>,
+    // Serialize probes and coalesce retries from concurrent mobile requests.
+    probe_guard: Arc<Mutex<Option<(u64, Instant)>>>,
     home: NoEndingHome,
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    Manual,
+    Monitor(u64),
+    Incoming(u64),
 }
 
 fn fail(code: &str, message: &str) -> CliError {
@@ -107,7 +115,7 @@ impl RemoteState {
         };
         Self {
             home: home.clone(),
-            probe_guard: Arc::new(Mutex::new(())),
+            probe_guard: Arc::new(Mutex::new(None)),
             inner: Arc::new(Mutex::new(Inner {
                 running: None,
                 start_on_launch,
@@ -202,19 +210,58 @@ impl RemoteState {
         }
         self.lock().map(|i| i.status())
     }
-    fn probe(&self, expected_epoch: Option<u64>) -> CliResult<RemoteStatus> {
+    fn check_incoming(
+        &self,
+        epoch: u64,
+        api_request: bool,
+        trusted: impl FnOnce() -> bool,
+        detect: impl FnOnce(Option<u16>) -> (tailscale::Status, Option<String>),
+    ) -> bool {
+        let recover = self
+            .lock()
+            .is_ok_and(|i| i.epoch == epoch && i.running.is_some() && !i.active());
+        if (api_request || recover) && !trusted() {
+            return false;
+        }
+        if recover {
+            // The route still checks epoch, origin and device authorization.
+            let _ = self.probe(Probe::Incoming(epoch), detect);
+        }
+        true
+    }
+
+    fn probe(
+        &self,
+        trigger: Probe,
+        detect: impl FnOnce(Option<u16>) -> (tailscale::Status, Option<String>),
+    ) -> CliResult<RemoteStatus> {
         // Serial probes so a slower result cannot replace a newer observation.
-        let _guard = self.probe_guard.lock().map_err(|_| unavailable())?;
+        let mut last_retry = self.probe_guard.lock().map_err(|_| unavailable())?;
         let (epoch, port) = {
             let inner = self.lock()?;
-            if expected_epoch.is_some_and(|epoch| epoch != inner.epoch || inner.running.is_none()) {
+            if let Probe::Monitor(epoch) | Probe::Incoming(epoch) = trigger {
+                if epoch != inner.epoch || inner.running.is_none() {
+                    return Ok(inner.status());
+                }
+            }
+            if matches!(trigger, Probe::Incoming(_))
+                && (inner.active()
+                    || last_retry.is_some_and(|(epoch, at)| {
+                        epoch == inner.epoch && at.elapsed() < Duration::from_secs(2)
+                    }))
+            {
                 return Ok(inner.status());
             }
             (inner.epoch, inner.running.as_ref().map(|r| r.port))
         };
-        let (status, origin) = tailscale::probe(port);
+        let (status, origin) = detect(port);
         let mut inner = self.lock()?;
         if inner.epoch == epoch {
+            if origin.is_some() {
+                *last_retry = None;
+            } else if matches!(trigger, Probe::Incoming(_)) {
+                *last_retry = Some((epoch, Instant::now()));
+            }
             inner.tailscale = status;
             inner.origin = origin;
         }
@@ -287,7 +334,10 @@ pub(crate) async fn remote_stop(remote: State<'_, RemoteState>) -> Result<Remote
 pub(crate) async fn remote_probe_tailscale(
     remote: State<'_, RemoteState>,
 ) -> Result<RemoteStatus, String> {
-    desktop_work(remote, |remote| remote.probe(None)).await
+    desktop_work(remote, |remote| {
+        remote.probe(Probe::Manual, tailscale::probe)
+    })
+    .await
 }
 #[tauri::command]
 pub(crate) async fn remote_set_access(
@@ -298,7 +348,7 @@ pub(crate) async fn remote_set_access(
     allow_project_files: Option<bool>,
 ) -> Result<RemoteStatus, String> {
     desktop_work(remote, move |remote| {
-        remote.probe(None)?;
+        remote.probe(Probe::Manual, tailscale::probe)?;
         let mut inner = remote.lock()?;
         let owner = inner
             .tailscale
@@ -346,6 +396,19 @@ impl Endpoint {
     }
 }
 
+const MONITOR_INTERVAL: Duration = Duration::from_secs(30);
+
+fn next_probe_delay(ready: bool, retry: &mut Duration) -> Duration {
+    if ready {
+        *retry = Duration::from_secs(1);
+        MONITOR_INTERVAL
+    } else {
+        let delay = *retry;
+        *retry = (delay * 2).min(MONITOR_INTERVAL);
+        delay
+    }
+}
+
 async fn serve(
     listener: TcpListener,
     remote: RemoteState,
@@ -357,12 +420,15 @@ async fn serve(
     // settings. A failed or conflicting observation withdraws the origin.
     let monitor_remote = remote.clone();
     let monitor = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut retry = Duration::from_secs(1);
         loop {
-            interval.tick().await;
             let remote = monitor_remote.clone();
-            let _ = tokio::task::spawn_blocking(move || remote.probe(Some(epoch))).await;
+            let result = tokio::task::spawn_blocking(move || {
+                remote.probe(Probe::Monitor(epoch), tailscale::probe)
+            })
+            .await;
+            let ready = matches!(result, Ok(Ok(status)) if status.access_url.is_some());
+            tokio::time::sleep(next_probe_delay(ready, &mut retry)).await;
         }
     });
     let exchange = tokio::spawn(peers::transport::poll(remote.clone(), app.clone(), epoch));
@@ -533,11 +599,23 @@ async fn handle(
         }
         return Ok(reply);
     }
-    if req.uri().path().starts_with(API_PREFIX) {
+    let path = req.uri().path();
+    let api_request = path.starts_with(API_PREFIX);
+    // A cold browser has no retry timer until it can load the page itself.
+    // Only a live Serve connection may request an early configuration check.
+    if api_request || matches!(path, "/" | "/mobile/" | "/mobile/index.html") {
         let endpoint = req.extensions().get::<Endpoint>().copied();
-        let valid = tokio::task::spawn_blocking(move || endpoint.is_some_and(Endpoint::trusted))
-            .await
-            .unwrap_or(false);
+        let state = remote.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            state.check_incoming(
+                epoch,
+                api_request,
+                || endpoint.is_some_and(Endpoint::trusted),
+                tailscale::probe,
+            )
+        })
+        .await
+        .unwrap_or(false);
         if !valid {
             return Ok(json_response(Err(fail(
                 "forbidden",

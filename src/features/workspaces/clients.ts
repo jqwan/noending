@@ -24,8 +24,8 @@ export function browserProvider(original: MobileApi): ClientProvider {
     discover: () => original.hosts?.() ?? Promise.resolve([]),
     connect(value) {
       const origin = normalizeOrigin(value);
-      return createMobileApi(<T>(path: string, body?: unknown, device?: string) =>
-        fetchRemote<T>(path, body, { origin }, device), origin);
+      return createMobileApi(<T>(path: string, body?: unknown, device?: string, signal?: AbortSignal) =>
+        fetchRemote<T>(path, body, { origin }, device, signal), origin);
     },
   };
 }

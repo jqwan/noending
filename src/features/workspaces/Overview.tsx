@@ -33,7 +33,7 @@ function Group({ source, tab, epoch, filter, select, mark }: Actions & {
   const [expanded, setExpanded] = useState(false);
   useEffect(() => setExpanded(false), [filter]);
   const { data, error } = useRead(() => rows(api, tab), epoch,
-    e => mark(id, e instanceof MobileError && [401, 403].includes(e.status) ? "unauthorized" : "offline"));
+    e => mark(id, e instanceof MobileError && e.status === 401 ? "unauthorized" : "offline"));
   useEffect(() => { if (data && !error) mark(id, "online"); }, [id, data, error, mark]);
   const visible = data?.filter(item => [name, item.title, item.detail].join(" ").toLowerCase().includes(filter));
   const previewCount = 4;
@@ -68,7 +68,14 @@ export default function Overview({ sources, ...actions }: Actions & { sources: S
     const visibility = () => { setHidden(document.hidden); tick(); };
     const timer = window.setInterval(tick, 10000);
     document.addEventListener("visibilitychange", visibility);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", visibility); };
+    window.addEventListener("online", tick);
+    window.addEventListener("pageshow", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("online", tick);
+      window.removeEventListener("pageshow", tick);
+    };
   }, []);
   return <main className="workspace-overview">
     <div className="workspace-overview-tools">

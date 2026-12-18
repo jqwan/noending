@@ -8,7 +8,7 @@ function query(values: Record<string, string | number | undefined>): string {
   const value = params.toString();
   return value ? "?" + value : "";
 }
-export type Requester = <T>(path: string, body?: unknown, device?: string) => Promise<T>;
+export type Requester = <T>(path: string, body?: unknown, device?: string, signal?: AbortSignal) => Promise<T>;
 type Envelope = { ok: boolean; data?: unknown; error?: { message?: string; code?: string } };
 export function unwrap<T>(json: Envelope, status?: number): T {
   if (!json?.ok || (status && status >= 400)) {
@@ -19,9 +19,14 @@ export function unwrap<T>(json: Envelope, status?: number): T {
   return json.data as T;
 }
 
-export async function fetchRemote<T>(path: string, body?: unknown, client?: { origin: string }, device?: string): Promise<T> {
+export async function fetchRemote<T>(path: string, body?: unknown, client?: { origin: string }, device?: string, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), path === "/discover" ? 3500 : 12000);
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
+  // Allow a cold private route to come up. Writes keep their original deadline.
+  const handshake = path === "/discover" || path === "/status";
+  const timeout = window.setTimeout(() => controller.abort(), handshake ? 15000 : 12000);
   try {
     const response = await fetch((client?.origin ?? "") + endpoint + path, {
       method: body === undefined ? "GET" : "POST", credentials: client ? "omit" : "same-origin",
@@ -35,12 +40,19 @@ export async function fetchRemote<T>(path: string, body?: unknown, client?: { or
     });
     let json;
     try { json = await response.json(); }
-    catch { throw new MobileError("服务响应不可用，请检查连接。", response.status); }
+    catch (error) {
+      if (controller.signal.aborted) throw error;
+      throw new MobileError("电脑暂时没有返回有效响应。", response.status);
+    }
     return unwrap<T>(json, response.status);
   } catch (e) {
     if (e instanceof MobileError) throw e;
-    throw new MobileError("暂时无法连接电脑，请检查 Tailscale 和桌面服务。", 0);
-  } finally { window.clearTimeout(timeout); }
+    if (controller.signal.aborted) throw new MobileError("连接超时。", 0, "timeout");
+    throw new MobileError("无法连接到目标工作区，请检查私网连接和电脑上的联机服务。", 0, "network");
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 const sessionPath = (id: string) => "/sessions/" + enc(id);
 const mailboxPath = (id: string) => sessionPath(id) + "/mailbox";
@@ -51,7 +63,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     forDevice: id => createMobileApi(send, workspaceKey, id),
     hosts: () => request("/hosts"),
     files: (id, body) => request("/projects/" + enc(id) + "/files", body),
-    status: () => request("/status"),
+    status: signal => send("/status", undefined, device, signal),
     discover: () => request("/discover"),
     requestAccess: () => request("/access", {}),
     running: () => request("/running"),
@@ -70,4 +82,4 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     task: id => request("/tasks/" + enc(id)),
   };
 }
-export const mobileApi = createMobileApi((path, body, device) => fetchRemote(path, body, undefined, device));
+export const mobileApi = createMobileApi((path, body, device, signal) => fetchRemote(path, body, undefined, device, signal));

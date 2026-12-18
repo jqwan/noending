@@ -10,6 +10,7 @@ import { remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
+import { useConnection } from "./useConnection";
 import { useRead } from "./hooks";
 import { clearIntent, useIntent } from "./intent";
 
@@ -493,61 +494,21 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   api?: MobileApi; memory?: WorkspaceMemory; desktop?: boolean; onState?: (state: Connection) => void;
 }) {
   const [memory] = useState(() => saved ?? createMemory());
-  const reset = useCallback(() => resetMemory(memory, api.workspaceKey), [api, memory]);
   const [status, setStatus] = useState<Status | null>(null);
-  const [connection, setConnection] = useState<"checking" | "online" | "offline">("checking");
-  const [epoch, setEpoch] = useState(0);
-  const [error, setError] = useState("");
-
-  const active = useRef(false); const inFlight = useRef(false); const dirty = useRef(false); const version = useRef(0);
-  const reconnect = useCallback((verify = false) => {
-    if (verify) { version.current++; setConnection("checking"); }
-    dirty.current = true;
-    if (inFlight.current) return;
-    inFlight.current = true;
-    void (async () => {
-      while (active.current && dirty.current) {
-        dirty.current = false; const currentVersion = version.current;
-        try {
-          const next = await api.status();
-          if (active.current && currentVersion === version.current) {
-            // A second tab can replace the authorized device while this page is asleep.
-            const grant = next.device_id ?? next.device_name ?? "";
-            if (!next.authorized || (memory.grant !== undefined && memory.grant !== grant)) reset();
-            if (next.authorized) {
-              memory.grant = grant;
-              memory.intentKey = next.device_id ? api.forDevice?.(next.device_id).workspaceKey : api.workspaceKey;
-            }
-            setStatus(next); setConnection("online"); setError(""); setEpoch(n => n + 1);
-          }
-        } catch (e) {
-          if (active.current && currentVersion === version.current) {
-            setConnection("offline"); setError(e instanceof Error ? e.message : "无法连接电脑");
-          }
-        }
-      }
-      inFlight.current = false;
-    })();
-  }, [api, memory, reset]);
-  useEffect(() => {
-    active.current = true; reconnect();
-    const suspend = () => { version.current++; dirty.current = false; setConnection("checking"); };
-    const online = () => { if (!document.hidden) reconnect(true); };
-    const visibility = () => { if (document.hidden) suspend(); else online(); };
-    const offline = () => { version.current++; setConnection("offline"); setError("网络已断开。"); };
-    const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") reconnect(); }, 3000);
-    document.addEventListener("visibilitychange", visibility); window.addEventListener("pageshow", online);
-    window.addEventListener("pagehide", suspend);
-    window.addEventListener("online", online); window.addEventListener("offline", offline);
-    return () => {
-      active.current = false; version.current++; dirty.current = false; window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibility); window.removeEventListener("pageshow", online);
-      window.removeEventListener("pagehide", suspend);
-      window.removeEventListener("online", online); window.removeEventListener("offline", offline);
-    };
-  }, [reconnect]);
+  const verified = useCallback((next: Status) => {
+    const grant = next.device_id ?? next.device_name ?? "";
+    if (!next.authorized || (memory.grant !== undefined && memory.grant !== grant)) {
+      resetMemory(memory, api.workspaceKey);
+    }
+    if (next.authorized) {
+      memory.grant = grant;
+      memory.intentKey = next.device_id ? api.forDevice?.(next.device_id).workspaceKey : api.workspaceKey;
+    }
+    setStatus(next);
+  }, [api, memory]);
+  const { connection, error, epoch, reconnect } = useConnection(api, verified);
   const onError = useCallback((e: unknown) => {
-    if (e instanceof MobileError && (e.status === 401 || e.status === 403 || e.status === 0)) reconnect(true);
+    if (e instanceof MobileError && (e.status === 401 || e.status === 403 || e.status === 0)) reconnect();
   }, [reconnect]);
   // Safari's virtual keyboard can shrink the visual viewport without
   // resizing the layout viewport. Adapt with the browser-reported height,
@@ -568,14 +529,14 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   const state = online ? status?.authorized ? "online" : status?.pairing_state === "pending" ? "pending" : "unauthorized" : connection;
   useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
-    {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={() => reconnect(true)}
+    {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={reconnect}
       deviceName={status.device_name} />}
-    {online && status && !status.authorized && <AccessView api={api} status={status} reconnect={() => reconnect()} online={online} />}
+    {online && status && !status.authorized && <AccessView api={api} status={status} reconnect={reconnect} online={online} />}
     {!online && <main className="mobile-offline" aria-live="polite">
       <BrandLockup cap={19} /><h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
       {error && <Notice tone="warning">{error}</Notice>}
       <p className="muted">请检查 Tailscale 和目标电脑的远程联机服务。恢复连接后会重新核对设备授权。</p>
-      <button className="btn primary" onClick={() => reconnect(true)}>重新连接</button>
+      <button className="btn primary" onClick={reconnect}>重新连接</button>
     </main>}
   </div>;
 }

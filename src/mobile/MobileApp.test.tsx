@@ -349,3 +349,38 @@ it("never mistakes a previous server without a verified node for a different acc
   expect(api.requestAccess).not.toHaveBeenCalled();
   expect(api.sessions).not.toHaveBeenCalled();
 });
+
+it("resumes immediately after page restore and ignores a stale authorization from a suspended request", async () => {
+  const { api } = mock();
+  let finish!: (status: Status) => void;
+  vi.mocked(api.status).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<MobileApp api={api} />);
+  const signal = vi.mocked(api.status).mock.calls[0][0];
+  act(() => window.dispatchEvent(new Event("pagehide")));
+  expect(signal?.aborted).toBe(true);
+  act(() => window.dispatchEvent(new Event("pageshow")));
+  await openSession();
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "切网前的草稿" } });
+  await act(async () => finish(denied));
+  offline();
+  online();
+  expect(await screen.findByLabelText("消息内容")).toHaveProperty("value", "切网前的草稿");
+  expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
+it("retries a gateway outage automatically and stops polling while suspended", async () => {
+  const { api } = mock();
+  vi.mocked(api.status).mockRejectedValueOnce(new MobileError("gateway", 502));
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(<MobileApp api={api} />); });
+    expect(screen.getByText(/已连接到电脑的私网入口/)).toBeTruthy();
+    expect(api.sessions).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1000).then(() => {}));
+    expect(screen.getByText("原会话 A")).toBeTruthy();
+    act(() => window.dispatchEvent(new Event("pagehide")));
+    await act(async () => vi.advanceTimersByTimeAsync(30000).then(() => {}));
+    expect(api.status).toHaveBeenCalledTimes(2);
+    expect(api.requestAccess).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
