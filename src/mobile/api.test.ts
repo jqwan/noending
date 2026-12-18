@@ -44,7 +44,7 @@ it("cancels a stalled status read independently of a write and gives discovery t
     const fetcher = vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
       init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
       if (url.endsWith("/access")) setTimeout(() => resolve(good({ pairing_state: "pending" })), 100);
-      if (url.endsWith("/discover")) setTimeout(() => resolve(good({ service: "noending", version: 1 })), 10000);
+      if (url.endsWith("/discover")) setTimeout(() => resolve(good({ service: "noending", version: 1 })), 16000);
     }));
     vi.stubGlobal("fetch", fetcher);
     const old = new AbortController();
@@ -53,9 +53,30 @@ it("cancels a stalled status read independently of a write and gives discovery t
     const discover = mobileApi.discover();
     old.abort();
     await expect(check).rejects.toBeInstanceOf(MobileError);
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(16000);
     await expect(send).resolves.toMatchObject({ pairing_state: "pending" });
     await expect(discover).resolves.toMatchObject({ service: "noending" });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("allows a slow mobile handshake without extending or replaying a write", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      if (url.endsWith("/status")) setTimeout(() => resolve(good({ authorized: true })), 15500);
+    }));
+    vi.stubGlobal("fetch", fetcher);
+    const status = mobileApi.status();
+    const write = expect(mobileApi.requestAccess()).rejects.toMatchObject({ code: "timeout" });
+    const hosts = expect(mobileApi.hosts!()).rejects.toMatchObject({ code: "timeout" });
+    await vi.advanceTimersByTimeAsync(12000);
+    await write;
+    expect(fetcher.mock.calls[2][1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(8000);
+    await expect(status).resolves.toMatchObject({ authorized: true });
+    await hosts;
     expect(fetcher).toHaveBeenCalledTimes(3);
   } finally { vi.useRealTimers(); }
 });

@@ -25,8 +25,8 @@ export async function fetchRemote<T>(path: string, body?: unknown, client?: { or
   if (signal?.aborted) cancel();
   else signal?.addEventListener("abort", cancel, { once: true });
   // Allow a cold private route to come up. Writes keep their original deadline.
-  const handshake = path === "/discover" || path === "/status";
-  const timeout = window.setTimeout(() => controller.abort(), handshake ? 15000 : 12000);
+  const handshake = path === "/hosts" || path === "/discover" || path === "/status";
+  const timeout = window.setTimeout(() => controller.abort(), handshake ? 20000 : 12000);
   try {
     const response = await fetch((client?.origin ?? "") + endpoint + path, {
       method: body === undefined ? "GET" : "POST", credentials: client ? "omit" : "same-origin",

@@ -535,7 +535,7 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
     {!online && <main className="mobile-offline" aria-live="polite">
       <BrandLockup cap={19} /><h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
       {error && <Notice tone="warning">{error}</Notice>}
-      <p className="muted">请检查 Tailscale 和目标电脑的远程联机服务。恢复连接后会重新核对设备授权。</p>
+      <p className="muted">{connection === "checking" ? "正在确认工作区和设备授权，请稍候。" : "正在自动重连。如果长时间没有恢复，请检查两端的 Tailscale 和电脑上的 NoEnding 后台。"}</p>
       <button className="btn primary" onClick={reconnect}>重新连接</button>
     </main>}
   </div>;
