@@ -858,15 +858,16 @@ pub(crate) fn member_launch_target(
     let Some(caller) = db.get_session(session)? else {
         return Ok(None);
     };
-    if actor == target || !position_authority_active(db, &caller, actor)? {
+    if !position_authority_active(db, &caller, actor)? {
         return Ok(None);
     }
     let team = workspace_document(db, home)?.stored;
-    if !team.member_ids.contains(&target)
-        || !team
-            .positions
-            .iter()
-            .any(|p| p.kind == TeamPositionKind::Chief && p.members.contains(&actor))
+    if actor != target
+        && (!team.member_ids.contains(&target)
+            || !team
+                .positions
+                .iter()
+                .any(|p| p.kind == TeamPositionKind::Chief && p.members.contains(&actor)))
     {
         return Ok(None);
     }

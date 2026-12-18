@@ -1451,6 +1451,66 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     );
     let cross_id = &cross["task"]["id"];
     change("chief", None, false);
+    // Self-service survives dismissal without granting ordinary project control.
+    let profile = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let archive = noending_lib::agent::directory(&f.home).join(&profile);
+    let cwd = archive.to_str().unwrap();
+    let own_session = db
+        .upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            "own-history",
+            None,
+            Some(cwd),
+            Some(&noending_lib::workspace::path_identity_of(cwd).unwrap()),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let perms = client.ok("session_permissions", json!({}));
+    assert_eq!(perms["agent_session_start"], true);
+    assert_eq!(perms["agent_session_start_others"], false);
+    assert_eq!(perms["own_session_resume"], true);
+    let prompt = "继续我的工作";
+    let self_start = client.ok(
+        "agent_session_start",
+        json!({
+            "agent_id":profile,"tool":"codex","message":prompt,"request_id":"own-start"
+        }),
+    );
+    assert_eq!(self_start["options"]["message"], prompt);
+    let resumed = client.ok(
+        "session_resume",
+        json!({"id":own_session,"request_id":"own-resume"}),
+    );
+    assert_eq!(resumed["session"], own_session);
+    let replay = support::command_as(env!("CARGO_BIN_EXE_ne"), "caller-terminal")
+        .env("NOENDING_HOME", &f.home.root)
+        .args([
+            "session",
+            "resume",
+            &own_session,
+            "--request-id",
+            "own-resume",
+        ])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert!(replay.status.success(), "{reply}");
+    assert_eq!(reply["data"]["request_id"], "own-resume");
+    assert_eq!(reply["data"]["session"], own_session);
+    assert_eq!(reply["data"]["terminal_id"], resumed["terminal_id"]);
+    db.write()
+        .execute(
+            "UPDATE sessions SET cwd=?1 WHERE id=?2",
+            [&other.canonical_path, &own_session],
+        )
+        .unwrap();
+    assert_eq!(
+        client.call("session_resume", json!({"id":own_session}))["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         client.call("session_resume", json!({"id":"target"}))["error"]["code"],
         "permission_denied"

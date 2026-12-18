@@ -13,7 +13,7 @@ type Ids = BTreeSet<String>;
 pub(crate) struct Access {
     pub(crate) session: String,
     pub(crate) agent_id: Option<uuid::Uuid>,
-    pub(super) active_agent: bool,
+    pub(crate) active_agent: bool,
     pub(crate) own_project: Option<String>,
     chief: bool,
     project_leads: Ids,

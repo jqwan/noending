@@ -39,17 +39,17 @@ pub struct StartSession {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartAgentSession {
-    /// ID of another active team member. The host resolves their archive.
+    /// Your own active agent ID, or another active team member ID when you are chief.
     pub agent_id: String,
     pub tool: String,
-    /// The assignment to deliver to the newly created session.
+    /// Initial prompt for yourself, or the assignment for another member.
     pub message: String,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct MemberOrigin {
     sender: String,
-    chief: uuid::Uuid,
+    actor: uuid::Uuid,
     recipient: uuid::Uuid,
 }
 
@@ -71,11 +71,15 @@ impl StartAgentSession {
                 "请选择有效运行工具并提供任务内容",
             ));
         }
-        let (chief, cwd, labels) = member_target(db, home, sender, recipient)?;
-        let message = format!(
-            "【NoEnding · 团队调度】\n发起人：{} {chief}\n发起会话：{sender}\n接收{}：{recipient}\n请用 NoEnding Skill 核对自己是否在队、发起人的现职和本次分工。按当前协作约定和用户授权处理，通过信箱回复发起会话。\n\n{}",
-            labels.chief,labels.member,self.message
-        );
+        let (actor, cwd, labels) = member_target(db, home, sender, recipient)?;
+        let message = if actor == recipient {
+            self.message.clone()
+        } else {
+            format!(
+                "【NoEnding · 团队调度】\n发起人：{} {actor}\n发起会话：{sender}\n接收{}：{recipient}\n请用 NoEnding Skill 核对自己是否在队、发起人的现职和本次分工。按当前协作约定和用户授权处理，通过信箱回复发起会话。\n\n{}",
+                labels.chief, labels.member, self.message
+            )
+        };
         Ok(StartSession {
             tool: self.tool.clone(),
             cwd,
@@ -83,7 +87,7 @@ impl StartAgentSession {
             runtime: None,
             member_origin: Some(MemberOrigin {
                 sender: sender.to_owned(),
-                chief,
+                actor,
                 recipient,
             }),
         })
@@ -99,7 +103,7 @@ fn member_target(
     crate::agent::member_launch_target(db, home, sender, recipient)?.ok_or_else(|| {
         CliError::new(
             "permission_denied",
-            "仅总负责人可为其他在册且未归档的成员新建会话，请核对任命和档案目录",
+            "只能为自己新建会话，或由总负责人为其他在册成员新建会话，请核对档案状态和目录",
         )
     })
 }
@@ -281,7 +285,7 @@ fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
     if under_archives {
         return Err(CliError::new(
             "permission_denied",
-            "不能用工作目录直接启动智能体，请由总负责人按成员 ID 新建会话",
+            "请用 agent start 按智能体 ID 新建档案会话",
         ));
     }
     Ok(())
@@ -873,7 +877,7 @@ pub(crate) fn dispatch_verified(
     let mut member = None;
     match &mut command {
         ControlCommand::AgentSessionStatus { id } => {
-            if !scope.is_chief() {
+            if !scope.active_agent {
                 return Err(crate::cli::access::denied());
             }
             let (target, receipt) = receipts::member_launch(home, id, session)?;
@@ -1068,9 +1072,9 @@ pub(crate) fn dispatch(
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
             if let Some(origin) = &options.member_origin {
-                let (chief, cwd, _) =
+                let (actor, cwd, _) =
                     member_target(&state.db, &home, &origin.sender, origin.recipient)?;
-                if chief != origin.chief || cwd != options.cwd || options.runtime.is_some() {
+                if actor != origin.actor || cwd != options.cwd || options.runtime.is_some() {
                     return Err(crate::cli::access::denied());
                 }
             } else {

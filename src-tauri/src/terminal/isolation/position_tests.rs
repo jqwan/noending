@@ -165,6 +165,99 @@ impl Workspace {
 }
 
 #[test]
+fn unappointed_agent_can_start_and_resume_only_its_own_active_sessions() {
+    use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
+    use serde_json::json;
+    let w = Workspace::new();
+    let own = Workspace::add_session(&w.db, &w.archive);
+    let other = Workspace::add_session(&w.db, &w.other);
+    let calls = std::cell::Cell::new(0);
+    let call = |cmd, request| {
+        dispatch_verified(&w.home, &w.db, &w.session, cmd, request, |command| {
+            calls.set(calls.get() + 1);
+            match command {
+                ControlCommand::Start(options) => {
+                    assert_eq!(
+                        Path::new(&options.cwd).canonicalize().unwrap(),
+                        w.archive.canonicalize().unwrap()
+                    );
+                    assert_eq!(options.message.as_deref(), Some("独立核对"));
+                    assert!(options.runtime.is_none());
+                    Ok(json!({"launch":{"terminal_id":"self-pty"},"binding":"pending"}))
+                }
+                ControlCommand::Resume { session } => {
+                    assert_eq!(session, own);
+                    Ok(json!({"session_id":own}))
+                }
+                ControlCommand::List { .. } => {
+                    Ok(json!({"items":[{"terminal_id":"self-pty","session_id":own,"live":true}]}))
+                }
+                _ => panic!("unexpected command"),
+            }
+        })
+    };
+    let start = |agent_id: String| {
+        ControlCommand::StartAgent(StartAgentSession {
+            agent_id,
+            tool: "codex".into(),
+            message: "独立核对".into(),
+        })
+    };
+    let resume = |session: &str| ControlCommand::Resume {
+        session: session.into(),
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            call(start(w.actor.to_string()), Some("self-start")).unwrap()["binding"],
+            "pending"
+        );
+    }
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        call(
+            ControlCommand::AgentSessionStatus {
+                id: "self-start".into()
+            },
+            None
+        )
+        .unwrap()["binding"],
+        "bound"
+    );
+    assert_eq!(
+        call(resume(&own), Some("self-resume")).unwrap()["session_id"],
+        own
+    );
+    assert_eq!(
+        call(
+            start(w.other.file_name().unwrap().to_str().unwrap().into()),
+            Some("other")
+        )
+        .unwrap_err()
+        .code,
+        "permission_denied"
+    );
+    for denied in [&other, &w.session] {
+        assert_eq!(
+            call(resume(denied), Some("deny")).unwrap_err().code,
+            "permission_denied"
+        );
+    }
+    crate::lifecycle::archive_session(&w.db, &own).unwrap();
+    assert_eq!(
+        call(resume(&own), Some("self-resume")).unwrap_err().code,
+        "permission_denied"
+    );
+    crate::lifecycle::archive_session(&w.db, &w.session).unwrap();
+    assert_eq!(
+        call(start(w.actor.to_string()), Some("self-start"))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
 fn dispatch_uses_only_the_recipients_scope_and_cannot_replay_after_removal() {
     use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
     use serde_json::json;

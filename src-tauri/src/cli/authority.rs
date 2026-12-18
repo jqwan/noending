@@ -90,13 +90,33 @@ pub(crate) fn check_resume(
     let target = db
         .get_session(session)?
         .ok_or_else(|| CliError::new("permission_denied", "无法恢复目标会话"))?;
+    require(!target.is_archived() && session != access.session)?;
     let project = target
         .project_id
-        .ok_or_else(|| CliError::new("permission_denied", "会话没有归属的普通项目"))?;
-    require(
-        target.archived_at.is_none()
-            && manages_projects(db, access, std::slice::from_ref(&project))?,
-    )?;
+        .ok_or_else(|| CliError::new("permission_denied", "会话没有归属项目"))?;
+    if access.active_agent && access.own_project.as_ref() == Some(&project) {
+        let actor = access.agent_id.ok_or_else(super::access::denied)?;
+        require(crate::agent::session_agent_id(db, session)? == Some(actor))?;
+        // Reuse the launcher's registered archive checks. A stale path ID
+        // must not authorize a different working directory on resume.
+        let (current, root, _) =
+            crate::agent::member_launch_target(db, home, &access.session, actor)?
+                .ok_or_else(super::access::denied)?;
+        let cwd = target.cwd.as_deref().ok_or_else(super::access::denied)?;
+        require(
+            current == actor
+                && std::path::Path::new(cwd).is_absolute()
+                && std::fs::canonicalize(cwd).is_ok_and(|actual| {
+                    std::fs::canonicalize(root).is_ok_and(|expected| actual == expected)
+                }),
+        )?;
+        return Ok(());
+    }
+    require(manages_projects(
+        db,
+        access,
+        std::slice::from_ref(&project),
+    )?)?;
     // The launcher uses the recorded directory.
     // A moved directory must still belong to the session's authorized project.
     let cwd = target
@@ -209,11 +229,11 @@ impl Service {
             } => check_resume(&self.db, &self.home, &access, session),
             SessionControl {
                 command: ControlCommand::AgentSessionStatus { .. },
-            } => require(access.is_chief()),
+            } => require(access.active_agent),
             SessionControl {
                 command: ControlCommand::StartAgent(start),
             } => {
-                require(access.is_chief())?;
+                require(access.active_agent)?;
                 start
                     .prepare(&self.db, &self.home, &access.session)
                     .map(|_| ())
@@ -271,7 +291,8 @@ pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serd
     use serde_json::json;
     let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
         "team_update":a.is_chief(),"manage_members":a.is_chief(),"agent_create":a.is_chief(),
-        "agent_session_start":a.is_chief(),"agent_publish":a.agent_id.is_some(),
+        "agent_session_start":a.active_agent,"agent_session_start_others":a.is_chief(),
+        "own_session_resume":a.active_agent,"agent_publish":a.agent_id.is_some(),
         "agent_rename":a.active_agent,"agent_rename_all":a.is_chief(),
         "requires_user_authorization":["appointments","team_changes","agent_rename"],
         "api_revision":crate::external_session::TOOL_REVISION});

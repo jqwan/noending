@@ -35,7 +35,7 @@ use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
 // Revision 12 shipped distinct catalogs on Windows and macOS.
-pub(crate) const TOOL_REVISION: u32 = 13;
+pub(crate) const TOOL_REVISION: u32 = 14;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

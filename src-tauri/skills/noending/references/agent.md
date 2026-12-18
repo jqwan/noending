@@ -62,6 +62,12 @@
 
 了解用户时查自己的 `USER.md`，与同伴协作时按需查自己的 `PEERS.md`。两份记录都可留空，不公开。以最新的明确约定为准，印象不能替代任命和授权。
 
+## 新建和续接自己的档案会话
+
+已核验且未归档的智能体可以管理自己的会话，无需入队或任职。先用 `agent_self` 核对本人 ID，再用 `agent_session_start {agent_id,tool,message,request_id}` 或 `ne agent start 本人ID --tool TOOL --message TEXT --request-id ID`。首条消息按原文发送，工作目录由系统选择。用 `agent_session_status {id}` 查询原请求的绑定状态。
+
+用 `session_resume {id}` 或 `ne session resume SESSION_ID` 续接自己档案内其他未归档的会话。填写 NoEnding 会话 ID。已运行的终端无需重复启动。重试沿用同一请求号。以上权限不允许续接其他智能体的会话。
+
 ## 团队调度
 
 用 `ne agent health ID` 或 `agent_health {id}` 核对本人或由总负责人检查在册成员。只检查标准文件、技能、心跳和默认联系人状态。旧会话无法从登记目录启动时，在当前真实档案目录另建会话。由本人核对身份、目录和技能后更新联系人，保留原记录。

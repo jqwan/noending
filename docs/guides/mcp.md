@@ -128,6 +128,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ## 会话控制与信箱
 
+活跃智能体无需入队或任职即可用 `agent_session_start` 指定自己的 ID 新建档案会话，或用 `session_resume {id}` 续接自己档案里其他未归档会话。续接使用 NoEnding 会话 ID。使用 `session_permissions` 查看本人新建权限 `agent_session_start`、本人续接权限 `own_session_resume` 和调度其他成员权限 `agent_session_start_others`。项目管理权限独立计算。
+
 总负责人或本项目负责人可用 `session_start` 在已登记的普通项目目录新建会话，用 `session_resume {id}` 恢复项目内已有会话。直接输入由用户在界面操作。新建时用 `cwd` 指定目录。启动时传入运行工具 `tool` 和运行参数，返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
 
 在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。已授权桌面会话通过宿主连接器调用 `session_identity` 核验当前会话。信箱使用经过桌面授权的连接。
@@ -252,12 +254,12 @@ macOS 连接器唤醒后台前会核对主程序的文件身份和签名。本�
 | `session_permissions` | 不带参数查当前会话的能力。可选 `task` 或 `project` 核对单个对象。 |
 | `team_add_member` | `{agent_id,revision,request_id?}`，总负责人添加有效智能体为成员。 |
 | `team_remove_member` | `{agent_id,revision,request_id?}`，总负责人移出已卸任成员，保留档案。 |
-| `agent_session_start` | `{agent_id,tool,message,request_id?}`，总负责人为其他在册、未归档成员新开独立会话。使用成员本人的目录和运行配置。 |
+| `agent_session_start` | `{agent_id,tool,message,request_id?}`，本人可新建自己的会话，总负责人也可为其他在册、未归档成员新开独立会话。使用目标档案的目录和运行配置。 |
 | `team_appoint` | `{position_id,agent_id,revision,request_id?}`，经用户授权给空缺职位任命一人。 |
 | `team_dismiss` | `{position_id,agent_id,revision,request_id?}`，解除指定人在此席位上的任命。 |
 | `team_transfer` | `{to_position_id,from_position_ids,agent_id,revision,request_id?}`，将该人从列出的全部原席位调入一个空缺席位。 |
 
-团队调度优先使用名片上已有的联系会话。`agent_session_start` 只接受目标 ID、工具、分工消息和可选请求编号。NoEnding 自动附上发起智能体和发起会话，返回 `launch.terminal_id` 及 `binding: pending`。终端 ID 不能充当会话 ID。此操作不会授予读取、续接或直接控制其他智能体已有会话的权限。
+团队调度优先使用名片上已有的联系会话。`agent_session_start` 只接受目标 ID、工具、分工消息和可选请求编号。本人新建时保留原始消息。调度其他成员时自动附上发起智能体和发起会话。两种方式均返回 `launch.terminal_id` 及 `binding: pending`。终端 ID 不能充当会话 ID。此操作不会授予读取、续接或直接控制其他智能体已有会话的权限。
 
 办理前核对用户明确给出的授权，包括仍有效的持续授权。NoEnding 根据已验证会话的当前职位核查每个原席位和目标席位的任免权。写入响应不确定时使用同一请求编号和相同参数重试。
 

@@ -2401,7 +2401,7 @@ fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
 }
 
 #[test]
-fn agent_session_start_requires_the_current_chief_and_no_caller_supplied_launch_context() {
+fn agent_session_start_requires_chief_for_others_and_no_caller_supplied_launch_context() {
     use noending::{
         agent::{self, TeamEdit},
         workspace::workstream::create_workstream,
@@ -2483,9 +2483,12 @@ fn agent_session_start_requires_the_current_chief_and_no_caller_supplied_launch_
     for actor in ["tet", "iris", "quinn", &peer] {
         reject(actor, &member, &valid, "permission_denied");
     }
-    for target in [preset("mora"), noending::storage::new_id()] {
-        reject("chief", &target, &valid, "permission_denied");
-    }
+    reject(
+        "chief",
+        &noending::storage::new_id(),
+        &valid,
+        "permission_denied",
+    );
     reject("chief", "not-an-id", &valid, "invalid_arguments");
     for args in [
         &["--tool", "codex"][..],
