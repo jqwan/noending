@@ -476,7 +476,7 @@ impl Desktop {
         let denied = || host.access_required();
         let result = (|| {
             let identity = peer(&stream).ok_or_else(denied)?;
-            let connection = format!("native-{}", identity.pid());
+            let connector_pid = identity.pid();
             let mut request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
             if request.host != host {
                 return Err(denied());
@@ -513,6 +513,8 @@ impl Desktop {
                 }
                 None
             };
+            let connection = notice_scope(host, connector_pid, listener.verified_gui.as_ref())
+                .ok_or_else(denied)?;
             Ok((request, source, connection))
         })();
         drop(state);
@@ -535,6 +537,17 @@ impl Desktop {
             response["mailbox_hint"] = Value::Bool(true);
         }
         let _ = write_frame(&mut stream, response.to_string().as_bytes());
+    }
+}
+
+// DSH creates one MCP child per operation. Scope notices to the verified
+// GUI lifetime instead of that short-lived child. Dispatch also keys by the
+// verified session ID. This key is never used to authorize a request.
+fn notice_scope(host: ExternalHost, pid: u32, gui: Option<&ProcessIdentity>) -> Option<String> {
+    if host == ExternalHost::Dsh {
+        Some(format!("dsh-{:?}", gui?))
+    } else {
+        Some(format!("native-{pid}"))
     }
 }
 
@@ -647,6 +660,22 @@ pub(super) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dsh_notices_share_one_verified_gui_across_connector_processes() {
+        let gui = ProcessIdentity::current().unwrap();
+        let scope = |pid| notice_scope(ExternalHost::Dsh, pid, Some(&gui)).unwrap();
+        assert_eq!(scope(11), scope(12));
+        assert_ne!(
+            scope(11),
+            notice_scope(ExternalHost::Codex, 11, Some(&gui)).unwrap()
+        );
+        assert!(notice_scope(ExternalHost::Dsh, 11, None).is_none());
+        assert_ne!(
+            notice_scope(ExternalHost::Codex, 11, None),
+            notice_scope(ExternalHost::Codex, 12, None)
+        );
+    }
 
     #[test]
     fn codex_diagnostics_distinguish_incomplete_metadata_and_unverified_native_calls() {

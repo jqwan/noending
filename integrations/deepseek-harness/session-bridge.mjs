@@ -45,6 +45,15 @@ export async function apply(ctx) {
             const reply = await request("tools/call", { name, arguments: input, _meta: { sessionId } });
             const result = reply.structuredContent;
             if (!result?.ok) throw new Error(result?.error?.message ?? "NoEnding rejected the call");
+            // The first MCP block mirrors structuredContent. Only the
+            // connector's separate notice can add a hint, never tool data.
+            const notice = reply.content?.[1];
+            if (notice?.type === "text" && notice.text?.startsWith("【来信提醒】")) {
+              const data = result.data;
+              return data && typeof data === "object" && !Array.isArray(data)
+                ? { ...data, noending_mail_notice: notice.text }
+                : { data, noending_mail_notice: notice.text };
+            }
             return result.data;
           }
           if (ownMailbox) {

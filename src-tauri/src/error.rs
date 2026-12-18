@@ -16,6 +16,8 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Other(String),
+    #[error("终端正在等待首次会话核验。请先在原终端手动发送一条消息，完成核验后再试。")]
+    TerminalAwaitingIdentity,
     /// A process was created with an initial message before launch setup failed.
     /// Its prompt may already have been consumed, so callers must not retry it.
     #[error("{0}")]

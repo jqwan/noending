@@ -612,14 +612,20 @@ impl TerminalRegistry {
             if let Some(weak) = binding {
                 let binding = weak
                     .upgrade()
-                    .filter(|b| {
-                        if mailbox {
-                            b.may_remind()
-                        } else {
-                            b.authorized()
-                        }
-                    })
                     .ok_or_else(|| other("当前终端的会话授权已失效"))?;
+                if mailbox {
+                    if !binding.may_remind() {
+                        return Err(other("当前终端的会话授权已失效"));
+                    }
+                } else if !binding.authorized() {
+                    // A verified resume can receive the fixed reminder before
+                    // the first native hook, never arbitrary user text.
+                    return Err(if binding.may_remind() {
+                        crate::error::AppError::TerminalAwaitingIdentity
+                    } else {
+                        other("当前终端的会话授权已失效")
+                    });
+                }
                 binding.native_root().map(std::path::Path::to_owned)
             } else {
                 None
@@ -711,7 +717,9 @@ impl TerminalRegistry {
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
-            input.write_all(format!("\x1b[200~{prompt}\x1b[201~").as_bytes())?;
+            input.write_all(
+                messaging::paste_frame(summary.agent, prompt, cfg!(windows)).as_bytes(),
+            )?;
             if let Some(gap) = messaging::reminder_submit_gap(summary.agent) {
                 input.flush()?;
                 // Keep user input locked out via `writing`, but let terminal

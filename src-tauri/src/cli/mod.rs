@@ -63,7 +63,9 @@ impl From<crate::error::AppError> for CliError {
             AppError::Io(error) if error.kind() == std::io::ErrorKind::Interrupted => "cancelled",
             AppError::Io(_) => "io_error",
             AppError::Json(_) => "invalid_json",
-            AppError::ContextUpdateFailed(_) | AppError::Other(_) => "operation_rejected",
+            AppError::ContextUpdateFailed(_)
+            | AppError::Other(_)
+            | AppError::TerminalAwaitingIdentity => "operation_rejected",
             AppError::AgentLaunchUncertain(_) => "delivery_uncertain",
         };
         Self::new(code, &error)

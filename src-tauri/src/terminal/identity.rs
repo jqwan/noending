@@ -278,7 +278,7 @@ pub(super) fn prepare_at(
             // Codex discovers hooks independently in every active config
             // layer. SessionFlags add a source; lower user/project layers keep
             // their hooks even though ordinary config arrays are overridden.
-            codex_hook_args(&hook, cfg!(windows))?
+            codex_launch_args(&hook, cfg!(windows))?
         }
         _ => unreachable!("supported agents checked above"),
     };
@@ -313,7 +313,7 @@ fn codex_cli_toml_string(value: &str, windows: bool) -> Result<String> {
     }
 }
 
-fn codex_hook_args(hook: &str, windows: bool) -> Result<Vec<String>> {
+fn codex_launch_args(hook: &str, windows: bool) -> Result<Vec<String>> {
     let group = format!(
         "[{{hooks=[{{type={},command={},timeout=3,async=false}}]}}]",
         codex_cli_toml_string("command", windows)?,
@@ -324,6 +324,9 @@ fn codex_hook_args(hook: &str, windows: bool) -> Result<Vec<String>> {
         args.extend(["-c".into(), format!("hooks.{event}={group}")]);
     }
     args.extend(["-c".into(), codex_trust_override(hook, windows)?]);
+    // A startup update chooser blocks unattended wake prompts before hooks
+    // can run. Override only the embedded process, never the user's config.
+    args.extend(["-c".into(), "check_for_update_on_startup=false".into()]);
     Ok(args)
 }
 
@@ -1030,6 +1033,15 @@ mod tests {
                 original.args.as_slice()
             );
             assert_eq!(prepared.command.program, original.program);
+            assert_eq!(
+                prepared
+                    .command
+                    .args
+                    .windows(2)
+                    .filter(|pair| *pair == ["-c", "check_for_update_on_startup=false"])
+                    .count(),
+                usize::from(agent == AgentTool::Codex)
+            );
             assert!(prepared.bridge.resource_dir.exists());
             #[cfg(windows)]
             if matches!(agent, AgentTool::Codex | AgentTool::ClaudeCode) {
@@ -1087,7 +1099,7 @@ mod tests {
             bootstrap,
             "& $env:NOENDING_TERMINAL_HOOK; exit $LASTEXITCODE"
         );
-        let mut args = codex_hook_args(&hook, true).unwrap();
+        let mut args = codex_launch_args(&hook, true).unwrap();
         args.extend([
             "resume".into(),
             "12345678-1234-1234-1234-123456789012".into(),
@@ -1115,6 +1127,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let config: serde_json::Value = toml_edit::de::from_str(&overrides).unwrap();
+        assert_eq!(config["check_for_update_on_startup"], false);
         for (event, key) in [
             ("SessionStart", "session_start"),
             ("UserPromptSubmit", "user_prompt_submit"),
@@ -1176,8 +1189,9 @@ mod tests {
             .map(|arg| format!("{arg}\0"))
             .collect::<String>();
         assert_eq!(output.stdout, expected.as_bytes());
+        let prefix_len = prepared.command.args.len() - original.args.len();
         let config: serde_json::Value = toml_edit::de::from_str(
-            &prepared.command.args[..14]
+            &prepared.command.args[..prefix_len]
                 .chunks_exact(2)
                 .map(|pair| pair[1].as_str())
                 .collect::<Vec<_>>()
@@ -1189,7 +1203,8 @@ mod tests {
             "command"
         );
         assert_eq!(config["hooks"]["Stop"][0]["hooks"][0]["timeout"], 3);
-        assert_eq!(prepared.command.args[14..], ["resume", "native-session-id"]);
+        assert_eq!(config["check_for_update_on_startup"], false);
+        assert_eq!(prepared.command.args[prefix_len..], original.args);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1242,7 +1257,7 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
             &directory,
         )
         .unwrap();
-        let mut args = codex_hook_args(&hook, true).unwrap();
+        let mut args = codex_launch_args(&hook, true).unwrap();
         args.extend(["resume".into(), "native-session-id".into()]);
         let cmd = AgentToolCommand {
             program: directory.join("codex.cmd").to_string_lossy().into_owned(),

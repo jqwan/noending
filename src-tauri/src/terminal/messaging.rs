@@ -162,12 +162,26 @@ pub(super) fn terminal_wheel(data: &[u8]) -> bool {
     matches!(button & !(4 | 8 | 16), 64 | 65)
 }
 
+/// Codex on ConPTY consumes LF as a key event and loses the line break.
+/// A pasted CR represents a newline; keep the submit key outside the frame.
+pub(super) fn paste_frame(agent: crate::domain::AgentTool, prompt: &str, windows: bool) -> String {
+    let normalized;
+    let text = if windows && agent == crate::domain::AgentTool::Codex && prompt.contains('\n') {
+        normalized = prompt.replace("\r\n", "\r").replace('\n', "\r");
+        &normalized
+    } else {
+        prompt
+    };
+    format!("\x1b[200~{text}\x1b[201~")
+}
+
 pub(super) fn reminder_submit_gap(agent: crate::domain::AgentTool) -> Option<std::time::Duration> {
     // On ConPTY, Codex's Windows key reader can receive pasted text as a key
-    // burst. Leave room for its 120 ms Enter suppression window and input
-    // dispatch before sending Enter or Tab as a separate key.
+    // burst. Allow a margin over its 120 ms suppression window for both
+    // Tab (queue) and Enter (steer). Do not retry on a missing immediate
+    // hook: queued prompts only fire UserPromptSubmit after the prior turn.
     (cfg!(windows) && agent == crate::domain::AgentTool::Codex)
-        .then_some(std::time::Duration::from_millis(180))
+        .then_some(std::time::Duration::from_millis(300))
 }
 
 /// Keep multi-key chords in separate terminal input events (Ink otherwise
@@ -191,6 +205,26 @@ pub(super) fn write_submit(
 mod tests {
     use super::*;
     use crate::domain::AgentTool::*;
+    #[test]
+    fn only_codex_on_conpty_converts_newlines_inside_the_paste() {
+        let prompt = "第一行\n\n第二行\r\n第三行\r结尾";
+        assert_eq!(
+            paste_frame(Codex, prompt, true),
+            "\x1b[200~第一行\r\r第二行\r第三行\r结尾\x1b[201~"
+        );
+        for (tool, windows) in [
+            (Codex, false),
+            (Pi, true),
+            (ClaudeCode, true),
+            (Antigravity, true),
+        ] {
+            assert_eq!(
+                paste_frame(tool, prompt, windows),
+                format!("\x1b[200~{prompt}\x1b[201~")
+            );
+        }
+    }
+
     #[test]
     fn antigravity_reminders_follow_the_launched_terminal_store() {
         use MessageDelivery::*;

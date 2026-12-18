@@ -1714,6 +1714,9 @@ fn spawn_prepared(
     if let Some(socket) = rpc_socket {
         wrapped.env(crate::session_control::TERMINAL_RPC_SOCKET_ENV, socket);
     }
+    if target.agent == AgentTool::Pi {
+        wrapped.env("PI_SKIP_VERSION_CHECK", "1");
+    }
     spawn::configure_display(&mut wrapped);
     // Credential verification waits until the just-started child is registered.
     let identity = target
@@ -3310,6 +3313,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn embedded_pi_skips_its_startup_version_probe() {
+        let registry = registry();
+        let mut launch = target(&registry, "s-pi-update");
+        launch.agent = AgentTool::Pi;
+        let id = spawn_embedded(
+            &sh(r#"printf "pi-version-check=%s" "$PI_SKIP_VERSION_CHECK""#),
+            &launch,
+        )
+        .unwrap()
+        .terminal_id
+        .unwrap();
+        until("Pi version check override", || {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(registry.attach(&id).ok()?.scrollback)
+                .ok()?;
+            String::from_utf8_lossy(&bytes)
+                .contains("pi-version-check=1")
+                .then_some(())
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn terminal_write_after_exit_is_refused_with_reason() {
         let registry = registry();
         let outcome = spawn_embedded(&sh("exit 0"), &target(&registry, "s-dead")).unwrap();
@@ -3632,6 +3658,11 @@ mod tests {
                 eligible
             );
             let expected = if eligible {
+                let scheduled_prompt = if cfg!(windows) {
+                    "【定时指令】\r\r核对任务"
+                } else {
+                    scheduled_prompt
+                };
                 format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t\x1b[200~{scheduled_prompt}\x1b[201~\t")
             } else {
                 String::new()
@@ -4034,6 +4065,11 @@ mod tests {
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let identity = registry.attach(&id).unwrap().summary.identity_revision;
         let body = "用户消息\n第二行";
+        let pasted = if cfg!(windows) {
+            "用户消息\r第二行"
+        } else {
+            body
+        };
         assert!(registry
             .send_terminal_message(&db, &id, identity + 1, body, Queue)
             .is_err());
@@ -4046,7 +4082,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             &*bytes.lock().unwrap(),
-            format!("\x1b[200~{body}\x1b[201~\r").as_bytes()
+            format!("\x1b[200~{pasted}\x1b[201~\r").as_bytes()
         );
         assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
         let mut event = native_event("mailbox-native");
@@ -4061,7 +4097,7 @@ mod tests {
             .send_terminal_message(&db, &id, identity, body, Queue)
             .unwrap();
         assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
-        let expected = format!("\x1b[200~{body}\x1b[201~\r\x1b[200~{body}\x1b[201~\t");
+        let expected = format!("\x1b[200~{pasted}\x1b[201~\r\x1b[200~{pasted}\x1b[201~\t");
         assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
         event.activity = Some(activity::ActivitySignal {
             state: activity::ActivityState::Waiting,

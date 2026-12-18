@@ -688,9 +688,29 @@ fn check_codex_prompt(
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let config=format!("model='offline-local'\nmodel_provider='offline_fixture'\n[model_providers.offline_fixture]\nname='Offline test'\nbase_url='http://127.0.0.1:{port}/v1'\nwire_api='responses'\n");
-    fs::write(host.codex.join("config.toml"), config).unwrap();
+    // Simulate an external install with a pending update. The launch must
+    // reach the provider without a keystroke or editing the host preference.
+    let config = format!("check_for_update_on_startup=true\n{config}");
+    fs::write(host.codex.join("config.toml"), &config).unwrap();
+    let version = serde_json::json!({
+        "latest_version": "99.0.0",
+        "last_checked_at": chrono::Utc::now(),
+        "dismissed_version": null,
+    });
+    fs::write(host.codex.join("version.json"), version.to_string()).unwrap();
     let pty = crate::terminal::spawn::PtyPair::open().unwrap();
-    let mut command = Prepared::prepare(&cmd, scope, state).unwrap().command;
+    let launch = crate::terminal::identity::prepare_at(
+        &cmd,
+        AgentTool::Codex,
+        &crate::storage::new_id(),
+        None,
+        Path::new("/usr/bin/true"),
+    )
+    .unwrap()
+    .unwrap();
+    let mut command = Prepared::prepare(&launch.command, scope, state)
+        .unwrap()
+        .command;
     assert_eq!(command.get_env("CODEX_HOME"), Some(host.codex.as_os_str()));
     for name in [
         "OPENAI_API_KEY",
@@ -789,6 +809,11 @@ fn check_codex_prompt(
     let _ = group.kill_group();
     let _ = child.wait();
     output.join().unwrap();
+    let stored = fs::read_to_string(host.codex.join("config.toml"))
+        .unwrap()
+        .parse::<toml_edit::Document>()
+        .unwrap();
+    assert_eq!(stored["check_for_update_on_startup"].as_bool(), Some(true));
     assert!(
         delivered,
         "{case} did not reach the loopback fixture: {}",

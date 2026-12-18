@@ -296,7 +296,9 @@ fn send_terminal_message(
                     message.delivery,
                 )
                 .map_err(|e| {
-                    if matches!(e, crate::error::AppError::Io(_)) {
+                    if matches!(e, crate::error::AppError::TerminalAwaitingIdentity) {
+                        err("operation_rejected", &e.to_string())
+                    } else if matches!(e, crate::error::AppError::Io(_)) {
                         err(
                             "delivery_uncertain",
                             "消息提交结果不确定，请核对终端输入和会话历史。",
