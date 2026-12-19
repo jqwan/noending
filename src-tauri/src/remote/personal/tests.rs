@@ -14,7 +14,7 @@ fn network() -> tailscale::Status {
 fn with_original_host(online: Option<bool>) -> tailscale::Status {
     let mut state = json!({"BackendState":"Running",
     "User":{"1":{"ID":1,"LoginName":"test@example.invalid"},"2":{"ID":2,"LoginName":"guest@example.invalid"}},
-    "Self":{"ID":"self","UserID":1,"DNSName":"server.tail.ts.net.","TailscaleIPs":["100.70.0.1"]},
+    "Self":{"Online":true,"ID":"self","UserID":1,"DNSName":"server.tail.ts.net.","TailscaleIPs":["100.70.0.1","fd7a:115c:a1e0::1"]},
     "Peer":{
         "1":{"ID":"first","UserID":1,"DNSName":"phone.tail.ts.net.","TailscaleIPs":["100.70.0.2"]},
         "2":{"ID":"second","UserID":2,"Online":true,"DNSName":"other.tail.ts.net.","TailscaleIPs":["100.70.0.3"]},
@@ -314,6 +314,40 @@ fn offline_monitor_retries_quickly_then_returns_to_steady_interval() {
     }
     assert_eq!(next_probe_delay(true, &mut retry).as_secs(), 30);
     assert_eq!(next_probe_delay(false, &mut retry).as_secs(), 1);
+}
+
+#[tokio::test]
+async fn serve_self_uses_normal_device_access_without_discovering_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = site(dir.path());
+    let net = network();
+    assert!(net.client_addresses(LOCAL).is_none());
+    assert!(!net.network.has_site(LOCAL));
+    assert!(!net.network.candidates().iter().any(|site| site == LOCAL));
+
+    let mut h = headers(LOCAL, None);
+    h.insert("x-forwarded-for", "100.70.0.1".parse().unwrap());
+    let status = "/api/v1/status";
+    assert_eq!(
+        data(get(&remote, &h, status)).await["pairing_state"],
+        "disabled"
+    );
+    assert_eq!(
+        get(&remote, &h, "/api/v1/agents").status(),
+        StatusCode::UNAUTHORIZED
+    );
+    control(&remote, |a, o| a.set_auto(o, true).unwrap());
+    let device = data(get(&remote, &h, status)).await;
+    assert_eq!(device["authorized"], true);
+    assert_eq!(device["device_name"], "server");
+    assert_eq!(device["allow_project_files"], false);
+    h.insert("x-forwarded-for", "fd7a:115c:a1e0::1".parse().unwrap());
+    assert_eq!(data(get(&remote, &h, status)).await, device);
+    h.insert(
+        "tailscale-user-login",
+        "guest@example.invalid".parse().unwrap(),
+    );
+    assert_eq!(get(&remote, &h, status).status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

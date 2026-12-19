@@ -124,11 +124,14 @@ pub(super) fn client_network() -> Result<Status, String> {
     Ok(status)
 }
 
-fn client_routes(
-    status: &Value,
-    routes: &BTreeMap<String, Vec<IpAddr>>,
-) -> BTreeMap<String, Vec<IpAddr>> {
-    let mut clients = BTreeMap::new();
+#[derive(Default)]
+struct PersonalRoutes {
+    peers: BTreeMap<String, Vec<IpAddr>>,
+    local: Vec<IpAddr>,
+}
+
+fn client_routes(status: &Value, routes: &BTreeMap<String, Vec<IpAddr>>) -> PersonalRoutes {
+    let mut clients = PersonalRoutes::default();
     let normalize = |s: &str| s.strip_suffix('.').unwrap_or(s).to_ascii_lowercase();
     let Some(local) = status["Self"]["DNSName"].as_str().map(normalize) else {
         return clients;
@@ -152,19 +155,18 @@ fn client_routes(
             conflicts.insert(ip);
         }
     }
-    for node in status["Peer"]
+    let peers = status["Peer"]
         .as_object()
         .into_iter()
-        .flat_map(|p| p.values())
-    {
+        .flat_map(|p| p.values());
+    for node in std::iter::once(&status["Self"]).chain(peers) {
         let Some(host) = node["DNSName"].as_str().map(normalize) else {
             continue;
         };
         let Some(ips) = routes.get(&host) else {
             continue;
         };
-        if host == local
-            || host.split_once('.').map(|p| p.1) != Some(suffix)
+        if host.split_once('.').map(|p| p.1) != Some(suffix)
             || ips.is_empty()
             || ips.iter().any(|ip| conflicts.contains(ip))
             || !node["TailscaleIPs"].as_array().is_some_and(|values| {
@@ -178,7 +180,15 @@ fn client_routes(
         {
             continue;
         }
-        clients.insert(format!("https://{host}"), ips.clone());
+        if host == local {
+            // Serve can forward a request from this device. It is an inbound
+            // identity only, never a workspace to discover or connect to.
+            if node["Online"].as_bool() == Some(true) {
+                clients.local = ips.clone();
+            }
+        } else {
+            clients.peers.insert(format!("https://{host}"), ips.clone());
+        }
     }
     clients
 }
@@ -207,8 +217,13 @@ pub(super) fn detect(
         ),
     };
     verdict.routes = Arc::new(snapshot(status));
-    verdict.clients = Arc::new(client_routes(status, &verdict.routes));
-    verdict.network = Arc::new(super::identity::Network::from_map(status, &verdict.clients));
+    let clients = client_routes(status, &verdict.routes);
+    verdict.clients = Arc::new(clients.peers);
+    verdict.network = Arc::new(super::identity::Network::from_map(
+        status,
+        &verdict.clients,
+        &clients.local,
+    ));
     (verdict, origin)
 }
 
@@ -438,7 +453,7 @@ mod tests {
         let mut raw = json!({
             "BackendState":"Running",
             "CurrentTailnet":{"MagicDNSSuffix":"tail.ts.net"},
-            "Self":{"DNSName":"desk.tail.ts.net.", "TailscaleIPs":["100.64.1.1"]},
+            "Self":{"Online":true,"DNSName":"desk.tail.ts.net.", "TailscaleIPs":["100.64.1.1"]},
             "Peer":{
                 "a":{"DNSName":"Z.tail.ts.net.", "TailscaleIPs":["100.64.1.2","fd7a:115c:a1e0::2"]},
                 "b":{"DNSName":"a.tail.ts.net.", "TailscaleIPs":["100.64.1.3"], "Online":false},
@@ -451,6 +466,9 @@ mod tests {
             }
         });
         let discover = |status: &Value| detect(status, None, || None).0;
+        let local_ips = |s: &Value| client_routes(s, &snapshot(s)).local;
+        // The alias shares our address. Neither side may claim it.
+        assert!(local_ips(&raw).is_empty());
         let routes = discover(&raw);
         assert_eq!(
             routes.client_origins(),
@@ -475,7 +493,13 @@ mod tests {
         assert!(!serde_json::to_string(&routes)
             .unwrap()
             .contains("z.tail.ts.net"));
+        raw["Peer"].as_object_mut().unwrap().remove("e");
+        assert_eq!(local_ips(&raw), ["100.64.1.1".parse::<IpAddr>().unwrap()]);
+        raw["Self"]["Online"] = json!(false);
+        assert!(local_ips(&raw).is_empty());
+        raw["Self"]["Online"] = json!(true);
         raw["CurrentTailnet"]["MagicDNSSuffix"] = json!("other.ts.net");
+        assert!(local_ips(&raw).is_empty());
         assert!(discover(&raw).client_origins().is_empty());
         raw["CurrentTailnet"] = Value::Null;
         raw["BackendState"] = json!("Stopped");

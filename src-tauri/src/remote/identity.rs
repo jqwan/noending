@@ -50,11 +50,18 @@ fn identity(raw: &Value, node: &Value) -> Option<Node> {
     })
 }
 impl Network {
-    pub fn from_map(raw: &Value, clients: &BTreeMap<String, Vec<IpAddr>>) -> Self {
+    pub fn from_map(
+        raw: &Value,
+        clients: &BTreeMap<String, Vec<IpAddr>>,
+        local: &[IpAddr],
+    ) -> Self {
         let mut result = Self::default();
         let Some(me) = identity(raw, &raw["Self"]) else {
             return result;
         };
+        for ip in local {
+            result.addresses.insert(*ip, me.clone());
+        }
         let mut ids = std::collections::BTreeSet::new();
         ids.insert(raw["Self"]["ID"].as_str().unwrap());
         for v in raw["Peer"].as_object().into_iter().flat_map(|p| p.values()) {
