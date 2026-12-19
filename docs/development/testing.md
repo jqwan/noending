@@ -44,3 +44,14 @@
 
 涉及平台差异的改动需要检查 macOS 和 Windows；仅在获得授权时使用远程 CI，
 并明确说明尚未验证的平台。
+
+## Windows 连接器升级回归
+
+在 Windows 交互式登录环境中构建正式版后，在 `src-tauri` 下运行以下 PowerShell 命令。使用自定义 Cargo 输出目录时，将第一行换成当前构建的 release 目录。
+
+```powershell
+$env:NE_WINDOWS_RELEASE_DIR = (Resolve-Path .\target\release).Path
+cargo test --locked --lib managed_release_wakes_only_the_registered_desktop -- --ignored
+```
+
+用例将本次构建的 `ne.exe` 和 `noending.exe` 复制到临时目录，使用隔离 Home 和独立安装标识。启动 MCP 后、首次工具调用前替换测试安装目录的 CLI。原 MCP 应能正常启动、查询和停止该临时后台。此用例不授予测试进程桌面会话权限。真实宿主验收还需在已接入的应用中验证原生会话身份和查信。

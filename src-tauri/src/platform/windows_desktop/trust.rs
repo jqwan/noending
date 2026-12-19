@@ -148,9 +148,7 @@ impl Link {
     fn inspect(pid: u32) -> Option<Self> {
         let connector = ProcessIdentity::for_pid(pid)?;
         let child = Process::open(pid)?;
-        if child.image()? != crate::cli::executable().ok()?.canonicalize().ok()? {
-            return None;
-        }
+        super::connector::verified_revision(&child.image()?)?;
         let id = parent(pid)?;
         let worker = ProcessIdentity::for_pid(id)?;
         let parent = Process::open(id)?;

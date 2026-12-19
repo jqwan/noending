@@ -27,15 +27,11 @@ pub(super) fn prepare_config(
     executable: &Path,
 ) -> CliResult<()> {
     if host == ExternalHost::Codex {
-        return super::trusted_launch::prepare_codex_config(
-            home,
-            #[cfg(target_os = "macos")]
-            executable,
-        );
+        return super::trusted_launch::prepare_codex_config(home, executable);
     }
     #[cfg(windows)]
     if host == ExternalHost::QoderWindows {
-        return crate::platform::windows_desktop::qoder::prepare_config(home);
+        return crate::platform::windows_desktop::qoder::prepare_config(home, executable);
     }
     if host == ExternalHost::Dsh {
         return crate::external_session::dsh_desktop::prepare_config(home, executable);

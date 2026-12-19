@@ -1,5 +1,6 @@
 //! Windows desktop launches and MCP connector registration for Codex and Qoder.
 //! Process creation times and pipe ownership bind connectors to the launched instance.
+pub(crate) mod connector;
 pub(crate) mod qoder;
 pub(crate) mod release;
 pub(crate) mod trust;
@@ -488,20 +489,48 @@ fn same_backend(image: &Path, bundled: &Path) -> io::Result<bool> {
 /// Do not start the workspace service on behalf of an unrelated CLI.
 /// The service independently verifies the owner of the registration pipe.
 pub(crate) fn store_owns_stdio() -> bool {
-    parent_owns_stdio("codex.exe") && store_peer(std::process::id()).is_some()
+    parent_owns_stdio("codex.exe")
+        && process_image(std::process::id()).is_some_and(|image| {
+            connector::verified_revision(&image).is_some()
+                && store_peer(std::process::id(), &image).is_some()
+        })
 }
 
-pub(crate) fn registered_store_peer(
-    registration: &[u8],
-) -> Option<(ProcessIdentity, ProcessIdentity)> {
-    let (_pipe, connector) = pipe_owner(registration)?;
-    store_peer(connector)
+pub(crate) struct RegistrationPeer {
+    _pipe: File,
+    process: ProcessIdentity,
+    image: PathBuf,
+    pub revision: u32,
+}
+
+impl RegistrationPeer {
+    pub(crate) fn open(bytes: &[u8]) -> Option<Self> {
+        let (pipe, pid) = pipe_owner(bytes)?;
+        let process = ProcessIdentity::for_pid(pid)?;
+        let image = process_image(pid)?;
+        let revision = connector::verified_revision(&image)?;
+        process.is_live().then_some(Self {
+            _pipe: pipe,
+            process,
+            image,
+            revision,
+        })
+    }
+    pub(crate) fn store(&self) -> Option<(ProcessIdentity, ProcessIdentity)> {
+        store_peer(self.process.pid(), &self.image)
+    }
+    pub(crate) fn backend(&self, gui: &ProcessIdentity) -> Option<ProcessIdentity> {
+        verified_backend(self.process.pid(), gui, &self.image)
+    }
+    pub(crate) fn live(&self) -> bool {
+        self.process.is_live()
+    }
 }
 
 /// A Store app started outside NoEnding has no launch ticket. Require the
 /// registered package in this logon session plus the same backend, connector
 /// and ancestry proofs used for a launch initiated by NoEnding.
-fn store_peer(connector: u32) -> Option<(ProcessIdentity, ProcessIdentity)> {
+fn store_peer(connector: u32, image: &Path) -> Option<(ProcessIdentity, ProcessIdentity)> {
     let apps = app_paths();
     let instances = running_instances(&apps).ok()?;
     let [gui] = instances.as_slice() else {
@@ -511,19 +540,15 @@ fn store_peer(connector: u32) -> Option<(ProcessIdentity, ProcessIdentity)> {
     if !codex_package(&process.handle) || !gui.is_live() {
         return None;
     }
-    let backend = verified_backend(connector, gui)?;
+    let backend = verified_backend(connector, gui, image)?;
     Some((gui.clone(), backend))
 }
 
-pub(crate) fn registered_backend(
-    registration: &[u8],
+fn verified_backend(
+    connector: u32,
     launched: &ProcessIdentity,
+    image: &Path,
 ) -> Option<ProcessIdentity> {
-    let (_pipe, connector) = pipe_owner(registration)?;
-    verified_backend(connector, launched)
-}
-
-fn verified_backend(connector: u32, launched: &ProcessIdentity) -> Option<ProcessIdentity> {
     // Use the package which owns this authorized instance. The Store may
     // already have registered the next version while the old GUI is still live.
     let gui = Process::open(launched.pid())?;
@@ -536,13 +561,7 @@ fn verified_backend(connector: u32, launched: &ProcessIdentity) -> Option<Proces
         .join("resources/codex.exe")
         .canonicalize()
         .ok()?;
-    verify_ancestry(
-        connector,
-        launched,
-        &app,
-        &backend,
-        &crate::cli::executable().ok()?.canonicalize().ok()?,
-    )
+    verify_ancestry(connector, launched, &app, &backend, image)
 }
 
 fn verify_ancestry(

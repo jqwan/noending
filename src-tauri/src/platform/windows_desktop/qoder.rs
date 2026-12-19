@@ -1,6 +1,6 @@
 //! Qoder International sends session-scoped MCP calls over stdio owned by
 //! the GUI. The separate SDK/catalog connector does not identify a desktop caller.
-use super::{parent, pipe_owner, Process};
+use super::{parent, Process, RegistrationPeer};
 use crate::{
     cli::{CliError, CliResult},
     domain::Session,
@@ -61,16 +61,11 @@ fn configured_path(config: &str) -> Option<PathBuf> {
     Some(dir.join(executable))
 }
 
-pub(crate) fn prepare_config(home: &NoEndingHome) -> CliResult<()> {
+pub(crate) fn prepare_config(home: &NoEndingHome, executable: &Path) -> CliResult<()> {
     let path = paths::resolve_home()
         .ok_or_else(|| CliError::new("missing_mcp_profile", "找不到 Qoder 用户配置目录"))?
         .join(".qoder/settings.json");
-    mcp_config::update_servers(
-        &path,
-        ExternalHost::QoderWindows,
-        home,
-        &crate::cli::executable()?,
-    )
+    mcp_config::update_servers(&path, ExternalHost::QoderWindows, home, executable)
 }
 
 pub(crate) fn owns_session(session: &Session) -> bool {
@@ -257,7 +252,7 @@ pub(crate) fn launch(app: &Path) -> io::Result<ProcessIdentity> {
 
 /// An externally started GUI has no launch ticket. Require the unique live
 /// main process of the release selected by the launcher, with a sealed runtime.
-pub(crate) fn registered_peer(registration: &[u8]) -> Option<ProcessIdentity> {
+pub(crate) fn registered_peer(registration: &RegistrationPeer) -> Option<ProcessIdentity> {
     let app = app_path()?;
     let instances = super::running_instances(std::slice::from_ref(&app)).ok()?;
     let [gui] = instances.as_slice() else {
@@ -270,14 +265,14 @@ pub(crate) fn registered_peer(registration: &[u8]) -> Option<ProcessIdentity> {
 }
 
 pub(crate) fn registered_gui(
-    registration: &[u8],
+    registration: &RegistrationPeer,
     launched: &ProcessIdentity,
 ) -> Option<ProcessIdentity> {
     // The connector only signs registrations on the native GUI's stdio. Verify
     // its OS identity separately from the file IPC carrying the signed request.
-    let (_pipe, pid) = pipe_owner(registration)?;
+    let pid = registration.process.pid();
     let connector = Process::open(pid)?;
-    if connector.image()? != crate::cli::executable().ok()?.canonicalize().ok()? {
+    if connector.image()? != registration.image {
         return None;
     }
     let gui = parent(pid)?;

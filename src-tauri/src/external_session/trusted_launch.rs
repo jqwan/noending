@@ -48,6 +48,9 @@ impl Registration {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Approval {
+    #[cfg(windows)]
+    #[serde(default = "crate::platform::windows_desktop::connector::legacy_revision")]
+    revision: u32,
     connector_id: Uuid,
     public_key: [u8; 32],
 }
@@ -202,15 +205,18 @@ impl LaunchAuthorization {
         // An external GUI must independently prove its publisher, runtime and
         // registration pipe ownership before replacing any stale launch.
         #[cfg(windows)]
+        let peer =
+            crate::platform::windows_desktop::RegistrationPeer::open(&request.signed_bytes()?)
+                .ok_or_else(denied)?;
+        #[cfg(windows)]
         let native_peer = if request.launch_key == request.connector_key {
             use crate::platform::windows_desktop;
-            let bytes = request.signed_bytes()?;
             let (gui, backend) = match self.host {
-                ExternalHost::Codex => windows_desktop::registered_store_peer(&bytes),
+                ExternalHost::Codex => peer.store(),
                 ExternalHost::QoderWindows => {
                     let gui = match self.windows_gui.as_ref().filter(|gui| gui.is_live()) {
-                        Some(gui) => windows_desktop::qoder::registered_gui(&bytes, gui),
-                        None => windows_desktop::qoder::registered_peer(&bytes),
+                        Some(gui) => windows_desktop::qoder::registered_gui(&peer, gui),
+                        None => windows_desktop::qoder::registered_peer(&peer),
                     }
                     .ok_or_else(denied)?;
                     Some((gui.clone(), gui))
@@ -251,6 +257,8 @@ impl LaunchAuthorization {
             return Err(denied());
         }
         let approval = Approval {
+            #[cfg(windows)]
+            revision: peer.revision,
             connector_id: request.connector_id,
             public_key: request.connector_key,
         };
@@ -261,15 +269,17 @@ impl LaunchAuthorization {
         #[cfg(windows)]
         let parent = {
             let gui = self.windows_gui.as_ref().ok_or_else(denied)?;
-            let bytes = request.signed_bytes()?;
             match self.host {
                 ExternalHost::QoderWindows => native_peer,
-                ExternalHost::Codex => native_peer
-                    .or_else(|| crate::platform::windows_desktop::registered_backend(&bytes, gui)),
+                ExternalHost::Codex => native_peer.or_else(|| peer.backend(gui)),
                 _ => None,
             }
             .ok_or_else(denied)?
         };
+        #[cfg(windows)]
+        if !peer.live() {
+            return Err(denied());
+        }
         if let Some(backend) = backend {
             if backend.process != parent {
                 return Err(denied());
@@ -299,15 +309,21 @@ impl LaunchAuthorization {
     }
 
     fn approvals(&self) -> impl Iterator<Item = (&Approval, Option<&ProcessIdentity>)> {
-        self.active
-            .iter()
-            .map(|legacy| (legacy, None))
-            .chain(self.backends.iter().flat_map(|backend| {
-                backend
-                    .connectors
-                    .iter()
-                    .map(|connector| (connector, Some(&backend.process)))
-            }))
+        let all =
+            self.active
+                .iter()
+                .map(|legacy| (legacy, None))
+                .chain(self.backends.iter().flat_map(|backend| {
+                    backend
+                        .connectors
+                        .iter()
+                        .map(|connector| (connector, Some(&backend.process)))
+                }));
+        #[cfg(windows)]
+        let all = all.filter(|(approval, _)| {
+            crate::platform::windows_desktop::connector::supported(approval.revision)
+        });
+        all
     }
 
     pub(super) fn connected(&self, home: &NoEndingHome) -> bool {
@@ -470,12 +486,7 @@ pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> Cli
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) fn prepare_codex_config(
-    home: &NoEndingHome,
-    #[cfg(target_os = "macos")] cli: &std::path::Path,
-) -> CliResult<()> {
-    #[cfg(windows)]
-    let cli = &crate::cli::executable()?;
+pub(crate) fn prepare_codex_config(home: &NoEndingHome, cli: &std::path::Path) -> CliResult<()> {
     let root = crate::platform::paths::resolve_agent_data_dir(crate::domain::AgentTool::Codex)
         .ok_or_else(|| CliError::new("codex_config_missing", "找不到 Codex 配置目录"))?;
     fs::create_dir_all(&root)?;
@@ -716,6 +727,8 @@ mod tests {
             host: ExternalHost::Codex,
             enabled: false,
             active: Some(Approval {
+                #[cfg(windows)]
+                revision: crate::external_session::TOOL_REVISION,
                 connector_id: Uuid::new_v4(),
                 public_key: [1; 32],
             }),

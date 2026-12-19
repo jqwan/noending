@@ -171,7 +171,16 @@ fn desktop_program(_home: &NoEndingHome) -> CliResult<PathBuf> {
 }
 
 fn spawn(home: &NoEndingHome, pinned: bool) -> CliResult<mpsc::Receiver<io::Result<ExitStatus>>> {
-    let mut command = Command::new(desktop_program(home)?);
+    #[cfg(windows)]
+    let managed = crate::platform::windows_desktop::connector::desktop(&std::env::current_exe()?)?;
+    #[cfg(windows)]
+    let program = match &managed {
+        Some((path, _pin)) => path.clone(),
+        None => desktop_program(home)?,
+    };
+    #[cfg(not(windows))]
+    let program = desktop_program(home)?;
+    let mut command = Command::new(program);
     command
         .arg(crate::platform::login::ARG)
         .env_remove("NOENDING_EXTERNAL_HOST")

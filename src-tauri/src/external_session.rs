@@ -721,11 +721,7 @@ impl ExternalSessions {
             }
             _ => return Ok(OpenResult::Direct),
         };
-        match host {
-            ExternalHost::Codex => trusted_launch::prepare_codex_config(&self.home)?,
-            ExternalHost::QoderWindows => windows_desktop::qoder::prepare_config(&self.home)?,
-            _ => return Err(host.access_required()),
-        }
+        self.prepare_connector(host, &Default::default())?;
         if let Some(gui) = restart {
             if host == ExternalHost::QoderWindows {
                 windows_desktop::qoder::verify_installation(&paths[0])?;
@@ -897,20 +893,32 @@ impl ExternalSessions {
                 "未找到匹配的 Windows 应用和签名安装包，未配置桌面连接器。",
             ));
         }
-        self.prepare_connector(host)
+        self.prepare_connector(host, &Default::default())
     }
 
     #[cfg(windows)]
-    fn prepare_connector(&self, host: ExternalHost) -> CliResult<()> {
+    fn prepare_connector(
+        &self,
+        host: ExternalHost,
+        batch: &std::sync::OnceLock<CliResult<PathBuf>>,
+    ) -> CliResult<()> {
         if !LaunchAuthorization::load(&self.home, host)?.enabled {
             return Err(host.access_required());
         }
-        mcp_config::prepare_config(host, &self.home, &crate::cli::executable()?)
+        let executable = batch
+            .get_or_init(|| {
+                crate::platform::windows_desktop::connector::install().map_err(CliError::from)
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        mcp_config::prepare_config(host, &self.home, executable)
     }
 
     #[cfg(windows)]
     pub(crate) fn refresh_desktop_configs(&self) {
         use crate::platform::{exec_resolver::resolve_executable, paths, windows_desktop};
+        // Hash the release and pin its installation only once per refresh.
+        let batch = Default::default();
         for host in ExternalHost::NATIVE
             .into_iter()
             .chain([ExternalHost::QoderWindows])
@@ -938,7 +946,7 @@ impl ExternalSessions {
                 _ => mcp_config::managed_profile(&self.home, host),
             };
             if cli || (managed && self.launch_status(host).is_ok_and(|s| s.supported)) {
-                if let Err(error) = self.prepare_connector(host) {
+                if let Err(error) = self.prepare_connector(host, &batch) {
                     eprintln!("[noending] {host:?} connector: {error}");
                 }
             }
