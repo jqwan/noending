@@ -267,6 +267,8 @@ struct ConnectorState {
     peer: Option<crate::platform::windows_desktop::trust::Link>,
     #[cfg(windows)]
     verified_cli: std::sync::OnceLock<bool>,
+    #[cfg(windows)]
+    launch_image: Option<PathBuf>,
     trusted_presence: Option<ConnectorPresence>,
     launch_key: Option<SigningKey>,
     sequence: u64,
@@ -375,11 +377,10 @@ impl Connector {
         // A synchronous pipe query can otherwise wait for the next MCP frame.
         #[cfg(windows)]
         {
-            connector
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .peer = crate::platform::windows_desktop::trust::Link::local();
+            use crate::platform::windows_desktop;
+            let mut state = connector.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.launch_image = windows_desktop::process_image(std::process::id());
+            state.peer = windows_desktop::trust::Link::local();
         }
         let key = host
             .launch_env()
@@ -409,6 +410,26 @@ impl Connector {
             .unwrap_or_else(|err| err.into_inner())
             .launch_key = key;
         connector
+    }
+
+    #[cfg(windows)]
+    fn registration_denied(&self, state: &ConnectorState) -> CliError {
+        // Diagnose a moved image only after registration was refused. Already
+        // registered connectors keep using their normal lifetime proofs.
+        if self.host.is_codex() {
+            let current = crate::platform::windows_desktop::process_image(std::process::id());
+            if let (Some(start), Some(now)) = (&state.launch_image, current) {
+                if *start != now {
+                    let mut error = CliError::new(
+                        "session_access_required",
+                        "运行中的 NoEnding 连接器已移位，无法首次核验。请在 ChatGPT 的 MCP 设置中重新加载 noending_mailbox，再回到原会话重试。",
+                    );
+                    error.details = Some(json!({"reason":"connector_image_moved"}));
+                    return error;
+                }
+            }
+        }
+        self.host.access_required()
     }
 
     fn register_launch(
@@ -449,7 +470,14 @@ impl Connector {
         )
         .map_err(|error| {
             if error.code == "untrusted_codex_launch" || error.code == "untrusted_external_launch" {
-                self.host.access_required()
+                #[cfg(windows)]
+                {
+                    self.registration_denied(state)
+                }
+                #[cfg(not(windows))]
+                {
+                    self.host.access_required()
+                }
             } else {
                 error
             }
@@ -1164,6 +1192,24 @@ impl ExternalSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn moved_connector_explains_reload_without_granting_access() {
+        let connector = Connector::new(ExternalHost::Codex);
+        let current = crate::platform::windows_desktop::process_image(std::process::id()).unwrap();
+        let mut state = ConnectorState {
+            launch_image: Some(current.clone()),
+            ..Default::default()
+        };
+        assert!(connector.registration_denied(&state).details.is_none());
+        state.launch_image = Some(current.with_file_name("previous-ne.exe"));
+        let error = connector.registration_denied(&state);
+        assert_eq!(error.code, "session_access_required");
+        assert_eq!(error.details.unwrap()["reason"], "connector_image_moved");
+        state.launch_image = None;
+        assert!(connector.registration_denied(&state).details.is_none());
+    }
 
     #[cfg(any(windows, target_os = "macos"))]
     fn external_team_home(root: &Path) -> (NoEndingHome, Arc<Db>, String, String) {
