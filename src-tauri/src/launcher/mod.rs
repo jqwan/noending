@@ -537,6 +537,11 @@ impl SessionLauncher {
                         "该会话已在外部 Codex 中打开，请先在原处结束会话再续接",
                     ));
                 }
+                if embedded.reconnect.is_none()
+                    && crate::adapters::antigravity::cli_writer_active(&session)?
+                {
+                    return Err(crate::error::AppError::AntigravityCliOccupied);
+                }
                 let outcome = (embedded.spawn)(
                     &cmd,
                     &crate::terminal::EmbeddedTarget {

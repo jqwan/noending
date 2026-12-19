@@ -247,6 +247,8 @@ export const api = {
   /** AgentTool 图标「继续」按钮：在会话对应的桌面应用里打开。取消确认时返回 null。 */
   continueSessionDesktop: openDesktopSession,
 
+  resetDirectoryConfirmation: (pathId: string) => invoke<void>("reset_directory_confirmation", { pathId }),
+
   /** 新建会话的内嵌直启：prepare + 起一个未绑定会话的内嵌终端（会话身份由
    *  AgentTool 通知或预设原生 ID 与摄入记录精确匹配后绑定）。返回携带 terminal_id。 */
   launchEmbeddedNew: (agent: AgentTool, cwd?: string, initialMessage?: string, runtime?: AgentRuntimeOverrides) =>

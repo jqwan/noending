@@ -10,8 +10,9 @@ use crate::{
     storage::Db,
     terminal::notifications::INCOMING_MAIL_REMINDER,
 };
+#[cfg(test)]
+use std::fs::{self, File};
 use std::{
-    fs::{self, File, TryLockError},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -32,54 +33,8 @@ pub(crate) fn loaded(session: &Session) -> Result<Option<Writer>> {
 }
 
 fn held(root: &Path, thread: Uuid) -> Result<bool> {
-    writer_lock_held(root, thread).map_err(|_| other("无法检查 Codex 会话占用状态，已暂停续接"))
-}
-
-fn writer_lock_held(root: &Path, thread: Uuid) -> io::Result<bool> {
-    let dir = root.join("thread-writer-locks");
-    let path = dir.join(format!("{thread}.lock"));
-    for (path, directory) in [(&dir, true), (&path, false)] {
-        match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
-            Ok(meta) => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                        return Err(io::Error::other("redirected Codex lock"));
-                    }
-                }
-                if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
-                    return Err(io::Error::other("unexpected Codex lock path"));
-                }
-            }
-        }
-    }
-    let mut opts = File::options();
-    opts.read(true);
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let lock = match opts.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    // Existence alone is not evidence: abrupt exits can leave an empty file.
-    match lock.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
+    crate::platform::file_lock::writer_held(&root.join("thread-writer-locks"), thread)
+        .map_err(|_| other("无法检查 Codex 会话占用状态，已暂停续接"))
 }
 
 impl Writer {

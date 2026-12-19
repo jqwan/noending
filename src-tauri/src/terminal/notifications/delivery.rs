@@ -206,7 +206,12 @@ impl TerminalRegistry {
             let state = app.state::<crate::commands::AppState>();
             let registry = app.state::<TerminalRegistry>();
             let result = crate::commands::wake_mailbox_terminal(&app, &session, Some(&ids));
-            let deferred = matches!(result, Ok(false));
+            // An external writer may have taken the lock during preparation.
+            // The launcher reports this before spawning, so retry is safe.
+            let deferred = matches!(
+                result,
+                Ok(false) | Err(crate::error::AppError::AntigravityCliOccupied)
+            );
             if !deferred {
                 let _pass = registry.mailbox_pass.lock().unwrap();
                 // This includes unknown queue outcomes: retrying could start a

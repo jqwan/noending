@@ -1,6 +1,6 @@
 //! Antigravity CLI's named hooks have no per-launch configuration flag.
-//! Keep one neutral plugin in the global customization root; listener credentials live
-//! exclusively in each PTY's environment, never in the shared hook file.
+//! Use a private hooks file in an isolated HOME and a neutral plugin in a
+//! shared HOME. Listener credentials stay in each PTY’s environment.
 
 use super::*;
 
@@ -169,6 +169,40 @@ pub(super) fn hook_event(
     })
 }
 
+fn hook_definitions(executable: &Path) -> serde_json::Value {
+    serde_json::json!({ PLUGIN: {
+        "PreInvocation": [{"type":"command", "command": command(executable, "PreInvocation"), "timeout":3}],
+        "PreToolUse": [
+            {
+                "matcher": "ask_question",
+                "hooks": [{"type":"command", "command": command(executable, "PreToolUse"), "timeout":3}]
+            }
+        ],
+        "Stop": [{"type":"command", "command": command(executable, "Stop"), "timeout":3}]
+    }})
+}
+
+// In agy 1.6.1 the first --prompt-interactive invocation can start before
+// plugin policy is ready. The launch-only HOME has its own config directory,
+// so use the CLI's non-plugin hooks there. Never register both sources.
+#[cfg(target_os = "macos")]
+pub(super) fn install_private_hooks(store_root: &Path, executable: &Path) -> Result<()> {
+    let config = store_root.with_file_name("config");
+    if let Err(err) = create_private_dir(&config) {
+        if err.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(err.into());
+        }
+    }
+    if !config.symlink_metadata()?.is_dir() {
+        return Err(other("Antigravity 临时配置目录已重定向。"));
+    }
+    write_private(
+        &config.join("hooks.json"),
+        &serde_json::to_vec_pretty(&hook_definitions(executable))?,
+    )?;
+    Ok(())
+}
+
 pub(super) fn install_plugin(store_root: &Path, executable: &Path) -> Result<()> {
     let _guard = INSTALL_LOCK
         .lock()
@@ -193,16 +227,7 @@ pub(super) fn install_plugin(store_root: &Path, executable: &Path) -> Result<()>
         }
         write_private(&marker, b"noending-terminal-identity-v1\n")?;
     }
-    let hooks = serde_json::json!({ PLUGIN: {
-        "PreInvocation": [{"type":"command", "command": command(executable, "PreInvocation"), "timeout":3}],
-        "PreToolUse": [
-            {
-                "matcher": "ask_question",
-                "hooks": [{"type":"command", "command": command(executable, "PreToolUse"), "timeout":3}]
-            }
-        ],
-        "Stop": [{"type":"command", "command": command(executable, "Stop"), "timeout":3}]
-    }});
+    let hooks = hook_definitions(executable);
     replace_owned(
         &plugin.join("hooks.json"),
         &serde_json::to_vec_pretty(&hooks)?,
@@ -621,6 +646,30 @@ mod tests {
         assert!(!resource.exists());
         assert!(arguments("", "Stop").is_none());
         assert!(arguments(&second.environment[0].1, "PostToolUse").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn isolated_first_turn_uses_only_private_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("antigravity-cli");
+        let config = dir.path().join("config");
+        let helper = Path::new("test helper");
+        install_private_hooks(&store, helper).unwrap();
+        let path = config.join("hooks.json");
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+            hook_definitions(helper)
+        );
+        assert!(!config.join("plugins").exists());
+        assert!(install_private_hooks(&store, Path::new("other")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        std::fs::remove_dir_all(&config).unwrap();
+        std::fs::create_dir(&store).unwrap();
+        std::os::unix::fs::symlink(&store, &config).unwrap();
+        assert!(install_private_hooks(&store, helper).is_err());
+        assert!(!store.join("hooks.json").exists());
     }
 
     #[test]

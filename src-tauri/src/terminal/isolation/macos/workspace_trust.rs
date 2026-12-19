@@ -57,6 +57,28 @@ fn managed(home: &NoEndingHome, command: &str) -> bool {
     })
 }
 
+// A resumed CLI conversation can reference the native empty default project.
+// Without its descriptor, agy reports "Invalid Project" on every fresh HOME.
+// Project permissions, external resources and plugin settings stay out.
+pub(super) fn agy_default_project(user_home: &Path, roots: &crate::skills::Roots) -> Result<()> {
+    let relative = ".gemini/config/projects/default-cli-project.json";
+    let Ok(config) = json_config(&roots.home.join(relative)) else {
+        return Ok(());
+    };
+    if config.get("id").and_then(Value::as_str) != Some("default-cli-project")
+        || !config
+            .get("projectResources")
+            .and_then(Value::as_object)
+            .is_some_and(|r| r.is_empty())
+    {
+        return Ok(());
+    }
+    let dest = user_home.join(relative);
+    fs::create_dir_all(user_home.join(".gemini/config/projects"))?;
+    let descriptor = json!({"id":"default-cli-project","name":config.get("name").and_then(Value::as_str).unwrap_or("CLI Project"),"projectResources":{}});
+    write_private(&dest, &serde_json::to_vec(&descriptor)?)
+}
+
 pub(super) fn agy_mcp(
     home: &NoEndingHome,
     user_home: &Path,
@@ -304,6 +326,8 @@ fn claude(
             _ => {}
         }
         if let Some(projects) = config.get("projects") {
+            // Only the launch directory's own decision can veto this
+            // staging. Keep child entries private to this projection.
             for (path, settings) in projects
                 .as_object()
                 .ok_or_else(|| other("Claude 目录信任配置无效。"))?
@@ -311,7 +335,13 @@ fn claude(
                 if let Some(decision) = settings.get("hasTrustDialogAccepted") {
                     match decision.as_bool() {
                         Some(false) => {
-                            if let Some(child) = denied_descendant(path, cwd)? {
+                            let refused = Path::new(path);
+                            if same_dir(cwd, refused) {
+                                return Err(other(
+                                    "Claude Code 未信任此工作目录，请在原工具中确认。",
+                                ));
+                            }
+                            if let Some(child) = descendant(refused, cwd) {
                                 projected.insert(child, json!({"hasTrustDialogAccepted": false}));
                             }
                         }
@@ -413,18 +443,20 @@ fn denied_descendant(path: &str, cwd: &Path) -> Result<Option<String>> {
             "运行工具已明确拒绝信任此工作目录或其上级，终端未启动。",
         ));
     }
-    let actual = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    Ok(actual
-        .strip_prefix(cwd)
-        .ok()
-        .and_then(|_| actual.to_str().map(str::to_owned)))
+    Ok(descendant(path, cwd))
 }
 
-fn covers_cwd(path: &Path, cwd: &Path) -> bool {
+fn descendant(path: &Path, cwd: &Path) -> Option<String> {
+    let actual = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    actual.strip_prefix(cwd).ok()?;
+    actual.to_str().map(str::to_owned)
+}
+
+pub(super) fn covers_cwd(path: &Path, cwd: &Path) -> bool {
     path.is_absolute() && (cwd.starts_with(path) || cwd.ancestors().any(|dir| same_dir(dir, path)))
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
         || (b.is_absolute()
             && fs::metadata(a)
@@ -433,7 +465,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
                 .is_some_and(|(a, b)| (a.dev(), a.ino()) == (b.dev(), b.ino())))
 }
 
-fn json_config(path: &Path) -> Result<Map<String, Value>> {
+pub(super) fn json_config(path: &Path) -> Result<Map<String, Value>> {
     let raw = read_config(path)?;
     if raw.is_empty() {
         return Ok(Map::new());
@@ -442,7 +474,7 @@ fn json_config(path: &Path) -> Result<Map<String, Value>> {
         .map_err(|_| other("运行工具的目录配置无法解析，未更改信任。"))
 }
 
-fn read_config(path: &Path) -> Result<String> {
+pub(super) fn read_config(path: &Path) -> Result<String> {
     let mut file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)

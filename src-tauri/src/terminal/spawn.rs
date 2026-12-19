@@ -201,6 +201,71 @@ pub(crate) fn wrapped_command(
     wrapped
 }
 
+// cmd.exe treats newlines in npm's %* as command boundaries. For the
+// known npm launchers, invoke their Node entry points directly in the same PTY.
+// Use the native Windows argv convention, including quotes and trailing slashes.
+#[cfg(windows)]
+fn npm_multiline(cmd: &AgentToolCommand) -> Option<String> {
+    use crate::platform::launcher::ps_quote;
+    use std::path::Path;
+    let [.., separator, prompt] = cmd.args.as_slice() else {
+        return None;
+    };
+    let shim = Path::new(&cmd.program);
+    if separator != "--" || !prompt.contains(['\r', '\n']) || !shim.is_absolute() {
+        return None;
+    }
+    let dir = shim.parent()?;
+    let entries: &[&str] = match shim.file_name()?.to_str()?.to_ascii_lowercase().as_str() {
+        "codex.cmd" => &[r"node_modules\@openai\codex\bin\codex.js"],
+        "claude.cmd" => &[r"node_modules\@anthropic-ai\claude-code\cli.js"],
+        "pi.cmd" => &[
+            r"node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js",
+            r"node_modules\@earendil-works\pi-coding-agent\dist\cli.js",
+            r"node_modules\@mariozechner\pi-coding-agent\dist\bundle\cli.js",
+            r"node_modules\@mariozechner\pi-coding-agent\dist\cli.js",
+        ],
+        _ => return None,
+    };
+    let source = std::fs::read_to_string(shim).ok()?;
+    let entry = entries.iter().find(|file| {
+        source.contains(&format!(r#""%dp0%\{file}" %*"#)) && dir.join(file).is_file()
+    })?;
+    let local = dir.join("node.exe");
+    let node = if local.is_file() {
+        local
+    } else {
+        crate::platform::exec_resolver::resolve_executable("node")?
+    };
+    if !node.is_absolute() || !node.file_name()?.to_str()?.eq_ignore_ascii_case("node.exe") {
+        return None;
+    }
+    let path = dir.join(entry);
+    let args = std::iter::once(path.to_str()?)
+        .chain(cmd.args.iter().map(String::as_str))
+        .map(|value| {
+            let mut arg = String::from("\"");
+            let mut slashes = 0;
+            for c in value.chars() {
+                if c == '\\' {
+                    slashes += 1;
+                    continue;
+                }
+                let count = if c == '"' { slashes * 2 + 1 } else { slashes };
+                arg.extend(std::iter::repeat_n('\\', count));
+                slashes = 0;
+                arg.push(c);
+            }
+            arg.extend(std::iter::repeat_n('\\', slashes * 2));
+            arg.push('"');
+            arg
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        "$p = [Diagnostics.ProcessStartInfo]::new({}, {})\n$p.UseShellExecute = $false\n$p.WorkingDirectory = (Get-Location).ProviderPath\n$child = [Diagnostics.Process]::Start($p)\n$child.WaitForExit()\nexit $child.ExitCode",
+        ps_quote(node.to_str()?), ps_quote(&args)))
+}
 /// Windows wrapper: PowerShell (mirroring `platform::launcher::render_ps`)
 /// so npm-style `.cmd` shims resolve and the user PATH applies. `-NoProfile`
 /// keeps startup fast. The guarded `Set-Location` reports directory failures.
@@ -242,12 +307,15 @@ fn windows_command(
             ));
         }
     }
-    script.push_str(&format!("& {}", ps_quote(&cmd.program)));
-    for arg in &cmd.args {
-        script.push(' ');
-        script.push_str(&ps_quote(arg));
+    if let Some(launch) = npm_multiline(cmd) {
+        script.push_str(&launch);
+    } else {
+        script.push_str(&format!("& {}", ps_quote(&cmd.program)));
+        for arg in &cmd.args {
+            script.push(' ');
+            script.push_str(&ps_quote(arg));
+        }
     }
-
     let shell = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
@@ -416,6 +484,67 @@ mod tests {
         }
     }
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn npm_cmd_multiline_preserves_scheduled_prompt_as_one_argument() {
+        for (name, entry, mode) in [
+            (
+                "pi.cmd",
+                r"node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js",
+                "--session",
+            ),
+            (
+                "codex.cmd",
+                r"node_modules\@openai\codex\bin\codex.js",
+                "resume",
+            ),
+            (
+                "claude.cmd",
+                r"node_modules\@anthropic-ai\claude-code\cli.js",
+                "--resume",
+            ),
+        ] {
+            use std::os::windows::process::CommandExt;
+            let root = tempfile::tempdir().unwrap();
+            let shim = root.path().join(name);
+            let js = root.path().join(entry);
+            std::fs::create_dir_all(js.parent().unwrap()).unwrap();
+            std::fs::write(
+                &js,
+                "process.stdout.write(JSON.stringify(process.argv.slice(2)))",
+            )
+            .unwrap();
+            let command = AgentToolCommand {
+                program: shim.to_string_lossy().into_owned(),
+                args: vec![
+                    mode.into(),
+                    "path with space".into(),
+                    "--".into(),
+                    "【定时指令】\n\n中文 ' \"text\" 🦀\r\n%PATH% & $HOME \\\"尾\\".into(),
+                ],
+                cwd: Some(root.path().to_path_buf()),
+            };
+            std::fs::write(&shim, "@echo custom").unwrap();
+            assert!(npm_multiline(&command).is_none());
+            std::fs::write(&shim, format!(r#""%_prog%" "%dp0%\{entry}" %*"#)).unwrap();
+            assert!(npm_multiline(&command).is_some());
+            let mut single = command.clone();
+            *single.args.last_mut().unwrap() = "【来信提醒】".into();
+            assert!(npm_multiline(&single).is_none());
+            let wrapped = wrapped_command(&command, true);
+            let argv = wrapped.get_argv();
+            let output = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .creation_flags(0x08000000)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert_eq!(
+                serde_json::from_slice::<Vec<String>>(&output.stdout).unwrap(),
+                command.args
+            );
+        }
+    }
 
     #[test]
     fn spawn_error_detail_redacts_windows_command_lines_and_keeps_the_os_reason() {

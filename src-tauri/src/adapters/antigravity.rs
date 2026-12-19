@@ -64,6 +64,31 @@ use crate::error::{other, Result};
 
 pub struct AntigravityAdapter;
 
+/// Only the CLI store uses agy's presence locks. The IDE can keep a read
+/// handle on every CLI database without owning any of the conversations.
+pub(crate) fn cli_writer_active(session: &Session) -> Result<bool> {
+    use crate::adapters::AgentAdapter;
+    if session.agent != AgentTool::Antigravity
+        || !matches!(
+            AntigravityAdapter.continue_route(session),
+            ResumeRoute::Terminal
+        )
+    {
+        return Ok(false);
+    }
+    let root = crate::platform::paths::resolve_antigravity_cli_dir()
+        .ok_or_else(|| other("无法确定 Antigravity CLI 数据目录，已暂停续接"))?;
+    presence_locked(&root, &session.root_native_session_id)
+}
+
+fn presence_locked(root: &Path, id: &str) -> Result<bool> {
+    let Ok(id) = uuid::Uuid::parse_str(id) else {
+        return Ok(false);
+    };
+    crate::platform::file_lock::writer_held(&root.join("presence"), id)
+        .map_err(|_| other("无法检查 Antigravity CLI 会话占用状态，已暂停续接"))
+}
+
 /// The conversations directory under the data root. A root that IS the
 /// conversations directory itself, or a conversation `.db` file inside it,
 /// is accepted too — so a user may register any of the three spellings.
@@ -937,6 +962,32 @@ fn runtime_args(opts: &ExecOptions) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::adapters::AgentAdapter;
+
+    #[test]
+    fn cli_presence_tracks_only_the_native_writer_and_leaves_stale_files_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = uuid::Uuid::new_v4().to_string();
+        let held = || presence_locked(root, &id).unwrap();
+        let dir = root.join("presence");
+        assert!(!held());
+        assert!(!dir.exists());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("{id}.lock"));
+        let writer = crate::platform::file_lock::exclusive(&path).unwrap();
+        assert!(held());
+        assert!(!presence_locked(root, &uuid::Uuid::new_v4().to_string()).unwrap());
+        assert!(!presence_locked(root, "../other").unwrap());
+        drop(writer);
+        assert!(!held());
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(root.join("elsewhere"), &path).unwrap();
+            assert!(presence_locked(root, &id).is_err());
+        }
+    }
 
     /// New runs the bare TUI; resume pins the conversation id after
     /// `--conversation` and both carry the frozen runtime intent as flags.

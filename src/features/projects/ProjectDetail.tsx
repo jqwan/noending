@@ -187,6 +187,16 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       setRepairingArchive(false);
     }
   }
+  function directoryTrustReset(path: { id: string; canonical_path: string; exists: boolean }) {
+    if (!path.exists || !/Macintosh|Mac OS X|Windows/.test(navigator.userAgent)) return null;
+    const title = "重置内嵌终端的目录信任";
+    return <button type="button" className="btn ghost icon-button small" title={title}
+      aria-label={title + " · " + path.canonical_path}
+      onClick={() => void api.resetDirectoryConfirmation(path.id).then(
+        () => showToast("下次启动时将重新确认此目录，当前终端不受影响"),
+        error => showToast(String(error)),
+      )}><Icon name="shield" /></button>;
+  }
   const displayedSessions = agentView
     ? detail?.sessions.filter(session => session.workspace_path_id === agent?.workspace_path_id) ?? []
     : detail?.sessions ?? [];
@@ -405,7 +415,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                   : "暂无活跃记录"}
               </Field>
               <Field label="档案目录" copyValue={archivePath?.canonical_path}
-                action={archivePath && !archivePath.exists && <MissingBadge />}>
+                action={archivePath && (archivePath.exists ? directoryTrustReset(archivePath) : <MissingBadge />)}>
                 {archivePath?.exists ? (
                   <button type="button" className="link mono" title={archivePath.canonical_path} aria-label="打开档案目录"
                     onClick={() => void openPath(archivePath.canonical_path)}>{archivePath.canonical_path}</button>
@@ -433,6 +443,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 <DetailListRow key={p.id} icon={<Icon name="folder" />}
                   title={<CompactPath path={p.canonical_path} />}
                   titleHint={p.canonical_path} onOpen={() => void openPath(p.canonical_path)}
+                  actions={directoryTrustReset(p)}
                   meta={<>
                     {!p.exists && <MissingBadge />}
                     <GitStateBadge state={p.git_state} kind={p.git_kind} />

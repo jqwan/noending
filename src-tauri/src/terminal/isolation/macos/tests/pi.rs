@@ -312,14 +312,14 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             })).unwrap();
 
         if !resume {
-            // Production stages a private copy of the provider configuration.
+            // Use the fixture's native login file through the production alias.
             let dummy = root.join("fixture-auth.json");
             fs::write(
                 &dummy,
                 r#"{"anthropic":{"type":"api_key","key":"fixture-not-a-real-key"}}"#,
             )
             .unwrap();
-            copy_config(&dummy, &state.tool_home.join("auth.json")).unwrap();
+            copy_config(&dummy, &host_roots.pi.join("auth.json")).unwrap();
             let auth = AgentToolCommand {
                 program: installed.executable_path.clone(),
                 args: [

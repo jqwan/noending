@@ -5,6 +5,55 @@ use std::{
     path::Path,
 };
 
+/// Observe an existing native writer lock without creating, deleting or
+/// truncating it. A file left behind by an exited process is not a writer.
+pub(crate) fn writer_held(dir: &Path, thread: uuid::Uuid) -> io::Result<bool> {
+    use std::fs::{self, TryLockError};
+    let path = dir.join(format!("{thread}.lock"));
+    for (path, directory) in [(dir, true), (path.as_path(), false)] {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+            Ok(meta) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return Err(io::Error::other("redirected native lock"));
+                    }
+                }
+                if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+                    return Err(io::Error::other("unexpected native lock path"));
+                }
+            }
+        }
+    }
+    let mut opts = File::options();
+    opts.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let lock = match opts.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    // Existence alone is not evidence: abrupt exits can leave an empty file.
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Read the same file we checked. An approval record must not be supplied
 /// by a junction at the store or a link to a different file.
 pub(crate) fn read_control(path: &Path) -> io::Result<Vec<u8>> {

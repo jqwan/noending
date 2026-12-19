@@ -74,7 +74,7 @@ pub(super) struct Peers(Mutex<HashMap<[u8; 32], Peer>>);
 struct Peer {
     host: ExternalHost,
     link: Link,
-    desktop: Option<PathBuf>,
+    desktop: Option<trust::Desktop>,
     sequence: u64,
 }
 

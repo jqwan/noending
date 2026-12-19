@@ -52,13 +52,14 @@ macOS 内嵌终端新建会话时，记录写入运行工具的原生目录。No
 - Codex 使用原生 `CODEX_HOME`，包括分段历史、索引和写入锁。支持写入锁的版本使用同一目录时，同一线程只能由一端写入。如果提示线程占用，先让另一端释放该会话。
 - 续接旧的独立 Codex 会话时，如果原生目录中缺少对应记录且无需补齐历史分段，NoEnding 会核验来源，在同一磁盘卷上通过硬链接恢复原生入口。遇到两份独立记录时，内嵌终端停止续接并保留双方。只有旧目录持有的分段历史仍经旧路径核验和续接。
 - Claude Code 共享原生 `projects` 下的会话记录，启动配置单独准备。仅存在于旧目录的记录仍可通过原来的方式续接。
-- Pi 新建时使用原生会话目录，续接时指定已核验的文件。档案搬迁等需要适配原工作目录的场景仍使用隔离入口。每个内嵌 Pi 终端绑定一条会话，切换会话会结束该终端的授权。Pi 的登录凭据和配置副本随终端关闭清理。
+- Pi 新建时使用原生会话目录，续接时指定已核验的文件。档案搬迁等需要适配原工作目录的场景仍使用隔离入口。每个内嵌 Pi 终端绑定一条会话，切换会话会结束该终端的授权。在 macOS 上，内嵌 Pi 和普通终端使用同一份原生 `auth.json`。登录、刷新和退出登录都会影响使用该文件的 Pi 终端。旧登录已经失效时，请在 Pi 中执行一次 `/login`。目录信任和启动配置仍按次准备。
+- macOS 内嵌 Antigravity 使用当前用户的默认钥匙串。NoEnding 在临时主目录中链接系统钥匙串目录，工具自行读取和更新登录状态。关闭终端只移除临时入口，系统的钥匙串设置保持不变。
 
 旧版已搬迁的工作区可能在原生记录中保留历史工作路径。NoEnding 仅在会话、项目、工作目录登记、原生 ID 和所选记录一致时识别原路径。详见[数据存储目录](background.md#数据存储目录)。
 
 旧版已搬迁的工作区在下次配置受管连接器时，会依据已有记录更新旧路径，重新核验连接身份。自定义命令、额外参数及指向其他工作区的配置会保留并提示冲突。
 
-macOS 上，Antigravity CLI 的新会话使用原生数据库及其索引。已登记在旧隔离目录的会话仍使用对应目录中的数据库及日志，避免覆盖同名历史。插件和连接配置放在临时用户目录，登录状态以工具实际提示为准。NoEnding 不再限制运行工具使用本机代理的端口。
+macOS 上，Antigravity CLI 的新会话使用原生数据库及其索引。已登记在旧隔离目录的会话仍使用对应目录中的数据库及日志，避免覆盖同名历史。内嵌终端的会话通知写入临时主目录中的 `~/.gemini/config/hooks.json`，供启动后的第一轮直接加载。个人 Hook 配置保持原样。NoEnding 不再限制运行工具使用本机代理的端口。
 
 参数依据：[Codex CLI](https://developers.openai.com/codex/cli/reference)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 与[沙箱说明](https://code.claude.com/docs/en/sandboxing)、[Antigravity CLI 权限](https://www.antigravity.google/docs/permissions?tab=cli)、[Pi 安全模型](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md)。
 

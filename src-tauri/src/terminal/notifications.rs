@@ -13,7 +13,6 @@ use tauri::{Emitter, Manager};
 
 #[derive(Default)]
 pub(super) struct NotificationState {
-    #[cfg(windows)]
     pub(super) agy_paste_prefix: Option<usize>,
     pub managed: bool,
     pub writing: bool,
@@ -38,10 +37,9 @@ impl NotificationState {
         self.awaiting_input_hook = awaiting_input_hook;
     }
 
-    // ConPTY accepts writes before agy starts reading. Wait for its first
+    // A PTY can accept writes before agy starts reading. Wait for its first
     // bracketed-paste enable, which can straddle two PTY reads. This is only
     // an input readiness signal, never proof of the session's identity.
-    #[cfg(windows)]
     pub(super) fn startup_releases_mail(&mut self, bytes: &[u8]) -> bool {
         const ENABLE: &[u8] = b"\x1b[?2004h";
         let Some(prefix) = &mut self.agy_paste_prefix else {
@@ -112,6 +110,8 @@ pub struct NotificationSnapshot {
 pub(super) enum ReminderKind<'a> {
     Automatic,
     Manual,
+    // Only for an unattended resume, before any other input on that PTY.
+    AgyStartup(&'a str, &'a str, Option<&'a [String]>),
     Scheduled(u64, &'a str),
     Direct(u64, &'a str, messaging::MessageDelivery),
 }
@@ -129,7 +129,10 @@ impl ReminderKind<'_> {
     }
 
     fn mailbox(self) -> bool {
-        matches!(self, Self::Automatic | Self::Manual)
+        matches!(
+            self,
+            Self::Automatic | Self::Manual | Self::AgyStartup(_, _, Some(_))
+        )
     }
 
     fn eligible(self, state: ActivityState) -> bool {
@@ -164,6 +167,20 @@ pub(crate) fn allows_cold_wake(
             && (!id.starts_with("peer:")
                 || home.is_some_and(|h| crate::remote::peers::can_wake(h, session, id)))
     })
+}
+
+fn untouched_agy(r: &super::TerminalRecord, session: &str) -> bool {
+    r.summary.live
+        && r.summary.agent == crate::domain::AgentTool::Antigravity
+        && r.summary.session_id.as_deref() == Some(session)
+        && r.summary.identity_revision == 0
+        && r.summary.activity.revision == 0
+        && r.root_native_session_id.is_some()
+        && !r.session_access.is_empty()
+        && r.notification.managed
+        && !r.notification.manual_input
+        && r.notification.input_revision == 0
+        && !r.notification.writing
 }
 
 impl TerminalRegistry {
@@ -308,6 +325,11 @@ impl TerminalRegistry {
         let row = db
             .get_session(session)?
             .ok_or_else(|| other("收件会话不存在"))?;
+        // agy cannot accept a queued turn from a second process. Retain the
+        // pending batch for the owner's verified MCP calls until read or exit.
+        if crate::adapters::antigravity::cli_writer_active(&row)? {
+            return Ok(Some(false));
+        }
         let Some(writer) = crate::adapters::codex::inbox::loaded(&row)? else {
             return Ok(None);
         };
@@ -545,6 +567,89 @@ impl TerminalRegistry {
         result
     }
 
+    pub(crate) fn submit_agy_startup(
+        &self,
+        db: &Db,
+        id: &str,
+        session: &str,
+        text: &str,
+        arrivals: Option<&[String]>,
+    ) -> Result<()> {
+        use std::time::{Duration, Instant};
+        let record = self
+            .records
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| other("终端已关闭"))?;
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+            || (arrivals.is_some() && text != INCOMING_MAIL_REMINDER)
+        {
+            return Err(other("不支持的终端启动消息"));
+        }
+        let start = Instant::now();
+        let mut ready = None;
+        loop {
+            let (paste_enabled, native) = {
+                let r = record.lock().unwrap();
+                if !untouched_agy(&r, session) {
+                    return Err(other("Antigravity 会话或输入已变化，未发送启动消息"));
+                }
+                (
+                    r.notification.agy_paste_prefix.is_none(),
+                    r.root_native_session_id.clone(),
+                )
+            };
+            if start.elapsed() >= Duration::from_secs(30) {
+                return Err(other("Antigravity 未准备好接收输入，请检查登录或目录确认"));
+            }
+            if paste_enabled {
+                let row = db
+                    .get_session(session)?
+                    .ok_or_else(|| other("会话已移除"))?;
+                if row.is_archived()
+                    || native.as_deref() != Some(row.root_native_session_id.as_str())
+                {
+                    return Err(other("Antigravity 原生会话已变化"));
+                }
+                // The presence lock is a readiness check only. It cannot grant
+                // tool access or stand in for the native lifecycle callback.
+                if crate::adapters::antigravity::cli_writer_active(&row)? {
+                    // The TUI and provider initialize concurrently. Allow the
+                    // initial plugin policy refresh to settle after resume.
+                    if ready.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2)
+                        && start.elapsed() >= Duration::from_secs(6)
+                    {
+                        break;
+                    }
+                } else {
+                    ready = None;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        if let Some(ids) = arrivals {
+            let home = self.app.as_ref().and_then(crate::commands::noending_home);
+            if !allows_cold_wake(db, home.as_ref(), session, ids) {
+                return Ok(());
+            }
+        }
+        let prompt = crate::launcher::message::prepare(text)?;
+        if let Some(file) = prompt.file {
+            self.retain_runtime_file(id, file)?;
+        }
+        self.write_reminder(
+            db,
+            id,
+            ReminderKind::AgyStartup(session, &prompt.text, arrivals),
+        )?
+        .ok_or_else(|| other("Antigravity 启动消息未投递，终端已变化或来信已处理"))?;
+        Ok(())
+    }
+
     pub(crate) fn submit_scheduled_prompt(
         &self,
         db: &Db,
@@ -613,13 +718,20 @@ impl TerminalRegistry {
                 let binding = weak
                     .upgrade()
                     .ok_or_else(|| other("当前终端的会话授权已失效"))?;
-                if mailbox {
+                if let ReminderKind::AgyStartup(session, ..) = kind {
+                    // Only the launch operation which reserved this exact
+                    // resume may deliver the original argv payload. A normal
+                    // send still requires the first authenticated hook.
+                    let r = record.lock().unwrap();
+                    if !binding.may_remind() || !binding.matches(&r) || !untouched_agy(&r, session)
+                    {
+                        return Err(crate::error::AppError::TerminalAwaitingIdentity);
+                    }
+                } else if mailbox {
                     if !binding.may_remind() {
                         return Err(other("当前终端的会话授权已失效"));
                     }
                 } else if !binding.authorized() {
-                    // A verified resume can receive the fixed reminder before
-                    // the first native hook, never arbitrary user text.
                     return Err(if binding.may_remind() {
                         crate::error::AppError::TerminalAwaitingIdentity
                     } else {
@@ -635,7 +747,11 @@ impl TerminalRegistry {
         let native_root: Option<std::path::PathBuf> = None;
         let (summary, writer, input_revision, batch) = {
             let r = record.lock().unwrap();
-            #[cfg(windows)]
+            if let ReminderKind::AgyStartup(session, ..) = kind {
+                if !untouched_agy(&r, session) || r.notification.agy_paste_prefix.is_some() {
+                    return Ok(None);
+                }
+            }
             if kind == ReminderKind::Automatic && r.notification.agy_paste_prefix.is_some() {
                 // Keep this batch pending for the next mailbox pass.
                 return Ok(None);
@@ -656,7 +772,10 @@ impl TerminalRegistry {
                 r.summary.clone(),
                 r.writer.clone().ok_or_else(|| other("终端输入不可用"))?,
                 r.notification.input_revision,
-                r.notification.pending.clone(),
+                match kind {
+                    ReminderKind::AgyStartup(_, _, Some(ids)) => ids.to_vec(),
+                    _ => r.notification.pending.clone(),
+                },
             )
         };
         let session = summary
@@ -669,7 +788,7 @@ impl TerminalRegistry {
                 .get_session(session)?
                 .is_some_and(|row| !row.is_archived() && row.agent == summary.agent))
         };
-        if mailbox && !session_valid()? {
+        if (mailbox || matches!(kind, ReminderKind::AgyStartup(..))) && !session_valid()? {
             return Err(other("收件会话不可用"));
         }
         let unread = if mailbox {
@@ -698,6 +817,7 @@ impl TerminalRegistry {
                 || (mailbox && r.session_access.is_empty())
                 || r.summary.identity_revision != summary.identity_revision
                 || r.notification.input_revision != input_revision
+                || matches!(kind, ReminderKind::AgyStartup(target,..) if !untouched_agy(&r,target))
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
             {
@@ -713,7 +833,9 @@ impl TerminalRegistry {
         self.emit_notifications();
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
-                ReminderKind::Scheduled(_, prompt) | ReminderKind::Direct(_, prompt, _) => prompt,
+                ReminderKind::AgyStartup(_, prompt, _)
+                | ReminderKind::Scheduled(_, prompt)
+                | ReminderKind::Direct(_, prompt, _) => prompt,
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
@@ -881,7 +1003,7 @@ impl TerminalRegistry {
             || !matches!(
                 (current.agent, event.source.as_deref()),
                 (Codex | ClaudeCode, Some("PostToolUse"))
-                    | (Pi, Some("mailbox_context"))
+                    | (Pi, Some("mailbox_context" | "mailbox_context_continue"))
                     | (Antigravity, Some("PreInvocation"))
             )
         {
@@ -964,6 +1086,67 @@ impl TerminalRegistry {
                 changed |= state.hinted.insert(id.clone());
             }
         }
+        // A continuation keeps Pi's existing context item, it never
+        // submits another prompt or marks mail as read.
         changed
+            || (event.source.as_deref() == Some("mailbox_context_continue")
+                && state.hinted.iter().any(|id| !state.submitted.contains(id)))
+    }
+}
+
+#[cfg(test)]
+mod agy_startup_tests {
+    use super::*;
+    use crate::domain::AgentTool;
+
+    #[test]
+    fn first_pty_message_requires_the_original_untouched_resume_and_is_single_use() {
+        let (registry, db, id, session, bytes) =
+            super::super::tests::mailbox_terminal(AgentTool::Antigravity);
+        let record = registry.records.lock().unwrap()[&id].clone();
+        {
+            let mut r = record.lock().unwrap();
+            r.notification = NotificationState::default();
+            r.notification.managed = true;
+            r.notification.agy_paste_prefix = Some(0);
+            r.summary.activity = Default::default();
+            r.summary.identity_revision = 0;
+        }
+        let prompt = "【定时指令】\n\n第一行\n第二行";
+        let send = || {
+            registry
+                .write_reminder(&db, &id, ReminderKind::AgyStartup(&session, prompt, None))
+                .unwrap()
+                .is_some()
+        };
+        assert!(!send());
+        record
+            .lock()
+            .unwrap()
+            .notification
+            .startup_releases_mail(b"\x1b[?2004h");
+        assert!(registry
+            .write_reminder(&db, &id, ReminderKind::AgyStartup("other", prompt, None))
+            .unwrap()
+            .is_none());
+        record.lock().unwrap().notification.managed = false;
+        assert!(!send());
+        {
+            let mut r = record.lock().unwrap();
+            r.notification.managed = true;
+            r.notification.manual_input = true;
+        }
+        assert!(!send());
+        record.lock().unwrap().notification.manual_input = false;
+        record.lock().unwrap().summary.identity_revision = 2;
+        assert!(!send());
+        record.lock().unwrap().summary.identity_revision = 0;
+        assert!(bytes.lock().unwrap().is_empty());
+        assert!(send());
+        assert!(!send());
+        assert_eq!(
+            &*bytes.lock().unwrap(),
+            format!("\x1b[200~{prompt}\x1b[201~\r").as_bytes()
+        );
     }
 }

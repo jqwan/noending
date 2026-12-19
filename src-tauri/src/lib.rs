@@ -344,6 +344,7 @@ pub fn run() {
             commands::remove_ingest_source,
             commands::preview_new_session,
             commands::launch_embedded_resume,
+            commands::reset_directory_confirmation,
             commands::launch_embedded_new,
             commands::continue_session_desktop,
             commands::terminal_list,

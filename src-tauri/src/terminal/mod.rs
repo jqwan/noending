@@ -26,6 +26,8 @@ pub use windows_token::run_worker_if_requested;
 mod flow;
 pub mod images;
 pub use activity::TerminalActivity;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) mod directory_confirmation;
 pub mod identity;
 #[cfg(any(target_os = "macos", windows))]
 mod isolation;
@@ -202,6 +204,7 @@ struct TerminalRecord {
 }
 
 pub struct VerifiedTerminalAccess {
+    pub(crate) pi_native_id: Option<String>,
     pub session_id: Option<String>,
     pub identity_revision: u64,
     pub launch_agent_id: Option<uuid::Uuid>,
@@ -573,7 +576,14 @@ impl TerminalRegistry {
     ) -> Option<crate::commands::ingestion::IngestScope> {
         let (current, new_input) = self.apply_native_identity(db, terminal_id, event)?;
         *hint = self.hook_mail_hint(db, &current, event);
-        if event.source.as_deref() == Some("mailbox_context") {
+        // Pi can publish its first user message after message_start. Its
+        // first context callback is then our first chance to ingest the
+        // transcript and bind the terminal before it invokes a tool.
+        if matches!(
+            event.source.as_deref(),
+            Some("mailbox_context" | "mailbox_context_continue")
+        ) && current.session_id.is_some()
+        {
             return None;
         }
         #[cfg(target_os = "macos")]
@@ -683,6 +693,7 @@ impl TerminalRegistry {
                         | "message_start"
                         | "user_message"
                         | "mailbox_context"
+                        | "mailbox_context_continue"
                 )
             ) || event
                 .activity
@@ -933,13 +944,18 @@ impl TerminalRegistry {
     /// Ingestion resolves pending native IDs. There is deliberately no message,
     /// cwd, timestamp or exclusive-occupancy inference here.
     pub fn bind_discovered(&self, db: &crate::storage::Db) {
+        self.bind_pending(db, None);
+    }
+
+    pub(crate) fn bind_pending(&self, db: &crate::storage::Db, terminal: Option<&str>) {
         let waiting: Vec<_> = {
             let Ok(records) = self.records.lock() else {
                 return;
             };
             records
-                .values()
-                .filter_map(|record| {
+                .iter()
+                .filter(|(id, _)| terminal.is_none_or(|target| target == id.as_str()))
+                .filter_map(|(_, record)| {
                     let record = record.lock().ok()?;
                     if record.summary.session_id.is_some() {
                         return None;
@@ -1045,6 +1061,11 @@ impl TerminalRegistry {
             return Err(denied());
         }
         let verified = VerifiedTerminalAccess {
+            pi_native_id: if record.summary.agent == AgentTool::Pi {
+                record.root_native_session_id.clone()
+            } else {
+                None
+            },
             session_id: record.summary.session_id.clone(),
             identity_revision: record.summary.identity_revision,
             launch_agent_id: record.launch_agent_id,
@@ -1313,12 +1334,11 @@ impl TerminalRegistry {
                 .insert(terminal_id.clone(), flow.clone());
             flow
         };
-        // An automatic wake already brings the initial reminder in its
-        // startup prompt. Wait for the next arrival before queuing another.
+        // The wake owner handles its initial batch. agy receives the
+        // startup message through the same PTY once it accepts paste.
         let mut notification = notifications::NotificationState::default();
         notification.managed = true;
-        #[cfg(windows)]
-        if binding.is_some()
+        if self.app.is_some()
             && summary.agent == AgentTool::Antigravity
             && summary.session_id.is_some()
         {
@@ -1427,17 +1447,13 @@ impl TerminalRegistry {
                         if data.is_empty() {
                             continue;
                         }
-                        #[cfg(windows)]
                         let retry_mail;
                         let encoded = {
                             let Ok(mut record) = reader_record.lock() else {
                                 break;
                             };
                             let offset = record.scrollback.output_offset;
-                            #[cfg(windows)]
-                            {
-                                retry_mail = record.notification.startup_releases_mail(&data);
-                            }
+                            retry_mail = record.notification.startup_releases_mail(&data);
                             record.scrollback.push(&data);
                             #[cfg(windows)]
                             output_flow.produced(record.scrollback.output_offset);
@@ -1447,7 +1463,6 @@ impl TerminalRegistry {
                             }
                         };
                         if let Some(app) = &reader_app {
-                            #[cfg(windows)]
                             if retry_mail {
                                 app.state::<TerminalRegistry>()
                                     .kick_notifications(&reader_id);
@@ -2710,6 +2725,69 @@ mod tests {
     }
 
     #[test]
+    fn pi_first_tool_waits_for_its_own_ingestion_and_rejects_a_switch() {
+        for switch in [false, true] {
+            let registry = registry();
+            let db = binding_db();
+            let terminal = identity_terminal(&registry, AgentTool::Pi, Some("slow"), None);
+            let record = registry.records.lock().unwrap()[&terminal].clone();
+            let credential = record.lock().unwrap().session_access.clone();
+            assert!(crate::session_control::verify_terminal_identity(
+                &registry,
+                &db,
+                Some(&terminal),
+                "incorrect"
+            )
+            .is_err());
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(60));
+                    if switch {
+                        registry.report_native_identity(&db, &terminal, &native_event("other"));
+                    }
+                    ingested_native(&db, AgentTool::Pi, if switch { "other" } else { "slow" })
+                });
+                let result = crate::session_control::verify_terminal_identity(
+                    &registry,
+                    &db,
+                    Some(&terminal),
+                    &credential,
+                );
+                let session = worker.join().unwrap();
+                if switch {
+                    assert_eq!(result.unwrap_err().code, "identity_mismatch");
+                } else {
+                    assert_eq!(result.unwrap()["session_id"], session.id);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn pi_context_reconciles_a_late_first_transcript_only_until_bound() {
+        let registry = registry();
+        let db = binding_db();
+        let id = identity_terminal(&registry, AgentTool::Pi, Some("late-pi"), None);
+        let mut event = native_event("late-pi");
+        event.source = Some("mailbox_context".into());
+        event.source_path = Some("/project/late-pi.jsonl".into());
+        assert!(matches!(
+            registry.native_ingest_request(&db, &id, &event),
+            Some(crate::commands::ingestion::IngestScope::ReconcileNative {
+                agent: AgentTool::Pi,
+                native_id,
+                source_path
+            }) if native_id == "late-pi" && source_path == event.source_path
+        ));
+        let session = ingested_native(&db, AgentTool::Pi, "late-pi");
+        assert!(registry.native_ingest_request(&db, &id, &event).is_none());
+        assert_eq!(registry.for_session(&session.id).unwrap().terminal_id, id);
+        event.native_id = "other".into();
+        assert!(registry.native_ingest_request(&db, &id, &event).is_none());
+        assert_eq!(registry.for_session(&session.id).unwrap().terminal_id, id);
+    }
+
+    #[test]
     fn native_switch_to_an_occupied_session_stops_incoming_terminal_and_preserves_owner() {
         let registry = registry();
         let db = binding_db();
@@ -3482,7 +3560,7 @@ mod tests {
             Ok(())
         }
     }
-    fn mailbox_terminal(
+    pub(super) fn mailbox_terminal(
         agent: AgentTool,
     ) -> (
         TerminalRegistry,
@@ -3778,7 +3856,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn agy_resume_keeps_early_mail_until_bracketed_paste_is_ready() {
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Antigravity);
@@ -3880,11 +3957,17 @@ mod tests {
             assert!(!hook("PermissionRequest", Waiting, false));
             assert!(hook(source, Working, false), "{agent:?}");
             assert!(!hook(source, Working, false));
+            if agent == AgentTool::Pi {
+                assert!(hook("mailbox_context_continue", Working, false));
+            }
             assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
             registry.check_mailboxes(&db).unwrap();
             assert!(bytes.lock().unwrap().is_empty());
             db.mailbox_mark(&session, &first.id, first.revision, true)
                 .unwrap();
+            if agent == AgentTool::Pi {
+                assert!(!hook("mailbox_context_continue", Working, false));
+            }
             // A new message replaces the old one without changing the count.
             let second = db.mailbox_send(&session, None, "remaining").unwrap();
             assert!(hook(source, Working, false));

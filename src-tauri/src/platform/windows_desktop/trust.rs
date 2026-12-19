@@ -130,6 +130,20 @@ pub(super) fn desktop_window(gui: &ProcessIdentity) -> bool {
     search.found && gui.is_live()
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Desktop {
+    pub app: PathBuf,
+    pub zcode_runtime: Option<ProcessIdentity>,
+}
+
+fn runtime_parent(host: ExternalHost, app: &Path, image: &Path, depth: usize) -> bool {
+    host == ExternalHost::ZCode
+        && depth == 1
+        && app
+            .parent()
+            .is_some_and(|dir| image == dir.join(super::release::ZCODE_RUNTIME))
+}
+
 impl Link {
     fn inspect(pid: u32) -> Option<Self> {
         let connector = ProcessIdentity::for_pid(pid)?;
@@ -162,9 +176,13 @@ impl Link {
 
     /// Windows Electron uses the same executable for the main process and
     /// its helpers. Reject extra parents, a different install and PID reuse.
-    pub fn desktop(&self, host: ExternalHost) -> Option<PathBuf> {
+    pub fn desktop(&self, host: ExternalHost) -> Option<Desktop> {
         let app = super::release::release(host)?.gui(&self.image)?;
-        let instances = running_instances(std::slice::from_ref(&app)).ok()?;
+        let mut instances = running_instances(std::slice::from_ref(&app)).ok()?;
+        if host == ExternalHost::ZCode {
+            // Workers launched through the runtime also look like process roots.
+            instances.retain(desktop_window);
+        }
         let [gui] = instances.as_slice() else {
             return None;
         };
@@ -176,13 +194,20 @@ impl Link {
             }
             child = pid;
         }
-        for _ in 0..=4 {
+        let mut zcode_runtime = None;
+        for depth in 0..=4 {
             let current = Process::open(child)?;
-            if current.image()? != app {
-                return None;
-            }
-            if gui.pid() == child {
-                return (self.live() && desktop_window(gui)).then_some(app);
+            let image = current.image()?;
+            if image != app {
+                if !runtime_parent(host, &app, &image, depth) {
+                    return None;
+                }
+                zcode_runtime = Some(ProcessIdentity::for_pid(child)?);
+            } else if gui.pid() == child {
+                return (self.live()
+                    && desktop_window(gui)
+                    && zcode_runtime.as_ref().is_none_or(ProcessIdentity::is_live))
+                .then_some(Desktop { app, zcode_runtime });
             }
             let pid = parent(child)?;
             if Process::open(pid)?.created > current.created {
@@ -261,6 +286,49 @@ pub(crate) fn live_record(path: &Path, worker: &ProcessIdentity) -> Option<File>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_bundled_zcode_runtime_may_parent_the_worker() {
+        let app = Path::new(r"C:\Programs\ZCode\ZCode.exe");
+        let runtime = app
+            .parent()
+            .unwrap()
+            .join(super::super::release::ZCODE_RUNTIME);
+        let allowed = |host, image: &Path, depth| runtime_parent(host, app, image, depth);
+        assert!(allowed(ExternalHost::ZCode, &runtime, 1));
+        assert!(!allowed(ExternalHost::ZCode, &runtime, 2));
+        assert!(!allowed(ExternalHost::ZCode, &runtime, 0));
+        assert!(!allowed(ExternalHost::Dsh, &runtime, 1));
+        assert!(!allowed(
+            ExternalHost::ZCode,
+            Path::new(r"C:\Temp\zcode-runtime-host.exe"),
+            1
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires NE_TEST_ZCODE_CONNECTOR_PID for an active ZCode MCP connector"]
+    fn live_zcode_worker_has_verified_runtime_ancestry() {
+        let pid = std::env::var("NE_TEST_ZCODE_CONNECTOR_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let worker = parent(pid).unwrap();
+        let link = Link {
+            connector: ProcessIdentity::for_pid(pid).unwrap(),
+            worker: ProcessIdentity::for_pid(worker).unwrap(),
+            image: process_image(worker).unwrap(),
+        };
+        let host = ExternalHost::ZCode;
+        let desktop = link.desktop(host).expect("live desktop ancestry");
+        assert!(desktop.zcode_runtime.is_some());
+        let files = super::super::release::release(host)
+            .unwrap()
+            .verify(&desktop)
+            .expect("signed runtime");
+        assert_eq!(files.len(), 4);
+        assert!(link.desktop(host).as_ref() == Some(&desktop));
+    }
+
     #[test]
     fn a_reader_cannot_claim_a_conversation_and_the_writer_must_match() {
         use std::process::Stdio;

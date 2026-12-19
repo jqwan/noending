@@ -453,9 +453,9 @@ pub(super) fn service_tools(read_only: bool) -> Vec<Spec> {
     use crate::session_control::{ControlCommand, ServiceOperation as Op};
     [
         (Op::Status,"service_status","Check this Home's background process without starting NoEnding or opening its database."),
-        (Op::Start,"service_start","Explicitly start this Home's NoEnding background process without opening a window. Only on user instruction. Does not grant a session identity."),
-        (Op::Stop,"service_stop","Stop this Home's NoEnding process and close its window. Closes idle embedded terminals. Refused unless all are confirmed idle. Only on user instruction."),
-        (Op::Restart,"service_restart","Restart the running NoEnding process for this Home. Closes idle embedded terminals. Refused if stopped or if any terminal is not confirmed idle. Only on user instruction."),
+        (Op::Start,"service_start","Start this Home's NoEnding background process without opening a window. Does not grant a session identity."),
+        (Op::Stop,"service_stop","Stop this Home's NoEnding process and close its window. Closes idle embedded terminals. Refused unless all are confirmed idle."),
+        (Op::Restart,"service_restart","Restart the running NoEnding process for this Home. Closes idle embedded terminals. Refused if stopped or if any terminal is not confirmed idle."),
     ].into_iter().filter(|(op,_,_)| !read_only || *op==Op::Status)
     .map(|(operation,name,description)|{
         let mut spec=Spec::new(name,description,false,false,move |_:Empty| Command::SessionControl {

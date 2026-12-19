@@ -11,11 +11,10 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
 };
 
 enum State {
-    Pending(Instant),
+    Pending,
     Confirmed(PathBuf),
     Revoked,
 }
@@ -132,7 +131,7 @@ impl Admission {
         );
         let cwd = binding.cwd.clone();
         let terminal_id = terminal_id.to_owned();
-        let state = Arc::new(Mutex::new(State::Pending(Instant::now())));
+        let state = Arc::new(Mutex::new(State::Pending));
         let observed = state.clone();
         prepared
             .bridge
@@ -153,7 +152,7 @@ impl Admission {
                     return;
                 }
                 let same_source = match &*current {
-                    State::Pending(_) => resume.as_ref().map_or_else(
+                    State::Pending => resume.as_ref().map_or_else(
                         || {
                             path.file_stem()
                                 .and_then(|s| s.to_str())
@@ -231,10 +230,42 @@ impl Admission {
     }
 
     pub(super) fn live(&self) -> bool {
-        self.state.lock().is_ok_and(|s| match &*s {
-            State::Pending(start) => start.elapsed() < Duration::from_secs(30),
-            State::Confirmed(_) => true,
-            State::Revoked => false,
-        })
+        // Pi resolves project trust before its first identity event. Leave
+        // the native prompt open for the user, including on a slow resume.
+        // Binding still checks the workspace, and all RPCs and reminders
+        // require confirmed(). Never override Pi's stored choice with flags.
+        self.state
+            .lock()
+            .is_ok_and(|s| !matches!(*s, State::Revoked))
     }
+}
+
+#[test]
+fn pi_waits_for_project_trust_without_granting_session_access() {
+    let tool = AgentToolCommand {
+        program: "pi".into(),
+        args: vec![],
+        cwd: None,
+    };
+    let prepared = identity::prepare(&tool, crate::domain::AgentTool::Pi, "pi-trust")
+        .unwrap()
+        .unwrap();
+    assert!(!prepared
+        .command
+        .args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--approve" | "--no-approve" | "-a" | "-na")));
+    let admission = Admission {
+        _bridge: prepared.bridge,
+        state: Arc::new(Mutex::new(State::Pending)),
+        new_file: std::sync::OnceLock::new(),
+    };
+    assert!(admission.live());
+    assert!(!admission.confirmed());
+    *admission.state.lock().unwrap() = State::Confirmed("selected.jsonl".into());
+    assert!(admission.live());
+    assert!(admission.confirmed());
+    *admission.state.lock().unwrap() = State::Revoked;
+    assert!(!admission.live());
+    assert!(!admission.confirmed());
 }

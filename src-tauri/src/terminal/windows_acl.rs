@@ -13,6 +13,7 @@ mod codex_tls;
 mod compat;
 mod native;
 mod pi;
+mod trust;
 use std::{
     fs::File,
     io,
@@ -24,6 +25,7 @@ use std::{
     ptr::null_mut,
     sync::atomic::{AtomicBool, Ordering},
 };
+pub(super) use trust::native_trust;
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{Authorization::*, *},
@@ -92,6 +94,7 @@ pub(super) struct Binding {
     cwd: std::path::PathBuf,
     user_initiated: bool,
     revoked: AtomicBool,
+    projection: Option<trust::Projection>,
     pi: Option<pi::Admission>,
     native: Option<native::Admission>,
     codex_tls: Option<codex_tls::Bundle>,
@@ -648,6 +651,7 @@ fn prepare(
         cwd,
         user_initiated: target.user_initiated,
         revoked: AtomicBool::new(false),
+        projection: None,
         pi: None,
         native: None,
         codex_tls: None,
@@ -688,6 +692,21 @@ fn prepare(
     } else {
         // Fixed-identity worker probes run only under HomeFence with no app.
         tool
+    };
+    let mut projected;
+    let runtime = if sandbox.is_none() {
+        projected = runtime.clone();
+        binding.projection = trust::Projection::apply(
+            &binding.db,
+            &crate::skills::Roots::current()?,
+            &binding.cwd,
+            target.agent,
+            &mut projected,
+            &mut environment,
+        )?;
+        &projected
+    } else {
+        runtime
     };
     let container =
         target.agent == AgentTool::Codex && super::windows_token::container::supported();

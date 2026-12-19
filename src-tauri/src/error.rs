@@ -18,6 +18,8 @@ pub enum AppError {
     Other(String),
     #[error("终端正在等待首次会话核验。请先在原终端手动发送一条消息，完成核验后再试。")]
     TerminalAwaitingIdentity,
+    #[error("该会话已在外部 Antigravity CLI 中打开，请先在原处结束会话再续接")]
+    AntigravityCliOccupied,
     /// A process was created with an initial message before launch setup failed.
     /// Its prompt may already have been consumed, so callers must not retry it.
     #[error("{0}")]

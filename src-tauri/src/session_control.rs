@@ -969,9 +969,34 @@ pub fn verify_terminal_identity(
 ) -> CliResult<Value> {
     let terminal = sender_terminal
         .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
-    registry.verify_session_access(terminal, access)?;
-    registry.bind_discovered(db);
-    let current = registry.verify_session_access(terminal, access)?;
+    let initial = registry.verify_session_access(terminal, access)?;
+    registry.bind_pending(db, Some(terminal));
+    let mut current = registry.verify_session_access(terminal, access)?;
+    // At cold start a full scan may still be ahead of Pi's first transcript.
+    // Wait only for the original native ID, before accepting any operation,
+    // and leave headroom for the five-second RPC handshake.
+    if initial.session_id.is_none() && initial.pi_native_id.is_some() {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if initial.pi_native_id != current.pi_native_id
+                || current.identity_revision
+                    != initial
+                        .identity_revision
+                        .saturating_add(u64::from(current.session_id.is_some()))
+            {
+                return Err(CliError::new(
+                    "identity_mismatch",
+                    "等待绑定时终端会话已切换",
+                ));
+            }
+            if current.session_id.is_some() || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            registry.bind_pending(db, Some(terminal));
+            current = registry.verify_session_access(terminal, access)?;
+        }
+    }
     let agent_id = match current.session_id.as_deref() {
         Some(session) => crate::agent::session_agent_id(db, session)?,
         None => current.launch_agent_id,

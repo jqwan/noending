@@ -21,6 +21,7 @@ vi.mock("../../api", () => ({
     listProjectFiles: vi.fn(),
     readProjectFile: vi.fn(),
     refreshProjectPaths: vi.fn(),
+    resetDirectoryConfirmation: vi.fn(),
     openPath: vi.fn(),
     listSkills: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
     listSkillCatalog: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
@@ -273,6 +274,23 @@ describe("ProjectDetail", () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent_workstreams: [] });
     act(() => notifyDataChanged([]));
     expect(await screen.findByText("暂无分工范围内的任务。")).toBeTruthy();
+  });
+
+  it.each(["Macintosh", "Windows NT"])("resets embedded trust only for the selected directory on %s", async platform => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
+    vi.mocked(api.resetDirectoryConfirmation).mockClear();
+    try {
+      const detail = mockDetail();
+      vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+      vi.mocked(api.resetDirectoryConfirmation).mockResolvedValue(undefined);
+      render(<ProjectDetail projectId="p1" navigate={navigate} />);
+      const button = await screen.findByRole("button", { name: "重置内嵌终端的目录信任 · /a/linked/worktree" });
+      fireEvent.click(button);
+      await waitFor(() => expect(api.resetDirectoryConfirmation).toHaveBeenCalledWith("wp-linked"));
+      expect(api.resetDirectoryConfirmation).toHaveBeenCalledTimes(1);
+    } finally {
+      ua.mockRestore();
+    }
   });
 
   it("checks deferred paths on project entry and all project paths on explicit refresh", async () => {

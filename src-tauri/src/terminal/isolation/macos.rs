@@ -1,5 +1,7 @@
+mod directory_confirmation;
 mod native;
 mod workspace_trust;
+pub(in crate::terminal) use directory_confirmation::native as native_directory_decision;
 
 use super::FileScope;
 use crate::{
@@ -30,7 +32,6 @@ const ACTIVE_FILE: &str = ".noending-terminal.lock";
 const PI_CONFIGS: &[&str] = &[
     "settings.json",
     "models.json",
-    "auth.json",
     "mcp.json",
     "keybindings.json",
 ];
@@ -102,6 +103,11 @@ impl NativeState {
         let base = root.join(terminal_id);
         fs::DirBuilder::new().mode(0o700).create(&base)?;
         let result = crate::skills::Roots::current().and_then(|roots| {
+            if !crate::terminal::directory_confirmation::approved(db, &roots, agent, &scope.cwd)?
+                && agent != AgentTool::Pi
+            {
+                return Err(other("运行工具未信任此目录，请先在对应工具中确认。"));
+            }
             Self::initialize(
                 db,
                 home,
@@ -203,6 +209,7 @@ impl NativeState {
                 },
             )?);
         }
+        link_login(agent, &roots, &user_home, &tool_home)?;
         if !direct_codex {
             link_tool_resources(agent, &roots, &user_home, &tool_home)?;
         }
@@ -218,7 +225,7 @@ impl NativeState {
                 }
                 AgentTool::Antigravity => {
                     // Keep the CLI database, WAL and summary catalog together.
-                    // The plugin and MCP settings stay in the launch-only sibling.
+                    // Hooks and MCP settings stay in the launch-only sibling.
                     fs::remove_dir(&tool_home)?;
                     std::os::unix::fs::symlink(&store.root, &tool_home)?;
                 }
@@ -226,6 +233,7 @@ impl NativeState {
             }
         }
         if agent == AgentTool::Antigravity {
+            workspace_trust::agy_default_project(&user_home, &roots)?;
             workspace_trust::agy_mcp(home, &user_home, &roots)?;
             for file in AGY_CONFIGS {
                 copy_config(
@@ -318,6 +326,62 @@ impl NativeState {
             _ => (),
         };
     }
+}
+
+// Let the provider own refresh, locking and logout. Never copy back secrets
+// from a writable terminal stage, or change the system keychain search list.
+fn link_login(
+    agent: AgentTool,
+    roots: &crate::skills::Roots,
+    user_home: &Path,
+    tool_home: &Path,
+) -> Result<()> {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    match agent {
+        AgentTool::Pi => {
+            // Pi locks the resolved path before refreshing. The initial link
+            // must also exist before first login, when auth.json is absent.
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&roots.pi)?;
+            let dir = roots.pi.symlink_metadata()?;
+            if !dir.is_dir() || dir.uid() != unsafe { libc::geteuid() } {
+                return Err(other("Pi 登录目录已重定向或不属于当前用户。"));
+            }
+            let source = roots.pi.canonicalize()?.join("auth.json");
+            match source.symlink_metadata() {
+                Ok(m) if m.is_file() && m.nlink() == 1 && m.uid() == unsafe { libc::geteuid() } => {
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => {
+                    return Err(other(
+                        "Pi 登录文件不是当前用户的独立普通文件，无法安全复用。",
+                    ))
+                }
+            }
+            symlink(source, tool_home.join("auth.json"))?;
+        }
+        AgentTool::Antigravity => {
+            // macOS security resolves the default keychain relative to HOME.
+            // Keep .gemini/config private and expose no other Library content.
+            let host = roots.home.canonicalize()?;
+            let source = host.join("Library/Keychains");
+            match source.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Ok(m)
+                    if m.is_dir()
+                        && m.uid() == unsafe { libc::geteuid() }
+                        && source.canonicalize()? == source => {}
+                _ => return Err(other("无法确认当前用户的 macOS 钥匙串目录。")),
+            }
+            let library = user_home.join("Library");
+            ensure_private_dir(&library)?;
+            symlink(source, library.join("Keychains"))?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 // The temporary tool root carries trust and transcript selection. Resolve
@@ -523,7 +587,8 @@ fn clean_stale_stages(path: &Path, temporary: bool) {
         };
         if let Ok(pi) = open_child(&user, ".pi", libc::O_RDONLY | libc::O_DIRECTORY) {
             clean(&pi, "agent", PI_CONFIGS);
-            clean(&pi, "agent", &["trust.json"]);
+            // Unlink the stage alias (or an older private copy), never its target.
+            clean(&pi, "agent", &["trust.json", "auth.json"]);
         }
         clean(&user, ".codex", CODEX_CONFIGS);
         clean(&user, ".claude", CLAUDE_TEMP_FILES);
@@ -1216,6 +1281,14 @@ impl Prepared {
             )?;
         }
         if state.agent == AgentTool::Antigravity {
+            for name in ["Library", "Library/Keychains"] {
+                rule(
+                    &mut profile,
+                    "deny file-write-unlink",
+                    "literal",
+                    &state.user_home.join(name),
+                )?;
+            }
             rule(
                 &mut profile,
                 "deny file-write-unlink",
@@ -1960,9 +2033,25 @@ pub(super) mod tests {
             if agent == AgentTool::ClaudeCode {
                 fs::write(
                     host.home.join(".claude.json"),
-                    r#"{"bypassPermissionsModeAccepted":true}"#,
+                    serde_json::json!({
+                        "bypassPermissionsModeAccepted": true,
+                        "projects": {(root.to_str().unwrap()): {"hasTrustDialogAccepted":false}}
+                    })
+                    .to_string(),
                 )
                 .unwrap();
+                fs::write(
+                    host.codex.join("config.toml"),
+                    format!(
+                        "[projects.'{}']\ntrust_level='trusted'",
+                        scope.cwd.display()
+                    ),
+                )
+                .unwrap();
+                assert!(crate::terminal::directory_confirmation::approved(
+                    &db, &host, agent, &scope.cwd
+                )
+                .unwrap());
             }
             if agent == AgentTool::Pi {
                 fs::create_dir(scope.cwd.join(".pi")).unwrap();

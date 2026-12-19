@@ -2,8 +2,8 @@
 //!
 //! Nothing is inferred from terminal output or message text. Each embedded
 //! launch gets its own authenticated loopback listener and temporary, explicit
-//! CLI resources. Antigravity uses a dedicated global plugin, gated by
-//! per-launch environment; existing user configuration is never replaced.
+//! CLI resources. Antigravity uses private hooks in an isolated HOME or
+//! a dedicated plugin in a shared one. Both require the per-launch environment.
 
 mod antigravity;
 mod claude;
@@ -175,12 +175,13 @@ pub(super) fn prepare_isolated(
     terminal_id: &str,
     native_root: &Path,
 ) -> Result<Option<PreparedIdentityBridge>> {
-    prepare_at(
+    prepare_with_hooks(
         command,
         agent,
         terminal_id,
         Some(native_root),
         &std::env::current_exe()?,
+        antigravity::install_private_hooks,
     )
 }
 
@@ -190,6 +191,24 @@ pub(super) fn prepare_at(
     terminal_id: &str,
     antigravity_root: Option<&Path>,
     helper: &Path,
+) -> Result<Option<PreparedIdentityBridge>> {
+    prepare_with_hooks(
+        command,
+        agent,
+        terminal_id,
+        antigravity_root,
+        helper,
+        antigravity::install_plugin,
+    )
+}
+
+fn prepare_with_hooks(
+    command: &AgentToolCommand,
+    agent: AgentTool,
+    terminal_id: &str,
+    antigravity_root: Option<&Path>,
+    helper: &Path,
+    install_hooks: fn(&Path, &Path) -> Result<()>,
 ) -> Result<Option<PreparedIdentityBridge>> {
     if !matches!(
         agent,
@@ -208,7 +227,7 @@ pub(super) fn prepare_at(
     let args = match agent {
         AgentTool::Antigravity => {
             let root = antigravity_root.ok_or_else(|| other("Antigravity CLI root missing"))?;
-            antigravity::install_plugin(root, helper)?;
+            install_hooks(root, helper)?;
             environment.push(antigravity::environment(
                 address,
                 &token,
@@ -502,6 +521,7 @@ const connection = {settings};
 export default function(pi) {{
   let turn = 0;
   let failed = false;
+  let notice;
   const report = (source, ctx, activity = null, input = null) => new Promise((resolve) => {{
     const native_id = ctx.sessionManager.getSessionId();
     if (!native_id) {{ resolve(); return; }}
@@ -518,16 +538,31 @@ export default function(pi) {{
     socket.on("data", bytes => {{ if (reply.length < 3) reply += bytes.toString(); }});
     socket.on("timeout", () => socket.destroy());
     socket.on("error", () => socket.destroy());
-    socket.on("close", () => resolve(source === "mailbox_context" && reply === "ne\n" ? true : undefined));
+    socket.on("close", () => resolve((source === "mailbox_context" || source === "mailbox_context_continue") && reply === "ne\n" ? true : undefined));
   }});
   pi.on("context", async (event, ctx) => {{
-    if (!await report("mailbox_context", ctx)) return;
-    return {{messages: [...event.messages, {{role: "custom", customType: "noending-mail",
-      content: {hint}, display: false, timestamp: Date.now()}}]}};
+    // Pi rebuilds the model context after each tool. Preserve a single
+    // logical notice at its original boundary while this turn still needs it.
+    const messages = event.messages;
+    const session = ctx.sessionManager.getSessionId();
+    const previous = notice;
+    const matches = previous && previous.session === session && previous.turn === turn
+      && messages.length >= previous.index
+      && messages[previous.index - 1]?.timestamp === previous.anchor;
+    const source = matches ? "mailbox_context_continue" : "mailbox_context";
+    if (!await report(source, ctx)) {{ notice = undefined; return; }}
+    if (!matches) notice = {{ session, turn, index: messages.length,
+      anchor: messages.at(-1)?.timestamp, item: {{role: "custom", customType: "noending-mail",
+        content: {hint}, display: false, timestamp: Date.now()}} }};
+    if (messages.some(m => m.customType === "noending-mail")) return;
+    const copy = messages.slice();
+    copy.splice(notice.index, 0, notice.item);
+    return {{messages: copy}};
   }});
-  pi.on("session_start", (event, ctx) => report(event.reason, ctx));
+  pi.on("session_start", (event, ctx) => {{ notice = undefined; return report(event.reason, ctx); }});
   pi.on("agent_start", (_event, ctx) => {{
     failed = false;
+    notice = undefined;
     return report("agent_start", ctx, {{state: "working", turn_id: String(++turn), starts_turn: true}});
   }});
   pi.on("message_start", (event, ctx) => {{
@@ -541,6 +576,7 @@ export default function(pi) {{
   pi.on("ui_prompt_end", (_event, ctx) => report("ui_prompt_end", ctx,
     {{state: "working", turn_id: String(turn)}}));
   pi.on("agent_end", (event, ctx) => {{
+    notice = undefined;
     const last = event.messages.filter(m => m.role === "assistant").at(-1);
     failed = last?.stopReason === "error";
     return report("agent_end", ctx);
@@ -1451,9 +1487,14 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
             .unwrap();
         let (tx, rx) = mpsc::channel();
         let first = std::sync::atomic::AtomicBool::new(true);
+        let keep = std::sync::atomic::AtomicBool::new(true);
         prepared
             .bridge
             .activate_with_mail(Arc::new(move |event, hint| {
+                if event.source.as_deref() == Some("mailbox_context_continue") {
+                    *hint = keep.swap(false, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
                 if event.source.as_deref() == Some("mailbox_context") {
                     *hint = first.swap(false, std::sync::atomic::Ordering::Relaxed);
                     return;
@@ -1474,7 +1515,12 @@ const hinted = await run("context",{messages:original});
 if (original.length !== 1 || hinted.messages.length !== 2 || original[0] !== hinted.messages[0]
     || hinted.messages[1].customType !== "noending-mail" || hinted.messages[1].display !== false
     || !hinted.messages[1].content.startsWith("【来信提醒】")) throw Error("invalid mail context");
-if (await run("context",{messages:original}) !== undefined) throw Error("duplicate context");
+const afterRead = [...original, {role:"assistant"}, {role:"toolResult"}];
+const next = await run("context", {messages:afterRead});
+if (next.messages[1] !== hinted.messages[1] || next.messages.length !== 4 ||
+    next.messages[3] !== afterRead[2] || afterRead.length !== 3) throw Error("notice moved or duplicated");
+if (await run("context",{messages:afterRead}) !== undefined) throw Error("kept after read");
+if (await run("context",{messages:afterRead}) !== undefined) throw Error("duplicate context");
 await run("ui_prompt_start");
 await run("ui_prompt_end");
 await run("agent_end", {messages:[{role:"assistant", stopReason:"error"}]});

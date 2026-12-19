@@ -435,6 +435,56 @@ fn workspace_trust_is_limited_to_the_authorized_launch_directory() {
 }
 
 #[test]
+fn claude_parent_does_not_block_independently_confirmed_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let project = host.home.join("project");
+    let child = project.join("child");
+    let sibling = host.home.join("other");
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir(&sibling).unwrap();
+    let config = host.home.join(".claude.json");
+    let saved = json!({"projects":{
+        (host.home.to_str().unwrap()):{"hasTrustDialogAccepted":false},
+        (project.to_str().unwrap()):{"hasTrustDialogAccepted":true},
+        (child.to_str().unwrap()):{"hasTrustDialogAccepted":false}
+    }})
+    .to_string();
+    fs::write(&config, &saved).unwrap();
+    let stage = |path: &Path, name: &str| {
+        let state = state_under(&root.join(name), AgentTool::ClaudeCode);
+        workspace_trust::stage(
+            AgentTool::ClaudeCode,
+            &host,
+            path,
+            &state.user_home,
+            &state.tool_home,
+        )
+        .map(|_| fs::read_to_string(state.tool_home.join(".claude.json")).unwrap())
+    };
+    let scoped: Value = serde_json::from_str(&stage(&project, "allowed").unwrap()).unwrap();
+    assert_eq!(
+        scoped["projects"],
+        json!({
+            (project.to_str().unwrap()):{"hasTrustDialogAccepted":true},
+            (child.to_str().unwrap()):{"hasTrustDialogAccepted":false}
+        })
+    );
+    // Stage runs after NoEnding has confirmed this exact sibling.
+    let other: Value = serde_json::from_str(&stage(&sibling, "sibling").unwrap()).unwrap();
+    assert_eq!(
+        other["projects"],
+        json!({
+            (sibling.to_str().unwrap()):{"hasTrustDialogAccepted":true}
+        })
+    );
+    assert!(stage(&child, "child").is_err());
+    assert!(stage(&host.home, "parent").is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+}
+
+#[test]
 fn workspace_trust_preserves_nested_refusals_and_pi_default() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -1085,4 +1135,89 @@ fn native_launch_removes_only_temporary_configuration() {
         assert!(!stage.exists());
         assert_eq!(fs::read_to_string(&settings).unwrap(), contents);
     }
+}
+
+#[test]
+fn embedded_login_survives_relaunch_without_sharing_launch_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    let scope = FileScope {
+        project: "main".into(),
+        agent: None,
+        cwd: root.clone(),
+        excluded: BTreeSet::new(),
+        archive_root: None,
+        own_archives: BTreeSet::new(),
+    };
+    let launch = |agent| native_launch(&db, &home, &host, &scope, agent, None);
+    let native = host.pi.join("auth.json");
+    let pi = launch(AgentTool::Pi).unwrap();
+    let other = launch(AgentTool::Pi).unwrap();
+    let alias = pi.tool_home.join("auth.json");
+    assert!(!native.exists());
+    fs::write(&alias, b"first").unwrap();
+    let second = other.tool_home.join("auth.json");
+    assert_eq!(second.canonicalize().unwrap(), native);
+    fs::write(&second, b"refresh").unwrap();
+    assert_eq!(fs::read(&alias).unwrap(), b"refresh");
+    let rotated = host.pi.join("replacement");
+    fs::write(&rotated, b"rotated").unwrap();
+    fs::rename(rotated, &native).unwrap();
+    assert_eq!(fs::read(&alias).unwrap(), b"rotated");
+    assert_eq!(fs::read(second).unwrap(), b"rotated");
+    drop((pi, other));
+    let next = launch(AgentTool::Pi).unwrap();
+    assert_eq!(
+        fs::read(next.tool_home.join("auth.json")).unwrap(),
+        b"rotated"
+    );
+    assert!(!next.tool_home.join("settings.json").is_symlink());
+    drop(next);
+    fs::remove_file(&native).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &native).unwrap();
+    assert!(launch(AgentTool::Pi).is_err());
+
+    fs::remove_file(&native).unwrap();
+    let redirected = root.join("relocated");
+    fs::rename(&host.pi, &redirected).unwrap();
+    std::os::unix::fs::symlink(&redirected, &host.pi).unwrap();
+    assert!(launch(AgentTool::Pi).is_err());
+    fs::remove_file(&host.pi).unwrap();
+    fs::rename(redirected, &host.pi).unwrap();
+
+    let keychains = host.home.join("Library/Keychains");
+    fs::create_dir_all(&keychains).unwrap();
+    fs::write(keychains.join("fixture"), b"unchanged").unwrap();
+    let default_project = ".gemini/config/projects/default-cli-project.json";
+    let src = host.home.join(default_project);
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    fs::write(&src, json!({"id":"default-cli-project", "name":"CLI Project", "projectResources":{}, "permissionGrants":["never copy"]}).to_string()).unwrap();
+    for _ in 0..2 {
+        let agy = launch(AgentTool::Antigravity).unwrap();
+        assert_eq!(
+            agy.user_home
+                .join("Library/Keychains")
+                .canonicalize()
+                .unwrap(),
+            keychains
+        );
+        let config: Value =
+            serde_json::from_slice(&fs::read(agy.user_home.join(default_project)).unwrap())
+                .unwrap();
+        assert_eq!(
+            config,
+            json!({"id":"default-cli-project","name":"CLI Project","projectResources":{}})
+        );
+        assert!(!agy.user_home.join("Library").is_symlink());
+        assert!(!agy.user_home.join(".gemini/config").is_symlink());
+        drop(agy);
+        assert_eq!(fs::read(keychains.join("fixture")).unwrap(), b"unchanged");
+    }
+    fs::rename(&keychains, root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &keychains).unwrap();
+    assert!(launch(AgentTool::Antigravity).is_err());
 }

@@ -183,7 +183,7 @@ impl Admission {
         let Ok(mut pending) = self.pending.lock() else {
             return;
         };
-        let mut candidate = if let Some(event) = event {
+        let mut candidate = if let Some(mut event) = event {
             let different = !self.selection.matches_id(&event.native_id)
                 || self.native_id().is_some_and(|id| id != event.native_id)
                 || pending
@@ -198,6 +198,16 @@ impl Admission {
             // cannot grant access and do not trigger a global discovery.
             if event.source_path.is_none() || event.cwd.is_none() {
                 return;
+            }
+            if self.selection.agent == AgentTool::ClaudeCode {
+                if let Some(source) = binding.projection.as_ref().and_then(|p| {
+                    p.transcript(
+                        Path::new(event.source_path.as_deref()?),
+                        &self.selection.root,
+                    )
+                }) {
+                    event.source_path = source.to_str().map(str::to_owned);
+                }
             }
             let Some(source) = self.selection.source_for(&event) else {
                 binding.revoked.store(true, Ordering::Release);

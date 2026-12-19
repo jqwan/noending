@@ -12,6 +12,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+pub(super) const ZCODE_RUNTIME: &str = "resources/tools/runtime-host/zcode-runtime-host.exe";
+
 pub(crate) struct Release {
     scheme: &'static str,
     image: &'static str,
@@ -137,7 +139,18 @@ impl Release {
                 .is_some_and(|paths| paths.iter().any(|p| p.is_file()))
     }
 
-    pub fn verify(&self, app: &Path) -> Option<Vec<File>> {
+    pub fn verify(mut self, desktop: &super::trust::Desktop) -> Option<Vec<File>> {
+        let app = desktop.app.as_path();
+        if desktop.zcode_runtime.is_some() {
+            if self.scheme != "zcode" {
+                return None;
+            }
+            self.resources = &[
+                "resources/app.asar",
+                "resources/glm/zcode.cjs",
+                ZCODE_RUNTIME,
+            ];
+        }
         let dir = app.parent()?;
         let registered = self.app()?;
         if self.scheme == "qoder-cn" {

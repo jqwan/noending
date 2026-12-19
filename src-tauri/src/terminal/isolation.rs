@@ -43,7 +43,7 @@ const DATA_CONTROLS: &[&str] = &[
 pub(super) struct FileScope {
     project: String,
     pub(super) agent: Option<uuid::Uuid>,
-    cwd: PathBuf,
+    pub(super) cwd: PathBuf,
     excluded: BTreeSet<PathBuf>,
     archive_root: Option<PathBuf>,
     own_archives: BTreeSet<PathBuf>,

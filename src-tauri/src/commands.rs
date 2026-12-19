@@ -491,8 +491,19 @@ async fn open_desktop_session(
     Ok(Some(open))
 }
 
-/// Resume this session in the embedded terminal if it has no live terminal.
 #[tauri::command]
+pub fn reset_directory_confirmation(state: State<AppState>, path_id: String) -> Result<()> {
+    #[cfg(any(target_os = "macos", windows))]
+    return crate::terminal::directory_confirmation::reset(&state.db, &path_id);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (state, path_id);
+        Err(other("此平台暂未启用共用目录确认。"))
+    }
+}
+
+/// Resume this session in the embedded terminal if it has no live terminal.
+#[tauri::command(async)]
 pub fn launch_embedded_resume(
     app: AppHandle,
     state: State<AppState>,
@@ -524,6 +535,10 @@ pub(crate) fn launch_embedded_resume_with_origin(
     }
     prepared.embedded = true;
 
+    #[cfg(any(target_os = "macos", windows))]
+    if user_initiated {
+        crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
+    }
     let embedded = crate::launcher::EmbeddedSpawn {
         user_initiated,
         reconnect: None,
@@ -544,7 +559,7 @@ pub(crate) fn launch_embedded_resume_with_origin(
 /// and the board's pseudo-row becomes a real session. agent tool lifecycle
 /// notifications enqueue ingestion for that agent tool; spawning the terminal
 /// itself does not enqueue a full reconcile.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_embedded_new(
     app: AppHandle,
     state: State<AppState>,
@@ -591,6 +606,10 @@ pub(crate) fn launch_embedded_new_with_origin(
     prepared.embedded = true;
     prepared.initial_message = initial_message.filter(|message| !message.trim().is_empty());
 
+    #[cfg(any(target_os = "macos", windows))]
+    if user_initiated {
+        crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
+    }
     let embedded = crate::launcher::EmbeddedSpawn {
         user_initiated,
         reconnect: None,
@@ -719,7 +738,11 @@ fn resume_if_eligible(
     let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
     prepared.desktop_open = None;
     prepared.embedded = true;
-    prepared.initial_message = prompt.map(str::to_owned);
+    // agy 1.6.1 can consume --prompt-interactive before its first lifecycle
+    // handlers become active. Resume without a prompt, then use the same
+    // guarded PTY transport as subsequent messages. Never submit both ways.
+    let deferred = prompt.filter(|_| prepared.agent == AgentTool::Antigravity);
+    prepared.initial_message = prompt.filter(|_| deferred.is_none()).map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
         user_initiated: false,
         registry: &terminal,
@@ -734,16 +757,19 @@ fn resume_if_eligible(
             return Ok(None);
         }
     }
-    launcher
+    let id = launcher
         .launch_prepared_in(&state.db, &prepared, &workspace, Some(&embedded))?
         .terminal_id
-        .map(Some)
-        .ok_or_else(|| other("未获得会话终端"))
+        .ok_or_else(|| other("未获得会话终端"))?;
+    if let Some(prompt) = deferred {
+        terminal.submit_agy_startup(&state.db, &id, session, prompt, arrivals)?;
+    }
+    Ok(Some(id))
 }
 
 /// Explicitly restart the agent tool for the terminal's current, verified Session.
 /// Prepare validates archive/source/runtime state before touching the old PTY.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn terminal_reconnect(
     app: AppHandle,
     state: State<AppState>,
@@ -765,6 +791,8 @@ pub fn terminal_reconnect(
         let mut prepared = launcher.prepare_resume_in(db, &session_id, &workspace)?;
         prepared.desktop_open = None;
         prepared.embedded = true;
+        #[cfg(any(target_os = "macos", windows))]
+        crate::terminal::directory_confirmation::confirm_desktop(&app, db, &prepared)?;
         let embedded = crate::launcher::EmbeddedSpawn {
             user_initiated: true,
             registry: &terminal,
