@@ -347,7 +347,8 @@ function HomeScreenSteps() {
   </ul>;
 }
 
-function AccessView({ api, status, reconnect, online }: {
+export function AccessView({ api, status, reconnect, online, inline }: {
+  inline?: boolean;
   api: MobileApi; status: Status; reconnect: () => void; online: boolean;
 }) {
   const [busy, setBusy] = useState(false);
@@ -360,9 +361,7 @@ function AccessView({ api, status, reconnect, online }: {
     : state === "denied" ? "此设备已被阻止。可在目标电脑的「设备访问」中恢复。"
     : canApply ? "此设备使用其他 Tailscale 账号。申请后，请工作区所有者确认你的账号和设备。"
     : "目标工作区没有返回设备身份，请在目标电脑更新 NoEnding 后重试。";
-  return <main className="mobile-pair">
-    <div className="mobile-pair-icon"><Icon name={pending ? "clock" : "shield"} /></div>
-    <h1>{pending ? "等待确认" : state === "denied" ? "访问受限" : "连接工作区"}</h1>
+  const controls = <>
     <p>{text}</p>
     <NoticeError error={error} />
     {canApply ? <button className="btn primary" disabled={!online || busy} onClick={async () => {
@@ -372,6 +371,12 @@ function AccessView({ api, status, reconnect, online }: {
       finally { setBusy(false); }
     }}>{busy ? "正在申请…" : "申请访问"}</button> :
       <button className="btn" disabled={!online} onClick={reconnect}>刷新状态</button>}
+  </>;
+  if (inline) return controls;
+  return <main className="mobile-pair">
+    <div className="mobile-pair-icon"><Icon name={pending ? "clock" : "shield"} /></div>
+    <h1>{pending ? "等待确认" : state === "denied" ? "访问受限" : "连接工作区"}</h1>
+    {controls}
   </main>;
 }
 

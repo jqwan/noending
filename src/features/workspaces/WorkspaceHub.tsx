@@ -21,7 +21,7 @@ function savedOrigins() {
   return [...values];
 }
 
-type Local = { picker: ReactNode; destination?: { origin: string } };
+type Local = { picker: ReactNode; connection?: { origin: string; close: () => void } };
 type Props = {
   provider: ClientProvider;
   renderLocal?: (local: Local) => ReactNode;
@@ -44,7 +44,7 @@ export default function WorkspaceHub({ provider, renderLocal, original = mobileA
   const [discoveryError, setDiscoveryError] = useState(false);
   const [hosts, setHosts] = useState<string[]>([]);
   const [states, setStates] = useState<Record<string, Connection>>({});
-  const [destination, setDestination] = useState<{ origin: string }>();
+  const [connection, setConnection] = useState<Local["connection"]>();
   const clients = useRef(new Map<string, MobileApi>());
   const memories = useRef(new Map<string, WorkspaceMemory>());
   const refreshSeq = useRef(0);
@@ -134,7 +134,7 @@ export default function WorkspaceHub({ provider, renderLocal, original = mobileA
   function select(id: string, target?: Destination) {
     refreshSeq.current++;
     if (desktop) {
-      setDestination({ origin: id });
+      setConnection({ origin: id, close: () => setConnection(undefined) });
       return;
     }
     if (target) memory(id).route = target;
@@ -159,13 +159,13 @@ export default function WorkspaceHub({ provider, renderLocal, original = mobileA
     mark(id, "unauthorized");
     memories.current.delete(id);
     setOrigins(next);
-    if (desktop) setDestination(undefined);
+    if (desktop) setConnection(undefined);
     else if (id === active) select("local");
   }
   const actions = { hosts, searching, discoveryError, onSelect: select, onRefresh: refresh, onAdd: add, onForget: forget };
   if (renderLocal) {
     const manager = <WorkspaceSwitcher manage compact workspaces={workspaces.filter(w => !w.local)} activeId="" {...actions} />;
-    return <LinkedProvider sources={sources}>{renderLocal({ picker: manager, destination })}</LinkedProvider>;
+    return <LinkedProvider sources={sources}>{renderLocal({ picker: manager, connection })}</LinkedProvider>;
   }
   return <div className="workspace-hub">
     <header className="workspace-bar">

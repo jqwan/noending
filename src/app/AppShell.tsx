@@ -1,3 +1,4 @@
+import WorkspaceAccess from "../features/workspaces/WorkspaceAccess";
 import WorkspaceHub from "../features/workspaces/WorkspaceHub";
 import { desktopProvider } from "../features/workspaces/desktop";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type CSSProperties } from "react";
@@ -70,8 +71,8 @@ export default function AppShell() {
     renderLocal={props => <LocalShell {...props} />} />;
 }
 
-function LocalShell({ picker, destination }: {
-  picker: React.ReactNode; destination?: { origin: string };
+function LocalShell({ picker, connection }: {
+  picker: React.ReactNode; connection?: { origin: string; close: () => void };
 }) {
   useAutoHideScrollbars();
   const [, startTransition] = useTransition();
@@ -176,10 +177,6 @@ function LocalShell({ picker, destination }: {
       });
     });
   }, [prepareDestination, startTransition]);
-
-  useEffect(() => {
-    if (destination) navigate({ view: "linked", origin: destination.origin, target: { kind: "session" } });
-  }, [destination, navigate]);
 
   useEffect(() => {
     let active = true;
@@ -392,6 +389,7 @@ function LocalShell({ picker, destination }: {
       {paletteOpen && (
         <CommandPalette onClose={() => setPaletteOpen(false)} navigate={navigate} />
       )}
+      {connection && <WorkspaceAccess key={connection.origin} {...connection} />}
       <ToastHost />
       <LaunchDetailsHost />
     </div>

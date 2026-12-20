@@ -413,3 +413,34 @@ it("retains a usable page after a failed initial list read and supports a fresh 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("projects");
 });
+
+it("adds and authorizes another computer without replacing the active desktop draft or navigation", async () => {
+  const { desktopProvider } = await import("../features/workspaces/desktop");
+  const { createMobileApi } = await import("../mobile/api");
+  const origin = "https://studio.lab.ts.net";
+  let authorized = false;
+  const discover = vi.spyOn(desktopProvider, "discover").mockResolvedValue([origin]);
+  const connect = vi.spyOn(desktopProvider, "connect").mockReturnValue(createMobileApi(async <T,>(path: string) => {
+    if (path === "/discover") return { service: "noending", version: 1 } as T;
+    if (path === "/access") authorized = true;
+    if (path === "/status" || path === "/access") return {
+      authorized, pairing_state: authorized ? "approved" : "none", device_id: authorized ? "a" : null, device_name: "computer",
+    } as T;
+    return [] as T;
+  }, origin));
+  try {
+    render(<AppShell />);
+    fireEvent.change(screen.getByLabelText("会话草稿"), { target: { value: "继续编辑" } });
+    fireEvent.click(screen.getByRole("button", { name: "互联工作区" }));
+    fireEvent.click(await screen.findByRole("button", { name: /studio.lab.ts.net/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "申请访问" }));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("已连接 studio")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("会话草稿")).toHaveProperty("value", "继续编辑");
+    expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+    expect(modulePreparation).not.toHaveBeenCalledWith(expect.objectContaining({ view: "linked" }));
+  } finally {
+    discover.mockRestore();
+    connect.mockRestore();
+  }
+});

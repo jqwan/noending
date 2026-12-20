@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Agent, MobileApi, Project, Session, Task } from "../../mobile/contracts";
+import type { Agent, MobileApi, Project, Session, Status, Task } from "../../mobile/contracts";
 import { MobileError } from "../../mobile/contracts";
 import { resetMemory, type WorkspaceMemory } from "../../mobile/MobileApp";
 import Icon from "../../components/Icon";
@@ -8,7 +8,7 @@ import "./linked.css";
 
 export type Source = { origin: string; name: string; api: MobileApi; memory: WorkspaceMemory };
 type Directory = { sessions: Session[]; projects: Project[]; agents: Agent[]; tasks: Task[] };
-export type LinkedSource = Source & Directory & { state: Connection; grant?: string; onGrantChange?: () => void };
+export type LinkedSource = Source & Directory & { state: Connection; grant?: string; access?: Status; onGrantChange?: () => void };
 const empty: Directory = { sessions: [], projects: [], agents: [], tasks: [] };
 const Linked = createContext<LinkedSource[]>([]);
 export const useLinked = () => useContext(Linked);
@@ -38,7 +38,7 @@ export async function sessionDirectory(api: MobileApi, cancelled: () => boolean)
   return [...sessions.values()];
 }
 
-type Snapshot = { state: Connection; data: Directory; grant?: string };
+type Snapshot = { state: Connection; data: Directory; access?: Status; grant?: string };
 type Publish = (origin: string, value: Snapshot) => void;
 function Reader({ source, publish }: { source: Source; publish: Publish }) {
   useEffect(() => {
@@ -48,9 +48,9 @@ function Reader({ source, publish }: { source: Source; publish: Publish }) {
     let again = false;
     let timer: number | undefined;
     let generation = 0;
-    function clear(state: Connection) {
+    function clear(state: Connection, access?: Status) {
       if (state === "unauthorized" || state === "pending") resetMemory(memory, origin);
-      publish(origin, { state, data: empty });
+      publish(origin, { state, access, data: empty });
     }
     async function update() {
       window.clearTimeout(timer);
@@ -63,7 +63,8 @@ function Reader({ source, publish }: { source: Source; publish: Publish }) {
         const status = await api.status();
         if (cancelled()) return;
         if (!status.authorized || !status.device_id || !api.forDevice) {
-          clear(status.pairing_state === "pending" ? "pending" : "unauthorized");
+          clear(status.pairing_state === "pending" ? "pending" : "unauthorized", status.authorized
+            ? { ...status, authorized: false, pairing_state: "none", device_name: null } : status);
           return;
         }
         if (memory.grant && memory.grant !== status.device_id) clear("checking");
@@ -126,7 +127,7 @@ export function LinkedProvider({ sources, children }: { sources: Source[]; child
   }), [sources]);
   const links = useMemo(() => readers.map(source => {
     const snapshot = snapshots.get(source.origin);
-    return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, state: snapshot?.state ?? "checking" as const };
+    return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, access: snapshot?.access, state: snapshot?.state ?? "checking" as const };
   }), [readers, snapshots]);
   return <Linked.Provider value={links}>
     {sources.map(source => <Reader key={linkedKey(source.origin, String(generations.get(source.origin) ?? 0))} source={source} publish={publish} />)}
