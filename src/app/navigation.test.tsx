@@ -30,7 +30,7 @@ vi.mock("../api", () => ({ api: {
   getProjectDetail: vi.fn(), getProjectContextState: vi.fn(), listAgentHeartbeats: vi.fn(), listSessionSchedules: vi.fn(),
   getSessionTerminalStates: vi.fn(), latestSummaryDelegation: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
   getToolStatus: vi.fn(), listIngestSources: vi.fn(), getIngestionStatus: vi.fn(), getSessionCountsByTool: vi.fn(), getToolLatestActivities: vi.fn(),
-  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
+  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), taskSpaceRead: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
   collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
   listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),

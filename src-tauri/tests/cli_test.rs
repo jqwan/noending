@@ -1842,6 +1842,14 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
     .unwrap();
     noending::workspace::task_items::append_note(db, &task.id, &item.id, "先前已核实的成果")
         .unwrap();
+    let activity: String = db
+        .read()
+        .query_row(
+            "SELECT created_at FROM task_activities WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+            [&task.id],
+            |r| r.get(0),
+        )
+        .unwrap();
     let text = "--literal \"引号\" $(保留文字)\n验证边界";
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let (ok, brief) = f.run(exe, &["task", "show", &task.id]);
@@ -1854,7 +1862,7 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
     assert!(ok, "{list}");
     assert_eq!(
         list["data"]["items"][0],
-        serde_json::json!({"id":task.id,"title":task.title,"updated_at":task.updated_at})
+        serde_json::json!({"id":task.id,"title":task.title,"updated_at":activity})
     );
     let (ok, summary) = f.run(exe, &["task", "summary", &task.id]);
     assert!(ok, "{summary}");

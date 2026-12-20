@@ -364,11 +364,11 @@ ne project summary <id> --item 1 --revision 2
 
 `ne task list` 只返回每项任务的 `id`、`title`、`updated_at`。用 `ne task show ID` 查说明，按原筛选条件和 `next_cursor` 续页。
 
-任务描述仍为一个可由用户编辑的文本字段，按“目标：”“现状：”两段组织，每段通常一两句，整体建议不超过 300 字符。目标说明问题和预期结果，必要的范围与验收要求融入其中；现状说明已核实的整体阶段、主要缺口或关键阻碍。会话按用户明确要求调整目标，在重要阶段变化时融合更新现状，保留用户确定的要求，不逐轮追加。任务事项保存实际进展、验证结果和待解决的问题。协作摘要保存该任务协作室的重要共识、原因、依赖和交接背景。任务事项仅作提取背景，保持独立存储，摘要提取不会改变它们或成员已读位置。需要长期稳定保留的执行要求写入描述或任务事项。
+任务说明记录目标和范围，事项承载分工、执行与验收。协作摘要整理讨论，不改变事项状态。跨会话交接优先看[任务空间](#任务空间)的概览、活动和版本化文档。
 
 所有已核验的有效会话均可列出和统计任务，查看说明、事项，读取和搜索任务摘要。列表、计数和摘要搜索默认查询未归档任务，可用 `--scope archived` 只查归档任务，或用 `--scope all` 查询全部。无关联项目和负责人查阅权限时，`ne task show` 只返回 ID、标题和描述。只有未归档任务允许追加署名进展。
 
-用 `task item note` 追加进展，无需 revision。只传正文，NoEnding 自动标记当前会话，保留已有细则并递增版本。重试沿用同一请求编号。任务归档后停止执行。要重写事项，须有管理权并携带最新 revision。
+用 `task item note` 追加进展，无需 revision。只传正文，NoEnding 自动标记当前会话，保留已有细则并递增版本。重试沿用同一请求编号。任务归档后停止执行。管理者编辑事项须携带最新 revision。替换 details 时必须原样、按原顺序保留全部署名进展。
 
 ```sh
 ne task item list TASK_ID
@@ -382,6 +382,46 @@ ne task item update TASK_ID --item-id ITEM_ID --revision 2 --file progress.json
 每个任务事项包含 `id`、`task_id`、`title`、`description`、`details`、`revision`、`created_at`、`updated_at`。列表返回全部事项。桌面任务详情按最近更新排序，支持新增、编辑和二次确认删除，外部修改自动刷新。任务归档保留事项，永久删除任务时一并删除。
 
 会话按管理权限编辑事项。永久删除由用户在桌面操作。完整编辑使用该任务事项的 revision（note 无需版本），不使用摘要版本或事项序号。版本冲突先重新读取；相同写操作重试保持 request-id 和全部参数。不会改动摘要、消息消费位置或其他任务事项，不启动会话或发送通知。
+
+## 任务空间
+
+从增量列表找到要处理的任务，再查当前分工。已核验的有效会话可读取任务空间。归档后只读。任务管理者包括总负责人、该任务负责人和独自负责该任务全部关联项目的项目负责人。
+
+```sh
+ne task space read --input '{"kind":"changes","view":"executing","after":0}'
+ne task space read TASK_ID
+ne task space read TASK_ID --input '{"kind":"overview","item_id":"ITEM_ID"}'
+ne task space write TASK_ID --input '{"kind":"claim","item_id":"ITEM_ID","executor_id":null,"assignment_version":0}' --request-id claim-1
+ne task space read TASK_ID --input '{"kind":"history","after":12}'
+ne task space write TASK_ID --file action.json --request-id save-1
+```
+
+用 `--input` 或 `--file` 提供一个 JSON 对象。下表中的操作名填入 `kind`。不提供查询参数时，有任务 ID 默认读 `overview`，省略任务 ID 默认读 `changes`。
+
+| 查询 | 范围与分页 |
+| --- | --- |
+| `changes` | 省略任务 ID。按每个任务最新活动去重，含归档变化。每页 `limit` 1～50。原筛选续查用 `after` 传回 `cursor`，`has_more` 表示还有下一页 |
+| `overview` | 状态、进度统计和事项简表。可按事项 `status` 筛选，`mine:true` 只看本会话执行的事项。统计始终覆盖整个任务。传 `item_id` 读完整说明、验收标准、提交及评审依据 |
+| `history` | 可传 `item_id`。默认从新到旧，`before` 查更早活动，`after` 从指定活动 ID 后按升序读取。每页默认 20 条，最多 100 条 |
+| `documents` | 默认只列文档信息。可用 `search` 查标题及正文，用 `item_id` 筛关联。按 `limit` 和 `offset` 翻页，`more` 表示还有下一页 |
+| `document` | 传 `id`，可加 `version` 查历史版本或 `section` 读取指定章节 |
+
+`changes.view` 默认 `all`。用 `assigned` 查本人现任项目和任务负责人分工，用 `executing` 查当前会话在做或受邀的未结束事项所在的任务，用 `review` 查有权验收且有待验收事项的任务。筛选按当前状态计算，任务移出筛选时不会返回删除标记。换身份、任命或筛选时从头查询。
+
+事项操作都传 `item_id`，可带 `revision` 防止覆盖较新的编辑。下表中的会话 ID 均指 NoEnding 会话 ID。操作人由后台核验。
+
+| 写入 | 参数与权限 |
+| --- | --- |
+| `configure` | 管理者按需改任务 `status`、`priority`、`criteria`、`due_at`。状态包括 pending、active、paused、completed、cancelled。取消须传 `text`，完成前所有事项须已完成或取消。优先级包括 low、normal、high、urgent。截止时间传日期或带时区时间，传 null 清除 |
+| `decision` | 管理者用 `text` 记录公开决议，可选 `item_id`。引用协作室可传 `room_id` 及可选 `message_seq`，仅限有权访问的房间或轮次 |
+| `pin`、`criteria`、`cancel`、`reopen` | 管理者分别传 `pinned` 布尔值、`criteria` 验收标准、`text` 取消原因或 `text` 重开后的下一步 |
+| `assign`、`invite`、`handoff` | 管理者用 `target_id` 直接指定或邀请会话，指定为 null 解除分工。执行者或管理者用 handoff 邀请接班并传 `text` 交接说明。接手前原执行者不变 |
+| `claim`、`decline` | 会话只可为自己接手无人认领且无其他受邀人的事项，或接受、拒绝发给自己的邀请 |
+| `progress`、`block`、`resume` | 执行者或管理者传 `text` 和可选 `next_step`。标受阻时须写下一步，解除受阻可省略正文 |
+| `submit`、`review` | 执行者或管理者用 `version` 字符串和 `text` 提交。管理者用当前提交的活动 ID `submission_id`、布尔值 `approved`、`text` 验收，可传 `remaining`。两者都可传 `evidence`，或用 `document_id` 与 `document_version` 锁定依据 |
+| `save_document`、`restore_document` | 新建传 `title`、`body`、完整的 `item_ids`，可选 `summary`。创建者或管理者更新时另传 `id` 和当前 `base_version`。恢复传 `id`、`base_version` 和历史 `version`，生成新版本 |
+
+指定、邀请、交接、接手和拒绝都要传概览中的 `assignment_version` 与 `executor_id`，空缺也要明确传 null。冲突时重读后再决定。分工变化、受阻与恢复、提交和验收可触发信箱通知。回执中的 `notification` 为 `sent` 表示已投信，`no_contact` 或 `unavailable` 表示联系人缺失或不可用。断线先查 `ne request show REQUEST_ID`，重试保持相同编号和参数。
 
 ## 记忆更新状态
 

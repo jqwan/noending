@@ -1,4 +1,5 @@
 //! Explicit work tracking, independent of generated summaries and their frontiers.
+use super::task_flow;
 use crate::{
     error::{other, AppError, Result},
     storage::{new_id, now, Db},
@@ -6,6 +7,7 @@ use crate::{
 use rmcp::schemars;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -59,12 +61,41 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskItem> {
         updated_at: r.get(7)?,
     })
 }
+// Handwritten checklist lines belong to the item. Signed notes are stored
+// only in the activity stream. The full item API projects both, while the
+// desktop loads history on demand and never edits someone else's signed note.
 const SELECT: &str =
     "SELECT id,task_id,title,description,details,revision,created_at,updated_at FROM task_items";
+
+fn include_notes(conn: &Connection, item: &mut TaskItem) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT session_id,json_extract(data,'$.text') FROM task_activities
+         WHERE task_id=? AND item_id=? AND kind='note' AND session_id IS NOT NULL ORDER BY id",
+    )?;
+    let notes = stmt.query_map(params![item.task_id, item.id], |r| {
+        let actor: String = r.get(0)?;
+        let text: String = r.get(1)?;
+        Ok(format!("{NOTE_PREFIX}{actor}】 {text}"))
+    })?;
+    for note in notes {
+        item.details.push(note?);
+    }
+    Ok(())
+}
+
 pub fn list(db: &Db, task: &str) -> Result<Vec<TaskItem>> {
-    list_conn(&db.read(), task)
+    let conn = db.read();
+    let tx = conn.unchecked_transaction()?;
+    list_conn(&tx, task)
 }
 pub(crate) fn list_conn(conn: &Connection, task: &str) -> Result<Vec<TaskItem>> {
+    let mut items = editable(conn, task)?;
+    for item in &mut items {
+        include_notes(conn, item)?;
+    }
+    Ok(items)
+}
+pub(crate) fn editable(conn: &Connection, task: &str) -> Result<Vec<TaskItem>> {
     require_task(conn, task)?;
     let mut stmt = conn.prepare(&format!("{SELECT} WHERE task_id=?1 ORDER BY created_at,id"))?;
     let items = stmt
@@ -87,6 +118,23 @@ fn validate(item: &mut TaskItem) -> Result<()> {
     Ok(())
 }
 pub fn create(db: &Db, task: &str, content: CreateItem) -> Result<TaskItem> {
+    create_item(db, task, content, None)
+}
+pub(crate) fn create_from_session(
+    db: &Db,
+    task: &str,
+    content: CreateItem,
+    session: &str,
+) -> Result<TaskItem> {
+    create_item(db, task, content, Some(session))
+}
+
+fn create_item(
+    db: &Db,
+    task: &str,
+    content: CreateItem,
+    session: Option<&str>,
+) -> Result<TaskItem> {
     let timestamp = now();
     let mut item = TaskItem {
         id: new_id(),
@@ -100,11 +148,23 @@ pub fn create(db: &Db, task: &str, content: CreateItem) -> Result<TaskItem> {
     };
     validate(&mut item)?;
     db.tx(|tx| {
-        require_task(tx,task)?;
+        task_flow::writable(tx, task)?;
+        let closed = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_flow WHERE task_id=?1 AND status IN ('completed','cancelled'))",
+            [task], |r|r.get::<_,bool>(0),
+        )?;
+        if closed {
+            return Err(other("任务已结束，请先恢复进行中"));
+        }
         tx.execute(
             "INSERT INTO task_items(id,task_id,title,description,details,revision,created_at,updated_at)
              VALUES(?1,?2,?3,?4,?5,1,?6,?6)",
             params![item.id,task,item.title,item.description,serde_json::to_string(&item.details)?,item.created_at],
+        )?;
+        tx.execute("UPDATE workstreams SET updated_at=?2 WHERE id=?1",params![task,item.updated_at])?;
+        task_flow::record_at(
+            tx, task, Some(&item.id), session, "create",
+            &json!({"title":item.title,"description":item.description}), &item.updated_at,
         )?;
         Ok(item)
     })
@@ -128,7 +188,7 @@ fn current(conn: &Connection, task: &str, id: &str, revision: i64) -> Result<Tas
     Ok(item)
 }
 pub fn update(db: &Db, task: &str, id: &str, revision: i64, patch: ItemPatch) -> Result<TaskItem> {
-    update_item(db, task, id, revision, patch, false)
+    update_item(db, task, id, revision, patch, None)
 }
 
 pub(crate) fn update_from_session(
@@ -137,8 +197,9 @@ pub(crate) fn update_from_session(
     id: &str,
     revision: i64,
     patch: ItemPatch,
+    session: &str,
 ) -> Result<TaskItem> {
-    update_item(db, task, id, revision, patch, true)
+    update_item(db, task, id, revision, patch, Some(session))
 }
 
 fn update_item(
@@ -147,13 +208,21 @@ fn update_item(
     id: &str,
     revision: i64,
     patch: ItemPatch,
-    from_session: bool,
+    session: Option<&str>,
 ) -> Result<TaskItem> {
     if patch.title.is_none() && patch.description.is_none() && patch.details.is_none() {
         return Err(other("至少提供一个需要更新的字段"));
     }
     db.tx(|tx| {
+        task_flow::writable(tx, task)?;
         let mut item = current(tx, task, id, revision)?;
+        let mut changes = json!({});
+        if let Some(ref title) = patch.title {
+            changes["title"] = json!(title.trim());
+        }
+        if let Some(ref description) = patch.description {
+            changes["description"] = json!(description.trim());
+        }
         if let Some(title) = patch.title {
             item.title = title;
         }
@@ -161,17 +230,20 @@ fn update_item(
             item.description = description;
         }
         if let Some(details) = patch.details {
-            if from_session {
-                // Managers may consolidate progress, but only note can create
-                // an attributed entry. Kept entries must match verbatim, once.
-                let mut previous = std::mem::take(&mut item.details);
-                for detail in details.iter().filter(|d| d.contains(NOTE_PREFIX)) {
-                    let Some(index) = previous.iter().position(|d| d == detail.trim()) else {
-                        return Err(other("不能代写会话署名，请用 note 追加进展"));
-                    };
-                    previous.swap_remove(index);
-                }
+            let mut details = details;
+            if session.is_some() {
+                include_notes(tx, &mut item)?;
             }
+            let signed = |line: &&String| line.contains(NOTE_PREFIX);
+            if !details
+                .iter()
+                .filter(signed)
+                .eq(item.details.iter().filter(signed))
+            {
+                return Err(other("署名进展不可修改，请追加补充"));
+            }
+            details.retain(|d| !d.contains(NOTE_PREFIX));
+            changes["text"] = json!(details.join("\n"));
             item.details = details;
         }
         validate(&mut item)?;
@@ -190,6 +262,10 @@ fn update_item(
                 item.updated_at
             ],
         )?;
+        task_flow::record(tx, task, Some(id), session, "update", &changes)?;
+        if session.is_some() {
+            include_notes(tx, &mut item)?;
+        }
         Ok(item)
     })
 }
@@ -235,27 +311,39 @@ fn append(db: &Db, task: &str, id: &str, text: &str, session: Option<&str>) -> R
     if text.is_empty() {
         return Err(other("进展内容不能为空"));
     }
-    let note = match session {
-        Some(_) if text.contains(NOTE_PREFIX) => return Err(other("进展署名由服务端填写")),
-        Some(session) => format!("{NOTE_PREFIX}{session}】 {text}"),
-        None => text.to_owned(),
-    };
+    if text.contains(NOTE_PREFIX) {
+        return Err(other("进展署名由服务端填写"));
+    }
     db.tx(|tx| {
+        let stamp=now();
         let changed = tx.execute(
-            &format!("UPDATE task_items SET details=json_insert(details,'$[#]',?4),revision=revision+1,updated_at=?5
-                      WHERE task_id=?1 AND id=?3 AND (?2 IS NULL OR {EXECUTABLE})"),
-            params![task, session, id, note, now()],
+            &format!("UPDATE task_items SET details=CASE WHEN ?2 IS NULL THEN json_insert(details,'$[#]',?4) ELSE details END,revision=revision+1,updated_at=?5
+                      WHERE task_id=?1 AND id=?3 AND EXISTS(SELECT 1 FROM workstreams WHERE id=?1 AND visibility='normal')
+                      AND (?2 IS NULL OR {EXECUTABLE})"),
+            params![task, session, id, text, stamp],
         )?;
         if changed == 0 {
             return Err(other("该任务中不存在此任务事项"));
         }
-        Ok(tx.query_row(&format!("{SELECT} WHERE task_id=?1 AND id=?2"), params![task, id], row)?)
+        task_flow::record_at(tx,task,Some(id),session,"note",&json!({"text":text}),&stamp)?;
+        let mut item=tx.query_row(&format!("{SELECT} WHERE task_id=?1 AND id=?2"),params![task,id],row)?;
+        include_notes(tx,&mut item)?;
+        Ok(item)
     })
 }
 
 pub fn delete(db: &Db, task: &str, id: &str, revision: i64) -> Result<()> {
     db.tx(|tx| {
-        current(tx, task, id, revision)?;
+        task_flow::writable(tx, task)?;
+        let item = current(tx, task, id, revision)?;
+        task_flow::record(
+            tx,
+            task,
+            Some(id),
+            None,
+            "delete",
+            &json!({"title":item.title}),
+        )?;
         tx.execute(
             "DELETE FROM task_items WHERE task_id=?1 AND id=?2",
             params![task, id],

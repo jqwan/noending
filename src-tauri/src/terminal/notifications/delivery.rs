@@ -293,3 +293,226 @@ pub(crate) fn hint_candidates(db: &Db, session: &str) -> Result<HashSet<String>>
     candidates.retain(|id| unread.contains(id) && !saved.submitted.contains(id));
     Ok(candidates)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{
+        collaboration::{retire_legacy_invitations, SelectedMember},
+        new_id,
+    };
+
+    fn start(db: &Db) -> String {
+        db.write().execute_batch(
+            "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('t','task','now','now');
+             INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES('i','t','work','now','now');
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+               VALUES ('a','codex','na','jsonl','/a'),('b','codex','nb','jsonl','/b');
+             INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','project','now','now');
+             INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('w','/ordinary','p');
+             UPDATE sessions SET workspace_path_id='w';
+             INSERT INTO workstream_projects(workstream_id,project_id) VALUES('t','p');"
+        ).unwrap();
+        let members =
+            [("a", "terminal"), ("b", "desktop")].map(|(session, method)| SelectedMember {
+                session_id: session.into(),
+                wake_method: method.into(),
+            });
+        let run = db
+            .collaboration_start("t", &members, None, None, None, "start")
+            .unwrap()
+            .run;
+        let ids = db.mailbox_unread_ids("a").unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0].contains(&run.id));
+        assert!(allows_cold_wake(db, None, "a", &ids));
+        assert!(db.mailbox_unread_ids("b").unwrap().is_empty());
+        ids.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn reminders_track_the_exact_item_room_and_task_but_keep_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("noending.db")).unwrap();
+        let invite = start(&db);
+        let item = db
+            .mailbox_send_scoped("a", Some("b"), "work", Some("t"), Some("i"))
+            .unwrap();
+        let task = db
+            .mailbox_send_scoped("a", Some("b"), "work", Some("t"), None)
+            .unwrap();
+        assert_eq!(
+            db.mailbox_unread_ids("a").unwrap(),
+            [invite.as_str(), item.id.as_str(), task.id.as_str()]
+        );
+        db.write()
+            .execute("DELETE FROM task_items WHERE id='i'", [])
+            .unwrap();
+        assert_eq!(
+            db.mailbox_unread_ids("a").unwrap(),
+            [invite.as_str(), task.id.as_str()]
+        );
+        db.write()
+            .execute("DELETE FROM collaboration_rooms", [])
+            .unwrap();
+        assert_eq!(db.mailbox_unread_ids("a").unwrap(), [task.id.as_str()]);
+        assert!(!db.has_unread_user_mail("a").unwrap());
+        db.write()
+            .execute("UPDATE workstreams SET visibility='archived'", [])
+            .unwrap();
+        assert!(db.mailbox_unread_ids("a").unwrap().is_empty());
+        assert_eq!(db.mailbox_unread("a").unwrap(), 3);
+        assert_eq!(db.mailbox_read("a", &item.id).unwrap().body, "work");
+        let read = db.mailbox_mark("a", &task.id, task.revision, true).unwrap();
+        assert_eq!(db.mailbox_unread("a").unwrap(), 2);
+        db.mailbox_mark("a", &task.id, read.revision, false)
+            .unwrap();
+        assert!(!allows_cold_wake(
+            &db,
+            None,
+            "a",
+            &[invite, item.id, task.id]
+        ));
+    }
+
+    #[test]
+    fn cutover_filters_pending_passive_and_unscanned_mail_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noending.db");
+        let db = Db::open(&path).unwrap();
+        let mut delivery = Delivery::open(&db).unwrap();
+        let invite = start(&db);
+        // The previous writer used an unstructured UUID for terminal invites.
+        let legacy = new_id();
+        db.write()
+            .execute(
+                "UPDATE mailbox_messages SET id=?1 WHERE id=?2",
+                [&legacy, &invite],
+            )
+            .unwrap();
+        let original = db.mailbox_read("a", &legacy).unwrap();
+        let item = db
+            .mailbox_send_scoped("a", Some("b"), "work", Some("t"), Some("i"))
+            .unwrap();
+        delivery.collect(&db).unwrap();
+        delivery.keep_for_connector("a", vec![legacy.clone()], &HashSet::new());
+        delivery
+            .dismiss(&db, "a", std::slice::from_ref(&legacy))
+            .unwrap();
+        let task = db
+            .mailbox_send_scoped("a", Some("b"), "work", Some("t"), None)
+            .unwrap();
+        let ordinary = db.mailbox_send("a", None, &original.body).unwrap();
+        db.write()
+            .execute(
+                "UPDATE mailbox_messages SET created_at='2099-01-01T00:00:00Z' WHERE id=?1",
+                [&ordinary.id],
+            )
+            .unwrap();
+        {
+            let mut writer = db.write();
+            let tx = writer.transaction().unwrap();
+            retire_legacy_invitations(&tx).unwrap();
+            tx.execute("DELETE FROM workstreams", []).unwrap();
+            tx.rollback().unwrap();
+        }
+        assert_eq!(hint_candidates(&db, "a").unwrap().len(), 4);
+        db.tx(|tx| {
+            retire_legacy_invitations(tx)?;
+            tx.execute("DELETE FROM workstreams", [])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        // Reusing the visible title does not revive references to the old IDs.
+        db.write().execute_batch(
+            "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('new','task','now','now');
+             INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES('new-i','new','work','now','now');"
+        ).unwrap();
+        assert!(!crate::mailbox::valid_reference(&db.read(), "a", "t", Some("i")).unwrap());
+        assert!(crate::mailbox::valid_reference(&db.read(), "a", "new", Some("new-i")).unwrap());
+        let historical = db.mailbox_read("a", &legacy).unwrap();
+        assert_eq!(historical.body, original.body);
+        assert_eq!(historical.revision, original.revision);
+        assert_eq!(historical.read_at, original.read_at);
+        assert_eq!(db.mailbox_unread("a").unwrap(), 4);
+        assert_eq!(
+            hint_candidates(&db, "a").unwrap(),
+            HashSet::from([ordinary.id.clone()])
+        );
+        assert!(!allows_cold_wake(
+            &db,
+            None,
+            "a",
+            &[legacy, item.id, task.id]
+        ));
+        assert!(db.has_unread_user_mail("a").unwrap());
+        let mut delivery = Delivery::open(&db).unwrap();
+        let pending = delivery.collect(&db).unwrap();
+        assert!(allows_cold_wake(&db, None, "a", &pending["a"]));
+        delivery
+            .finish(&db, "a", std::slice::from_ref(&ordinary.id))
+            .unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(hint_candidates(&db, "a").unwrap().is_empty());
+        db.mailbox_mark("a", &ordinary.id, ordinary.revision, true)
+            .unwrap();
+        assert!(!db.has_unread_user_mail("a").unwrap());
+        assert!(db.mailbox_unread_ids("a").unwrap().is_empty());
+        assert_eq!(db.mailbox_unread("a").unwrap(), 3);
+    }
+
+    #[test]
+    fn managed_terminal_skips_an_obsolete_user_assignment_even_on_reenable() {
+        let (registry, db, id, session, bytes) =
+            crate::terminal::tests::mailbox_terminal(crate::domain::AgentTool::Codex);
+        let revision = registry.attach(&id).unwrap().summary.identity_revision;
+        registry.set_managed(&db, &id, revision, true).unwrap();
+        let old = format!("assignment:{}:retired:gone", new_id());
+        crate::storage::mailbox::insert_message(&db.write(), &old, &session, None, "same").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        registry.set_managed(&db, &id, revision, false).unwrap();
+        registry.set_managed(&db, &id, revision, true).unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(bytes.lock().unwrap().is_empty());
+        assert!(!db.has_unread_user_mail(&session).unwrap());
+        db.mailbox_send(&session, None, "same").unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(!bytes.lock().unwrap().is_empty());
+        assert_eq!(db.mailbox_unread(&session).unwrap(), 2);
+    }
+
+    #[test]
+    fn cutover_recognizes_the_original_invitation_format_and_requires_run_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("noending.db")).unwrap();
+        let invite = start(&db);
+        let original = db.mailbox_read("a", &invite).unwrap();
+        let old_text = format!(
+            "{}\n请先阅读 noending 技能的协作参考，再加入本次运行并按技能规则持续监听。",
+            original.body.lines().next().unwrap()
+        );
+        let legacy = new_id();
+        let other = db.mailbox_send("b", None, &old_text).unwrap();
+        db.tx(|tx| {
+            tx.execute(
+                "UPDATE mailbox_messages SET id=?1,body=?2 WHERE id=?3",
+                [&legacy, &old_text, &invite],
+            )?;
+            tx.execute(
+                "UPDATE mailbox_messages SET created_at=?1 WHERE id=?2",
+                [&original.created_at, &other.id],
+            )?;
+            retire_legacy_invitations(tx)?;
+            retire_legacy_invitations(tx)?;
+            tx.execute("DELETE FROM workstreams", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(db.mailbox_unread_ids("a").unwrap().is_empty());
+        assert_eq!(db.mailbox_unread_ids("b").unwrap(), [other.id]);
+        assert_eq!(db.mailbox_read("a", &legacy).unwrap().body, old_text);
+    }
+}

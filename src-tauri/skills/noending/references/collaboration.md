@@ -9,3 +9,5 @@
 3. 负责人 `room_stop` 停止。收到 `stopped` 时结束等待，安全收尾并 `room_leave` 退出。参与记录已消失可结束。无法继续时说明原因并尽量先退出。
 
 `summary_get {kind:"task",id}` 读跨轮摘要，`processed_through_seq` 与个人已读分开。[更新摘要](extraction.md)另验权限。
+
+管理者可通过[任务空间](task.md)记录 decision，附 room_id 和 message_seq 引用原讨论。只写可在任务范围公开的结论，不复制私密消息。

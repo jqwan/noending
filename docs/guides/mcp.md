@@ -56,6 +56,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 按需管理团队 | `team_member`、`team_appoint`、`team_dismiss`、`team_transfer`、`team_update`、`team_update_position` |
 | 按需管理智能体 | `agent_create`、`agent_publish`、`agent_rename`、`agent_templates`、`agent_health`、`agent_session_start`、`agent_session_status` |
 | 按需管理项目与任务 | `project_rename`、`task_create`、`task_update`、`task_projects_set`、`task_item_create`、`task_item_update`、`object_archive` |
+| 按需处理任务空间 | `task_space_read`、`task_space_write` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 按需操作会话与摘要 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`freshness`、`summary_context`、`summary_input`、`summary_submit` |
 | 按需协作 | `mailbox_peers`、`room_resolve`、`room_show`、`room_messages`、`room_send`、`room_stop` |
@@ -106,10 +107,26 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | --- | --- |
 | `task_items` | `{task}`，返回全部任务事项及每项版本 |
 | `task_item_create` | `{task, content:{title,description?}}`，新增事项，进展为空 |
-| `task_item_update` | `{task,item_id,revision,patch:{title?,description?,details?}}`，省略字段保持不变；details 替换该项全部进展 |
+| `task_item_update` | `{task,item_id,revision,patch:{title?,description?,details?}}`，省略字段保持不变；details 必须原样、按原顺序保留全部署名进展 |
 | `task_item_note` | `{task,item_id,text}`，在当前细则末尾追加进展，保留原内容并递增版本。只传正文，后端添加会话署名。无需 revision，重试沿用 request_id |
 
 写入返回变更后的任务事项及新版本。任务事项的 revision 与摘要无关，始终按稳定 ID 定位。描述表达目标与验收要求，细则表达真实进展、结果、阻碍和验证依据，不是待办子项。协作摘要提取可把事项标题和描述作为背景。各写操作支持 request_id 去重，版本冲突重读，不影响其他事项或提取进度，也不启动会话或发送通知。
+
+分工、执行、验收和文档使用[任务空间](cli.md#任务空间)的查询与动作。CLI 的 JSON 对象放入 MCP 的 `query` 或 `action`，写请求编号放在最外层。操作人和权限由后台确定。读取决议不会授予协作室消息访问权。
+
+```json
+{"name":"task_space_read","arguments":{"query":{"kind":"changes","view":"executing","after":0}}}
+```
+
+```json
+{"name":"task_space_read","arguments":{"task":"TASK_ID","query":{"kind":"overview","item_id":"ITEM_ID"}}}
+```
+
+```json
+{"name":"task_space_write","arguments":{"task":"TASK_ID","action":{"kind":"claim","item_id":"ITEM_ID","executor_id":null,"assignment_version":0}},"request_id":"claim-1"}
+```
+
+前两例调用 `workspace_read`，最后一例调用 `workspace_write`。接手时用刚读取的执行会话和分工版本，避免覆盖他人变更。分工、受阻、提交和验收等动作可能发信。成功回执中的 `notification` 只反映通知投递情况。
 
 总负责人、该任务负责人或负责全部关联项目的项目负责人可调用 `object_archive {kind:"task",id,archived:true}` 归档任务，传 `archived:false` 恢复。归档会停止当前协作。可用 `session_permissions {task:ID}` 查询 `archive` 和 `restore` 权限。
 

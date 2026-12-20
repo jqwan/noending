@@ -1,11 +1,13 @@
 //! Task lifecycle and project membership.
 //!
-//! Visibility (`normal | archived`) is the only task state. Archive/restore
+//! Visibility (`normal | archived`) is independent of task progress. Archive/restore
 //! preserve projects and summary. Permanent deletion requires
 //! archive state, removes task-owned data, and preserves sessions
 //! and physical paths. Project membership does not import sessions or copy paths.
 
+use super::task_flow;
 use serde::Serialize;
+use serde_json::json;
 
 use crate::domain::*;
 use crate::error::{other, Result};
@@ -39,6 +41,26 @@ pub fn create_workstream(
     description: &str,
     project_ids: &[String],
 ) -> Result<Workstream> {
+    create(db, title, description, project_ids, None)
+}
+
+pub(crate) fn create_workstream_from_session(
+    db: &Db,
+    title: &str,
+    description: &str,
+    project_ids: &[String],
+    session: &str,
+) -> Result<Workstream> {
+    create(db, title, description, project_ids, Some(session))
+}
+
+fn create(
+    db: &Db,
+    title: &str,
+    description: &str,
+    project_ids: &[String],
+    session: Option<&str>,
+) -> Result<Workstream> {
     crate::storage::ensure_not_empty("任务标题", title)?;
     let task = Workstream {
         id: new_id(),
@@ -51,16 +73,43 @@ pub fn create_workstream(
     db.tx(|tx| {
         crate::storage::upsert_workstream_conn(tx, &task)?;
         crate::storage::workstream_projects::set_projects_conn(tx, &task.id, project_ids)?;
+        task_flow::record_at(
+            tx,
+            &task.id,
+            None,
+            session,
+            "task_create",
+            &json!({"title":task.title}),
+            &task.updated_at,
+        )?;
         Ok(())
     })?;
     Ok(task)
 }
 pub fn set_workstream_projects(db: &Db, id: &str, projects: &[String]) -> Result<()> {
+    set_projects(db, id, projects, None)
+}
+
+pub(crate) fn set_workstream_projects_from_session(
+    db: &Db,
+    id: &str,
+    projects: &[String],
+    session: &str,
+) -> Result<()> {
+    set_projects(db, id, projects, Some(session))
+}
+
+fn set_projects(db: &Db, id: &str, projects: &[String], session: Option<&str>) -> Result<()> {
     db.tx(|tx| {
+        task_flow::writable(tx, id)?;
         crate::storage::workstream_projects::set_projects_conn(tx, id, projects)?;
-        tx.execute(
-            "UPDATE workstreams SET updated_at=?2 WHERE id=?1",
-            rusqlite::params![id, now()],
+        task_flow::record(
+            tx,
+            id,
+            None,
+            session,
+            "task_projects",
+            &json!({"count":projects.len()}),
         )?;
         Ok(())
     })
@@ -74,27 +123,54 @@ pub fn set_workstream_projects(db: &Db, id: &str, projects: &[String]) -> Result
 /// Absolute, not a toggle: a retry or double click must not quietly
 /// un-archive the Workstream.
 pub fn archive_workstream(db: &Db, workstream_id: &str) -> Result<Workstream> {
+    archive(db, workstream_id, None)
+}
+
+pub(crate) fn archive_workstream_from_session(
+    db: &Db,
+    workstream_id: &str,
+    session: &str,
+) -> Result<Workstream> {
+    archive(db, workstream_id, Some(session))
+}
+
+fn archive(db: &Db, workstream_id: &str, session: Option<&str>) -> Result<Workstream> {
     // The visibility flip and the collaboration terminations commit together:
     // an archived task never leaves an in-flight run behind.
     let task = db.tx(|tx| {
         let mut w = crate::storage::get_workstream_conn(tx, workstream_id)?
             .ok_or_else(|| other("任务不存在"))?;
+        if w.visibility == workstream_visibility::ARCHIVED {
+            return Ok(w);
+        }
         w.visibility = workstream_visibility::ARCHIVED.into();
         w.updated_at = now();
         crate::storage::upsert_workstream_conn(tx, &w)?;
         crate::storage::collaboration::stop_runs_for_archived_task_conn(tx, workstream_id)?;
+        task_flow::record_at(
+            tx,
+            workstream_id,
+            None,
+            session,
+            "task_archive",
+            &json!({}),
+            &w.updated_at,
+        )?;
         Ok(w)
     })?;
     Ok(task)
 }
 
 /// Unarchive without changing task data or associations.
-pub fn restore_workstream(db: &Db, workstream_id: &str) -> Result<Workstream> {
-    set_visibility(db, workstream_id, workstream_visibility::NORMAL)
+pub fn restore_workstream(db: &Db, id: &str) -> Result<Workstream> {
+    edit_fields(db, id, None, None, true, None)
 }
-
-fn set_visibility(db: &Db, workstream_id: &str, visibility: &str) -> Result<Workstream> {
-    edit_fields(db, workstream_id, None, None, Some(visibility))
+pub(crate) fn restore_workstream_from_session(
+    db: &Db,
+    id: &str,
+    session: &str,
+) -> Result<Workstream> {
+    edit_fields(db, id, None, None, true, Some(session))
 }
 
 /// Partial edits preserve every field not explicitly supplied, including
@@ -105,13 +181,33 @@ pub fn update_workstream_fields(
     title: Option<&str>,
     description: Option<&str>,
 ) -> Result<Workstream> {
+    update(db, id, title, description, None)
+}
+
+pub(crate) fn update_workstream_fields_from_session(
+    db: &Db,
+    id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    session: &str,
+) -> Result<Workstream> {
+    update(db, id, title, description, Some(session))
+}
+
+fn update(
+    db: &Db,
+    id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    session: Option<&str>,
+) -> Result<Workstream> {
     if title.is_none() && description.is_none() {
         return Err(other("需要提供任务标题或说明"));
     }
     if let Some(title) = title {
         crate::storage::ensure_not_empty("任务标题", title)?;
     }
-    edit_fields(db, id, title, description, None)
+    edit_fields(db, id, title, description, false, session)
 }
 
 fn edit_fields(
@@ -119,7 +215,8 @@ fn edit_fields(
     id: &str,
     title: Option<&str>,
     description: Option<&str>,
-    visibility: Option<&str>,
+    restore: bool,
+    session: Option<&str>,
 ) -> Result<Workstream> {
     db.tx(|tx| {
         let mut w =
@@ -130,12 +227,30 @@ fn edit_fields(
         if let Some(description) = description {
             w.description = description.into();
         }
-        if let Some(visibility) = visibility {
-            w.visibility = visibility.into();
+        if restore {
+            if w.visibility == workstream_visibility::NORMAL {
+                return Ok(w);
+            }
+            w.visibility = workstream_visibility::NORMAL.into();
+        } else {
+            task_flow::writable(tx, id)?;
         }
         w.updated_at = now();
         crate::storage::upsert_workstream_conn(tx, &w)?;
-
+        let kind = if restore {
+            "task_restore"
+        } else {
+            "task_update"
+        };
+        task_flow::record_at(
+            tx,
+            id,
+            None,
+            session,
+            kind,
+            &json!({"title":w.title}),
+            &w.updated_at,
+        )?;
         Ok(w)
     })
 }
@@ -156,6 +271,7 @@ pub fn update_with_associations(
                 "归档与恢复请用 archive_workstream / restore_workstream",
             ));
         }
+        task_flow::writable(tx, &task.id)?;
         task.title = payload.title.trim().into();
         task.description = payload.description.clone();
         task.updated_at = now();
@@ -163,6 +279,15 @@ pub fn update_with_associations(
         if let Some(projects) = projects {
             crate::storage::workstream_projects::set_projects_conn(tx, &task.id, projects)?;
         }
+        task_flow::record_at(
+            tx,
+            &task.id,
+            None,
+            None,
+            "task_update",
+            &json!({"title":task.title}),
+            &task.updated_at,
+        )?;
         Ok(())
     })
 }
@@ -175,12 +300,14 @@ pub fn update_with_associations(
 /// and the only part that is not recoverable from a backup — which is why
 /// archive is a prerequisite rather than a courtesy.
 pub fn delete_workstream_permanently(db: &Db, workstream_id: &str) -> Result<()> {
-    let w = require_workstream(db, workstream_id)?;
-    if w.visibility != workstream_visibility::ARCHIVED {
-        return Err(other("只能永久删除已归档任务"));
-    }
-    db.tx(|tx| purge_workstream_data_conn(tx, workstream_id))?;
-    Ok(())
+    db.tx(|tx| {
+        let w = crate::storage::get_workstream_conn(tx, workstream_id)?
+            .ok_or_else(|| other("任务不存在"))?;
+        if w.visibility != workstream_visibility::ARCHIVED {
+            return Err(other("只能永久删除已归档任务"));
+        }
+        purge_workstream_data_conn(tx, workstream_id)
+    })
 }
 
 // Projections
@@ -208,11 +335,4 @@ pub fn projects_for_workstream(db: &Db, workstream_id: &str) -> Result<Vec<Works
             name: project.name,
         })
         .collect())
-}
-
-// Helpers
-
-fn require_workstream(db: &Db, workstream_id: &str) -> Result<Workstream> {
-    db.get_workstream(workstream_id)?
-        .ok_or_else(|| other("Workstream 不存在"))
 }

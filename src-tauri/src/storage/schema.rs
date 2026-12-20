@@ -92,7 +92,7 @@ fn definition_fingerprint() -> &'static str {
             serde_json::to_value(rmcp::schemars::schema_for!(crate::domain::Summary)).unwrap();
         remove_schema_annotations(&mut summary);
         let definition =
-            serde_json::json!({"sql": fingerprint(CURRENT_SCHEMA), "summary": summary});
+            serde_json::json!({"sql": fingerprint(&schema_parts().join("\n")), "summary": summary});
         format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&definition).unwrap())
@@ -240,6 +240,28 @@ fn validate(conn: &Connection) -> Result<()> {
         }
     }
     for (table, columns) in [
+        (
+            "task_flow",
+            &["status", "priority", "criteria", "due_at"][..],
+        ),
+        (
+            "task_item_flow",
+            &[
+                "executor_id",
+                "assignment_version",
+                "submission_id",
+                "review_id",
+            ][..],
+        ),
+        ("task_activities", &["task_id", "kind", "data"][..]),
+        (
+            "task_document_versions",
+            &["task_id", "document_id", "version", "body", "item_ids"][..],
+        ),
+        (
+            "task_space_requests",
+            &["request_id", "actor", "digest", "result"][..],
+        ),
         ("sessions", &["agent_tool", "root_native_session_id"][..]),
         ("agent_tool_installations", &["agent_tool"][..]),
         ("ingest_sources", &["agent_tool"][..]),
@@ -343,6 +365,14 @@ struct RequiredObject {
 
 /// Objects the current format is made of, read off [`CURRENT_SCHEMA`] so a new
 /// table or index cannot be forgotten here.
+fn schema_parts() -> [&'static str; 3] {
+    [
+        CURRENT_SCHEMA,
+        crate::workspace::task_flow::SCHEMA,
+        crate::workspace::task_space::SCHEMA,
+    ]
+}
+
 fn required_objects() -> Vec<RequiredObject> {
     let mut out = Vec::new();
     for (marker, kind) in [
@@ -353,7 +383,10 @@ fn required_objects() -> Vec<RequiredObject> {
         ("CREATE VIEW IF NOT EXISTS ", "view"),
         ("CREATE TRIGGER IF NOT EXISTS ", "trigger"),
     ] {
-        for tail in CURRENT_SCHEMA.split(marker).skip(1) {
+        for tail in schema_parts()
+            .into_iter()
+            .flat_map(|ddl| ddl.split(marker).skip(1))
+        {
             if let Some(name) = tail.split(|c: char| c.is_whitespace() || c == '(').next() {
                 out.push(RequiredObject { kind, name });
             }
@@ -812,7 +845,9 @@ CREATE TABLE IF NOT EXISTS collaboration_requests (
 /// Create the current format. Only ever called for a completely empty file, so
 /// every `IF NOT EXISTS` here is a fresh creation.
 fn create(conn: &Connection) -> Result<()> {
-    conn.execute_batch(CURRENT_SCHEMA)?;
+    for ddl in schema_parts() {
+        conn.execute_batch(ddl)?;
+    }
     Ok(())
 }
 

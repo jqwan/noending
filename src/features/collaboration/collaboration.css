@@ -171,3 +171,8 @@
 }
 
 .detail-panel .collab-member-list { max-height: none; overflow: visible; }
+
+.collab-message:has(.collab-decision) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.collab-decision { align-self: center; opacity: 0; }
+.collab-message:hover .collab-decision, .collab-decision:focus-visible { opacity: 1; }
+@media (hover: none) { .collab-decision { opacity: 1; } }

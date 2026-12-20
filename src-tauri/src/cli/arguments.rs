@@ -532,6 +532,31 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     limit: options.number("limit", 50)?,
                 })
             }
+            "task" if action == "space" && (3..=4).contains(&words.len()) => {
+                let task = words.get(3).cloned();
+                let payload = match (options.take("input"), options.take("file")) {
+                    (Some(_), Some(_)) => return Err(invalid("--input 和 --file 只能使用一个")),
+                    (Some(text), None) => Some(serde_json::from_str(&text)?),
+                    (None, Some(path)) => {
+                        Some(serde_json::from_reader(std::fs::File::open(path)?)?)
+                    }
+                    (None, None) => None,
+                };
+                match words[2].as_str() {
+                    "read" => Command::TaskSpaceRead {
+                        query: payload.unwrap_or_else(
+                            || json!({"kind":if task.is_some() {"overview"} else {"changes"}}),
+                        ),
+                        task,
+                    },
+                    "write" => Command::TaskSpaceWrite {
+                        task: task.ok_or_else(|| invalid("需要任务 ID"))?,
+                        operation: payload
+                            .ok_or_else(|| invalid("请提供 --input JSON 或 --file FILE"))?,
+                    },
+                    _ => return Err(invalid("使用 task space read/write")),
+                }
+            }
             "task" if action == "item" && words.len() == 4 => {
                 let task = words[3].clone();
                 match words[2].as_str() {
@@ -812,7 +837,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "ne schedule pause ID --revision REV","ne schedule resume ID --revision REV","ne schedule trigger ID --revision REV","ne schedule delete ID --revision REV",
         ],
         Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
-        Some("task") => vec!["ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task list [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],
+        Some("task") => vec!["ne task space read [ID] [--input JSON | --file FILE]", "ne task space write ID (--input JSON | --file FILE)", "ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task list [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project rename ID --name TEXT", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],
         Some("summary") => vec!["ne summary context session|task|project ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session|task|project] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
         Some("runtime") => vec!["ne runtime list"],

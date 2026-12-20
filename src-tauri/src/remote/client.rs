@@ -45,6 +45,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
     }
     let keys: &[&str] = match (post, parts.as_slice()) {
         (false, ["sessions"]) => &["project_id", "limit"],
+        (false, ["tasks", _, "documents", _]) => &["version"],
         (false, ["tasks"]) => &["project_id"],
         (false, ["sessions", _, "messages"]) => &["before_ordinal", "after_ordinal", "limit"],
         (false, ["sessions", _, "mailbox"]) => &["cursor", "limit"],
@@ -233,3 +234,11 @@ pub(crate) async fn remote_client_request(
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn task_document_proxy_only_allows_versioned_reads() {
+    let path = "/tasks/t/documents/d";
+    assert!(validate(&format!("{path}?version=2"), false).is_ok());
+    assert!(validate(path, true).is_err());
+    assert!(validate(&format!("{path}?file=abc"), false).is_err());
+}

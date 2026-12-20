@@ -208,6 +208,10 @@ export const api = {
   getSessionContext: (sessionId: string) =>
     invoke<SessionContextView>("get_session_context", { sessionId }),
   /** Workstream 当前 Context + revision + 待更新状态。纯读取。 */
+  taskSpaceRead: <T,>(taskId: string, query: Record<string, unknown>) =>
+    invoke<T>("task_space_read", { taskId, query }),
+  taskSpaceWrite: (taskId: string, action: Record<string, unknown>, requestId: string) =>
+    invoke<{id?: string; version?: number; activity_id?: number}>("task_space_write", { taskId, action, requestId }),
   listTaskItems: (taskId: string) => invoke<import("./types").TaskItem[]>("list_task_items", { taskId }),
   createTaskItem: (taskId: string, content: import("./types").TaskItemCreate) =>
     invoke<import("./types").TaskItem>("create_task_item", { taskId, content }),

@@ -16,7 +16,7 @@ export default function TaskSubpageTabs({
   initialTitle?: string;
   navigate: (r: Route) => void;
 }) {
-  const detail = entry !== "collaboration";
+  const detail = !entry || entry === "detail";
   const go = (next: WorkstreamEntry) =>
     navigate({ view: "workstream", workstreamId, initialTitle, entry: next === "detail" ? undefined : next });
 
@@ -32,10 +32,14 @@ export default function TaskSubpageTabs({
       >
         <Icon name="info" />
       </button>
+      <button type="button" className={entry === "documents" ? "on" : ""}
+        aria-pressed={entry === "documents"} aria-label="共享文档" title="共享文档" onClick={() => go("documents")}>
+        <Icon name="file" />
+      </button>
       <button
         type="button"
-        className={!detail ? "on" : ""}
-        aria-pressed={!detail}
+        className={entry === "collaboration" ? "on" : ""}
+        aria-pressed={entry === "collaboration"}
         aria-label="协作室"
         title="协作室"
         onClick={() => go("collaboration")}

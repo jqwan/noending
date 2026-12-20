@@ -35,7 +35,7 @@ fn manages_projects(db: &Db, access: &Access, projects: &[String]) -> CliResult<
     Ok(true)
 }
 
-fn manages_task(db: &Db, access: &Access, task: &str) -> CliResult<bool> {
+pub(super) fn manages_task(db: &Db, access: &Access, task: &str) -> CliResult<bool> {
     if !access.task_details(task) {
         return Ok(false);
     }
@@ -45,6 +45,50 @@ fn manages_task(db: &Db, access: &Access, task: &str) -> CliResult<bool> {
     let projects =
         crate::storage::workstream_projects::project_ids_for_workstream(&db.read(), task)?;
     manages_projects(db, access, &projects)
+}
+
+/// Recheck the caller under the team guard and the task's IMMEDIATE write
+/// transaction. The appointment read cannot race a transfer or project merge.
+pub(crate) fn check_task_manager_locked(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    task: &str,
+    tx: &rusqlite::Connection,
+) -> crate::error::Result<bool> {
+    use crate::agent::{self, TeamPositionKind};
+    if !crate::workspace::task_items::can_execute(tx, task, session)? {
+        return Ok(false);
+    }
+    let Some(actor) = agent::session_agent_id_conn(tx, session)? else {
+        return Ok(false);
+    };
+    let team = agent::list_teams_locked(db, home)?;
+    let mut projects = std::collections::HashSet::new();
+    for seat in team
+        .teams
+        .iter()
+        .flat_map(|t| &t.positions)
+        .filter(|s| s.members.contains(&actor))
+    {
+        match (&seat.kind, seat.target_id.as_deref()) {
+            (TeamPositionKind::Chief, _) => return Ok(true),
+            (TeamPositionKind::TaskLead, Some(id)) if id == task => return Ok(true),
+            (TeamPositionKind::ProjectLead, Some(id)) => {
+                projects.insert(id);
+            }
+            _ => {}
+        }
+    }
+    let linked = crate::storage::workstream_projects::project_ids_for_workstream(tx, task)?;
+    for id in &linked {
+        if !projects.contains(id.as_str())
+            || crate::storage::agent_profiles::path_for_project(tx, id)?.is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(!linked.is_empty())
 }
 
 pub(crate) fn authorized_launch_directory(
@@ -161,7 +205,8 @@ impl Service {
             Show {
                 kind: Kind::Task, ..
             }
-            | TaskItems { .. } => return Ok(()),
+            | TaskItems { .. }
+            | TaskSpaceRead { .. } => return Ok(()),
             // These operations already bind their own session (including wakes and waits).
             MailboxPeers
             | MailboxList(_)
@@ -200,6 +245,23 @@ impl Service {
             | CreateTaskItem { task: id, .. }
             | UpdateTaskItem { task: id, .. } => require(manages_task(&self.db, &access, id)?),
             // Recheck before replaying a receipt, not just at the UPDATE.
+            TaskSpaceWrite { task, operation } => {
+                require(
+                    access.active_session
+                        && crate::workspace::task_items::can_execute(
+                            &self.db.read(),
+                            task,
+                            &access.session,
+                        )?,
+                )?;
+                super::task_space::check_operation(operation, || {
+                    manages_task(&self.db, &access, task)
+                })?;
+                if operation["kind"] == "decision" {
+                    require(access.can_cite_room(&self.db, operation)?)?;
+                }
+                Ok(())
+            }
             AppendTaskItemNote { task, .. } => require(crate::workspace::task_items::can_execute(
                 &self.db.read(),
                 task,

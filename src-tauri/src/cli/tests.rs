@@ -786,6 +786,189 @@ fn cli_global_search_filters_before_paging_and_excludes_retired_messages() {
 }
 
 #[test]
+fn task_decision_only_exposes_room_reference_to_its_run_members() {
+    let f = Fixture::managed();
+    let task = f.call(&["task", "create", "--title", "计划"]).unwrap()["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    f.db()
+        .write()
+        .execute(
+            "INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at)
+         VALUES('room',?1,'[]','now','now')",
+            [&task],
+        )
+        .unwrap();
+    f.db()
+        .write()
+        .execute_batch(
+            "INSERT INTO collaboration_runs(id,room_id,status,started_at)
+         VALUES('run','room','active','now');
+         INSERT INTO collaboration_messages(id,room_id,run_id,seq,kind,body,created_at)
+         VALUES('msg','room','run',7,'text','private conversation','now')",
+        )
+        .unwrap();
+    let decide = || {
+        f.call(&[
+            "task",
+            "space",
+            "write",
+            &task,
+            "--input",
+            r#"{"kind":"decision","text":"采用方案一","room_id":"room","message_seq":7}"#,
+        ])
+    };
+    let history = || {
+        f.call(&[
+            "task",
+            "space",
+            "read",
+            &task,
+            "--input",
+            r#"{"kind":"history"}"#,
+        ])
+        .unwrap()["activities"][0]["data"]
+            .clone()
+    };
+    assert_eq!(decide().unwrap_err().code, "permission_denied");
+    f.db()
+        .write()
+        .execute(
+            "INSERT INTO collaboration_run_members(run_id,session_id,wake_method)
+        VALUES('run','manager','terminal')",
+            [],
+        )
+        .unwrap();
+    decide().unwrap();
+    assert_eq!(history()["message_seq"], 7);
+    f.db()
+        .write()
+        .execute(
+            "DELETE FROM collaboration_run_members WHERE run_id='run'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(history(), json!({"text":"采用方案一"}));
+}
+
+#[test]
+fn cli_task_space_pages_the_latest_activity_and_recovers_committed_results() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::managed();
+    let create = |title| {
+        f.call(&["task", "create", "--title", title]).unwrap()["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = create("前端");
+    let b = create("服务");
+    let page = |after: i64| {
+        f.call(&[
+            "task",
+            "space",
+            "read",
+            "--input",
+            &json!({"kind":"changes","limit":1,"after":after}).to_string(),
+        ])
+        .unwrap()
+    };
+    let first = page(0);
+    assert_eq!(first["has_more"], true);
+    assert_eq!(first["items"][0]["id"], a);
+    let second = page(first["cursor"].as_i64().unwrap());
+    assert_eq!(second["has_more"], false);
+    assert_eq!(second["items"][0]["id"], b);
+    let cursor = second["cursor"].as_i64().unwrap();
+    assert_eq!(page(cursor)["items"], json!([]));
+    let config =
+        json!({"kind":"configure","priority":"urgent","criteria":"交付验收","status":"active"})
+            .to_string();
+    let args = [
+        "task",
+        "space",
+        "write",
+        &a,
+        "--request-id",
+        "configure-once",
+        "--input",
+        &config,
+    ];
+    let reply = f.call(&args).unwrap();
+    let info = f.call(&["task", "space", "read", &a]).unwrap();
+    assert_eq!(info["criteria"], "交付验收");
+    assert_eq!(page(cursor)["items"][0]["priority"], "urgent");
+
+    // Recreate the crash window after SQL commit and before receipt finalization.
+    let path = f
+        .home
+        .runtime_dir
+        .join("cli-requests/sessions")
+        .join(format!("{:x}", Sha256::digest(b"manager")))
+        .join(format!("{:x}.json", Sha256::digest(b"configure-once")));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["result"] = Value::Null;
+    std::fs::write(&path, record.to_string()).unwrap();
+    let found = f.call(&["request", "show", "configure-once"]).unwrap();
+    assert_eq!(found["status"], "completed");
+    assert_eq!(
+        found["response"]["data"]["activity_id"],
+        reply["activity_id"]
+    );
+    assert_eq!(f.call(&args).unwrap(), reply);
+    let mut conflict = args;
+    conflict[3] = &b;
+    assert_eq!(f.call(&conflict).unwrap_err().code, "request_conflict");
+    assert_eq!(page(cursor)["cursor"], reply["activity_id"]);
+
+    let path = f.root.join("action.json");
+    std::fs::write(
+        &path,
+        json!({"kind":"save_document","title":"计划","body":"# 方案\n可验收","item_ids":[]})
+            .to_string(),
+    )
+    .unwrap();
+    let doc = f
+        .call(&[
+            "task",
+            "space",
+            "write",
+            &a,
+            "--file",
+            path.to_str().unwrap(),
+        ])
+        .unwrap();
+    assert_eq!(doc["version"], 1);
+    let docs = f
+        .call(&[
+            "task",
+            "space",
+            "read",
+            &a,
+            "--input",
+            r#"{"kind":"documents","search":"验收"}"#,
+        ])
+        .unwrap();
+    assert_eq!(docs["items"][0]["id"], doc["id"]);
+    assert!(docs["items"][0].get("body").is_none());
+    f.call(&["task", "archive", &a]).unwrap();
+    assert_eq!(page(cursor)["items"][0]["visibility"], "archived");
+    assert_eq!(f.call(&args).unwrap_err().code, "permission_denied");
+    assert!(f
+        .call(&[
+            "task",
+            "space",
+            "read",
+            &a,
+            "--input",
+            r#"{"kind":"changes"}"#
+        ])
+        .is_err());
+    assert!(f.call(&["task", "space", "write", &a]).is_err());
+}
+
+#[test]
 fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     let mut f = Fixture::managed();
     let task = f
@@ -814,12 +997,11 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
         "--request-id",
         "task-patch",
     ];
-    let updated = f.call(&args).unwrap();
-    f.call(&args).unwrap();
-    assert_eq!(updated["task"]["title"], "NewTaskMarker");
-    assert_eq!(updated["task"]["description"], "KeepDescriptionMarker");
-    assert_eq!(updated["task"]["visibility"], "archived");
-    assert_eq!(updated["task"]["created_at"], task["task"]["created_at"]);
+    assert!(f.call(&args[..5]).is_err());
+    assert_eq!(
+        f.db().get_workstream(tid).unwrap().unwrap().title,
+        "OldTaskMarker"
+    );
     assert!(f.call(&["task", "list"]).unwrap()["items"]
         .as_array()
         .unwrap()
@@ -828,6 +1010,16 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
         f.call(&["task", "list", "--scope", "archived"]).unwrap()["items"][0]["id"],
         tid
     );
+    assert_eq!(
+        f.call(&["task", "unarchive", tid]).unwrap()["task"]["visibility"],
+        "normal"
+    );
+    let updated = f.call(&args).unwrap();
+    f.call(&args).unwrap();
+    assert_eq!(updated["task"]["title"], "NewTaskMarker");
+    assert_eq!(updated["task"]["description"], "KeepDescriptionMarker");
+    assert_eq!(updated["task"]["visibility"], "normal");
+    assert_eq!(updated["task"]["created_at"], task["task"]["created_at"]);
     assert!(f.call(&["task", "update", tid, "--title", " "]).is_err());
     assert_eq!(
         f.call(&["task", "update", tid]).unwrap_err().code,
@@ -838,11 +1030,7 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
     let task = f.db().get_workstream(tid).unwrap().unwrap();
     assert_eq!(task.title, "NewTaskMarker");
     assert_eq!(task.description, "");
-    assert_eq!(task.visibility, "archived");
-    assert_eq!(
-        f.call(&["task", "unarchive", tid]).unwrap()["task"]["visibility"],
-        "normal"
-    );
+    assert_eq!(task.visibility, "normal");
     assert_eq!(f.call(&["task", "list"]).unwrap()["items"][0]["id"], tid);
 
     let agent_messages = f.call(&["session", "messages", &sid]).unwrap();

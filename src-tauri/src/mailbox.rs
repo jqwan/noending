@@ -147,7 +147,7 @@ pub(crate) fn read_with_context(
 
 // As with peer: and collaboration-invite:, only the local writer mints these
 // opaque message IDs. No parsing of user-controlled prose or persisted roles.
-fn reference(id: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn reference(id: &str) -> Option<(&str, Option<&str>)> {
     let (_, rest) = id.strip_prefix("assignment:")?.split_once(':')?;
     let (task, item) = rest.split_once(':')?;
     Some((task, (!item.is_empty()).then_some(item)))

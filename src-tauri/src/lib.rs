@@ -132,7 +132,10 @@ pub fn run() {
                     &home,
                     state.db.clone(),
                     move |command, sender| session_control::dispatch(&handle, command, sender.as_deref()),
-                    move || commands::notify_mailbox_changed(&mailbox_handle),
+                    move || {
+                        commands::notify_mailbox_changed(&mailbox_handle);
+                        let _ = mailbox_handle.emit("cli-data-changed", ());
+                    },
                 )?;
                 app.manage(host);
                 #[cfg(any(windows, target_os="macos"))]
@@ -299,6 +302,8 @@ pub fn run() {
             commands::get_default_tool,
             // Explicit summary reads and user-triggered extraction.
             commands::get_session_context,
+            commands::workstream::task_space_read,
+            commands::workstream::task_space_write,
             commands::workstream::list_task_items,
             commands::workstream::create_task_item,
             commands::workstream::update_task_item,

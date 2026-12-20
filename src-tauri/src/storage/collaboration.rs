@@ -17,6 +17,55 @@ fn invitation_text(task_id: &str, room_id: &str, run_id: &str) -> String {
     )
 }
 
+/// Execute in the cutover transaction before deleting the old rooms. The
+/// original writer used random IDs, inserting terminal invitations between
+/// the start of the run and its first notice. Never match prose on delivery.
+pub fn retire_legacy_invitations(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT r.task_id,r.id,u.id,u.started_at,e.created_at,b.id,b.created_at,b.body
+         FROM collaboration_rooms r
+         JOIN collaboration_runs u ON u.room_id=r.id
+         JOIN collaboration_run_members m ON m.run_id=u.id AND m.wake_method='terminal'
+         JOIN collaboration_messages e ON e.room_id=r.id AND e.run_id=u.id AND e.kind='start' AND e.sender_session_id IS NULL
+         JOIN mailbox_messages b ON b.recipient_session_id=m.session_id
+           AND b.sender_session_id IS NULL AND length(b.id)=36
+           AND julianday(b.created_at) BETWEEN julianday(u.started_at) AND julianday(e.created_at)",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut ids = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let field = |i: usize| row.get::<_, String>(i);
+        let id = field(5)?;
+        // SQLite date functions round to milliseconds. Confirm exact order
+        // so that a later copy of a genuine invitation remains ordinary mail.
+        let time = |i| field(i).map(|s| chrono::DateTime::parse_from_rfc3339(&s).ok());
+        if let (Some(start), Some(sent), Some(end)) = (time(3)?, time(6)?, time(4)?) {
+            if start <= sent && sent <= end && uuid::Uuid::parse_str(&id).is_ok() {
+                let (task, room, run, body) = (field(0)?, field(1)?, field(2)?, field(7)?);
+                let first_version = format!(
+                    "[NoEnding 协作室] 任务 {task}｜房间 {room}｜运行 {run}\n\
+                     请先阅读 noending 技能的协作参考，再加入本次运行并按技能规则持续监听。"
+                );
+                if body == invitation_text(&task, &room, &run) || body == first_version {
+                    ids.insert(id);
+                }
+            }
+        }
+    }
+    if !ids.is_empty() {
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=(
+                 SELECT json_group_array(value) FROM (
+                    SELECT value FROM json_each(settings.value)
+                    UNION SELECT value FROM json_each(?2)
+                 )
+             )",
+            params![mailbox::RETIRED_INVITES, serde_json::to_string(&ids)?],
+        )?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SelectedMember {
     pub session_id: String,
@@ -643,10 +692,15 @@ impl Db {
                     params![run_id, member.session_id, member.wake_method],
                 )
                 .map_err(crate::error::AppError::from)?;
-                let mut mail_id = new_id();
-                if member.wake_method == WAKE_DESKTOP {
-                    mail_id.insert_str(0, mailbox::DESKTOP_COLLABORATION_INVITE_PREFIX);
-                }
+                let mail_id = if member.wake_method == WAKE_DESKTOP {
+                    format!(
+                        "{}{}",
+                        mailbox::DESKTOP_COLLABORATION_INVITE_PREFIX,
+                        new_id()
+                    )
+                } else {
+                    format!("{}{run_id}:{}", mailbox::TERMINAL_INVITE_PREFIX, new_id())
+                };
                 mailbox::insert_message(tx, &mail_id, &member.session_id, None, &invite)?;
             }
             let notice_body = serde_json::json!({

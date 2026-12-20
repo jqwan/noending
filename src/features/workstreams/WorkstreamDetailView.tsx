@@ -21,7 +21,12 @@ import {
 } from "../../types";
 import type { Route, WorkstreamEntry } from "../../app/routes";
 import CollaborationSummary from "../collaboration/CollaborationSummary";
-import TaskItems from "./TaskItems";
+import TaskAction from "./TaskAction";
+import TaskFlow from "./TaskFlow";
+import TaskDocuments from "./TaskDocuments";
+import { useOverview } from "./taskSpace";
+import { ReadFailure } from "../../components/ActionDialog";
+import { viewState } from "../../hooks/useViewState";
 import TaskSubpageTabs from "./TaskSubpageTabs";
 import CollaborationRoomView from "../collaboration/CollaborationRoomView";
 
@@ -42,6 +47,8 @@ export default function WorkstreamDetailView({
   navigate: (r: Route) => void;
   goBack: (fallback?: Route) => void;
 }) {
+  const { data: task, error: overviewError, refresh: retryOverview } = useOverview(workstreamId);
+  const [citation, setCitation] = useState<{taskId:string; room_id:string; message_seq:number}>();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const currentWorkstreamId = useRef(workstreamId);
@@ -108,7 +115,7 @@ export default function WorkstreamDetailView({
 
 
   // 同 SessionDetailView：加载态也要渲染 PageHeader，否则整条标题栏会先消失再补回来。
-  if (!ctx) {
+  if (!ctx || ctx.workstream.id !== workstreamId) {
     if (loadError === "") {
       return (
         <div className="main task-detail" role="status">
@@ -219,6 +226,10 @@ export default function WorkstreamDetailView({
   const archived = workstream.visibility === "archived";
   // 一个 Workstream 可以关联多个 Project
   const projectRows=ctx.projects;
+  const openDoc = (id: string, version?: number) => {
+    viewState.set("task.doc." + workstream.id, { id, version });
+    navigate({ view: "workstream", entry: "documents", workstreamId: workstream.id, initialTitle: workstream.title });
+  };
 
   return (
     <DetailPanelProvider kind={entry === "collaboration" ? "collaboration" : "task"}><div className="main detail-page task-detail">
@@ -232,10 +243,10 @@ export default function WorkstreamDetailView({
             />}
         actions={
           <>
-            <button className="btn ghost icon-button" title="编辑任务" aria-label="编辑任务"
+            {!archived && <button className="btn ghost icon-button" title="编辑任务" aria-label="编辑任务"
               onClick={openEditor}>
               <Icon name="edit" />
-            </button>
+            </button>}
             <PageActionMenu busy={busy}>
               {!archived ? (
                 <PopupMenuItem role="menuitem" title="归档任务并停止正在进行的协作" onClick={() => setConfirmArchive(true)}>
@@ -266,15 +277,16 @@ export default function WorkstreamDetailView({
           archived={archived}
           navigate={navigate}
           showChat={entry === "collaboration"}
+          onDecision={task && !archived ? (room_id, message_seq) => setCitation({taskId:workstream.id, room_id, message_seq}) : undefined}
           detailsPanel={<><DetailSection sectionId="properties" label="任务信息" title={<>
               <Icon name="info" />
               <span>任务信息</span>
             </>}>
 
             <DetailFields>
-            <Field label="状态"><span className="badge">{archived ? "已归档" : "未归档"}</span></Field>
+            <Field label="归档状态"><span className="badge">{archived ? "已归档" : "未归档"}</span></Field>
             <Field label="创建时间">{formatDate(workstream.created_at)}</Field>
-            <Field label="最近更新">{timeAgo(workstream.updated_at)}</Field>
+            <Field label="最近更新">{timeAgo(task?.updated_at ?? workstream.updated_at)}</Field>
             </DetailFields>
           </DetailSection>
           <TargetAppointmentSection key={workstream.id} kind="task_lead" targetId={workstream.id} navigate={navigate} />
@@ -312,6 +324,11 @@ export default function WorkstreamDetailView({
               </div>
             </Field>
           </DetailIdentifiers></>}>
+          {overviewError && <ReadFailure message={"读取任务动态失败。" + overviewError} retry={retryOverview}/>}
+          {entry === "documents"
+            ? <TaskDocuments key={workstream.id} task={task} taskId={workstream.id} archived={archived} />
+            : <>
+          <TaskFlow id={workstream.id} key={workstream.id} task={task} archived={archived} navigate={navigate} openDoc={openDoc}>
           <DetailSection sectionId="description" label="任务描述" title={<>
                 <Icon name="tasks" />
                 <span>任务描述</span>
@@ -324,11 +341,15 @@ export default function WorkstreamDetailView({
             ) : (
               <div className="detail-empty">还没有描述。</div>
             )}
+            {task?.criteria && <div className="flow-wrap"><b>验收标准</b><div className="detail-description">{task.criteria}</div></div>}
           </DetailSection>
-<TaskItems key={workstream.id} taskId={workstream.id} />
-<CollaborationSummary key={`summary-${workstream.id}`} taskId={workstream.id} />
+          </TaskFlow>
+          <CollaborationSummary key={`summary-${workstream.id}`} taskId={workstream.id} />
+          </>}
         </CollaborationRoomView>
 
+      {citation?.taskId === workstream.id && task && !archived && <TaskAction kind="decision" task={task}
+        citation={{room_id:citation.room_id,message_seq:citation.message_seq}} onClose={() => setCitation(undefined)}/>}
       {projectPickerOpen && (
         <ProjectPickerModal
           initialSelectedIds={projectRows.map((p) => p.id)}
@@ -371,7 +392,7 @@ export default function WorkstreamDetailView({
         <Modal title="永久删除这项任务？" onClose={() => { if (!busy) setConfirmPurge(false); }}>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>不可撤销</div>
           <p style={{ margin: "0 0 12px", maxWidth: "72ch" }}>
-            确定要永久删除 <b>{workstream.title}</b> 吗？任务本身、项目关联、任务条目和协作数据会被删除，会话及其历史会保留。
+            确定要永久删除 <b>{workstream.title}</b> 吗？任务本身、项目关联、事项、活动记录、文档及所有版本、协作数据会被删除，会话及其历史会保留。
           </p>
           <DialogActions>
             <button className="btn" onClick={() => setConfirmPurge(false)} disabled={busy}>取消</button>

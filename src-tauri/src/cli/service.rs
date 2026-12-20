@@ -196,6 +196,15 @@ pub(crate) enum Command {
         cursor: Option<String>,
         limit: usize,
     },
+    TaskSpaceRead {
+        task: Option<String>,
+        query: Value,
+    },
+    TaskSpaceWrite {
+        task: String,
+        // The wire enum already uses "action" as its discriminator.
+        operation: Value,
+    },
     TaskItems {
         task: String,
     },
@@ -270,6 +279,8 @@ impl Command {
                 | Messages(_)
                 | Summary { .. }
                 | SearchSummaries { .. }
+                | TaskSpaceRead { .. }
+                | TaskSpaceWrite { .. }
                 | TaskItems { .. }
                 | TaskProjects { .. }
                 | CreateTask { .. }
@@ -320,6 +331,7 @@ impl Command {
                 | Self::RoomJoin { .. }
                 | Self::RoomAck { .. }
                 | Self::RoomLeave { .. }
+                | Self::TaskSpaceWrite { .. }
                 | Self::CreateTaskItem { .. }
                 | Self::UpdateTaskItem { .. }
                 | Self::AppendTaskItemNote { .. }
@@ -1026,9 +1038,19 @@ impl Service {
                     limit,
                 )
             }
+            Command::TaskSpaceRead { task, query } => self.task_space_read(task.as_deref(), &query),
+            Command::TaskSpaceWrite { .. } => Err(CliError::new(
+                "invalid_arguments",
+                "任务空间写入需要请求编号",
+            )),
             Command::TaskItems { task } => self.read_task(&task, true),
             Command::CreateTaskItem { task, content } => Ok(serde_json::to_value(
-                crate::workspace::task_items::create(&self.db, &task, content)?,
+                crate::workspace::task_items::create_from_session(
+                    &self.db,
+                    &task,
+                    content,
+                    &self.verified_session(None)?,
+                )?,
             )?),
             Command::UpdateTaskItem {
                 task,
@@ -1037,7 +1059,12 @@ impl Service {
                 patch,
             } => Ok(serde_json::to_value(
                 crate::workspace::task_items::update_from_session(
-                    &self.db, &task, &item_id, revision, patch,
+                    &self.db,
+                    &task,
+                    &item_id,
+                    revision,
+                    patch,
+                    &self.verified_session(None)?,
                 )?,
             )?),
             Command::AppendTaskItemNote {
@@ -1058,11 +1085,12 @@ impl Service {
                 description,
                 projects,
             } => {
-                let task = crate::workspace::workstream::create_workstream(
+                let task = crate::workspace::workstream::create_workstream_from_session(
                     &self.db,
                     &title,
                     &description,
                     &projects,
+                    &self.verified_session(None)?,
                 )?;
                 Ok(json!({"task":task}))
             }
@@ -1078,11 +1106,12 @@ impl Service {
                     ));
                 }
                 self.require(Kind::Task, &id)?;
-                let task = crate::workspace::workstream::update_workstream_fields(
+                let task = crate::workspace::workstream::update_workstream_fields_from_session(
                     &self.db,
                     &id,
                     title.as_deref(),
                     description.as_deref(),
+                    &self.verified_session(None)?,
                 )?;
                 Ok(json!({"task":task}))
             }
@@ -1091,9 +1120,17 @@ impl Service {
                 let value = match kind {
                     Kind::Task => {
                         let task = if archived {
-                            crate::workspace::workstream::archive_workstream(&self.db, &id)?
+                            crate::workspace::workstream::archive_workstream_from_session(
+                                &self.db,
+                                &id,
+                                &self.verified_session(None)?,
+                            )?
                         } else {
-                            crate::workspace::workstream::restore_workstream(&self.db, &id)?
+                            crate::workspace::workstream::restore_workstream_from_session(
+                                &self.db,
+                                &id,
+                                &self.verified_session(None)?,
+                            )?
                         };
                         json!({"task":task})
                     }
@@ -1112,7 +1149,12 @@ impl Service {
                 Ok(json!({"items":self.visible_task_projects(&id)?}))
             }
             Command::SetTaskProjects { id, projects } => {
-                crate::workspace::workstream::set_workstream_projects(&self.db, &id, &projects)?;
+                crate::workspace::workstream::set_workstream_projects_from_session(
+                    &self.db,
+                    &id,
+                    &projects,
+                    &self.verified_session(None)?,
+                )?;
                 Ok(json!({"items":self.visible_task_projects(&id)?}))
             }
         }
@@ -1211,6 +1253,35 @@ impl Service {
         };
         let session = self.verified_session(None)?;
         let payload = serde_json::to_vec(&command)?;
+        if let Command::TaskSpaceWrite { task, operation } = command {
+            use sha2::{Digest, Sha256};
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(&task, &operation))?)
+            );
+            return super::receipts::execute_task(
+                &self.home,
+                &self.db,
+                &session,
+                id,
+                &payload,
+                digest,
+                || {
+                    let access = self.access()?;
+                    access.require(access.session == session && access.active_session)?;
+                    let manager = super::authority::manages_task(&self.db, &access, &task)?;
+                    Ok(crate::workspace::task_space::write(
+                        &self.db,
+                        &task,
+                        &operation,
+                        Some(&session),
+                        manager,
+                        id,
+                        &self.home,
+                    )?)
+                },
+            );
+        }
         super::receipts::execute_for(&self.home, id, Some(&session), &payload, || {
             self.execute(command)
         })
@@ -1231,6 +1302,14 @@ impl Service {
                 json!({"kind":kind,"id":id,"summary":view.summary,"revision":view.context_revision,"updated_at":view.updated_at,"pending":view.pending,"freshness":view.freshness,"pending_sessions":view.pending_sessions,"pending_session_summaries":view.pending_session_summaries})
             }
         })
+    }
+    pub(super) fn assigned_tasks(&self, access: &super::access::Access) -> CliResult<Vec<String>> {
+        let mut assigned = match access.responsible_agent_id() {
+            Some(id) => crate::agent::responsibility_task_ids(&self.db, &self.home, id)?,
+            None => Vec::new(),
+        };
+        assigned.retain(|id| access.task_details(id));
+        Ok(assigned)
     }
     fn object_query(
         &self,
@@ -1269,12 +1348,7 @@ impl Service {
         let visible = access.scoped_ids(filters.kind);
         let all_tasks = filters.kind == Kind::Task && access.active_session && !filters.assigned;
         let objects = if filters.assigned {
-            let mut assigned = match access.responsible_agent_id() {
-                Some(id) => crate::agent::responsibility_task_ids(&self.db, &self.home, id)?,
-                None => Vec::new(),
-            };
-            assigned.retain(|id| visible.contains(id));
-            json!(assigned)
+            json!(self.assigned_tasks(access)?)
         } else if all_tasks {
             Value::Null
         } else {

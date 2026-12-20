@@ -252,6 +252,10 @@ export interface Workstream {
 
 /** Card view for Home / Workstreams pages (backend: list_workstream_cards). */
 export interface WorkstreamCardData {
+  status?: import("./features/workstreams/taskSpace").TaskStatus;
+  priority?: import("./features/workstreams/taskSpace").Priority;
+  due_at?: string | null;
+  counts?: {total: number; completed: number; blocked: number; review: number};
   id: string;
   projects: WorkstreamProject[];
   title: string;

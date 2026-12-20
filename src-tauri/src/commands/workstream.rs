@@ -135,6 +135,8 @@ pub struct WorkstreamCardView {
     pub projects: Vec<workstream::WorkstreamProject>,
     /// Latest summary or task item activity.
     pub last_activity_at: Option<String>,
+    #[serde(flatten)]
+    pub flow: crate::workspace::task_space::Card,
 }
 
 pub(crate) fn later_ts(a: &Option<String>, b: &Option<String>) -> Option<String> {
@@ -194,8 +196,10 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
             |r| r.get(0),
         )?;
         // The sort falls back to updated_at for tasks without work activity.
-        let last_activity_at = later_ts(&summary_activity, &item_activity);
+        let (flow, latest) = crate::workspace::task_space::card(&db.read(), &w.id)?;
+        let last_activity_at = later_ts(&later_ts(&summary_activity, &item_activity), &latest);
         cards.push(WorkstreamCardView {
+            flow,
             projects,
             last_activity_at,
             workstream: w,
@@ -219,7 +223,7 @@ pub fn list_task_items(
     task_id: String,
 ) -> Result<Vec<crate::workspace::task_items::TaskItem>> {
     with_db(&state, |db| {
-        crate::workspace::task_items::list(db, &task_id)
+        crate::workspace::task_items::editable(&db.read(), &task_id)
     })
 }
 #[tauri::command]
@@ -254,4 +258,38 @@ pub fn delete_task_item(
     with_db(&state, |db| {
         crate::workspace::task_items::delete(db, &task_id, &item_id, revision)
     })
+}
+
+#[tauri::command(async)]
+pub fn task_space_read(
+    state: State<AppState>,
+    task_id: String,
+    query: serde_json::Value,
+) -> Result<serde_json::Value> {
+    crate::workspace::task_space::read(&state.db, &task_id, &query, None, true)
+}
+
+#[tauri::command(async)]
+pub fn task_space_write(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    task_id: String,
+    action: serde_json::Value,
+    request_id: String,
+) -> Result<serde_json::Value> {
+    let home =
+        super::noending_home(&app).ok_or_else(|| crate::error::other("NoEnding Home 未初始化"))?;
+    let result = crate::workspace::task_space::write(
+        &state.db,
+        &task_id,
+        &action,
+        None,
+        true,
+        &request_id,
+        &home,
+    )?;
+    if result["notification"] == "sent" {
+        super::notify_mailbox_changed(&app);
+    }
+    Ok(result)
 }

@@ -211,6 +211,94 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     assert_eq!(read["sender_session_id"], "reply");
     assert_eq!(read["body"], "已核对任务");
     assert_eq!(sent["message_id"], message);
+    // Follow the live deferred route, using the original transport identities.
+    let task = &task["task"]["id"];
+    let item=chief.ok("workspace_write",json!({"name":"task_item_create","arguments":{"task":task,"content":{"title":"联调","description":"完整细节"}}}));
+    let item = &item["id"];
+    let read =
+        |query: Value| json!({"name":"task_space_read","arguments":{"task":task,"query":query}});
+    let changes = |view: &str| json!({"name":"task_space_read","arguments":{"query":{"kind":"changes","view":view}}});
+    let write = |action: Value| json!({"name":"task_space_write","arguments":{"task":task,"action":action}});
+    let overview = read(json!({"kind":"overview"}));
+    assert_eq!(
+        reply.call("workspace_write", overview.clone())["error"]["code"],
+        "invalid_arguments"
+    );
+    let initial = reply.ok("workspace_read", overview.clone());
+    assert!(initial["items"][0].get("description").is_none());
+    assert_eq!(initial["items"][0].get("executor_id"), Some(&Value::Null));
+    let mut claim =
+        write(json!({"kind":"claim","item_id":item,"assignment_version":0,"executor_id":null}));
+    assert_eq!(
+        reply.call("workspace_read", claim.clone())["error"]["code"],
+        "invalid_arguments"
+    );
+    claim["request_id"] = json!("claim");
+    let mut forged = claim.clone();
+    forged["arguments"]["action"]["session_id"] = json!("chief");
+    assert_eq!(
+        reply.call("workspace_write", forged)["error"]["code"],
+        "invalid_arguments"
+    );
+    let result = reply.ok("workspace_write", claim.clone());
+    assert_eq!(reply.ok("workspace_write", claim), result);
+    let current = reply.ok(
+        "workspace_read",
+        read(json!({"kind":"overview","item_id":item})),
+    );
+    assert_eq!(current["items"][0]["description"], "完整细节");
+    assert_eq!(current["items"][0]["executor_id"], "reply");
+    assert_eq!(
+        reply.ok("workspace_read", changes("executing"))["items"][0]["id"],
+        *task
+    );
+    assert_eq!(
+        chief.ok("workspace_read", changes("executing"))["items"],
+        json!([])
+    );
+    let submission = reply.ok(
+        "workspace_write",
+        write(json!({"kind":"submit","item_id":item,"version":"a1","text":"已交付"})),
+    );
+    let review = write(
+        json!({"kind":"review","item_id":item,"submission_id":submission["activity_id"],"approved":true,"text":"通过"}),
+    );
+    assert_eq!(
+        reply.call("workspace_write", review.clone())["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        reply.ok("workspace_read", changes("review"))["items"],
+        json!([])
+    );
+    assert_eq!(
+        chief.ok("workspace_read", changes("review"))["items"][0]["id"],
+        *task
+    );
+    assert_eq!(chief.ok("workspace_write", review)["notification"], "sent");
+    assert_eq!(
+        chief.ok("workspace_read", changes("review"))["items"],
+        json!([])
+    );
+    let history = reply.ok(
+        "workspace_read",
+        read(json!({"kind":"history","after":initial["cursor"]})),
+    );
+    let rows = history["activities"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["session_id"], "reply");
+    assert_eq!(rows[2]["session_id"], "chief");
+    assert!(rows[2]["session_name"].is_null());
+    let full = reply.ok(
+        "workspace_read",
+        read(json!({"kind":"overview","item_id":item})),
+    );
+    assert_eq!(full["items"][0]["review"]["session_id"], "chief");
+    assert!(full["items"][0]["review"]["session_name"].is_null());
+    assert_eq!(
+        reply.ok("workspace_read", overview)["counts"]["completed"],
+        1
+    );
     chief.finish();
     reply.finish();
     assert!(!fixture.home.root.join("wrong-home").exists());
@@ -1157,10 +1245,11 @@ fn active_sessions_can_list_tasks_and_read_summaries_without_management_or_room_
     );
     let mut merged = expected.clone();
     merged.push("汇总".into());
-    assert_eq!(
-        manager.ok("task_item_update", update(4, json!(merged)))["revision"],
-        5
-    );
+    let result = manager.ok("task_item_update", update(4, json!(merged)));
+    assert_eq!(result["revision"], 5);
+    // The editable lines precede the immutable signed activity stream.
+    merged.rotate_right(1);
+    assert_eq!(result["details"], json!(merged));
 
     // A successful receipt is not authorization to execute or replay after archival.
     let denied = |worker: &mut Client| {
@@ -1594,6 +1683,16 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         client.ok("object_list", json!({"kind":"task","assigned":true}))["items"],
         json!([listed_task(&cross["task"])])
     );
+    let assigned = json!({"query":{"kind":"changes","view":"assigned"}});
+    assert_eq!(
+        client.ok("task_space_read", assigned.clone())["items"][0]["id"],
+        *cross_id
+    );
+    let configure = json!({"task":cross_id,"action":{"kind":"configure","priority":"high"},"request_id":"cross-configure"});
+    assert_eq!(
+        client.call("task_space_write", configure.clone())["error"]["code"],
+        "permission_denied"
+    );
     let local = client.ok("task_create", create);
     let local_id = local["task"]["id"].as_str().unwrap();
     client.ok(
@@ -1647,7 +1746,12 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     change("project_lead", Some(&other.project_id), true);
     client.ok("object_archive", archive(false));
     let item = client.ok("task_item_create", item_args.clone());
+    let receipt = client.ok("task_space_write", configure.clone());
     change("project_lead", Some(&other.project_id), false);
+    assert_eq!(
+        client.call("task_space_write", configure.clone())["error"]["code"],
+        "permission_denied"
+    );
     let note = client.ok(
         "task_item_note",
         json!({"task":cross_id,"item_id":item["id"],"text":"已复核"}),
@@ -1679,7 +1783,9 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         )["items"],
         json!([])
     );
+    assert_eq!(client.ok("task_space_read", assigned)["items"], json!([]));
     change("task_lead", Some(cross_id.as_str().unwrap()), true);
+    assert_eq!(client.ok("task_space_write", configure), receipt);
     assert_eq!(
         client.ok("session_permissions", json!({"task":cross_id}))["task"]["archive"],
         true

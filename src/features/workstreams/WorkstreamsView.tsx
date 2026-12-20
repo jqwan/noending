@@ -13,7 +13,8 @@ import Icon from "../../components/Icon";
 import CustomSelect from "../../components/CustomSelect";
 import { Modal, timeAgo } from "../../components/common";
 import { showToast } from "../../components/Toast";
-import WorkstreamCard, { cardSummaryLine } from "./WorkstreamCard";
+import { options, taskStatus } from "./taskSpace";
+import WorkstreamCard, { cardSummaryLine, TaskStats } from "./WorkstreamCard";
 import WorkstreamFormModal from "./WorkstreamFormModal";
 import { useWorkstreamCards } from "./useWorkstreamCards";
 import { type WorkstreamCardData } from "../../types";
@@ -40,6 +41,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const { cards, refresh, loadError } = useWorkstreamCards();
   const [query, setQuery] = useViewState("workstreams.query", "");
   const [sort, setSort] = useViewPreference<SortKey>("workstreams.sort", "recent", preferenceValues("recent", "created", "name"));
+  const [status, setStatus] = useViewState("workstreams.status", "all");
   const [projectId, setProjectId] = useViewState("workstreams.projectId", "all");
   const [viewMode, setViewMode] = useViewPreference<"cards" | "list">("workstreams.viewMode", "cards", preferenceValues("cards", "list"));
   const [creatingWs, setCreatingWs] = useState(false);
@@ -64,10 +66,11 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   }, [cards]);
 
   const filtersActive =
-    query.trim() !== "" || projectId !== "all";
+    query.trim() !== "" || status !== "all" || projectId !== "all";
 
   const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
-      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode]);
+      .filter(c => status === "all" || c.status === status)
+      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status]);
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("workstream", query, cards, candidateIds);
   const list = useMemo(() => {
@@ -148,6 +151,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const clearFilters = () => {
     setQuery("");
     setProjectId("all");
+    setStatus("all");
   };
 
   const scrollRef = useViewScroll("workstreams.scroll", cards !== null);
@@ -207,6 +211,11 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                     { value: "none", label: "无项目" },
                   ]}
                 />
+              </div>
+              <div className="ws-control">
+                <span className="muted small">状态</span>
+                <CustomSelect value={status} onChange={setStatus} ariaLabel="筛选状态"
+                  options={[{ value: "all", label: "全部状态" }, ...options(taskStatus)]} />
               </div>
               <div className="ws-control">
                 <span className="muted small">排序</span>
@@ -304,7 +313,8 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                         <span>{c.title}</span>
                         {c.visibility === "archived" && <span className="badge warn">已归档</span>}
                       </div>
-                      <div className="task-list-meta">
+                      <div className="task-list-meta flow-card-stats">
+                        <TaskStats card={c} />
                         {c.projects.map((p) => (
                           <span key={p.id} title={p.name} className="task-list-project">
                             <Icon name="project" />
@@ -340,7 +350,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
         <Modal title="永久删除这项任务？" onClose={() => { if (!taskActionId) setPurgeTarget(null); }}>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>不可撤销</div>
           <p style={{ margin: "0 0 12px", maxWidth: "72ch" }}>
-            确定要永久删除 <b>{purgeTarget.title}</b> 吗？任务本身、项目关联、任务条目和协作数据会被删除，会话及其历史会保留。
+            确定要永久删除 <b>{purgeTarget.title}</b> 吗？任务本身、项目关联、事项、活动记录、文档及所有版本、协作数据会被删除，会话及其历史会保留。
           </p>
           <DialogActions>
             <button className="btn" onClick={() => setPurgeTarget(null)} disabled={Boolean(taskActionId)}>取消</button>

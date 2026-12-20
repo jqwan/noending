@@ -69,6 +69,7 @@ export default function CollaborationRoomView({
   showChat = true,
   children,
   detailsPanel,
+  onDecision,
 }: {
   taskId: string;
   taskTitle: string;
@@ -77,6 +78,7 @@ export default function CollaborationRoomView({
   navigate: (route: Route) => void;
   showChat?: boolean;
   children?: ReactNode;
+  onDecision?: (roomId: string, seq: number) => void;
   detailsPanel?: ReactNode;
 }) {
   const { room, roomLoading, messages, loading, error, refreshRoom, loadAll, loadLatest, setRoom } =
@@ -333,6 +335,7 @@ export default function CollaborationRoomView({
           userLabel={teamCatalog?.teams[0]?.labels?.user}
           key={taskId}
           messages={messages}
+          onDecision={config && onDecision ? seq => onDecision(config.id, seq) : undefined}
           sending={busy}
           draft={draft}
           onDraftChange={setDraft}

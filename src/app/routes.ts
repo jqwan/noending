@@ -15,7 +15,7 @@ export type WorkstreamScope = "unarchived" | "archived";
 export type SessionEntry = "conversation";
 
 /** 任务详情的子页：详情与协作室共用标题栏，省略即详情。 */
-export type WorkstreamEntry = "detail" | "collaboration";
+export type WorkstreamEntry = "detail" | "documents" | "collaboration";
 
 /** 智能体项目的子页，省略即项目详情。 */
 export type ProjectEntry = "agent";

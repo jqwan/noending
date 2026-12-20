@@ -273,6 +273,26 @@ impl Access {
                WHERE r.room_id=?1 AND m.session_id=?2 AND r.id=?3)",
             params![room,self.session,run],|r|r.get(0))?)
     }
+    // Decisions are shared with every active session. A citation into the
+    // private room requires membership in the referenced run.
+    pub(super) fn can_cite_room(&self, db: &Db, reference: &serde_json::Value) -> CliResult<bool> {
+        let Some(room) = reference["room_id"].as_str() else {
+            return Ok(reference["room_id"].is_null() && reference["message_seq"].is_null());
+        };
+        if reference["message_seq"].is_null() {
+            return self.room_member(db, room, None);
+        }
+        let Some(seq) = reference["message_seq"].as_i64() else {
+            return Ok(false);
+        };
+        Ok(db.read().query_row(
+            "SELECT EXISTS(SELECT 1 FROM collaboration_messages m
+              JOIN collaboration_run_members x ON x.run_id=m.run_id
+              WHERE m.room_id=?1 AND m.seq=?2 AND x.session_id=?3)",
+            params![room, seq, self.session],
+            |r| r.get(0),
+        )?)
+    }
     fn room_history(&self, db: &Db, room: &str, run: Option<&str>) -> CliResult<bool> {
         if let Some(run) = run {
             return self.room_member(db, room, Some(run));

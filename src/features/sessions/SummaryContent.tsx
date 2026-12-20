@@ -60,10 +60,11 @@ export function SummaryControls({ expansion, disabled = false }: { expansion: Su
   </>;
 }
 
-export default function SummaryContent({ children, expansion, actions, renderEditor, editing = false }: {
+export default function SummaryContent({ children, expansion, actions, renderEditor, renderMeta, editing = false }: {
   children: SummaryDocument;
   expansion: SummaryExpansion;
   actions?: (item: SummaryItem) => ReactNode;
+  renderMeta?: (item: SummaryItem) => ReactNode;
   renderEditor?: (item: SummaryItem) => ReactNode;
   editing?: boolean;
 }) {
@@ -100,6 +101,7 @@ export default function SummaryContent({ children, expansion, actions, renderEdi
             ><Icon name="copy" /></button>
           </div>
         </div>
+        {renderMeta?.(item)}
         {item.description && <div className="summary-item-description"><Text>{item.description}</Text></div>}
         {item.details.length > 0 &&
           <ul className="summary-item-details" id={detailsId} hidden={!open}>

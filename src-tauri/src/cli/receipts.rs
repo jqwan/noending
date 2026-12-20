@@ -2,6 +2,7 @@
 //! but before its receipt is complete is ambiguous, never permission to replay.
 use super::{transport, CliError, CliResult};
 use crate::{platform::file_lock, workspace::home::NoEndingHome};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,8 @@ struct Receipt {
     command_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     member_launch: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_digest: Option<String>,
     result: Option<CliResult<Value>>,
 }
 fn path(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<PathBuf> {
@@ -63,7 +66,7 @@ pub(crate) fn show_for(
     id: &str,
     session: &str,
 ) -> CliResult<Value> {
-    let mut receipt = show_at(id, &path(home, id, Some(session))?)?;
+    let mut receipt = show_inner(id, &path(home, id, Some(session))?, Some((db, session)))?;
     // A completed item write carries a snapshot of *all* prior progress.
     // Require execution or full task details to read this snapshot. Leave the
     // stored result untouched for exact replay after restoration.
@@ -81,6 +84,33 @@ pub(crate) fn show_for(
     Ok(receipt)
 }
 pub(crate) fn show_at(id: &str, path: &std::path::Path) -> CliResult<Value> {
+    show_inner(id, path, None)
+}
+
+// If the process died between SQLite commit and receipt sync, only accept an
+// exact match for this session, request and task payload. Never rerun a write.
+fn recover_task(
+    db: &crate::storage::Db,
+    session: &str,
+    id: &str,
+    digest: &str,
+) -> CliResult<Option<Value>> {
+    let body: Option<String> = db
+        .read()
+        .query_row(
+            "SELECT result FROM task_space_requests WHERE actor=?1 AND request_id=?2 AND digest=?3",
+            rusqlite::params![session, id, digest],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(body.map(|s| serde_json::from_str(&s)).transpose()?)
+}
+
+fn show_inner(
+    id: &str,
+    path: &std::path::Path,
+    actor: Option<(&crate::storage::Db, &str)>,
+) -> CliResult<Value> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -99,7 +129,12 @@ pub(crate) fn show_at(id: &str, path: &std::path::Path) -> CliResult<Value> {
         }
         Err(error) => return Err(error.into()),
     }
-    let receipt = read(&mut file)?;
+    let mut receipt = read(&mut file)?;
+    if let (None, Some(digest), Some((db, session))) =
+        (&receipt.result, &receipt.task_digest, actor)
+    {
+        receipt.result = recover_task(db, session, id, digest)?.map(Ok);
+    }
     Ok(
         json!({"request_id":id,"status":if receipt.result.is_some(){"completed"}else{"interrupted"},"response":receipt.result.map(super::envelope)}),
     )
@@ -118,7 +153,7 @@ pub(crate) fn execute_at(
     command: &[u8],
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
-    execute_record(path, command, None, run)
+    execute_record(path, command, None, None, run)
 }
 pub(crate) fn execute_launch(
     home: &NoEndingHome,
@@ -128,7 +163,7 @@ pub(crate) fn execute_launch(
     member: Option<uuid::Uuid>,
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
-    execute_record(&path(home, id, Some(session))?, command, member, run)
+    execute_record(&path(home, id, Some(session))?, command, member, None, run)
 }
 
 pub(crate) fn member_launch(
@@ -147,10 +182,29 @@ pub(crate) fn member_launch(
     Ok((receipt.member_launch.ok_or_else(missing)?, receipt.result))
 }
 
+pub(super) fn execute_task(
+    home: &NoEndingHome,
+    db: &crate::storage::Db,
+    session: &str,
+    id: &str,
+    command: &[u8],
+    digest: String,
+    run: impl FnOnce() -> CliResult<Value>,
+) -> CliResult<Value> {
+    execute_record(
+        &path(home, id, Some(session))?,
+        command,
+        None,
+        Some((db, session, id, digest)),
+        run,
+    )
+}
+
 fn execute_record(
     path: &std::path::Path,
     command: &[u8],
     member_launch: Option<uuid::Uuid>,
+    task: Option<(&crate::storage::Db, &str, &str, String)>,
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
     transport::private_dir(path.parent().unwrap())?;
@@ -170,6 +224,15 @@ fn execute_record(
                 "此请求编号已用于其他操作",
             ));
         }
+        if let (None, Some(saved), Some((db, session, id, digest))) =
+            (&receipt.result, &receipt.task_digest, task)
+        {
+            if saved == &digest {
+                if let Some(value) = recover_task(db, session, id, &digest)? {
+                    return Ok(value);
+                }
+            }
+        }
         return receipt.result.unwrap_or_else(|| {
             Err(CliError::new(
                 "request_interrupted",
@@ -179,6 +242,7 @@ fn execute_record(
     }
     let mut receipt = Receipt {
         member_launch,
+        task_digest: task.map(|(_, _, _, digest)| digest),
         command_hash,
         result: None,
     };

@@ -16,6 +16,7 @@ vi.mock("../../api", () => ({
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn().mockResolvedValue({}),
     continueSessionDesktop: vi.fn().mockResolvedValue({ uri: "x://y", note: "已打开" }),
+    taskSpaceRead: vi.fn().mockResolvedValue(undefined),
     listTaskItems: vi.fn().mockResolvedValue([]),
     getWorkstreamContext: vi.fn(),
     collaborationRoomGet: vi.fn(),

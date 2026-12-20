@@ -557,26 +557,30 @@ pub(super) fn dispatch(
         }
         ("GET", ["tasks"]) => {
             query_allowed(q, &["project_id"])?;
-            Ok(json!(db
+            let tasks = db
                 .list_workstreams(q.get("project_id").map(String::as_str))
-                .map_err(|_| rejected())?
-                .into_iter()
-                .filter(|t| t.visibility == "normal")
-                .map(|t| json!({"id":t.id,"title":t.title,"description":t.description}))
-                .collect::<Vec<_>>()))
+                .map_err(|_| rejected())?;
+            let conn = db.read();
+            let mut rows = Vec::new();
+            for task in tasks.into_iter().filter(|t| t.visibility == "normal") {
+                let (flow, _) =
+                    crate::workspace::task_space::card(&conn, &task.id).map_err(|_| rejected())?;
+                rows.push(json!({"id":task.id,"title":task.title,"description":task.description,"flow":flow}));
+            }
+            Ok(Value::Array(rows))
         }
         ("GET", ["tasks", id]) => {
             query_allowed(q, &[])?;
-            let task = db
-                .get_workstream(id)
-                .map_err(|_| rejected())?
-                .filter(|t| t.visibility == "normal")
-                .ok_or_else(missing)?;
-            let items = crate::workspace::task_items::list(db, id).map_err(|_| rejected())?;
-            let items:Vec<_>=items.into_iter().map(|i|json!({"id":i.id,"title":i.title,"description":i.description,"details":i.details})).collect();
-            Ok(
-                json!({"id":task.id,"title":task.title,"description":task.description,"items":items}),
-            )
+            task_detail(db, id, None)
+        }
+        ("GET", ["tasks", id, "documents", doc]) => {
+            query_allowed(q, &["version"])?;
+            let version = q
+                .get("version")
+                .map(|v| v.parse::<u32>())
+                .transpose()
+                .map_err(|_| invalid())?;
+            task_detail(db, id, Some((doc, version)))
         }
         ("GET", ["requests", id]) => {
             query_allowed(q, &[])?;
@@ -586,9 +590,129 @@ pub(super) fn dispatch(
     }
 }
 
+// Check the task and read its children in the same snapshot. Remote clients
+// cannot pass arbitrary task commands, authors, file paths or access flags.
+fn task_detail(db: &Db, id: &str, document: Option<(&str, Option<u32>)>) -> CliResult<Value> {
+    let conn = db.read();
+    let tx = conn.unchecked_transaction().map_err(|_| rejected())?;
+    crate::storage::get_workstream_conn(&tx, id)
+        .map_err(|_| rejected())?
+        .filter(|t| t.visibility == "normal")
+        .ok_or_else(missing)?;
+    let docs = |query: Value| {
+        crate::workspace::task_space::documents::read(&tx, id, &query, None, false)
+            .map_err(|_| missing())
+    };
+    if let Some((doc, version)) = document {
+        let value = docs(json!({"kind":"document","id":doc,"version":version}))?;
+        return Ok(json!({"title":value["title"],"version":value["version"],"body":value["body"]}));
+    }
+    let flow = crate::workspace::task_flow::read(&tx, id, &json!({"kind":"overview"}), None)
+        .map_err(|_| rejected())?;
+    let mut documents = Vec::new();
+    loop {
+        let page = docs(json!({"kind":"documents","offset":documents.len(),"limit":100}))?;
+        for d in page["items"].as_array().ok_or_else(rejected)? {
+            documents.push(json!({"id":d["id"],"title":d["title"],"version":d["version"]}));
+        }
+        if page["more"] != true {
+            break;
+        }
+    }
+    let mut checklists = crate::workspace::task_items::editable(&tx, id)
+        .map_err(|_| rejected())?
+        .into_iter()
+        .map(|item| (item.id, item.details))
+        .collect::<HashMap<_, _>>();
+    let items = flow["items"]
+        .as_array()
+        .ok_or_else(rejected)?
+        .iter()
+        .map(|i| {
+            let details = i["id"]
+                .as_str()
+                .and_then(|key| checklists.remove(key))
+                .unwrap_or_default();
+            let mut row = json!({"details":details});
+            for key in [
+                "id",
+                "title",
+                "description",
+                "status",
+                "executor_name",
+                "progress",
+                "next_step",
+                "blocker",
+                "pinned",
+                "criteria",
+            ] {
+                row[key] = i[key].clone();
+            }
+            if let Some(submission) = i["submission"]["id"].as_i64() {
+                row["version"] = i["submission"]["data"]["version"].clone();
+                if i["review"]["data"]["submission_id"] == submission {
+                    row["review"] = i["review"]["data"]["text"].clone();
+                    row["remaining"] = i["review"]["data"]["remaining"].clone();
+                }
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"id":id,"title":flow["title"],"description":flow["description"],"status":flow["status"],
+        "criteria":flow["criteria"],"priority":flow["priority"],"due_at":flow["due_at"],"counts":flow["counts"],
+        "items":items,"documents":documents}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_documents_respect_the_visible_task_and_requested_version() {
+        use crate::workspace::{task_space::write, workstream::create_workstream};
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let task = create_workstream(&db, "设计", "", &[]).unwrap().id;
+        let other = create_workstream(&db, "审核", "", &[]).unwrap().id;
+        let save = |action: Value| {
+            write(
+                &db,
+                &task,
+                &action,
+                None,
+                true,
+                &crate::storage::new_id(),
+                &home,
+            )
+            .unwrap()
+        };
+        let result = save(json!({"kind":"save_document","title":"说明","body":"初稿"}));
+        let id = result["id"].as_str().unwrap();
+        save(json!({"kind":"save_document","id":id,"base_version":1,"title":"说明","body":"定稿"}));
+        let summary = task_detail(&db, &task, None).unwrap();
+        assert_eq!(
+            summary["documents"][0],
+            json!({"id":id,"title":"说明","version":2})
+        );
+        let version = Some((id, Some(1)));
+        assert_eq!(
+            task_detail(&db, &task, version).unwrap(),
+            json!({"title":"说明","version":1,"body":"初稿"})
+        );
+        assert!(task_detail(&db, &other, version).is_err());
+        db.write()
+            .execute(
+                "UPDATE workstreams SET visibility='archived' WHERE id=?1",
+                [&task],
+            )
+            .unwrap();
+        assert!(task_detail(&db, &task, version).is_err());
+        assert!(task_detail(&db, &task, None).is_err());
+    }
     #[test]
     fn personal_files_are_confined_to_current_ordinary_project_roots() {
         use crate::storage::workspace::insert_workspace_path_conn;

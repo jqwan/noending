@@ -1,3 +1,4 @@
+import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import BrandLockup from "../components/BrandLockup";
@@ -8,7 +9,7 @@ import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
 import { remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
-import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status } from "./contracts";
+import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
 import { useConnection } from "./useConnection";
 import { useRead } from "./hooks";
@@ -104,7 +105,7 @@ function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (
 function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
   const { data, error } = useRead(() => api.tasks(), epoch, onError);
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
-    {data?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={t.description} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
+    {data?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
 }
 function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewProps & { memory: WorkspaceMemory; files?: boolean; id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
@@ -118,19 +119,75 @@ function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewPro
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
       <h3>项目任务</h3>
-      {data.tasks.map(t => <Row key={t.id} icon="tasks" title={t.title} subtitle={t.description} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}
+      {data.tasks.map(t => <Row key={t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}
       {!data.tasks.length && <EmptyState title="暂无关联任务" />}
     </>}
   </>;
 }
+const stages: Record<string, string> = {
+  pending: "待开始", active: "进行中", paused: "已暂停", completed: "已完成",
+  cancelled: "已取消", blocked: "受阻", review: "待验收",
+};
+function taskCaption({ description, flow }: Task) {
+  if (!flow) return description;
+  const { total, completed, blocked, review } = flow.counts;
+  return [stages[flow.status], total && `${completed}/${total} 完成`, blocked && `${blocked} 受阻`, review && `${review} 待验收`]
+    .filter(Boolean).join(" · ");
+}
+
+function DocumentBody({ api, task, id, version, onError }: Pick<ViewProps, "api" | "onError"> & { task: string; id: string; version: number }) {
+  const { data, error } = useRead(() => api.taskDocument!(task, id, version), version, onError);
+  return <><Loading loaded={!!data} error={error} />{data && <article className="mobile-document">{data.body || "暂无正文"}</article>}</>;
+}
+
 function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
   const { data, error } = useRead(() => api.task(id), epoch, onError);
-  return <><Loading loaded={!!data} error={error} />{data && <><h2 className="mobile-detail-heading">{data.title}</h2>
-    <article className="mobile-document">{data.description || "暂无说明"}</article>
+  const [filter, setFilter] = useState("");
+  const [opened, setOpened] = useState("");
+  if (!data || error) return <Loading loaded={false} error={error} />;
+  const shown = data.items.filter(i => !filter || i.status === filter);
+  return <>
+    <h2 className="mobile-detail-heading">{data.title}</h2>
+    {data.status && <p className="mobile-list-caption">{[stages[data.status],
+      data.priority === "urgent" ? "紧急" : data.priority === "high" ? "高优先级" : "",
+      data.due_at && `截止 ${taskDate(data.due_at)}`].filter(Boolean).join(" · ")}</p>}
+    {data.description.length + (data.criteria?.length ?? 0) > 140
+      ? <details className="mobile-document"><summary>说明与验收标准</summary>
+          {data.description}{data.criteria && <p>验收标准 · {data.criteria}</p>}
+        </details>
+      : <article className="mobile-document">{data.description || "暂无说明"}
+          {data.criteria && <p>验收标准 · {data.criteria}</p>}
+        </article>}
     <h3>任务事项 · {data.items.length}</h3>
-    {data.items.map(item => <article className="mobile-document" key={item.id}><strong>{item.title}</strong><p>{item.description}</p>
-      {!!item.details.length && <ul>{item.details.map((detail, i) => <li key={i}>{detail}</li>)}</ul>}</article>)}
-  </>}</>;
+    {data.counts && <div className="mobile-task-filters" role="group" aria-label="筛选事项">
+      {([["", "全部", data.counts.total], ["blocked", "受阻", data.counts.blocked], ["review", "待验收", data.counts.review]] as const)
+        .map(([key, name, count]) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
+    </div>}
+    {shown.map(item => <article className="mobile-document" key={item.id}>
+      {item.status && <div className="mobile-task-meta">{[item.pinned && "置顶", item.status === "pending" ? "待接手" : stages[item.status], item.executor_name].filter(Boolean).join(" · ")}</div>}
+      <strong>{item.title}</strong>
+      {item.blocker && <p>阻碍 · {item.blocker}</p>}
+      {item.progress && <p>{item.progress}</p>}
+      {item.next_step && <p>下一步 · {item.next_step}</p>}
+      {item.version && <p>交付版本 · {item.version}</p>}
+      {item.review && <p>验收 · {item.review}</p>}
+      {item.remaining && <p>待复测 · {item.remaining}</p>}
+      {item.description && <p>{item.description}</p>}
+      {item.criteria && <p>验收标准 · {item.criteria}</p>}
+      {!!item.details?.length && <ul>{item.details.map((detail, i) => <li key={i}>{detail}</li>)}</ul>}
+    </article>)}
+    {!shown.length && <EmptyState title={filter ? "没有符合条件的事项" : "暂无事项"} />}
+    {api.taskDocument && !!data.documents?.length && <>
+      <h3>共享文档 · {data.documents.length}</h3>
+      {data.documents.map(doc => <div className="mobile-task-doc" key={doc.id}>
+        <button aria-expanded={doc.id === opened} onClick={() => setOpened(doc.id === opened ? "" : doc.id)}>
+          <span>{doc.title}</span><span className="muted">第 {doc.version} 版</span>
+          <Icon name={doc.id === opened ? "chevronDown" : "chevronRight"} />
+        </button>
+        {doc.id === opened && <DocumentBody key={doc.id + ":" + doc.version} api={api} task={id} id={doc.id} version={doc.version} onError={onError} />}
+      </div>)}
+    </>}
+  </>;
 }
 function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }) {
   // Re-read the visible window from the newest page on every invalidation.
@@ -430,7 +487,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     const detailProps = { ...props, id: route.id };
     content = route.kind === "session" ? <SessionDetail memory={memory} {...detailProps} intents={intents} /> :
       route.kind === "agent" ? <AgentDetail {...detailProps} open={open} /> :
-      route.kind === "project" ? <ProjectDetail files={files} memory={memory} {...detailProps} open={open} /> : <TaskDetail {...detailProps} />;
+      route.kind === "project" ? <ProjectDetail files={files} memory={memory} {...detailProps} open={open} /> : <TaskDetail key={detailProps.id} {...detailProps} />;
   }
   const listProps = { ...props, selected: route.id };
   const listing = route.kind === "session" ? <Sessions {...listProps} open={open} query={query.session} setQuery={session => setQuery(prev => ({ ...prev, session }))} />

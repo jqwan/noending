@@ -31,6 +31,7 @@ export default function RoomMessages({
   onDraftChange,
   onSend,
   onSetup,
+  onDecision,
   sendLabel,
   placeholder,
   disabled = false,
@@ -42,6 +43,7 @@ export default function RoomMessages({
   draft: string;
   onDraftChange: (value: string) => void;
   onSend: () => void;
+  onDecision?: (seq: number) => void;
   onSetup?: () => void;
   sendLabel: string;
   placeholder: string;
@@ -93,7 +95,7 @@ export default function RoomMessages({
               {messages.map(message => (
                 <li key={message.id} className="collab-message">
                   {message.kind === "text" ? (
-                    <SessionMessage
+                    <><SessionMessage
                       ordinal={message.seq}
                       msg={{
                         sequence: message.seq,
@@ -104,6 +106,8 @@ export default function RoomMessages({
                         turnFinal: true,
                       }}
                     />
+                    {onDecision && <button type="button" className="btn ghost small icon-button collab-decision"
+                      title="引用为任务决策" aria-label={"引用协作消息 #" + message.seq + " 为任务决策"} onClick={() => onDecision(message.seq)}><Icon name="file"/></button>}</>
                   ) : (
                     <p className="small muted collab-notice" title={message.body}>
                       {KIND_LABEL[message.kind]} · {senderName(message, userLabel)}

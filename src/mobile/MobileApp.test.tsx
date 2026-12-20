@@ -384,3 +384,28 @@ it("retries a gateway outage automatically and stops polling while suspended", a
     expect(api.requestAccess).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
+
+it("filters task status and reads only the selected version of a shared document", async () => {
+  const { api } = mock();
+  api.taskDocument = vi.fn(async () => ({ title: "复测报告", body: "逐项验证结果", version: 2 }));
+  vi.mocked(api.task).mockResolvedValue({
+    id: "t", title: "联测", description: "", status: "active",
+    counts: { total: 2, blocked: 1, review: 1, completed: 0 },
+    items: [
+      { id: "i", title: "验证跨端", description: "", details: [], status: "blocked", blocker: "缺少设备", executor_name: "Quinn" },
+      { id: "j", title: "接口", description: "", details: [], status: "review", version: "build-2" },
+    ],
+    documents: [{ id: "report", title: "复测报告", version: 2 }],
+  });
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", {name: "任务"}));
+  fireEvent.click(await screen.findByRole("button", {name: /测试任务/}));
+  await screen.findByText(/缺少设备/);
+  fireEvent.click(screen.getByRole("button", {name: "待验收 1"}));
+  expect(screen.queryByText(/缺少设备/)).toBeNull();
+  expect(screen.getByText(/build-2/)).toBeTruthy();
+  expect(api.taskDocument).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: /复测报告/}));
+  await screen.findByText("逐项验证结果");
+  expect(api.taskDocument).toHaveBeenCalledWith("t", "report", 2);
+});

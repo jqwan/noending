@@ -161,6 +161,14 @@ pub(crate) fn public_card(
     id: uuid::Uuid,
 ) -> Result<Option<AgentCard>> {
     let _guard = lock(home)?;
+    public_card_locked(db, home, id)
+}
+
+pub(crate) fn public_card_locked(
+    db: &Db,
+    home: &NoEndingHome,
+    id: uuid::Uuid,
+) -> Result<Option<AgentCard>> {
     let Some((project, path)) = project_archive_by_id(db, home, id)? else {
         return Ok(None);
     };

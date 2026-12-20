@@ -1,7 +1,21 @@
+import { taskDate } from "../../taskDate";
+import { priorityLabels, taskStatus } from "./taskSpace";
 import Icon from "../../components/Icon";
 import { timeAgo } from "../../components/common";
 import type { Route } from "../../app/routes";
 import { type WorkstreamCardData } from "../../types";
+
+export function TaskStats({ card }: { card: WorkstreamCardData }) {
+  const n = card.counts;
+  return <>
+    {card.status && <span>{taskStatus[card.status]}</span>}
+    {card.priority && card.priority !== "normal" && <span className={card.priority === "urgent" ? "flow-urgent" : ""}>{priorityLabels[card.priority]}优先级</span>}
+    {n && n.total > 0 && <span title="已完成事项"><Icon name="tasksExpanded" />{n.completed}/{n.total}</span>}
+    {!!n?.blocked && <span className="flow-warn">{n.blocked} 受阻</span>}
+    {!!n?.review && <span>{n.review} 待验收</span>}
+    {card.due_at && <span title={taskDate(card.due_at)}><Icon name="clock" />{taskDate(card.due_at)} 截止</span>}
+  </>;
+}
 
 /** 卡片概览：显示任务描述（用户描述），不显示协作摘要。 */
 export function cardSummaryLine(card: WorkstreamCardData): string {
@@ -43,7 +57,8 @@ export default function WorkstreamCard({ card, mode, navigate, onArchive, onRest
       </header>
 
       <div className="ws-card-body">
-        <div className="board-stats">
+        <div className="board-stats flow-card-stats">
+          <TaskStats card={card} />
           {card.projects.length > 0 && (
             <span
               className="task-project"

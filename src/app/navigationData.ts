@@ -17,6 +17,7 @@ import { sessionsCache } from "../features/sessions/sessionsCache";
 import { skillDetailCache, skillProjectsCache, setSkillProjectsCache } from "../features/skills/skillDetailCache";
 import { packageDetailCache } from "../features/packages/packageDetailCache";
 import { projectSummaryCache } from "../features/projects/projectSummaryCache";
+import { taskOverview } from "../features/workstreams/taskSpace";
 import { taskItemsResource, taskSummaryResource } from "../features/workstreams/taskResources";
 import { collaborationRoomResource } from "../features/collaboration/collaborationResources";
 import { mailboxes } from "../features/sessions/mailboxResources";
@@ -183,7 +184,8 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     } else if (route.entry === "collaboration") {
       add(teamCatalogResource.ensure("catalog"));
     }
-    if (route.entry !== "collaboration") {
+    add(taskOverview.ensure(route.workstreamId));
+    if (route.entry !== "collaboration" && route.entry !== "documents") {
       add(taskItemsResource.ensure(route.workstreamId));
       add(taskSummaryResource.ensure(route.workstreamId));
       add(summaryReceipts.task.ensure(route.workstreamId));

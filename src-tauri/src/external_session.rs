@@ -1112,6 +1112,7 @@ impl ExternalSessions {
             Command::TeamSelf
                 | Command::TeamShow
                 | Command::TaskItems { .. }
+                | Command::TaskSpaceRead { .. }
                 | Command::List { .. }
                 | Command::Count { .. }
                 | Command::Search { .. }
@@ -1170,6 +1171,19 @@ impl ExternalSessions {
             }
             Command::Receipt { id } => receipts::show_for(db, home, &id, &session),
             command if command.available_to_external_session() => {
+                // Unlike the embedded RPC writer this connection shares the
+                // desktop DB. Its own commits do not advance PRAGMA data_version.
+                let task_changed = matches!(
+                    &command,
+                    Command::TaskSpaceWrite { .. }
+                        | Command::CreateTask { .. }
+                        | Command::CreateTaskItem { .. }
+                        | Command::UpdateTask { .. }
+                        | Command::UpdateTaskItem { .. }
+                        | Command::AppendTaskItemNote { .. }
+                        | Command::SetTaskProjects { .. }
+                        | Command::Archive { .. }
+                );
                 let service = crate::cli::service::Service::from_verified_host(
                     home,
                     db.clone(),
@@ -1183,7 +1197,11 @@ impl ExternalSessions {
                 } else {
                     command
                 };
-                service.dispatch(command)
+                let value = service.dispatch(command)?;
+                if task_changed {
+                    on_mailbox_sent();
+                }
+                Ok(value)
             }
             _ => Err(CliError::new("permission_denied", "外部会话不支持此操作")),
         };

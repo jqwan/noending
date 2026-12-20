@@ -7,7 +7,7 @@ description: NoEnding 工作区查询、来信提醒与回信、智能体任命�
 
 - 【来信提醒】`mailbox_list {}` 无未读即止，有信[核验](references/mailbox.md)。
 - 档案会话用 `team_self {}` 查[在队身份](references/identity.md)、任命与约定，全队 `team_show {}`。[团队与调度](references/team.md)
-- `object_list {kind:"task",assigned:true}` 查职责内任务，指定项目改用 `project`。`task_items {task:id}` 查事项。
+- `object_list {kind:"task",assigned:true}` 查职责内任务，指定项目改用 `project`。[任务简览与接手](references/task.md)按需查分工和下一步。
 - 【心跳】按 `HEARTBEAT.md`。跨轮续办见[事项接手](references/task.md#事项接手) · [协作室](references/collaboration.md)
 - 【定时指令】执行所附提示。[管理指令](references/schedule.md)
 

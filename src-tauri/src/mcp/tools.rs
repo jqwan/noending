@@ -332,6 +332,21 @@ struct SummarySearch {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct TaskSpaceRead {
+    /// Required except for changes.
+    task: Option<String>,
+    /// Query object with kind overview, history, documents, document or changes.
+    query: serde_json::Map<String, Value>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TaskSpaceWrite {
+    task: String,
+    /// Action with kind. The server supplies the actor and checks current rights.
+    action: serde_json::Map<String, Value>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TaskItems {
     task: String,
 }
@@ -509,6 +524,8 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
             | "task_create"
             | "task_update"
             | "object_archive"
+            | "task_space_read"
+            | "task_space_write"
             | "task_item_create"
             | "task_item_update"
             | "task_projects_set"
@@ -615,9 +632,11 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("session_messages", "Read the newest page of stored session messages, ordered oldest to newest within the page. Pass only id and cursor for the next page. Use from/to for an inclusive ordinal range, query for matching snippets, or content_cursor to continue one long message. Does not synchronize source files.", false, false, |p: messages::Request| Command::Messages(p)),
         Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind,id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),
         Spec::new("summary_search", "Search summary items across sessions, tasks and projects. Results include kind, object ID, item number and revision for summary_get.", false, false, |p: SummarySearch| Command::SearchSummaries {query:p.query,kind:p.kind.map(|k| serde_json::to_value(k).unwrap().as_str().unwrap().to_owned()),project:p.project,scope:p.scope.name(),cursor:p.cursor,limit:p.limit}),
+        Spec::new("task_space_read", "Read overview(item_id?,status?,mine?), history(item_id?,before? or after?,limit?), documents(search?,item_id?,limit?,offset?) or document(id,version?,section?). Omit task for changes(view?:all|assigned|executing|review,after?:cursor,limit?).", false, false, |p:TaskSpaceRead| Command::TaskSpaceRead{task:p.task,query:Value::Object(p.query)}),
+        Spec::new("task_space_write", "Manage configure(status?,priority?,criteria?,due_at?,text?), decision(text,item_id?,room_id?,message_seq?). Include item_id for claim/invite/assign/handoff/decline(assignment_version,executor_id,target_id?,text?), pin(pinned), criteria(criteria), progress/block(text,next_step), resume, cancel(text), reopen(text), submit(version,text), review(submission_id,approved,text,remaining?). Submit/review may add evidence, document_id and document_version. save_document(title,body,item_ids,summary?,id?,base_version?) or restore_document(id,base_version,version). Use lowercase kinds.", true, false, |p:TaskSpaceWrite| Command::TaskSpaceWrite{task:p.task,operation:Value::Object(p.action)}),
         Spec::new("task_items", "List work items with IDs and revisions. Any active, verified session can read items of any task, including archived tasks, without gaining project or history access.", false, false, |p: TaskItems| Command::TaskItems {task:p.task}),
         Spec::new("task_item_create", "Create a work item with title and optional goal/acceptance description. Progress starts empty. Independent of summaries; does not start or notify an AgentTool.", true, false, |p: TaskItemCreate| Command::CreateTaskItem {task:p.task,content:p.content}),
-        Spec::new("task_item_update", "Edit one work item at its current revision. Omitted fields stay unchanged; details replace the entire progress list and must retain valid existing facts. For one new note prefer task_item_note. Details record progress, results and blockers, not child tasks. Never changes summaries or extraction progress.", true, false, |p: TaskItemUpdate| Command::UpdateTaskItem {task:p.task,item_id:p.item_id,revision:p.revision,patch:p.patch}),
+        Spec::new("task_item_update", "Edit one work item at its current revision. Omitted fields stay unchanged; details replace the list and must retain every signed note in order. For one new note prefer task_item_note. Details record progress, results and blockers, not child tasks. Never changes summaries or extraction progress.", true, false, |p: TaskItemUpdate| Command::UpdateTaskItem {task:p.task,item_id:p.item_id,revision:p.revision,patch:p.patch}),
         Spec::new("task_item_note", "As an active verified session, append one progress note to a known active task item. The server adds your session ID. Supply plain text without a signature. No revision needed. Reuse request_id on retries. Rewriting details requires management rights and task_item_update.", true, false, |p: TaskItemNote| Command::AppendTaskItemNote {task:p.task,item_id:p.item_id,text:p.text}),
         Spec::new("summary_context", "Query extraction scope for the current session to perform itself. mode update reads retained summaries and pending history; regenerate exposes full history. Returns context_id, requirements and scoped input names. No AgentTool or worker starts.", false, false, |p: ExtractionContext| Command::ExtractionContext {kind:p.kind,id:p.id,mode:p.mode}),
         Spec::new("summary_input", "Read scoped extraction input pages. Start at cursor 0 and follow next_cursor to end. Optional query searches messages and does not count as complete reading. Never mix contexts.", false, false, |p: ExtractionRead| Command::ReadExtraction {context_id:p.context_id,input:p.input,cursor:p.cursor,limit:p.limit,query:p.query}),

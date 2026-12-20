@@ -3,8 +3,22 @@ import type { TerminalMessageDelivery } from "../types";
 export type ObjectKind = "session" | "agent" | "project" | "task";
 export type Agent = { id: string; name: string; specialty: string | null; project_id: string | null };
 export type Project = { id: string; name: string };
-export type Task = { id: string; title: string; description: string };
-export type TaskDetail = Task & { items: { id: string; title: string; description: string; details: string[] }[] };
+type TaskSummary = {
+  status: string;
+  priority: string;
+  due_at?: string | null;
+  counts: { total: number; completed: number; review: number; blocked: number };
+};
+export type Task = { id: string; title: string; description: string; flow?: TaskSummary };
+export type TaskDetail = Task & Partial<TaskSummary> & {
+  criteria?: string;
+  documents?: { id: string; title: string; version: number }[];
+  items: {
+    id: string; title: string; description: string; details: string[]; status?: string;
+    executor_name?: string; progress?: string; next_step?: string; blocker?: string; pinned?: boolean;
+    version?: string; review?: string; remaining?: string; criteria?: string;
+  }[];
+};
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;
   archived_at: string | null; last_activity_at: string | null;
@@ -66,6 +80,7 @@ export interface MobileApi {
   project(id: string): Promise<Project>;
   tasks(projectId?: string): Promise<Task[]>;
   task(id: string): Promise<TaskDetail>;
+  taskDocument?(task: string, id: string, version: number): Promise<{ title: string; body: string; version: number }>;
 }
 export class MobileError extends Error {
   constructor(message: string, public readonly status: number, public readonly code = "") { super(message); }

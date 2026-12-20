@@ -9,6 +9,8 @@ mod runtimes;
 mod search;
 pub(crate) mod service;
 mod summaries;
+mod task_space;
+pub(crate) use authority::check_task_manager_locked;
 pub(crate) mod team;
 pub(crate) mod transport;
 mod watcher;

@@ -74,6 +74,33 @@ const HEADERS: Projection<MailboxHeader> = Projection {
 
 // Desktop invites are kept in the mailbox without notifying an embedded terminal.
 pub(crate) const DESKTOP_COLLABORATION_INVITE_PREFIX: &str = "collaboration-invite:desktop:";
+pub(super) const TERMINAL_INVITE_PREFIX: &str = "collaboration-invite:terminal:";
+pub(super) const RETIRED_INVITES: &str = "terminal.mailbox.retired-invites.v1";
+
+// All automatic entry points (including cold resume, re-enable and connector
+// hints) use this projection. Never change mailbox history or its unread count.
+fn reminder_allowed(conn: &Connection, session: &str, id: &str) -> Result<bool> {
+    if let Some((task, item)) = crate::mailbox::reference(id) {
+        return crate::mailbox::valid_reference(conn, session, task, item);
+    }
+    if let Some(reference) = id.strip_prefix(TERMINAL_INVITE_PREFIX) {
+        let Some((run, _)) = reference.split_once(':') else {
+            return Ok(false);
+        };
+        return Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM collaboration_runs r
+             JOIN collaboration_rooms c ON c.id=r.room_id
+             JOIN workstreams t ON t.id=c.task_id
+             JOIN collaboration_run_members m ON m.run_id=r.id
+             WHERE r.id=?1 AND m.session_id=?2 AND m.wake_method='terminal'
+               AND r.status IN ('starting','active') AND t.visibility='normal')",
+            params![run, session],
+            |r| r.get(0),
+        )?);
+    }
+    Ok(!id.starts_with("assignment:"))
+}
+
 fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
     Ok(MailboxMessage {
         id: r.get(offset)?,
@@ -356,20 +383,40 @@ impl Db {
     pub fn mailbox_unread(&self, session: &str) -> Result<i64> {
         Ok(self.read().query_row("SELECT count(*) FROM mailbox_messages WHERE recipient_session_id=?1 AND read_at IS NULL",[session],|r|r.get(0))?)
     }
-    /// One snapshot for reminder delivery. Desktop-only invitations stay in
-    /// the user's inbox but must never trigger a terminal notification.
     pub(crate) fn mailbox_unread_ids(&self, session: &str) -> Result<Vec<String>> {
+        self.reminder_ids(session, false)
+    }
+
+    fn reminder_ids(&self, session: &str, user_only: bool) -> Result<Vec<String>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id FROM mailbox_messages
              WHERE recipient_session_id=?1 AND read_at IS NULL
                AND substr(id,1,length(?2))<>?2
+               AND id NOT IN (SELECT j.value FROM settings s, json_each(s.value) j WHERE s.key=?3)
+               AND (NOT ?4 OR sender_session_id IS NULL)
              ORDER BY seq",
         )?;
-        let ids = stmt.query_map(params![session, DESKTOP_COLLABORATION_INVITE_PREFIX], |r| {
-            r.get(0)
-        })?;
-        Ok(ids.collect::<rusqlite::Result<_>>()?)
+        let rows = stmt.query_map(
+            params![
+                session,
+                DESKTOP_COLLABORATION_INVITE_PREFIX,
+                RETIRED_INVITES,
+                user_only
+            ],
+            |r| r.get::<_, String>(0),
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let id = row?;
+            if reminder_allowed(&conn, session, &id)? {
+                ids.push(id);
+                if user_only {
+                    break;
+                }
+            }
+        }
+        Ok(ids)
     }
     /// Prune terminal receipts by globally unique message ID without loading
     /// every session's inbox or retaining identifiers for deleted mail.
@@ -387,9 +434,7 @@ impl Db {
     /// for an unread message from the desktop user, not a session sender or
     /// a desktop collaboration invitation (which does not notify terminals).
     pub(crate) fn has_unread_user_mail(&self, session: &str) -> Result<bool> {
-        Ok(self.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE recipient_session_id=?1 AND sender_session_id IS NULL AND read_at IS NULL AND substr(id,1,length(?2))<>?2)",
-            params![session,DESKTOP_COLLABORATION_INVITE_PREFIX],|r|r.get(0))?)
+        Ok(!self.reminder_ids(session, true)?.is_empty())
     }
     /// One cheap poll for waiters: unread count plus recipient-session liveness.
     /// A deleted session cascades its mailbox away, so liveness is what keeps a
@@ -507,10 +552,7 @@ mod tests {
         })
         .unwrap();
         db.mailbox_mark("a", "read", 1, true).unwrap();
-        assert_eq!(
-            db.mailbox_unread_ids("a").unwrap(),
-            ["z", "collaboration-invite:terminal:2", "a"]
-        );
+        assert_eq!(db.mailbox_unread_ids("a").unwrap(), ["z", "a"]);
         assert_eq!(db.mailbox_unread("a").unwrap(), 4);
         let receipts = ["z", "read", "missing", "foreign"]
             .map(str::to_owned)
