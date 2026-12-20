@@ -1,3 +1,4 @@
+import ReconcileQueue from "./ReconcileQueue";
 import MailId from "../../components/MailId";
 import { useState } from "react";
 import type { Route } from "../../app/routes";
@@ -7,16 +8,16 @@ import { ReadFailure } from "../../components/ActionDialog";
 import CustomSelect from "../../components/CustomSelect";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
-import { needsStopCheck, stopVerified, dispatchStatus, reviewText, itemRank, itemStatus } from "../../taskLabels";
+import { deliveries, feedback, needsStopCheck, stopVerified, dispatchStatus, reviewText, itemRank, itemStatus } from "../../taskLabels";
 import { unresolved, options, useSpaceQuery, type Overview, type Dispatch, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
 import { TaskStats } from "./WorkstreamCard";
 
 type Navigate = (r: Route) => void;
-function Round({d,task,navigate}: {d:Dispatch; task:Overview; navigate:Navigate}) {
+function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:Navigate; focused:boolean}) {
   const check = d.delivery==="uncertain" && !stopVerified(d);
   const project = task.projects.find(p => p.id===d.project_id);
-  return <li>
+  return <li tabIndex={focused ? -1 : undefined} data-dialog-autofocus={focused || undefined}>
     <div className="flow-meta"><b>第 {d.round} 轮</b><span>{dispatchStatus(d)}</span>
       {!unresolved(d) && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
     <div className="flow-wrap">来源 · {d.sender_session_id}</div>
@@ -34,6 +35,11 @@ function Round({d,task,navigate}: {d:Dispatch; task:Overview; navigate:Navigate}
       {d.message_id && <MailId id={d.message_id} label="原信 ID"/>}
       <div className="flow-wrap">{[d.instruction,d.proof,d.id].filter(Boolean).join("\n")}</div>
     </details>
+    {task.reconcile_pending?.filter(r => r.dispatch_id === d.id).map(r =>
+      <div className="flow-meta" key={r.message_id}>
+        <strong className="flow-warn">回信待核对</strong><time>{taskDate(r.created_at)}</time>
+        <MailId id={r.message_id} label="回信 ID" />
+      </div>)}
     {d.replies?.map(r => <details key={r.message_id}>
       <summary>{r.late ? "迟到回复" : "原信回复"} · {taskDate(r.created_at)} · {r.body?.slice(0,64)}</summary>
       <div className="flow-wrap">{r.body}</div><MailId id={r.message_id} label="回信 ID"/>
@@ -43,7 +49,29 @@ function Round({d,task,navigate}: {d:Dispatch; task:Overview; navigate:Navigate}
 
 const verbs:Record<string,string> = {task_reviewed:"确认已查阅",task_create:"创建任务",task_update:"更新任务",task_close:"交付任务",task_transfer:"变更负责会话",
   item_create:"创建事项",item_update:"更新事项",item_review:"验收事项",document_save:"保存文档",document_restore:"恢复文档",
-  dispatch_create:"创建调度",dispatch_cancel:"结束调度",mailbox_reply:"原信回复"};
+  dispatch_create:"创建调度",dispatch_cancel:"结束调度",mailbox_reply:"原信回复",
+  dispatch_delivery:"记录投递状态",dispatch_feedback:"关联调度回信"};
+
+function ActivityRow({ event, task }: { event: Activity; task: Overview }) {
+  const { actor, kind, data } = event;
+  const systemEvent = kind === "dispatch_delivery" || kind === "dispatch_feedback";
+  const source = actor ? "会话 · " + actor : systemEvent ? "系统" : "用户";
+  const round = data.dispatch_id && task.dispatches.find(d => d.id === data.dispatch_id);
+  const item = task.items.find(i => i.id === event.item_id);
+  // Show the recorded state, even when this round has since been invalidated.
+  const state = kind === "dispatch_delivery" && data.delivery ? deliveries[data.delivery]
+    : kind === "dispatch_feedback" && data.feedback ? feedback[data.feedback] : undefined;
+  return <li>
+    <div className="flow-meta">
+      <b>{verbs[kind] || "任务动态"}</b>{item?.title}
+      {round && <span>第 {round.round} 轮</span>}
+      {state && <span>{state}</span>}
+      <time>{taskDate(event.created_at)}</time>
+    </div>
+    <small className="flow-wrap">{source}</small>
+    <div className="flow-wrap">{[data.title,data.progress,data.result_version,data.evidence,data.text].filter(Boolean).join("\n")}</div>
+  </li>;
+}
 
 function History({task,onClose}: {task:Overview;onClose:()=>void}) {
   const [before,setBefore] = useState<number[]>([]);
@@ -51,12 +79,8 @@ function History({task,onClose}: {task:Overview;onClose:()=>void}) {
   const data = before.length ? page.value : task;
   return <Modal title="活动记录" onClose={onClose}>
     {page.error && <ReadFailure message={page.error} retry={page.retry}/>}
-    <ul className="flow-log">{data?.activities.map((a:Activity) => <li key={a.id}>
-      <div className="flow-meta"><b>{verbs[a.kind] || a.kind}</b>{task.items.find(i=>i.id===a.item_id)?.title}
-        <time>{taskDate(a.created_at)}</time></div>
-      <small>{a.actor || "用户"}</small>
-      <div className="flow-wrap">{[a.data.title,a.data.progress,a.data.result_version,a.data.evidence,a.data.text].filter(Boolean).join("\n")}</div>
-    </li>)}</ul>
+    <ul className="flow-log">{data?.activities.map(event =>
+      <ActivityRow key={event.id} event={event} task={data} />)}</ul>
     <div className="flow-buttons">
       <button className="btn" disabled={!before.length} onClick={()=>setBefore(before.slice(0,-1))}>上一页</button>
       <button className="btn" disabled={!data?.next_cursor} onClick={()=>setBefore([...before,data!.next_cursor!])}>下一页</button>
@@ -64,12 +88,15 @@ function History({task,onClose}: {task:Overview;onClose:()=>void}) {
   </Modal>;
 }
 
-export default function TaskFlow({task,navigate,initialItem}: {task:Overview;navigate:Navigate;initialItem?:string}) {
-  const [selected,select] = useState(initialItem);
+export default function TaskFlow({task,navigate,initialItem,initialDispatch}: {
+  task: Overview; navigate: Navigate; initialItem?: string; initialDispatch?: string;
+}) {
+  const [selected,setSelected] = useState({ itemId: initialItem, dispatchId: initialDispatch });
+  const select = (itemId?: string, dispatchId?: string) => setSelected({ itemId, dispatchId });
   const [filter,setFilter] = useState("all");
   const [intent,setIntent] = useState<Intent>();
   const [history,setHistory] = useState(false);
-  const item = task.items.find(i=>i.id===selected);
+  const item = task.items.find(i=>i.id===selected.itemId);
   const manage = task.can_manage && task.visibility==="normal";
   const executing = manage && task.status==="active" && !task.needs_takeover;
   const canClose = executing && task.items.some(i=>i.status==="completed") &&
@@ -88,7 +115,8 @@ export default function TaskFlow({task,navigate,initialItem}: {task:Overview;nav
         {task.goal && <strong className="flow-wrap">{task.goal}</strong>}
         {task.lead_session_id && <div className="flow-wrap">负责会话 · <button className="link" onClick={() =>
           navigate({view:"session",sessionId:task.lead_session_id!})}>{task.lead_session_id}</button></div>}
-        {checks.map(d=><button className="btn small flow-warn" key={d.id} onClick={()=>select(d.item_id)}>
+        <ReconcileQueue task={task} open={d => select(d.item_id, d.id)} />
+        {checks.map(d=><button className="btn small flow-warn" key={d.id} onClick={()=>select(d.item_id,d.id)}>
           {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
         </button>)}
         {task.blocker && <div className="flow-wrap flow-warn">当前阻碍 · {task.blocker}</div>}
@@ -130,7 +158,7 @@ export default function TaskFlow({task,navigate,initialItem}: {task:Overview;nav
           {executing && item.status==="review" && <button className="btn primary" onClick={()=>setIntent({type:"review",task,item})}>验收成果</button>}
         </div>
         <b>调度与反馈</b>
-        <ul className="flow-log">{task.dispatches.filter(d=>d.item_id===item.id).map(d=><Round key={d.id} d={d} task={task} navigate={navigate}/>)}</ul>
+        <ul className="flow-log">{task.dispatches.filter(d=>d.item_id===item.id).map(d=><Round key={d.id} d={d} task={task} navigate={navigate} focused={d.id === selected.dispatchId}/>)}</ul>
         {!task.dispatches.some(d=>d.item_id===item.id) && <span>暂无调度记录</span>}
       </div>
     </Modal>}

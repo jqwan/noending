@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
+import AgentTaskReplies from "../agents/AgentTaskReplies";
 import TaskFlow from "./TaskFlow";
 import TaskDocuments from "./TaskDocuments";
 import TaskSubpageTabs from "./TaskSubpageTabs";
@@ -17,7 +18,7 @@ const task: Overview = {
   projects:[],priority:"normal",status:"active",criteria:"",can_manage:true,can_edit_documents:true,dispatches:[],activities:[],
   items:[{...item,id:"two",title:"检查窗口",status:"blocked",blocker:"等待重启"},item],
 };
-const document: DocumentView = {
+const sampleDoc: DocumentView = {
   title:"验收计划", body:"## 任务步骤\n![外部](https://example.invalid/not-loaded.png)", id:"doc",
   version:2, current_version:2, item_ids:["one"], author:null, summary:"", updated_at:"2026-12-20",
   can_edit:true,versions:[2,1].map(version => ({version,author:null,summary:"修改",created_at:"2026-12-20"})),
@@ -26,8 +27,8 @@ beforeEach(() => {
   clearReadResources(); viewState.clear(); localStorage.clear();
   vi.spyOn(api,"taskRead").mockImplementation(async (name,query) => {
     switch (name) {
-      case "document_list": return {items:[document],more:false};
-      case "document_get": return query.version === 1 ? {...document,version:1,body:"上一版"} : document;
+      case "document_list": return {items:[sampleDoc],more:false};
+      case "document_get": return query.version === 1 ? {...sampleDoc,version:1,body:"上一版"} : sampleDoc;
       default: return task;
     }
   });
@@ -131,4 +132,74 @@ it("does not offer task edits when management is disallowed",()=>{
   render(<TaskFlow task={{...task,can_manage:false}} initialItem="one" navigate={vi.fn()}/>);
   screen.getByText(/新版本截图/);
   expect(screen.queryByRole("button",{name:/验收成果|更新事项|新建事项/})).toBeNull();
+});
+
+const created_at = "2026-12-20T17:51:51Z";
+const invalidated = {
+  id: "old", round: 1, item_id: "one", sender_session_id: "source", target_session_id: "target",
+  active: false, created_at, delivery: "delivered" as const, feedback: "superseded" as const, stop_verified: true,
+};
+const unlinked: Overview = {
+  ...task, owner_agent_id: "agent", dispatches: [
+    { ...invalidated, id: "new", round: 2, active: true, feedback: "none", stop_verified: false }, invalidated,
+  ],
+  reconcile_pending: [
+    { created_at, dispatch_id: "old", message_id: "ad678918-494d-4681-9c49-ea8f6aa875d6" },
+    { created_at, dispatch_id: "old", message_id: "ad678918-c530-4709-9073-e204b869172a" },
+  ],
+};
+
+it("uses the event's status and distinguishes system, session and user activity", () => {
+  const event = { item_id: "one", created_at, actor: null, data: { dispatch_id: "old" } };
+  const history: Overview = { ...unlinked, activities: [
+    { ...event, id: 1, kind: "dispatch_delivery", data: { ...event.data, delivery: "queued" } },
+    { ...event, id: 2, kind: "dispatch_feedback", data: { ...event.data, feedback: "replied" } },
+    { ...event, id: 3, kind: "task_update" },
+    { ...event, id: 4, kind: "dispatch_feedback", actor: "session-A" },
+  ] };
+  render(<TaskFlow task={history} navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "活动记录" }));
+  const log = within(screen.getByRole("dialog"));
+  const rows = log.getAllByRole("listitem").map(row => row.textContent);
+  expect(rows[0]).toMatch(/记录投递状态.*第 1 轮.*排队中.*系统/);
+  expect(rows[1]).toMatch(/关联调度回信.*已回复.*系统/);
+  expect(rows[2]).toMatch(/更新任务.*用户/);
+  expect(rows[3]).toMatch(/关联调度回信.*会话 · session-A/);
+  expect(log.getAllByText("用户")).toHaveLength(1);
+  expect(log.queryByText(/dispatch_|已失效/)).toBeNull();
+});
+
+it("keeps reconciliation separate in the agent profile and deep-links to the original round without fetching mail", async () => {
+  const navigate = vi.fn();
+  vi.mocked(api.taskRead).mockResolvedValueOnce(unlinked);
+  const mailbox = vi.spyOn(api, "mailboxList").mockRejectedValue(new Error("unexpected mailbox read"));
+  const profile = render(<AgentTaskReplies taskId="task" agentId="agent" navigate={navigate} />);
+  fireEvent.click(screen.getByRole("button", { name: "待处理回信" }));
+  const queue = within(await screen.findByRole("region", { name: "待核对轮次" }));
+  expect(screen.queryByText(/暂无待处理回信/)).toBeNull();
+  expect(screen.queryByRole("region", { name: "待处理轮次" })).toBeNull();
+  expect(queue.getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(queue.getByRole("button", { name: /验证同步.*第 1 轮/ }));
+  expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "task", itemId: "one", dispatchId: "old" });
+  profile.unmount();
+  render(<TaskFlow task={unlinked} navigate={navigate} initialItem="one" initialDispatch="old" />);
+  const round = screen.getByText("第 1 轮").closest("li")!;
+  expect(document.activeElement).toBe(round);
+  expect(within(round).getAllByText("回信待核对")).toHaveLength(2);
+  expect(screen.getByText("第 2 轮").closest("li")?.textContent).not.toContain("回信待核对");
+  expect(api.taskRead).toHaveBeenCalledTimes(1);
+  expect(mailbox).not.toHaveBeenCalled();
+  expect(api.taskWrite).not.toHaveBeenCalled();
+});
+
+it("opens the reconciliation round from task progress and clears the notice on refresh", () => {
+  const view = render(<TaskFlow task={unlinked} navigate={vi.fn()} />);
+  expect(screen.getByText("待核对回信（2）")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^待处理回信/ })).toBeNull();
+  const queue = within(screen.getByRole("region", { name: "待核对轮次" }));
+  fireEvent.click(queue.getByRole("button"));
+  expect(document.activeElement).toBe(screen.getByText("第 1 轮").closest("li"));
+  view.rerender(<TaskFlow task={{ ...unlinked, reconcile_pending: [] }} navigate={vi.fn()} />);
+  expect(screen.queryByText(/待核对/)).toBeNull();
+  expect(screen.getByText("第 1 轮")).toBeTruthy();
 });

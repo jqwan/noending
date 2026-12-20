@@ -14,8 +14,10 @@ export type Priority = keyof typeof priorityLabels;
 export const options = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
 
 export interface Activity {
-  id: number; item_id?: string; kind: string; actor: string; created_at: string;
-  data: {text?: string; result_version?: string; evidence?: string; status?: string; progress?: string; title?: string};
+  id: number; item_id?: string; kind: string; actor: string | null; created_at: string;
+  data: {
+    dispatch_id?: string; delivery?: Dispatch["delivery"]; feedback?: Dispatch["feedback"];
+    text?: string; result_version?: string; evidence?: string; status?: string; progress?: string; title?: string};
 }
 export interface Dispatch {
   id:string; item_id:string; round:number; sender_session_id:string; target_session_id:string;
@@ -34,6 +36,7 @@ export interface FlowItem {
 export interface Overview extends WorkstreamCardData {
   version:number; status:TaskStatus; priority:Priority; criteria:string;
   can_manage:boolean; can_edit_documents:boolean; transfer_agent_id?:string;
+  reconcile_pending?: { dispatch_id: string; message_id: string; created_at: string }[];
   next_cursor?:number; activities:Activity[]; dispatches:Dispatch[];
   items: FlowItem[];
 }

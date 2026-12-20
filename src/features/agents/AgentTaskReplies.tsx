@@ -3,6 +3,7 @@ import type { Route } from "../../app/routes";
 import { ReadFailure } from "../../components/ActionDialog";
 import { DetailList, DetailListRow } from "../../components/DetailSection";
 import { Modal } from "../../components/common";
+import ReconcileQueue from "../workstreams/ReconcileQueue";
 import { useSpaceQuery, type Overview } from "../workstreams/taskSpace";
 
 interface Props {
@@ -30,11 +31,15 @@ function PendingReplies({ taskId, agentId, navigate }: Props) {
     return <p>任务归属或状态已变更，请刷新名片。</p>;
   }
   const pending = value.dispatches.filter(d => d.active && d.feedback === "replied");
-  if (!pending.length) return <p>这项任务暂无待处理回信。</p>;
-  return <DetailList label="待处理轮次">
-    {pending.map(d => <DetailListRow key={d.id}
-      title={value.items.find(item => item.id === d.item_id)?.title ?? d.item_id}
-      description={"第 " + d.round + " 轮 · " + d.target_session_id}
-      onOpen={() => navigate({ view: "workstream", workstreamId: taskId, itemId: d.item_id })} />)}
-  </DetailList>;
+  if (!pending.length && !value.reconcile_pending?.length) return <p>这项任务暂无待处理回信。</p>;
+  return <>
+    <ReconcileQueue task={value} open={d =>
+      navigate({ view: "workstream", workstreamId: taskId, itemId: d.item_id, dispatchId: d.id })} />
+    {pending.length > 0 && <DetailList label="待处理轮次">
+      {pending.map(d => <DetailListRow key={d.id}
+        title={value.items.find(item => item.id === d.item_id)?.title ?? d.item_id}
+        description={"第 " + d.round + " 轮 · " + d.target_session_id}
+        onOpen={() => navigate({ view: "workstream", workstreamId: taskId, itemId: d.item_id })} />)}
+    </DetailList>}
+  </>;
 }

@@ -58,7 +58,8 @@ function sameRoute(a: Route, b: Route): boolean {
     return left.projectId === right.projectId && left.entry === right.entry
       && Boolean(left.fromAgents) === Boolean(right.fromAgents);
   }
-  if (left.view === "workstream" && right.view === "workstream") return left.workstreamId === right.workstreamId && left.entry === right.entry && left.itemId === right.itemId;
+  if (left.view === "workstream" && right.view === "workstream") return left.workstreamId === right.workstreamId && left.entry === right.entry
+    && left.itemId === right.itemId && left.dispatchId === right.dispatchId;
   return JSON.stringify(left) === JSON.stringify(right);
 }
 

@@ -27,7 +27,7 @@ export type Route =
   | LinkedRoute
   | { view: "new-session"; agent?: AgentTool; projectId?: string; preferArchive?: boolean }
   | { view: "workstreams"; action?: ViewAction; scope?: WorkstreamScope }
-  | { view: "workstream"; workstreamId: string; itemId?: string; initialTitle?: string; entry?: WorkstreamEntry }
+  | { view: "workstream"; workstreamId: string; itemId?: string; dispatchId?: string; initialTitle?: string; entry?: WorkstreamEntry }
   | { view: "sessions"; scope?: SessionScope }
   | {
       view: "session";

@@ -27,13 +27,13 @@ import TaskSubpageTabs from "./TaskSubpageTabs";
 export default function WorkstreamDetailView({
   workstreamId,
   initialTitle,
-  entry, itemId,
+  entry, itemId, dispatchId,
   navigate,
 
 }: {
   workstreamId: string;
   initialTitle?: string;
-  entry?: WorkstreamEntry; itemId?:string;
+  entry?: WorkstreamEntry; itemId?:string; dispatchId?:string;
   navigate: (r: Route) => void;
   goBack: (fallback?: Route) => void;
 }) {
@@ -152,7 +152,8 @@ export default function WorkstreamDetailView({
 
         {error && <ReadFailure message={error} retry={refresh}/>}
         {entry === "documents" ? <TaskDocuments task={task} taskId={workstreamId} archived={archived || !task.can_edit_documents}/> : <>
-          <TaskFlow task={task} navigate={navigate} initialItem={itemId} key={itemId ?? workstreamId}/>
+          <TaskFlow task={task} navigate={navigate} initialItem={itemId} initialDispatch={dispatchId}
+            key={dispatchId ?? itemId ?? workstreamId}/>
           <DetailSection sectionId="description" label="任务描述" title="需求与验收标准" defaultExpanded={false}>
             <DetailContent label="任务描述内容">
               <p className="detail-description">{task.description || "还没有描述。"}</p>
