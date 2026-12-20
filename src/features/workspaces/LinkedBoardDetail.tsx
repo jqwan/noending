@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { LinkedRoute, Route } from "../../app/routes";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import { Field, timeAgo } from "../../components/common";
@@ -18,8 +18,6 @@ import { useLinkedFiles } from "./useLinkedFiles";
 import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
 import LinkedTask from "./LinkedTask";
-import LinkedLaunch from "./LinkedLaunch";
-import LinkedTerminal from "./LinkedTerminal";
 import "./linkedBoards.css";
 
 type Open = (target: Destination) => void;
@@ -37,7 +35,7 @@ export default function LinkedBoardDetail({ route: { target }, source, navigate 
     if (error instanceof MobileError && [401, 403].includes(error.status)) source.onGrantChange?.(grant);
   };
   const reconnect = () => source.refresh?.();
-  const key = JSON.stringify([grant, target.kind, target.id, target.create]);
+  const key = JSON.stringify([grant, target.kind, target.id]);
   if (api && grant && target.id && (state === "online" || state === "offline")) {
     const props = { source, open, api, onError };
     if (target.kind === "task") {
@@ -52,7 +50,7 @@ export default function LinkedBoardDetail({ route: { target }, source, navigate 
       const agent = source.agents.find(a => target.kind === "agent" ? a.id === target.id : a.project_id === target.id);
       const id = target.kind === "agent" ? agent?.project_id : target.id;
       const project = source.projects.find(p => p.id === id);
-      if (project) return <LinkedProject key={key} project={project} agent={agent} agentView={target.kind === "agent"} create={target.create} {...props} />;
+      if (project) return <LinkedProject key={key} project={project} agent={agent} agentView={target.kind === "agent"} {...props} />;
     }
   }
   return <div className="main">
@@ -70,27 +68,15 @@ function FileTab() {
     onClick={e => panel.files?.show(e.currentTarget)}><Icon name="folderOpen" /></button> : null;
 }
 
-function LinkedProject({ project, source, open, api, agent, agentView, onError, create }: Detail & {
-  project: Project; agent?: Agent; agentView: boolean; create?: boolean;
+function LinkedProject({ project, source, open, agent, agentView }: Pick<Detail, "source" | "open"> & {
+  project: Project; agent?: Agent; agentView: boolean;
 }) {
   const { fileContext, paths, error } = useLinkedFiles(source, project.id);
   const sessions = source.sessions.filter(s => s.project_id === project.id);
   const tasks = source.tasks.filter(t => agentView && agent?.task_ids
     ? agent.task_ids.includes(t.id) : t.project_ids?.includes(project.id));
-  const [creating, setCreating] = useState(!!create);
-  const terminalKey = "unbound:" + JSON.stringify([source.grant, project.id]);
-  const pendingTerminal = source.memory.drafts.get(terminalKey);
-  const [terminalId, setTerminalId] = useState("");
-  const [actions, setActions] = useState<HTMLSpanElement | null>(null);
-  const canLaunch = !agent && project.kind !== "directory_group" && source.access?.allow_terminal_control && !!api.terminalRequest;
   const online = source.state === "online";
   const taskTitle = agentView && agent?.task_ids ? "负责的任务" : "任务";
-  if (terminalId && canLaunch) return <div className="main fill detail-page">
-    <PageHeader title={project.name} icon={<Icon name="terminal" />} actions={<><DeviceMark {...source} />
-      <span ref={setActions} /><button className="btn ghost small" onClick={() => setTerminalId("")}>返回项目</button></>} />
-    <LinkedTerminal api={api} terminalId={terminalId} online={online} onError={onError} actions={actions}
-      onBound={id => { source.memory.drafts.delete(terminalKey); source.refresh?.(); open({ kind: "session", id, entry: "terminal" }); }} />
-  </div>;
   return <DetailPanelProvider kind="project" fileContext={fileContext} temporaryDrawer>
     <div className="main project-detail detail-page">
       <PageHeader title={agentView && agent ? agent.name : project.name} icon={<Icon name={agentView ? "spark" : "project"} />}
@@ -124,34 +110,24 @@ function LinkedProject({ project, source, open, api, agent, agentView, onError, 
         </DetailIdentifiers>
       </>}>
         {!online && <Notice tone="warning">暂时无法连接电脑，正在重试。</Notice>}
-        {pendingTerminal && canLaunch && <DetailListRow title="新建会话" icon={<Icon name="terminal" />}
-          onOpen={() => setTerminalId(pendingTerminal)}
-          meta="查看终端" actions={<button className="btn ghost small icon-button" title="从项目页移除入口" aria-label="从项目页移除入口"
-            onClick={() => { source.memory.drafts.delete(terminalKey); source.refresh?.(); }}><Icon name="close" /></button>} />}
         <DetailSection sectionId="tasks" label={taskTitle} title={<><Icon name="tasks" />{taskTitle}（{tasks.length}）</>}>
           {!tasks.length ? <div className="detail-empty">未关联任何任务</div> :
             <DetailList label={taskTitle + "列表"}>{recentFirst(tasks, t => t.updated_at).map(t => <DetailListRow key={t.id} icon={<Icon name="tasks" />}
               title={t.title} onOpen={() => open({ kind: "task", id: t.id, title: t.title })} />)}</DetailList>}
         </DetailSection>
         <DetailSection sectionId="sessions" label="会话" className="project-sessions-section"
-          title={<><Icon name="chat" />会话（{sessions.length}）</>}
-          actions={canLaunch && <button className="btn ghost icon-button small" disabled={!online} title="新建会话" aria-label="新建会话"
-            onClick={() => setCreating(true)}><Icon name="plus" /></button>}>
+          title={<><Icon name="chat" />会话（{sessions.length}）</>}>
           <DetailList label="会话列表" compact>
             {!sessions.length && <div className="detail-empty">这个项目下还没有会话。</div>}
             {recentFirst(sessions, s => s.last_activity_at ?? s.started_at).map(s => {
               const title = sessionDisplayTitle(s.title);
               const target = { kind: "session" as const, id: s.id, title };
               return <DetailListRow key={s.id} icon={<AgentToolIcon agent={s.agent as AgentTool} />}
-                title={title} meta={timeAgo(s.last_activity_at ?? s.started_at)} onOpen={() => open(target)}
-                actions={s.live && source.access?.allow_terminal_control && <button className="btn ghost small icon-button" title="在终端中继续" aria-label={"在终端中继续：" + title}
-                  onClick={() => open({ ...target, entry: "terminal" })}><Icon name="terminal" /></button>} />;
+                title={title} meta={timeAgo(s.last_activity_at ?? s.started_at)} onOpen={() => open(target)} />;
             })}
           </DetailList>
         </DetailSection>
       </DetailLayout>
-      {creating && canLaunch && <LinkedLaunch project={project} source={source} api={api} onError={onError}
-        close={() => setCreating(false)} launched={id => { source.memory.drafts.set(terminalKey, id); setCreating(false); setTerminalId(id); source.refresh?.(); }} />}
     </div>
   </DetailPanelProvider>;
 }

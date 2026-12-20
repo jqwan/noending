@@ -10,16 +10,13 @@ import { MobileError } from "../../mobile/contracts";
 import { browserProvider, normalizeOrigin, type ClientProvider } from "./clients";
 import WorkspaceHub from "./WorkspaceHub";
 
-vi.mock("./LinkedTerminal", () => ({
-  default: ({ api }: { api: { workspaceKey: string } }) => <div>终端 {api.workspaceKey}</div>,
-}));
 
 const alpha = "https://alpha.lab.ts.net";
 const beta = "https://beta.lab.ts.net";
 const storage = "noending.workspaces.v1";
 function source(origin: string) {
   const session = { id: "same", title: "同名会话", agent: "codex", live: true, can_resume: true };
-  const status = { authorized: true, device_name: "同名设备", device_id: "device1", allow_project_files: true, allow_terminal_control: false, history_search: false };
+  const status = { authorized: true, device_name: "同名设备", device_id: "device1", allow_project_files: true, history_search: false };
   const call = vi.fn(async (path: string, body?: unknown, _device?: string): Promise<unknown> => {
     if (path === "/status") return { ...status };
     if (path === "/hosts") return [];
@@ -365,9 +362,7 @@ it("keeps the desktop history and mailbox separate, and resumes old peers withou
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "接续后发送");
   expect(a.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
   expect(a.call).toHaveBeenCalledWith("/sessions/same/resume", expect.anything(), "device1");
-  fireEvent.click(button("终端 · 需要授权"));
-  expect(screen.getByRole("dialog", { name: "终端访问" })).toBeTruthy();
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭弹窗" }));
+  expect(screen.queryByRole("button", { name: /终端/ })).toBeNull();
   fireEvent.click(button("会话详情"));
   fireEvent.click(await screen.findByRole("button", { name: "查看来信：信件预览" }));
   expect(within(screen.getByRole("dialog")).getByText("信件预览")).toBeTruthy();
@@ -387,23 +382,23 @@ it("keeps the desktop history and mailbox separate, and resumes old peers withou
   await screen.findByText("历史 " + alpha);
 });
 
-it("binds terminal control to a verified device and removes the mirror when permission expires", async () => {
+it("ignores legacy control grants and keeps draft and delivery mode across history and details", async () => {
   const { a } = setup("local", true, [alpha]);
-  a.status.allow_terminal_control = true;
+  Object.assign(a.status, { allow_terminal_control: true });
   act(() => window.dispatchEvent(new Event("online")));
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "从历史继续" } });
   fireEvent.click(button("发送模式：排队发送"));
-  fireEvent.click(button("终端 · 已连接"));
-  await screen.findByText("终端 " + alpha + ".device1");
-  a.status.allow_terminal_control = false;
-  act(() => window.dispatchEvent(new Event("online")));
-  await screen.findByText("历史 " + alpha);
-  expect(screen.queryByText("终端 " + alpha + ".device1")).toBeNull();
+  expect(screen.queryByRole("button", { name: /终端/ })).toBeNull();
+  fireEvent.click(button("会话详情"));
+  fireEvent.click(button("历史消息"));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "从历史继续");
   expect(button("发送模式：立即插队")).toBeTruthy();
-  expect(a.call.mock.calls.every(([, body]) => !body)).toBe(true);
+  fireEvent.click(button("发送"));
+  await waitFor(() => expect(a.call.mock.calls.filter(([, body]) => !!body)).toEqual([
+    ["/sessions/same/terminal-message", expect.objectContaining({ body: "从历史继续", delivery: "steer" }), "device1"],
+  ]));
 });
 
 it("opens search hits at the verified message without walking the entire remote history", async () => {

@@ -169,16 +169,6 @@ impl Scrollback {
         self.data.len()
     }
 
-    fn since(&self, offset: u64) -> Vec<u8> {
-        let start = self.output_offset - self.data.len() as u64;
-        let skip = if (start..=self.output_offset).contains(&offset) {
-            (offset - start) as usize
-        } else {
-            0
-        };
-        self.data.iter().skip(skip).copied().collect()
-    }
-
     fn bytes(&self) -> Vec<u8> {
         self.data.iter().copied().collect()
     }
@@ -1050,7 +1040,7 @@ impl TerminalRegistry {
     }
 
     pub fn attach(&self, terminal_id: &str) -> Result<TerminalSnapshot> {
-        self.snapshot(terminal_id, None, None)
+        self.snapshot(terminal_id, None)
     }
 
     pub(crate) fn verify_session_access(
@@ -1094,12 +1084,7 @@ impl TerminalRegistry {
         Ok(verified)
     }
 
-    fn snapshot(
-        &self,
-        terminal_id: &str,
-        consumer: Option<&str>,
-        offset: Option<u64>,
-    ) -> Result<TerminalSnapshot> {
+    fn snapshot(&self, terminal_id: &str, consumer: Option<&str>) -> Result<TerminalSnapshot> {
         let records = self
             .records
             .lock()
@@ -1125,25 +1110,17 @@ impl TerminalRegistry {
         let _ = consumer;
         Ok(TerminalSnapshot {
             summary: record.summary.clone(),
-            scrollback: base64::engine::general_purpose::STANDARD.encode(match offset {
-                Some(offset) => record.scrollback.since(offset),
-                None => record.scrollback.bytes(),
-            }),
+            scrollback: base64::engine::general_purpose::STANDARD.encode(record.scrollback.bytes()),
             output_offset: record.scrollback.output_offset,
             cols: record.cols,
             rows: record.rows,
         })
     }
 
-    /// Remote observers do not subscribe to local output flow control.
-    pub(crate) fn remote_output(&self, id: &str, offset: Option<u64>) -> Result<TerminalSnapshot> {
-        self.snapshot(id, None, offset)
-    }
-
     /// Only a subscribed frontend may acquire output credit. Identity lookups
     /// and other snapshot reads deliberately remain side-effect free.
     pub fn attach_output(&self, terminal_id: &str, consumer: &str) -> Result<TerminalSnapshot> {
-        self.snapshot(terminal_id, Some(consumer), None)
+        self.snapshot(terminal_id, Some(consumer))
     }
 
     // WebView destruction need not run React cleanup. Do not leave the PTY
@@ -1178,7 +1155,7 @@ impl TerminalRegistry {
     /// (xterm.js owns key encoding); an exited terminal refuses input with a
     /// stated reason instead of dropping bytes silently.
     pub fn write(&self, terminal_id: &str, data: &str) -> Result<()> {
-        self.write_bytes(terminal_id, data.as_bytes(), None, None)
+        self.write_bytes(terminal_id, data.as_bytes(), None)
     }
 
     /// xterm onBinary uses one Unicode codepoint per raw byte, not UTF-8.
@@ -1187,7 +1164,7 @@ impl TerminalRegistry {
             .chars()
             .map(|ch| u8::try_from(ch as u32).map_err(|_| other("无效的终端字节输入")))
             .collect::<Result<Vec<_>>>()?;
-        self.write_bytes(terminal_id, &bytes, None, None)
+        self.write_bytes(terminal_id, &bytes, None)
     }
 
     pub fn write_guarded(
@@ -1204,17 +1181,7 @@ impl TerminalRegistry {
         } else {
             data.as_bytes().to_vec()
         };
-        self.write_bytes(terminal_id, &bytes, Some(revision), None)
-    }
-
-    pub(crate) fn remote_input(
-        &self,
-        id: &str,
-        data: &[u8],
-        input: u64,
-        identity: u64,
-    ) -> Result<()> {
-        self.write_bytes(id, data, Some(input), Some(identity))
+        self.write_bytes(terminal_id, &bytes, Some(revision))
     }
 
     fn write_bytes(
@@ -1222,7 +1189,6 @@ impl TerminalRegistry {
         terminal_id: &str,
         data: &[u8],
         input_revision: Option<u64>,
-        remote_identity: Option<u64>,
     ) -> Result<()> {
         let _permit = crate::background::begin_terminal(self.app.as_ref())?;
         let records = self
@@ -1251,12 +1217,7 @@ impl TerminalRegistry {
         if !record.summary.live {
             return Err(other("该终端中的 运行工具 已退出"));
         }
-        // A remote observer never owns terminal protocol replies. Revalidate
-        // identity and ownership after acquiring the writer, even for escapes.
-        if remote_identity.is_some_and(|epoch| epoch != record.summary.identity_revision) {
-            return Err(other("终端身份已变化"));
-        }
-        let reply = remote_identity.is_none() && messaging::terminal_reply(data);
+        let reply = messaging::terminal_reply(data);
         // Scrolling can reach mouse-aware TUIs during management, but still
         // belongs to the current input generation and cannot interrupt a write.
         let wheel = input_revision.is_some() && messaging::terminal_wheel(data);
@@ -3309,10 +3270,6 @@ mod tests {
         assert_eq!(sb.output_offset, (SCROLLBACK_CAP + 15) as u64);
         assert_eq!(sb.len(), SCROLLBACK_CAP);
         assert_eq!(sb.bytes()[SCROLLBACK_CAP - 2..], [42, 43]);
-        assert_eq!(sb.since(sb.output_offset - 2), [42, 43]);
-        assert!(sb.since(sb.output_offset).is_empty());
-        assert_eq!(sb.since(3), sb.bytes());
-        assert_eq!(sb.since(sb.output_offset + 1), sb.bytes());
     }
 
     #[cfg(windows)]
@@ -3633,26 +3590,6 @@ mod tests {
         registry.report_native_identity(&db, &terminal, &event);
         registry.initialize_mailboxes(&db).unwrap();
         (registry, db, terminal, session.id, bytes)
-    }
-
-    #[test]
-    fn remote_terminal_input_is_scoped_to_session_and_management_generation() {
-        let (registry, db, id, _, bytes) = mailbox_terminal(AgentTool::Codex);
-        let identity = registry.notification_state(&id).unwrap().identity_revision;
-        let manual = registry.set_managed(&db, &id, identity, false).unwrap();
-        let send =
-            |epoch, text: &[u8]| registry.remote_input(&id, text, manual.input_revision, epoch);
-        assert!(send(identity + 1, b"ignored").is_err());
-        send(identity, b"y\r").unwrap();
-        let draft = registry.notification_state(&id).unwrap().draft_revision;
-        registry
-            .set_managed_with_confirmation(&db, &id, identity, true, draft)
-            .unwrap();
-        assert!(send(identity, b"\x1b[0n").is_err());
-        assert!(registry
-            .set_managed_at_revision(&db, &id, identity, false, None, Some(manual.input_revision))
-            .is_err());
-        assert_eq!(&bytes.lock().unwrap()[..], b"y\r");
     }
 
     #[test]

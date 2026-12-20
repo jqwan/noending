@@ -1,7 +1,1 @@
-.linked-new {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-md);
-}
-.linked-new textarea { resize: vertical; }
 .linked-prose { white-space: pre-wrap; overflow-wrap: anywhere; }

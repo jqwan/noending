@@ -147,10 +147,10 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
     });
   }
 
-  function change(enabled: boolean, id?: string, files?: boolean, terminal = false) {
+  function change(enabled: boolean, id?: string, files?: boolean) {
     if (!state?.account) return;
     const account = state.account;
-    void perform(async () => setState(await client.setAccess(account, enabled, id, files, terminal)));
+    void perform(async () => setState(await client.setAccess(account, enabled, id, files)));
   }
 
   const devices = [...(state?.devices ?? [])].sort((a, b) =>
@@ -197,7 +197,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
           <button className="btn small" disabled={busy || !state.enabled || !state.access_url} onClick={() => setPanel("address")}>
             手机访问</button></div>
         {devices.length ? <>
-          <p className="remote-device-hint">文件预览包含隐藏文件。终端控制允许新建会话、查看终端输出和输入命令。两项权限均默认关闭。</p>
+          <p className="remote-device-hint">文件预览默认关闭。开启后可查看普通项目中的文件，包括隐藏文件。</p>
           <DetailList label="设备访问" compact>{devices.map(device => {
             const pending = device.access === "pending";
             const approved = device.access === "approved";
@@ -206,27 +206,12 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
             return <DetailListRow key={device.id} icon={<Icon name={pending ? "userPlus" : approved ? "shieldCheck" : "shield"} />}
               title={device.name}
               description={device.own ? status : device.account + " · " + status}
-              meta={approved && <span className="remote-permissions"><label className="remote-file-consent" title="允许预览普通项目文件（含隐藏文件）">
+              meta={approved && <label className="remote-file-consent" title="允许预览普通项目文件（含隐藏文件）">
                 文件预览
                 <input type="checkbox" className="setting-switch" checked={device.allow_project_files} disabled={disabled}
                   aria-label={`允许预览普通项目文件（含隐藏文件）· ${device.name}`}
-                  onChange={event => change(true, device.id, event.currentTarget.checked, !!device.allow_terminal_control)} />
-              </label>
-              <label className="remote-file-consent" title="允许新建会话及终端控制">
-                终端控制
-                <input type="checkbox" className="setting-switch" checked={!!device.allow_terminal_control} disabled={disabled}
-                  aria-label={`允许新建会话及终端控制 · ${device.name}`}
-                  onChange={event => {
-                    const account = state.account;
-                    if (!account) return;
-                    if (!event.currentTarget.checked) return change(true, device.id, device.allow_project_files);
-                    setConfirm({
-                      title: "允许终端控制？", button: "允许终端控制",
-                      text: `“${device.name}”（${device.account}）可以在这台电脑上新建会话、读取终端输出、输入命令和确认操作，即使未开启文件预览也可能访问文件。请仅授权你信任的设备及其本机程序。`,
-                      run: async () => setState(await client.setAccess(account, true, device.id, device.allow_project_files, true)),
-                    });
-                  }} />
-              </label></span>}
+                  onChange={event => change(true, device.id, event.currentTarget.checked)} />
+              </label>}
               actions={<>
                 {(pending || approved) && <button className="btn small ghost danger" disabled={disabled}
                   onClick={() => change(false, device.id)}>{pending ? "拒绝" : "阻止"}</button>}

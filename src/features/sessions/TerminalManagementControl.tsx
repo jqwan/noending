@@ -10,8 +10,7 @@ import type { TerminalNotifications } from "../../types";
 
 const skipDraftPromptKey = "terminal.skipDraftConfirmation";
 
-export default function TerminalManagementControl({ notification, disabled, apply, client = api }: {
-  client?: Pick<typeof api, "terminalNotifications" | "terminalSetManaged">;
+export default function TerminalManagementControl({ notification, disabled, apply }: {
   notification: TerminalNotifications;
   disabled: boolean;
   apply: (state: TerminalNotifications) => void;
@@ -30,18 +29,18 @@ export default function TerminalManagementControl({ notification, disabled, appl
     setBusy(true);
     try {
       if (managed) {
-        apply(await client.terminalSetManaged(terminalId, identity, false));
+        apply(await api.terminalSetManaged(terminalId, identity, false));
         return;
       }
       // Manual keystrokes do not refresh the ownership snapshot in the header.
-      const current = await client.terminalNotifications(terminalId);
+      const current = await api.terminalNotifications(terminalId);
       if (current.identity_revision !== identity) throw new Error("终端身份已变化，请重试");
       if (current.waiting) {
         showToast("请先处理运行工具正在等待的确认");
       } else if (current.draft_revision == null) {
-        apply(await client.terminalSetManaged(terminalId, identity, true));
-      } else if (client === api && readViewPreference(skipDraftPromptKey, false, booleanPreference)) {
-        apply(await client.terminalSetManaged(terminalId, identity, true, current.draft_revision));
+        apply(await api.terminalSetManaged(terminalId, identity, true));
+      } else if (readViewPreference(skipDraftPromptKey, false, booleanPreference)) {
+        apply(await api.terminalSetManaged(terminalId, identity, true, current.draft_revision));
       } else {
         setSkipPrompt(false);
         setDraftRevision(current.draft_revision);
@@ -64,16 +63,16 @@ export default function TerminalManagementControl({ notification, disabled, appl
       {({ busy, onCancel, run }) => <>
         <p>无法判断终端里是否还有草稿。自动提交到期指令或查信提醒时，可能会一起发送未提交的内容。</p>
         <p>请确认输入框已清空，并已退出授权或设置菜单。</p>
-        {client === api && <label>
+        <label>
           <input type="checkbox" checked={skipPrompt} disabled={busy} onChange={event => setSkipPrompt(event.currentTarget.checked)} />
           {" "}不再提示
-        </label>}
+        </label>
         <DialogActions>
           <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
           <button type="button" className="btn primary" disabled={busy || disabled || writing}
             onClick={() => void run(async () => {
-              const result = await client.terminalSetManaged(terminalId, identity, true, draftRevision);
-              if (client === api && skipPrompt && result.managed) writeViewPreference(skipDraftPromptKey, true);
+              const result = await api.terminalSetManaged(terminalId, identity, true, draftRevision);
+              if (skipPrompt && result.managed) writeViewPreference(skipDraftPromptKey, true);
               apply(result);
             })}>
             确认无草稿，开启托管

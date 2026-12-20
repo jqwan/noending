@@ -4,7 +4,7 @@ use super::{header, response, tailscale, HttpResponse, Method, StatusCode};
 
 pub(super) const CLIENT: &str = "x-noending-client";
 pub(super) const DEVICE: &str = "x-noending-device";
-pub(super) const DESKTOP: &str = "tauri://localhost";
+const DESKTOP: &str = "tauri://localhost";
 
 pub(super) fn verified(origin: &str, status: &tailscale::Status) -> bool {
     origin == DESKTOP || status.network.has_site(origin)

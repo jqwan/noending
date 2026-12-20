@@ -220,14 +220,7 @@ export default function SidebarSessionRow({
             <Icon name="pin" />
           </button>
         )}
-        {s.linked ? s.linked.controlled && s.linked.live && (
-          <button type="button" className="sidebar-session-action terminal-action terminal-running"
-            title="切回终端" aria-label={"切回终端：" + title}
-            onClick={event => {
-              event.stopPropagation();
-              if (s.linked) navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: "terminal" } });
-            }}><Icon name="terminal" /></button>
-        ) : selected || caps.terminal ? (
+        {!s.linked && (selected || caps.terminal) ? (
           <button
             className={`sidebar-session-action terminal-action${
               connecting

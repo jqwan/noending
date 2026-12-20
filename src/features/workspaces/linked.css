@@ -41,6 +41,3 @@
 @media (hover: none) {
   .sidebar-recent-item > .linked-mark { margin-inline-end: var(--control-height); }
 }
-.sidebar-recent-item:has(.terminal-action):is(:hover, :focus-within) > .linked-mark {
-  margin-inline-end: calc(2 * var(--control-height));
-}

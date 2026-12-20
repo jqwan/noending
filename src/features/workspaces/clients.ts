@@ -3,8 +3,7 @@ import { type MobileApi, type ObjectKind } from "../../mobile/contracts";
 
 export type Connection = "checking" | "online" | "pending" | "unauthorized" | "offline";
 export type Destination = { kind: ObjectKind; id?: string; title?: string; projectId?: string;
-  create?: boolean;
-  entry?: "terminal" | "conversation" | "detail" | "mailbox";
+  entry?: "conversation" | "detail" | "mailbox";
   messageAnchor?: { id: string; requestId: number; ordinal?: number };
 };
 export type Lists = Pick<MobileApi, "sessions" | "agents" | "tasks" | "projects" | "running">;

@@ -19,8 +19,6 @@ export type LinkedItem = NavigationItem & {
   remoteSession?: Session;
   sessionCount?: number;
   taskCount?: number;
-  canCreate?: boolean;
-  terminal?: boolean;
   isAgent?: boolean;
   created?: string;
   projects?: string[];
@@ -30,11 +28,10 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
   const sources = useLinked();
   return useMemo(() => {
     const items: LinkedItem[] = [];
-    for (const { name, origin, sessions, projects, tasks, agents, state, access } of sources) {
+    for (const { name, origin, sessions, projects, tasks, agents } of sources) {
       const names = new Map(projects.map(p => [p.id, p.name]));
       const byId = new Map(projects.map(p => [p.id, p]));
       const agentProjects = new Set(agents.map(a => a.project_id));
-      const control = state === "online" && access?.allow_terminal_control;
       const counts = new Map<string, number>();
       const taskCounts = new Map<string, number>();
       for (const task of tasks) for (const id of task.project_ids ?? []) taskCounts.set(id, (taskCounts.get(id) ?? 0) + 1);
@@ -54,7 +51,7 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
       if (!kind || kind === "session") for (const s of sessions) {
         const agent = s.agent as AgentTool;
         const hint = [AGENT_TOOL_LABELS[agent], s.project_id && names.get(s.project_id), s.live && "运行中"].filter(Boolean).join(" · ");
-        items.push({ ...entry("session", s.id, sessionDisplayTitle(s.title), hint), agent, remoteSession: s, project: byId.get(s.project_id ?? ""), terminal: control && s.live,
+        items.push({ ...entry("session", s.id, sessionDisplayTitle(s.title), hint), agent, remoteSession: s, project: byId.get(s.project_id ?? ""),
           projectKey: s.project_id ? linkedKey(origin, s.project_id) : "none", date: s.last_activity_at ?? s.started_at });
       }
       if (!kind || kind === "agent") for (const a of agents) items.push({
@@ -63,7 +60,6 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
       if (!kind || kind === "project") {
         for (const p of projects) items.push({
           ...entry("project", p.id, p.name, (counts.get(p.id) ?? 0) + " 个会话"), ...projectFields(p), isAgent: agentProjects.has(p.id),
-          canCreate: control && !agentProjects.has(p.id) && p.kind !== "directory_group",
         });
       }
       if (!kind || kind === "workstream") for (const t of tasks) {
@@ -114,14 +110,6 @@ export function LinkedEntry({ item, navigate, mode }: {
     {item.isAgent && <span className="badge accent">智能体</span>}
     <DeviceMark name={item.name} origin={route.origin} />
   </>;
-  const actions = <>
-    {item.terminal && <button type="button" className="btn small ghost icon-button terminal-running"
-      aria-label={"切回终端：" + item.title} title="切回终端"
-      onClick={() => navigate({ ...route, target: { ...route.target, entry: "terminal" } })}><Icon name="terminal" /></button>}
-    {item.canCreate && <button type="button" className="btn small ghost icon-button" title="新建会话"
-      aria-label={"新建会话：" + item.title}
-      onClick={() => navigate({ ...route, target: { ...route.target, create: true } })}><Icon name="plus" /></button>}
-  </>;
   const time = <span className="muted small">{timeAgo(item.date)}</span>;
   const projectLabel = project && <span className={mode === "list" ? "session-list-tag" : "session-card-prop"}>
     <Icon name="project" /><span className="truncate">{project.name}</span></span>;
@@ -146,7 +134,7 @@ export function LinkedEntry({ item, navigate, mode }: {
       <span className={kind + "-list-meta"}>{session ? <><span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>{projectLabel}</> : stats}{time}</span>
       {task?.description && <span className="task-list-summary">{task.description}</span>}
     </button>
-    <div className={kind + "-list-actions"}>{actions}</div>
+    <div className={kind + "-list-actions"} />
   </article>;
   return <article className={"ws-card full " + kind + "-card"} onClick={event => {
     if (!(event.target as Element).closest("button")) open();
@@ -161,7 +149,6 @@ export function LinkedEntry({ item, navigate, mode }: {
     </div>
     <footer className={session ? "ws-card-meta session-card-meta" : "ws-card-meta"}>
       {agent ? <span className="muted small">{item.sessionCount} 会话 · {time}</span> : time}
-      <div className="ws-card-actions">{actions}</div>
     </footer>
   </article>;
 }

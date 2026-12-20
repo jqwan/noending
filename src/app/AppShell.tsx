@@ -38,7 +38,7 @@ function sameRoute(a: Route, b: Route): boolean {
   const right = withoutAction(b);
   if (left.view === "linked" && right.view === "linked") return left.origin === right.origin
     && left.target.kind === right.target.kind && left.target.id === right.target.id
-    && left.target.create === right.target.create && left.target.entry === right.target.entry && left.target.messageAnchor?.id === right.target.messageAnchor?.id;
+    && left.target.entry === right.target.entry && left.target.messageAnchor?.id === right.target.messageAnchor?.id;
   if (left.view === "sessions" && right.view === "sessions") {
     return (left.scope ?? "active") === (right.scope ?? "active");
   }

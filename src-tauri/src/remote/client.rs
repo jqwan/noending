@@ -45,7 +45,6 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
     }
     let keys: &[&str] = match (post, parts.as_slice()) {
         (false, ["history-search"]) => &["q", "session_id"],
-        (false, ["terminals", _]) => &["offset", "identity"],
         (false, ["sessions"]) => &["project_id", "limit", "offset", "resume"],
         (false, ["tasks", _, "documents", _]) => &["version"],
         (false, ["tasks"]) => &["project_id"],
@@ -57,10 +56,6 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
             | "projects"],
         )
         | (false, ["sessions" | "projects" | "tasks" | "requests", _])
-        | (false, ["sessions", _, "terminal"])
-        | (false, ["projects", _, "launch-tools"])
-        | (true, ["projects", _, "launch"])
-        | (true, ["terminals", _, "input" | "managed"])
         | (true, ["access"])
         | (true, ["sessions", _, "mailbox" | "terminal-message" | "resume"])
         | (true, ["projects", _, "files"]) => &[],

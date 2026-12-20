@@ -13,8 +13,6 @@ use std::{collections::HashMap, path::PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::auth::digest;
-mod create;
-mod pty;
 
 fn err(code: &str, msg: &str) -> CliError {
     CliError::new(code, msg)
@@ -425,24 +423,6 @@ pub(super) fn dispatch(
         ("GET", ["history-search"]) => {
             query_allowed(q, &["q", "session_id"])?;
             super::history_search::search(db, q)
-        }
-        ("GET", ["projects", id, "launch-tools"]) => {
-            query_allowed(q, &[])?;
-            create::tools(app, db, home, id)
-        }
-        ("POST", ["projects", id, "launch"]) => {
-            query_allowed(q, &[])?;
-            create::launch(app, db, home, device, id, body)
-        }
-        ("GET", ["sessions", id, "terminal"]) => {
-            query_allowed(q, &[])?;
-            let terminal = registry.for_session(id).ok_or_else(missing)?;
-            pty::read(db, &registry, &terminal.terminal_id, Some(id), q)
-        }
-        ("GET", ["terminals", id]) => pty::read(db, &registry, id, None, q),
-        ("POST", ["terminals", id, action @ ("input" | "managed")]) => {
-            query_allowed(q, &[])?;
-            pty::control(db, &registry, id, action, body)
         }
         ("GET", ["agents"]) => {
             query_allowed(q, &[])?;

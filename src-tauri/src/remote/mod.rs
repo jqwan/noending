@@ -347,7 +347,6 @@ pub(crate) async fn remote_set_access(
     enabled: bool,
     device_id: Option<String>,
     allow_project_files: Option<bool>,
-    allow_terminal_control: Option<bool>,
 ) -> Result<RemoteStatus, String> {
     desktop_work(remote, move |remote| {
         remote.probe(Probe::Manual, tailscale::probe)?;
@@ -370,7 +369,6 @@ pub(crate) async fn remote_set_access(
                     Access::Blocked
                 },
                 allow_project_files.unwrap_or(false),
-                allow_terminal_control.unwrap_or(false),
             )?;
         } else {
             auth.set_auto(&owner, enabled)?;
@@ -874,7 +872,6 @@ fn route_api(
         return json_response(Ok(
             json!({"authorized":grant.is_some(),"pairing_state":state,
             "history_search":true,
-            "allow_terminal_control":grant.is_some_and(|v|v.allow_terminal_control) && client_origin==Some(personal::DESKTOP),
             "device_id":grant.map(|v|&v.id),"device_name":node.name,"allow_project_files":grant.is_some_and(|v|v.allow_project_files)}),
         ));
     }
@@ -912,22 +909,6 @@ fn route_api(
     }
     if matches!(segments.as_slice(), ["projects", _, "files", ..]) && !device.allow_project_files {
         return json_response(Err(fail("forbidden", "该设备未获项目文件访问权限。")));
-    }
-    // Terminal control includes new sessions and raw PTY access. A previous
-    // grant, automatic owner access, or an ordinary browser never opts in.
-    if matches!(
-        segments.as_slice(),
-        ["terminals", ..]
-            | ["sessions", _, "terminal"]
-            | ["projects", _, "launch-tools" | "launch"]
-    ) && (!device.allow_terminal_control
-        || client_origin != Some(personal::DESKTOP)
-        || !headers.contains_key(personal::DEVICE))
-    {
-        return json_response(Err(fail(
-            "forbidden",
-            "请在目标电脑的设备访问设置中允许终端控制。",
-        )));
     }
     json_response(dispatch(&device.id, &segments))
 }

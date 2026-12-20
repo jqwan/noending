@@ -31,8 +31,6 @@ pub(super) struct Device {
     pub own: bool,
     pub access: Access,
     pub allow_project_files: bool,
-    #[serde(default)]
-    pub allow_terminal_control: bool,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,10 +80,21 @@ impl Auth {
             policy: Policy::default(),
         };
         if let Some(bytes) = read(path)? {
-            if serde_json::from_slice::<serde_json::Value>(&bytes)?.is_array() {
+            let saved = serde_json::from_slice::<serde_json::Value>(&bytes)?;
+            if saved.is_array() {
                 result.commit(Policy::default())?;
             } else {
-                result.policy = serde_json::from_slice(&bytes)?;
+                let policy = serde_json::from_slice(&bytes)?;
+                // Drop retired grants on upgrade so rolling back cannot revive them.
+                if saved["devices"].as_object().is_some_and(|devices| {
+                    devices
+                        .values()
+                        .any(|d| d.get("allow_terminal_control").is_some())
+                }) {
+                    result.commit(policy)?;
+                } else {
+                    result.policy = policy;
+                }
             }
         }
         Ok(result)
@@ -126,14 +135,7 @@ impl Auth {
         }
         self.commit(p)
     }
-    pub fn change(
-        &mut self,
-        owner: &Node,
-        id: &str,
-        access: Access,
-        files: bool,
-        terminal: bool,
-    ) -> CliResult<()> {
+    pub fn change(&mut self, owner: &Node, id: &str, access: Access, files: bool) -> CliResult<()> {
         let mut p = self.scoped(owner);
         let d = p
             .devices
@@ -141,15 +143,13 @@ impl Auth {
             .find(|v| v.id == id)
             .ok_or_else(super::unavailable)?;
         if access == Access::Pending
-            || ((files || terminal) && access != Access::Approved)
-            || (terminal && d.access != Access::Approved)
+            || (files && access != Access::Approved)
             || (d.own && !p.auto && access == Access::Approved)
         {
             return Err(super::unavailable());
         }
         d.id = Uuid::new_v4().to_string();
         d.allow_project_files = files;
-        d.allow_terminal_control = terminal;
         d.access = access;
         self.commit(p)
     }
@@ -199,7 +199,6 @@ impl Auth {
                 Access::Pending
             },
             allow_project_files: false,
-            allow_terminal_control: false,
         };
         p.devices.insert(node.key.clone(), d.clone());
         self.commit(p)?;
@@ -232,6 +231,31 @@ mod tests {
         assert!(Auth::load(&path).unwrap().policy.devices.is_empty());
     }
     #[test]
+    fn upgrade_forgets_terminal_grants_without_changing_device_or_file_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        let mut old = serde_json::json!({"owner":"owner","auto":true,"devices":{
+            "node":{"id":"device","name":"desktop","account":"a","created_at":"now",
+            "own":true,"access":"approved","allow_project_files":true,"allow_terminal_control":true}
+        }});
+        fs::write(&path, old.to_string()).unwrap();
+        let auth = Auth::load(&path).unwrap();
+        old["devices"]["node"]
+            .as_object_mut()
+            .unwrap()
+            .remove("allow_terminal_control");
+        assert_eq!(serde_json::to_value(auth.policy).unwrap(), old);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+            old
+        );
+        assert_eq!(
+            serde_json::to_value(Auth::load(&path).unwrap().policy).unwrap(),
+            old
+        );
+    }
+
+    #[test]
     fn linked_or_invalid_device_store_is_never_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("devices.json");
@@ -263,11 +287,8 @@ mod tests {
         let id = auth.visit(&owner, &a, false).unwrap().unwrap().id;
         let old = auth.visit(&owner, &b, false).unwrap().unwrap().id;
         assert!(auth.current(&node("other"), &a).is_none());
-        auth.change(&owner, &id, Access::Blocked, false, false)
-            .unwrap();
-        assert!(auth
-            .change(&owner, &id, Access::Approved, true, false)
-            .is_err());
+        auth.change(&owner, &id, Access::Blocked, false).unwrap();
+        assert!(auth.change(&owner, &id, Access::Approved, true).is_err());
         auth.set_auto(&owner, false).unwrap();
         assert!(auth.visit(&owner, &b, true).unwrap().is_none());
         auth.set_auto(&owner, true).unwrap();

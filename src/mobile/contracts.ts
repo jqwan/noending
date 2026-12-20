@@ -43,7 +43,6 @@ export type LettersPage = { items: Letter[]; next_cursor: number | null; unread:
 export type Status = {
   authorized: boolean;
   allow_project_files?: boolean;
-  allow_terminal_control?: boolean;
   history_search?: boolean;
   pairing_state: "none" | "pending" | "approved" | "disabled" | "denied";
   device_name: string | null;
@@ -70,7 +69,6 @@ export type FileResult = {
 export interface MobileApi {
   readonly workspaceKey?: string;
   forDevice?(id: string): MobileApi;
-  terminalRequest?<T>(path: string, body?: unknown): Promise<T>;
   directoryVersion?(): Promise<string>;
   searchHistory?(query: string, sessionId?: string): Promise<{ items: (import("../types").MessageSearchHit & { ordinal: number })[]; has_more: boolean }>;
   hosts?(): Promise<string[]>;

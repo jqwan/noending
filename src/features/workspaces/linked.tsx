@@ -143,7 +143,6 @@ function Reader({ source, publish, resume }: { source: Source; publish: Publish;
         // A periodic full check also picks up changes outside SQLite (CLI availability, files).
         if (revision && revision === version && cached && cached.grant === status.device_id &&
             cached.access?.allow_project_files === status.allow_project_files &&
-            cached.access?.allow_terminal_control === status.allow_terminal_control &&
             Date.now() - fullReadAt < 90000) return;
         const [sessions, projects, agents, tasks] = await Promise.all([
           sessionDirectory(bound, cancelled, resume), bound.projects(), bound.agents(), bound.tasks(),

@@ -128,7 +128,7 @@ function isSessionTerminalContinuable(
 }
 
 export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at"> & {
-  linked?: { origin: string; name: string; id: string; project: string; live: boolean; controlled?: boolean; canResume: boolean; activity: LinkedSource["sessions"][number]["activity"] };
+  linked?: { origin: string; name: string; id: string; project: string; live: boolean; canResume: boolean; activity: LinkedSource["sessions"][number]["activity"] };
   source_kind?: string;
   sessionId: string | null;
   terminals: TerminalSummary[];
@@ -148,7 +148,7 @@ export function linkedSidebarRows(sources: LinkedSource[]): SidebarSession[] {
       started_at: row.started_at, last_activity_at: row.last_activity_at,
       last_conversation_at: row.last_conversation_at ?? row.last_activity_at,
       activityAt: Date.parse(row.last_activity_at ?? "") || 0,
-      linked: { origin, name, id: row.id, live: row.live && source.state === "online", controlled: source.access?.allow_terminal_control, canResume: row.can_resume === true && !row.archived_at, activity: row.activity,
+      linked: { origin, name, id: row.id, live: row.live && source.state === "online", canResume: row.can_resume === true && !row.archived_at, activity: row.activity,
         project: row.project_id ? names.get(row.project_id) ?? "未知项目" : "无项目" },
     }));
   });
