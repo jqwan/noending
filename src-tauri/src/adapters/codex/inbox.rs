@@ -38,7 +38,7 @@ fn held(root: &Path, thread: Uuid) -> Result<bool> {
 }
 
 impl Writer {
-    fn detect(root: &Path, id: &str) -> Result<Option<Self>> {
+    pub(crate) fn detect(root: &Path, id: &str) -> Result<Option<Self>> {
         // Legacy exports can have non-Codex IDs. Never look up a name, a
         // filename version, or a path supplied by a transcript as a lock.
         let Ok(thread) = Uuid::parse_str(id) else {

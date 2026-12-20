@@ -478,6 +478,10 @@ async fn personal_mail_requires_an_existing_owner_grant_and_never_accepts_a_push
     let remote = site(tmp.path());
     let mut h = headers(DESKTOP, None);
     let path = "/api/v1/personal-mail";
+    h.insert(
+        crate::remote::peers::personal::CONTACTS_HEADER,
+        "2-".parse().unwrap(),
+    );
     control(&remote, |a, o| a.set_auto(o, true).unwrap());
     assert!(!get(&remote, &h, path).status().is_success());
     let status = data(get(&remote, &h, "/api/v1/status")).await;
@@ -493,6 +497,10 @@ async fn personal_mail_requires_an_existing_owner_grant_and_never_accepts_a_push
         .status()
         .is_success());
     let mut guest = headers(DESKTOP, None);
+    guest.insert(
+        crate::remote::peers::personal::CONTACTS_HEADER,
+        "2-".parse().unwrap(),
+    );
     guest.insert("x-forwarded-for", "100.70.0.3".parse().unwrap());
     guest.insert(
         "tailscale-user-login",

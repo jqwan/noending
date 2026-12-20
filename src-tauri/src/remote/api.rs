@@ -403,6 +403,7 @@ fn project_files(db: &Db, home: &NoEndingHome, id: &str, body: &[u8]) -> CliResu
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch(
     app: &AppHandle,
     home: &NoEndingHome,
@@ -411,6 +412,7 @@ pub(super) fn dispatch(
     path: &[&str],
     q: &HashMap<String, String>,
     body: &[u8],
+    personal_contacts: Option<&str>,
 ) -> CliResult<Value> {
     let state = app.state::<AppState>();
     let db = &state.db;
@@ -424,6 +426,7 @@ pub(super) fn dispatch(
                 device,
                 q.get("target").map(String::as_str),
                 q.get("known").map(String::as_str),
+                personal_contacts.map(|known| (known, registry.list())),
             )
         }
         ("GET", ["directory-version"]) => {

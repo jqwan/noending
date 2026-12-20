@@ -565,3 +565,54 @@ fn unreadable_store_cannot_be_silently_replaced_by_an_invite() {
     assert!(invite().is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"{");
 }
+
+// Register an actual archive directory so contact identity checks run against
+// the same workspace and filesystem invariants as during live discovery.
+pub(super) fn attach_profile(db: &Db, home: &NoEndingHome, session: &str) -> String {
+    let agent_id = new_id();
+    let project = new_id();
+    let archive = crate::agent::directory(home).join(&agent_id);
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(
+        archive.join("IDENTITY.md"),
+        format!("# Test\n\n- 智能体 ID：`{agent_id}`\n- 职业专长：故障排查\n"),
+    )
+    .unwrap();
+    let normalized = crate::workspace::normalize_path(archive.to_str().unwrap()).unwrap();
+    let path = normalized.as_str();
+    let conn = db.write();
+    conn.execute(
+        "INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,'Helper','now','now')",
+        [&project],
+    )
+    .unwrap();
+    let path_id =
+        crate::storage::workspace::insert_workspace_path_conn(&conn, path, &project).unwrap();
+    conn.execute(
+        "INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES(?,?,?)",
+        [&agent_id, &project, &path_id],
+    )
+    .unwrap();
+    assert_eq!(
+        path_id,
+        crate::agent::archive_path_id(home, agent_id.parse().unwrap()).unwrap()
+    );
+    conn.execute("UPDATE sessions SET title='PRIVATE session',root_native_session_id='PRIVATE native',workspace_path_id=?,cwd=?,
+        last_activity_at='2026-12-12T10:00:00Z' WHERE id=?",[&path_id,path,session]).unwrap();
+    agent_id
+}
+
+#[test]
+fn explicit_share_never_exports_profile_details_or_private_session_titles() {
+    let (a, b, _) = paired();
+    let agent = attach_profile(&a.db, &a.home, &a.id);
+    b.exchange(&a);
+    let routes = b.routes();
+    let card = &routes["contacts"][0];
+    assert_eq!(card["id"], a.id);
+    assert_eq!(card["title"], "Helper");
+    assert!(card.get("agent_id").is_none());
+    assert!(!routes.to_string().contains("PRIVATE"));
+    assert!(!routes.to_string().contains(&agent));
+    assert!(!routes.to_string().contains("故障排查"));
+}

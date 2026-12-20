@@ -726,6 +726,10 @@ fn route(
                 segments,
                 q,
                 body,
+                headers
+                    .get(peers::personal::CONTACTS_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.strip_prefix("2-")),
             )
         },
         |path| asset(app, path),

@@ -830,6 +830,21 @@ impl TeamDocument {
     }
 }
 
+// Remote directory refreshes must not initialize, migrate or rewrite a team.
+// Caller holds the profile lock and the same transaction as the session query.
+pub(crate) fn contact_team_snapshot(
+    conn: &rusqlite::Connection,
+    home: &NoEndingHome,
+) -> Result<Option<Team>> {
+    let Some(doc) = load(&directory(home))? else {
+        return Ok(None);
+    };
+    if doc.stored.schema_version != SCHEMA_VERSION {
+        return Ok(None);
+    }
+    Ok(Some(doc.project(&TeamTargets::load_conn(conn)?)))
+}
+
 pub(crate) fn list_teams_locked(db: &Db, home: &NoEndingHome) -> Result<TeamCatalog> {
     let document = workspace_document(db, home)?;
     Ok(TeamCatalog {

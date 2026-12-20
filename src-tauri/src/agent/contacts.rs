@@ -65,6 +65,39 @@ pub(crate) fn valid_contact_directory(
         .is_ok_and(|root| contact_cwd_matches(cwd.as_deref(), &path_id, &root)))
 }
 
+// Validate each archive once per personal mailbox directory, then check each
+// session's actual cwd against that same registration. Never expose the root.
+pub(crate) struct ContactProfile {
+    path: WorkspacePath,
+    root: std::path::PathBuf,
+    pub(crate) specialty: String,
+}
+
+impl ContactProfile {
+    pub(crate) fn load(
+        conn: &Connection,
+        home: &NoEndingHome,
+        path_id: &str,
+    ) -> Result<Option<Self>> {
+        let Some(path) = crate::storage::workspace::get_workspace_path_conn(conn, path_id)? else {
+            return Ok(None);
+        };
+        let Ok(root) = profiles::validate_directory(home, &path) else {
+            return Ok(None);
+        };
+        let specialty = card::inspect(&root).1;
+        Ok(Some(Self {
+            path,
+            root,
+            specialty,
+        }))
+    }
+
+    pub(crate) fn matches(&self, cwd: Option<&str>) -> bool {
+        contact_cwd_matches(cwd, &self.path.id, &self.root)
+    }
+}
+
 fn contact_cwd_matches(cwd: Option<&str>, path_id: &str, root: &Path) -> bool {
     cwd.is_none_or(|cwd| {
         path_identity_of(cwd).is_some_and(|id| {

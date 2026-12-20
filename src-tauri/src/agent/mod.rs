@@ -3,7 +3,7 @@
 //! launcher, ingestion, project and Skill loading services.
 mod card;
 mod contacts;
-pub(crate) use contacts::{public_card, valid_contact_directory};
+pub(crate) use contacts::{public_card, valid_contact_directory, ContactProfile};
 mod files;
 pub(crate) use files::document_hash;
 mod models;

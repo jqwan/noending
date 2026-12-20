@@ -3,6 +3,7 @@
 //! HTTP is never performed while holding either a file lease or the DB writer.
 pub(in crate::remote) mod personal;
 pub(crate) use personal::sender_contact;
+mod directory;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -77,10 +78,11 @@ pub(crate) struct Card {
     project: Option<String>,
 }
 
-const CARDS: &str =
-    "SELECT s.id,substr(coalesce(nullif(trim(s.title),''),'未命名会话'),1,160),substr(p.name,1,100)
+const CARDS: &str = "SELECT s.id,CASE WHEN a.agent_id IS NOT NULL THEN substr(p.name,1,100)
+ ELSE substr(coalesce(nullif(trim(s.title),''),'未命名会话'),1,160) END,substr(p.name,1,100)
  FROM sessions s LEFT JOIN project_session_membership m ON m.session_id=s.id
  LEFT JOIN projects p ON m.project_id=p.id
+ LEFT JOIN project_agents a ON a.project_id=p.id
  WHERE s.archived_at IS NULL AND (p.id IS NULL OR p.visibility='normal')";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {

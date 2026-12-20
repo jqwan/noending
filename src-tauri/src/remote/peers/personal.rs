@@ -1,17 +1,35 @@
 //! Same-account workspaces pull each other's queues over device-authenticated
 //! Serve. A client can pull mail addressed to it, never submit a sender or a receipt.
 //! Keep these channels out of the invitation/key store and its exchange API.
+use super::directory::Details;
 use super::protocol::Frame;
 use super::*;
 use crate::remote::{
     auth::{digest, Access, Device},
     client, Inner,
 };
+use crate::terminal::TerminalSummary;
 use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
+// An old server ignores this header. An old client never receives new fields
+// in its strict Packet. Live metadata has its own revision so changing activity
+// doesn't resend every ordinary session in a large directory.
+pub(in crate::remote) const CONTACTS_HEADER: &str = "x-noending-contacts";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    revision: String,
+    entries: Option<Details>,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct Channel {
+    #[serde(default)]
+    detail_revision: String,
+    #[serde(default)]
+    details: Details,
     remote_grant: String,
     revision: String,
     agents: BTreeSet<String>,
@@ -64,6 +82,7 @@ impl Channel {
         item["personal"] = json!(true);
         if self.agents.contains(id) {
             item["agent_name"] = json!(card.project);
+            item["title"] = json!(card.project.as_deref().unwrap_or("智能体"));
         }
         Some(item)
     }
@@ -81,12 +100,40 @@ pub(super) fn extend_routes(
         for c in all.values().filter(|c| c.link.online()) {
             let l = &c.link;
             let contacts = result["contacts"].as_array_mut().ok_or_else(invalid)?;
-            contacts.extend(l.contacts.keys().filter_map(|id| c.contact(id)));
+            for id in l.contacts.keys() {
+                let Some(mut item) = c.contact(id) else {
+                    continue;
+                };
+                // Rich hints belong to the contact list only. Inbound mail
+                // labels and sender_authority never inherit roles or tasks.
+                if let Some(detail) = c
+                    .details
+                    .get(id)
+                    .filter(|d| c.agents.contains(id) && d.valid())
+                {
+                    item["session_id"] = json!(id);
+                    if let (Some(target), Value::Object(fields)) =
+                        (item.as_object_mut(), json!(detail))
+                    {
+                        target.extend(fields);
+                    }
+                }
+                contacts.push(item);
+            }
             let sent = result["sent"].as_array_mut().ok_or_else(invalid)?;
             for m in l.sent.iter().filter(|m| m.from == session) {
+                // Previous versions cached a session title even for agent recipients.
+                let title = if c.agents.contains(&m.to) {
+                    l.contacts
+                        .get(&m.to)
+                        .and_then(|v| v.card.project.as_deref())
+                        .unwrap_or("智能体")
+                } else {
+                    &m.title
+                };
                 sent.push(
                     json!({"message_id":m.id,"address":l.address(&m.to),"workspace":l.name,
-                    "title":m.title,"created_at":m.created_at,"status":m.status}),
+                    "title":title,"created_at":m.created_at,"status":m.status}),
                 );
             }
             sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
@@ -159,29 +206,13 @@ pub(in crate::remote) fn label_inbox(home: &NoEndingHome, page: &mut Value) {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Packet {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Update>,
     grant: String,
     target: Option<String>,
     revision: String,
     agents: Option<BTreeSet<String>>,
     frame: Frame,
-}
-
-// The directory is limited to the same non-archived, visible sessions as the
-// ordinary mailbox. Only send changed cards; no history, paths or roles.
-fn directory(db: &Db) -> CliResult<(Vec<Card>, BTreeSet<String>)> {
-    let read = db.read();
-    let mut stmt = read.prepare(&format!("{CARDS} ORDER BY s.id"))?;
-    let cards = stmt.query_map([], row)?.collect::<Result<Vec<_>, _>>()?;
-    let mut agents=read.prepare("SELECT m.session_id FROM project_session_membership m JOIN project_agents a ON a.project_id=m.project_id")?;
-    let ids = agents
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    let agents = cards
-        .iter()
-        .filter(|c| ids.contains(&c.id))
-        .map(|c| c.id.clone())
-        .collect();
-    Ok((cards.into_iter().filter(|c| uuid(&c.id)).collect(), agents))
 }
 
 pub(in crate::remote) fn outbox(
@@ -190,11 +221,22 @@ pub(in crate::remote) fn outbox(
     grant: &str,
     target: Option<&str>,
     known: Option<&str>,
+    requested: Option<(&str, Vec<TerminalSummary>)>,
 ) -> CliResult<Value> {
-    let directory = directory(db)?;
-    let revision = digest(&serde_json::to_string(&(grant, &directory))?);
+    let (cards, agents, entries) =
+        directory::read(db, home, requested.as_ref().map(|(_, v)| v.as_slice()))?;
+    let revision = digest(&serde_json::to_string(&(grant, (&cards, &agents)))?);
     let changed = known != Some(&revision);
-    let (cards, agents) = directory;
+    let details = if let Some((known_details, _)) = requested {
+        let encoded = serde_json::to_string(&(&revision, &entries))?;
+        let detail_revision = digest(&encoded);
+        Some(Update {
+            entries: (changed || known_details != detail_revision).then_some(entries),
+            revision: detail_revision,
+        })
+    } else {
+        None
+    };
     let cards = if changed {
         cards
             .into_iter()
@@ -234,18 +276,29 @@ pub(in crate::remote) fn outbox(
                 },
             )
         };
-        Ok(json!(Packet {
+        let mut packet = json!(Packet {
+            details,
             grant: grant.into(),
             target,
             revision,
             agents: changed.then_some(agents),
             frame
-        }))
+        });
+        // Let the base directory, receipts and letter arrive even when the
+        // combined snapshot would exceed the HTTPS envelope limit.
+        if packet.get("details").is_some()
+            && (changed || packet["details"]["entries"].is_object())
+            && serde_json::to_vec(&packet)?.len() + 128 > crate::remote::MAX_RESPONSE
+        {
+            packet.as_object_mut().unwrap().remove("details");
+        }
+        Ok(packet)
     })
 }
 
 fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliResult<bool> {
     let Packet {
+        details,
         grant,
         target,
         revision,
@@ -286,6 +339,7 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
             };
         }
         c.link.name = device.name.clone();
+        let directory_changed = agents.is_some();
         if let Some(ids) = agents {
             if cards.iter().any(|v| v.generation != grant) {
                 return Err(invalid());
@@ -297,6 +351,49 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
                 return Err(invalid());
             }
             cards = std::mem::take(&mut c.link.contacts).into_values().collect();
+        }
+        // Validate before applying any letter. A downgrade, replacement grant
+        // or directory change cannot revive details from an older contact.
+        if !c.agents.is_empty() {
+            let mut seen = 0;
+            for contact in &mut cards {
+                if c.agents.contains(&contact.card.id) {
+                    seen += 1;
+                    contact.card.title = contact
+                        .card
+                        .project
+                        .clone()
+                        .unwrap_or_else(|| "智能体".into());
+                }
+            }
+            if seen != c.agents.len() {
+                return Err(invalid());
+            }
+        }
+        match details {
+            Some(Update {
+                revision,
+                entries: Some(entries),
+            }) => {
+                if entries
+                    .iter()
+                    .any(|(id, d)| !c.agents.contains(id) || !d.valid())
+                    || revision != digest(&serde_json::to_string(&(&c.revision, &entries))?)
+                {
+                    return Err(invalid());
+                }
+                c.details = entries;
+                c.detail_revision = revision;
+            }
+            Some(Update {
+                revision,
+                entries: None,
+            }) if !revision.is_empty() && revision == c.detail_revision && !directory_changed => {}
+            None => {
+                c.details.clear();
+                c.detail_revision.clear();
+            }
+            _ => return Err(invalid()),
         }
         let last = c.link.last_seen;
         let fresh = c.link.apply_frame(
@@ -343,19 +440,25 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
     };
     let grant = device.id.clone();
     let home = remote.home.clone();
-    let path = tokio::task::spawn_blocking(move || {
+    let (path, details) = tokio::task::spawn_blocking(move || {
         channels(&home, false, |all| {
             let mut path = format!("/personal-mail?target={grant}");
             if let Some(c) = all.get(&grant) {
                 path.push_str(&format!("&known={}", c.revision))
             }
-            Ok(path)
+            let details = all
+                .get(&grant)
+                .map(|c| c.detail_revision.as_str())
+                .unwrap_or_default();
+            Ok((path, format!("2-{details}")))
         })
     })
     .await
     .ok()?
     .ok()?;
-    let req = client::request(&net, &origin, &path, None).ok()?;
+    let req = client::request(&net, &origin, &path, None)
+        .ok()?
+        .header(CONTACTS_HEADER, details);
     let mut reply = client::envelope(req.send().await.ok()?).await.ok()?;
     let db = app.state::<AppState>().db.clone();
     let arrived = tokio::task::spawn_blocking(move || -> CliResult<bool> {
@@ -439,6 +542,7 @@ pub(in crate::remote) async fn poll(remote: RemoteState, app: AppHandle, epoch: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod contacts;
     struct Site {
         db: Db,
         home: NoEndingHome,
@@ -491,6 +595,7 @@ mod tests {
                 &other.device.id,
                 Some(&self.device.id),
                 known.as_deref(),
+                None,
             )
             .unwrap();
             assert!(!raw.to_string().contains("/not-visible"));
@@ -548,8 +653,28 @@ mod tests {
         let reply = msg["sender_session_id"].as_str().unwrap();
         b.db.mailbox_mark(&b.session, msg["id"].as_str().unwrap(), 1, true)
             .unwrap();
-        b.send(reply, false).unwrap();
+        let by_id = || {
+            crate::mailbox::reply_as(
+                &b.db,
+                &b.home,
+                &b.session,
+                crate::mailbox::Reply {
+                    message_id: msg["id"].as_str().unwrap().into(),
+                    message: "reply".into(),
+                },
+                Some("peer-reply-once"),
+                || panic!("a peer reply must not wake a local session"),
+            )
+            .unwrap()
+        };
+        let receipt = by_id();
+        assert_eq!(receipt["session"], reply);
+        assert_eq!(by_id(), receipt);
+        assert_eq!(b.routes()["sent"].as_array().unwrap().len(), 1);
         assert!(a.pull(&b));
+        assert!(!a.pull(&b));
+        assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
+        assert_eq!(a.read()["body"], "reply");
         assert_eq!(a.read()["sender_session_id"], address);
         assert_eq!(a.routes()["sent"][0]["message_id"], sent["message_id"]);
         assert_eq!(a.routes()["sent"][0]["status"], "read");
@@ -569,7 +694,7 @@ mod tests {
             .unwrap()
             .to_owned();
         a.send(&old, false).unwrap();
-        let delayed = outbox(&a.db, &a.home, &a.device.id, Some(&b.device.id), None).unwrap();
+        let delayed = outbox(&a.db, &a.home, &a.device.id, Some(&b.device.id), None, None).unwrap();
         b.device.id = new_id();
         assert!(accept(
             &b.db,
