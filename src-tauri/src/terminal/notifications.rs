@@ -3,7 +3,7 @@ mod delivery;
 use super::{activity::ActivityState, messaging, TerminalRegistry};
 use crate::{
     error::{other, Result},
-    storage::{mailbox::DESKTOP_COLLABORATION_INVITE_PREFIX, Db},
+    storage::Db,
 };
 pub(crate) use delivery::hint_candidates;
 pub(super) use delivery::Delivery;
@@ -112,6 +112,7 @@ pub(super) enum ReminderKind<'a> {
     Manual,
     // Only for an unattended resume, before any other input on that PTY.
     AgyStartup(&'a str, &'a str, Option<&'a [String]>),
+    Work(u64, &'a crate::workspace::dispatch::Delivery),
     Scheduled(u64, &'a str),
     Direct(u64, &'a str, messaging::MessageDelivery),
 }
@@ -137,8 +138,23 @@ impl ReminderKind<'_> {
 
     fn eligible(self, state: ActivityState) -> bool {
         use ActivityState::*;
+        if matches!(self, Self::Work(..)) {
+            return matches!(state, Idle | Completed);
+        }
         matches!(state, Idle | Completed | Unknown)
             || self.user_initiated() && matches!(state, Working | Interrupted | Failed)
+    }
+
+    fn matches_work(self, r: &super::TerminalRecord) -> bool {
+        let Self::Work(revision, d) = self else {
+            return true;
+        };
+        r.summary.identity_revision == revision
+            && r.summary.session_id.as_ref() == Some(&d.target_session_id)
+            && r.root_native_session_id.as_ref() == Some(&d.native_id)
+            && !r.session_access.is_empty()
+            && r.notification.agy_paste_prefix.is_none()
+            && r.notification.queued_inputs == 0
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
@@ -164,8 +180,11 @@ pub(crate) fn allows_cold_wake(
     let targets: std::collections::HashSet<_> = ids.iter().collect();
     unread.iter().any(|id| {
         targets.contains(id)
-            && (!id.starts_with("peer:")
-                || home.is_some_and(|h| crate::remote::peers::can_wake(h, session, id)))
+            && match db.mailbox_is_peer(session, id) {
+                Ok(false) => true,
+                Ok(true) => home.is_some_and(|h| crate::remote::peers::can_wake(h, session, id)),
+                Err(_) => false,
+            }
     })
 }
 
@@ -273,6 +292,7 @@ impl TerminalRegistry {
                 {
                     return Err(other("终端输入已变化，请重新开启托管并确认没有草稿。"));
                 }
+                let bound = session.map(str::to_owned);
                 r.notification.pending = if managed {
                     let unread =
                         db.mailbox_unread_ids(session.ok_or_else(|| other("终端尚未绑定"))?)?;
@@ -290,6 +310,12 @@ impl TerminalRegistry {
                 if managed {
                     r.notification.manual_input = false;
                     r.notification.awaiting_input_hook = None;
+                }
+                // Closing an explicitly unmanaged terminal must not let a cold
+                // work order retake it. Only this user action clears the veto.
+                if let Some(s) = bound.as_deref() {
+                    db.write().execute(if managed {"DELETE FROM dispatch_unmanaged WHERE session_id=?"}
+                      else {"INSERT OR IGNORE INTO dispatch_unmanaged SELECT id FROM sessions WHERE id=?"},[s])?;
                 }
                 r.notification.managed = managed;
                 r.notification.error = None;
@@ -664,6 +690,25 @@ impl TerminalRegistry {
         Ok(())
     }
 
+    pub(crate) fn submit_work(
+        &self,
+        db: &Db,
+        terminal: &super::TerminalSummary,
+        d: &crate::workspace::dispatch::Delivery,
+        claim: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        if terminal.agent.as_str() != d.tool {
+            return Err(other("运行工具已变化"));
+        }
+        self.write_when_ready(
+            db,
+            &terminal.terminal_id,
+            ReminderKind::Work(terminal.identity_revision, d),
+            claim,
+        )
+        .map(|sent| sent.is_some())
+    }
+
     pub(crate) fn submit_scheduled_prompt(
         &self,
         db: &Db,
@@ -785,6 +830,7 @@ impl TerminalRegistry {
                 return Ok(None);
             }
             if !r.summary.live
+                || !kind.matches_work(&r)
                 || (mailbox && r.session_access.is_empty())
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
@@ -845,6 +891,7 @@ impl TerminalRegistry {
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live
+                || !kind.matches_work(&r)
                 || (mailbox && r.session_access.is_empty())
                 || r.summary.identity_revision != summary.identity_revision
                 || r.notification.input_revision != input_revision
@@ -867,6 +914,7 @@ impl TerminalRegistry {
                 ReminderKind::AgyStartup(_, prompt, _)
                 | ReminderKind::Scheduled(_, prompt)
                 | ReminderKind::Direct(_, prompt, _) => prompt,
+                ReminderKind::Work(_, d) => d.instruction.as_str(),
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
@@ -882,6 +930,11 @@ impl TerminalRegistry {
                 input = writer
                     .lock()
                     .map_err(|_| std::io::Error::other("终端输入不可用"))?;
+            }
+            if let ReminderKind::Work(_, d) = kind {
+                crate::workspace::dispatch::verify_submission(db, d).map_err(|_| {
+                    std::io::Error::other("工作指令已失效或无法核实，已粘贴但未提交")
+                })?;
             }
             if mailbox {
                 // Paste and submit are separate PTY operations. Never submit
@@ -902,6 +955,7 @@ impl TerminalRegistry {
             {
                 let mut r = record.lock().unwrap();
                 if !r.summary.live
+                    || !kind.matches_work(&r)
                     || (mailbox && r.session_access.is_empty())
                     || r.summary.identity_revision != summary.identity_revision
                 {

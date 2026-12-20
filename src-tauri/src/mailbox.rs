@@ -1,7 +1,7 @@
 //! Mailbox data contracts shared by CLI, MCP and desktop. No PTY delivery state.
 use crate::{
     cli::{receipts, service::Command, CliError, CliResult},
-    storage::Db,
+    storage::{mailbox::LocalTarget, Db},
     workspace::home::NoEndingHome,
 };
 use rmcp::schemars::{self, JsonSchema};
@@ -46,12 +46,6 @@ pub struct Send {
     /// A local NoEnding session ID, or an exact address from mailbox_peers.
     pub session: String,
     pub message: String,
-    /// Optional local task for checking the sender's current coordination scope.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
-    /// Optional item belonging to task_id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,29 +104,28 @@ pub(crate) fn read_with_context(
     use serde_json::json;
     let mut message = db.mailbox_read_with_sender(session, message_id)?;
     let authority = match message.sender_session_id.as_deref() {
-        // Keep the link-scoped return address intact. Neither a sender's role
-        // nor a user signing a letter in another Home has local authority.
-        address
-            if message.id.starts_with("peer:")
-                || address.is_some_and(|s| s.starts_with("peer:")) =>
-        {
+        // A remote origin is asserted by the authenticated transport, never
+        // inferred from a message ID, title or body.
+        address if matches!(message.origin.as_str(), "remote_user" | "remote_session") => {
             message.sender = None;
-            match address
-                .and_then(|s| s.strip_prefix("peer:"))
-                .and_then(|s| s.split_once(':'))
-            {
-                Some((link, remote))
-                    if [link, remote].iter().all(|s| {
-                        uuid::Uuid::parse_str(s)
-                            .is_ok_and(|id| !id.is_nil() && id.to_string() == *s)
-                    }) =>
-                {
-                    json!({
-                        "kind": if message.id.starts_with("peer:user:") {"remote_user"} else {"remote_session"},
-                        "link_id":link, "remote_session_id":remote, "address":address,
-                        "current_positions":[]
-                    })
+            match (message.peer_id.as_deref(), address) {
+                (Some(peer), Some(address)) => {
+                    match address
+                        .strip_prefix("peer:")
+                        .and_then(|s| s.split_once(':'))
+                    {
+                        Some((link, remote))
+                            if link == peer
+                                && [link, remote]
+                                    .iter()
+                                    .all(|s| crate::storage::mailbox::require_id(s).is_ok()) =>
+                        {
+                            json!({"kind":message.origin,"link_id":link,"remote_session_id":remote,"address":address})
+                        }
+                        _ => json!({"kind":"unavailable"}),
+                    }
                 }
+                (None, None) if message.origin == "remote_user" => json!({"kind":"remote_user"}),
                 _ => json!({"kind":"unavailable"}),
             }
         }
@@ -142,16 +135,27 @@ pub(crate) fn read_with_context(
             if !access.as_ref().is_ok_and(|scope| scope.session_read(id)) {
                 message.sender = None;
             }
-            access
-                .and_then(|scope| sender_authority(db, home, id, &scope, &message.id))
-                .unwrap_or_else(|_| json!({"kind":"unavailable", "session_id":id}))
+            let agent = crate::agent::session_agent_id(db, id)?;
+            let mut info = match agent {
+                Some(agent) => json!({"kind":"agent","session_id":id,"agent_id":agent}),
+                None => json!({"kind":"session","session_id":id}),
+            };
+            if let Some(dispatch) = &message.dispatch_id {
+                info["dispatch_id"] = json!(dispatch);
+                info["message_kind"] = json!(if message.reply_to.is_some() {
+                    "feedback"
+                } else {
+                    "instruction"
+                });
+            }
+            info
         }
     };
     let mut value = serde_json::to_value(&message)?;
     if let Some(contact) = message
         .sender_session_id
         .as_deref()
-        .filter(|s| s.starts_with("peer:"))
+        .filter(|_| message.peer_id.is_some())
         .and_then(|s| crate::remote::peers::sender_contact(home, s))
     {
         value["remote_contact"] = contact;
@@ -160,164 +164,15 @@ pub(crate) fn read_with_context(
     Ok(value)
 }
 
-// As with peer: and collaboration-invite:, only the local writer mints these
-// opaque message IDs. No parsing of user-controlled prose or persisted roles.
-pub(crate) fn reference(id: &str) -> Option<(&str, Option<&str>)> {
-    let (_, rest) = id.strip_prefix("assignment:")?.split_once(':')?;
-    let (task, item) = rest.split_once(':')?;
-    Some((task, (!item.is_empty()).then_some(item)))
-}
-
-pub(crate) fn valid_reference(
-    conn: &rusqlite::Connection,
-    actor: &str,
-    task: &str,
-    item: Option<&str>,
-) -> crate::error::Result<bool> {
-    let valid = |s: &str| !s.is_empty() && !s.contains(':');
-    if !valid(task) || !crate::workspace::task_items::can_execute(conn, task, actor)? {
-        return Ok(false);
-    }
-    match item {
-        Some(id) if valid(id) => Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND id=?2)",
-            [task, id],
-            |r| r.get(0),
-        )?),
-        Some(_) => Ok(false),
-        None => Ok(true),
-    }
-}
-
-fn assignment(
-    db: &Db,
-    team: &crate::agent::Team,
-    sender: Option<uuid::Uuid>,
-    recipient: &crate::cli::access::Access,
-    member: bool,
-    task: &str,
-    item: Option<&str>,
+fn local_sent(
+    result: crate::error::Result<(serde_json::Value, bool)>,
+    on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
-    use crate::agent::TeamPositionKind::*;
-    use serde_json::json;
-    let mut result = json!({"task_id":task,"item_id":item,"scope":"request"});
-    let Some(agent) = sender else {
-        return Ok(result);
-    };
-    let conn = db.read();
-    let tx = conn.unchecked_transaction()?;
-    if !valid_reference(&tx, &recipient.session, task, item)? {
-        return Ok(result);
+    let (receipt, fresh) = result?;
+    if fresh {
+        on_sent();
     }
-    let projects = crate::storage::workstream_projects::project_ids_for_workstream(&tx, task)?;
-    let eligible = |id: &String| {
-        member || (recipient.agent_id.is_none() && recipient.own_project.as_ref() == Some(id))
-    };
-    if !member && !projects.iter().any(eligible) {
-        return Ok(result);
-    }
-    let holds = |kind, target: Option<&str>| {
-        team.positions.iter().any(|p| {
-            p.kind == kind && p.target_id.as_deref() == target && p.members.contains(&agent)
-        })
-    };
-    let whole = if holds(Chief, None) {
-        Some("chief")
-    } else if holds(TaskLead, Some(task)) {
-        Some("task_lead")
-    } else {
-        None
-    };
-    if let Some(role) = whole {
-        result["scope"] = json!("task");
-        result["role"] = json!(role);
-        return Ok(result);
-    }
-    let covered: Vec<_> = projects
-        .iter()
-        .filter(|id| eligible(id) && holds(ProjectLead, Some(id)))
-        .collect();
-    if !covered.is_empty() {
-        let has_lead = team.positions.iter().any(|p| {
-            p.kind == TaskLead && p.target_id.as_deref() == Some(task) && !p.members.is_empty()
-        });
-        result["role"] = json!("project_lead");
-        result["scope"] = json!(if !has_lead && covered.len() == projects.len() {
-            "task"
-        } else {
-            "project"
-        });
-        result["project_ids"] = json!(covered);
-    }
-    Ok(result)
-}
-
-fn sender_authority(
-    db: &Db,
-    home: &NoEndingHome,
-    session: &str,
-    recipient: &crate::cli::access::Access,
-    message_id: &str,
-) -> CliResult<serde_json::Value> {
-    use serde_json::json;
-    let Some(agent) = crate::agent::session_agent_id(db, session)? else {
-        let mut info = json!({"kind":"session","session_id":session,"current_positions":[]});
-        if let Some((task, item)) = reference(message_id) {
-            info["assignment"] = json!({"task_id":task,"item_id":item,"scope":"request"});
-        }
-        return Ok(info);
-    };
-    let team = crate::agent::list_teams(db, home)?
-        .teams
-        .into_iter()
-        .next()
-        .ok_or_else(|| crate::error::other("无法读取工作区团队"))?;
-    let sender = db
-        .get_session(session)?
-        .ok_or_else(crate::cli::access::denied)?;
-    let active = crate::agent::position_authority_active(db, &sender, agent)?;
-    let positions: Vec<_> = team
-        .positions
-        .iter()
-        .filter(|position| active && position.members.contains(&agent))
-        .filter(|position| crate::cli::team::position_visible(recipient, position))
-        .map(|position| {
-            json!({
-                "position_id":position.role.version.id,
-                "kind":position.kind,
-                "target_id":position.target_id,
-                "name":position.role.content.name,
-                "description":position.role.content.description,
-                "prompt":position.role.content.prompt,
-            })
-        })
-        .collect();
-    let member = if let Some(id) = recipient.agent_id {
-        team.member_ids.contains(&id)
-            && crate::agent::position_authority_active(
-                db,
-                &db.get_session(&recipient.session)?
-                    .ok_or_else(crate::cli::access::denied)?,
-                id,
-            )?
-    } else {
-        false
-    };
-    let mut result = json!({"kind":"agent","session_id":session,"agent_id":agent,
-              "current_positions":positions,"labels":team.content.labels,"team_guidelines":team.content.guidelines,
-              "recipient_member":member});
-    if let Some((task, item)) = reference(message_id) {
-        result["assignment"] = assignment(
-            db,
-            &team,
-            active.then_some(agent),
-            recipient,
-            member,
-            task,
-            item,
-        )?;
-    }
-    Ok(result)
+    Ok(receipt)
 }
 
 pub(crate) fn send_as(
@@ -328,40 +183,31 @@ pub(crate) fn send_as(
     request_id: Option<&str>,
     on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
-    let send = || {
-        if p.session.starts_with("peer:") {
-            if p.task_id.is_some() || p.item_id.is_some() {
-                return Err(CliError::new(
-                    "invalid_arguments",
-                    "本机任务交办仅适用于本地信箱",
-                ));
-            }
-            // Keep the same request receipt as local mail. No local wake or
-            // local-ID fallback, even when the link is offline or revoked.
-            return crate::remote::peers::enqueue(db, home, sender, &p.session, &p.message, false);
-        }
-        let m = db.mailbox_send_scoped(
-            &p.session,
-            Some(sender),
-            &p.message,
-            p.task_id.as_deref(),
-            p.item_id.as_deref(),
-        )?;
-        on_sent();
-        Ok(
-            serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),
+    let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
+    if p.session.starts_with("peer:") {
+        let send =
+            || crate::remote::peers::enqueue(db, home, sender, &p.session, &p.message, false);
+        return match request_id {
+            Some(id) => receipts::execute_for(home, id, Some(sender), &payload, send),
+            None => send(),
+        };
+    }
+    let send = |event: Option<&str>| {
+        local_sent(
+            db.mailbox_local(sender, LocalTarget::Session(&p.session), &p.message, event),
+            on_sent,
         )
     };
-    if let Some(id) = request_id {
-        let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
-        receipts::execute_for(home, id, Some(sender), &payload, send)
-    } else {
-        send()
+    match request_id {
+        Some(id) => {
+            receipts::execute_mail(db, home, id, sender, &payload, |event| send(Some(event)))
+        }
+        None => send(None),
     }
 }
 
-/// Resolve the return address inside the request receipt. A retry replays the
-/// original result even if the conversation or its remote grant has since gone.
+/// Resolve the return address inside the request receipt. Delivery always
+/// rechecks the original letter and never trusts a caller-provided address.
 pub(crate) fn reply_as(
     db: &Db,
     home: &NoEndingHome,
@@ -370,39 +216,46 @@ pub(crate) fn reply_as(
     request_id: Option<&str>,
     on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
-    let reply = || {
-        if let Some(remote) = p.message_id.strip_prefix("peer:") {
+    let payload = serde_json::to_vec(&Command::MailboxReply(p.clone()))?;
+    if db.mailbox_is_peer(current, &p.message_id)? {
+        let reply = || {
             let original = db.mailbox_read(current, &p.message_id)?;
-            let link = remote
-                .strip_prefix("user:")
-                .unwrap_or(remote)
-                .split(':')
-                .next();
+            let invalid = || CliError::new("invalid_arguments", "原信没有有效的互联回信地址");
+            let peer = original.peer_id.as_deref().ok_or_else(invalid)?;
             let address = original
                 .sender_session_id
                 .as_deref()
-                .filter(|s| {
-                    s.strip_prefix("peer:")
-                        .and_then(|a| a.split_once(':'))
-                        .map(|(l, _)| l)
-                        == link
+                .filter(|address| {
+                    address
+                        .strip_prefix("peer:")
+                        .and_then(|s| s.split_once(':'))
+                        .is_some_and(|(link, _)| link == peer)
                 })
-                .ok_or_else(|| CliError::new("invalid_arguments", "原信没有有效的互联回信地址"))?;
-            // Retain the entire scoped address. enqueue checks the current
-            // grant and contact before writing, with no local fallback.
-            return crate::remote::peers::enqueue(db, home, current, address, &p.message, false);
-        }
-        let m = db.mailbox_reply_local(current, &p.message_id, &p.message)?;
-        on_sent();
-        Ok(
-            serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),
+                .ok_or_else(invalid)?;
+            let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
+            crate::remote::peers::enqueue_reply(db, home, current, address, &p.message, remote)
+        };
+        return match request_id {
+            Some(id) => receipts::execute_for(home, id, Some(current), &payload, reply),
+            None => reply(),
+        };
+    }
+    let reply = |event: Option<&str>| {
+        local_sent(
+            db.mailbox_local(
+                current,
+                LocalTarget::Reply(&p.message_id),
+                &p.message,
+                event,
+            ),
+            on_sent,
         )
     };
-    if let Some(id) = request_id {
-        let payload = serde_json::to_vec(&Command::MailboxReply(p.clone()))?;
-        receipts::execute_for(home, id, Some(current), &payload, reply)
-    } else {
-        reply()
+    match request_id {
+        Some(id) => {
+            receipts::execute_mail(db, home, id, current, &payload, |event| reply(Some(event)))
+        }
+        None => reply(None),
     }
 }
 
@@ -541,6 +394,79 @@ mod wait_tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
+    #[test]
+    fn local_mail_recovers_after_commit_before_receipt_sync_without_a_second_wake() {
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        let mut t = TempDb::new();
+        let home = NoEndingHome::new(t.0.canonicalize().unwrap().to_str().unwrap(), None).unwrap();
+        t.db().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('b','codex','nb','jsonl','/b')").unwrap();
+        let send = Send {
+            session: "b".into(),
+            message: "body".into(),
+        };
+        let original = send_as(t.db(), &home, "a", send.clone(), Some("test"), || {}).unwrap();
+        let reply = Reply {
+            message_id: original["message_id"].as_str().unwrap().into(),
+            message: "feedback".into(),
+        };
+        let response = reply_as(t.db(), &home, "b", reply.clone(), Some("test"), || {}).unwrap();
+        for (actor, recipient, receipt) in [("a", "b", &original), ("b", "a", &response)] {
+            let path = home
+                .runtime_dir
+                .join("cli-requests/sessions")
+                .join(format!("{:x}", Sha256::digest(actor.as_bytes())))
+                .join(format!("{:x}.json", Sha256::digest(b"test")));
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            file["result"] = serde_json::Value::Null;
+            // Restore the pre-commit snapshot using a fresh inode. Other
+            // tests may still have an inherited lock while spawning a PTY.
+            let snapshot = path.with_extension("incomplete");
+            fs::write(&snapshot, serde_json::to_vec(&file).unwrap()).unwrap();
+            fs::rename(snapshot, path).unwrap();
+            let key = file["mail_event"].as_str().unwrap();
+            assert!(t
+                .db()
+                .mailbox_request_receipt(recipient, key)
+                .unwrap()
+                .is_none());
+            t.db()
+                .mailbox_delete(recipient, receipt["message_id"].as_str().unwrap(), 1)
+                .unwrap();
+        }
+        drop(t.1.take());
+        t.1 = Some(Db::open(&t.0.join("noending.db")).unwrap());
+        for actor in ["a", "b"] {
+            assert_eq!(
+                receipts::show_for(t.db(), &home, "test", actor).unwrap()["status"],
+                "completed"
+            );
+        }
+        let wake = AtomicBool::new(false);
+        let notify = || wake.store(true, Ordering::SeqCst);
+        assert_eq!(
+            send_as(t.db(), &home, "a", send, Some("test"), notify).unwrap(),
+            original
+        );
+        assert_eq!(
+            reply_as(t.db(), &home, "b", reply.clone(), Some("test"), notify).unwrap(),
+            response
+        );
+        let changed = Reply {
+            message: "changed".into(),
+            ..reply
+        };
+        assert_eq!(
+            reply_as(t.db(), &home, "b", changed, Some("test"), notify)
+                .unwrap_err()
+                .code,
+            "request_conflict"
+        );
+        assert!(!wake.load(Ordering::SeqCst));
+        assert!(t.db().mailbox_arrivals(0).unwrap().is_empty());
+    }
+
     #[test]
     fn wait_keeps_waiting_when_the_batch_disappears_before_fetch_and_returns_only_real_mail() {
         let t = TempDb::new();

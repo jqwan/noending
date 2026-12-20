@@ -1,5 +1,6 @@
 //! Scheduled prompts delivered to one existing, terminal-resumable session.
 pub(crate) mod api;
+mod work_orders;
 mod worker;
 use crate::{
     commands::{run_on_blocking_worker, AppState},

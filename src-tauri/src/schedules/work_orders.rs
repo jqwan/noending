@@ -1,0 +1,142 @@
+//! Work orders have their own durable one-shot claim. The schedule and mailbox
+//! clocks never imply submission or trigger a second copy of a work order.
+use super::require_terminal;
+use crate::{
+    commands::{noending_home, resume_in_background, AppState},
+    error::{other, AppError, Result},
+    storage::Db,
+    terminal::TerminalRegistry,
+    workspace::dispatch::{self, Delivery},
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager};
+
+pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
+    let state = app.state::<AppState>();
+    let db = &state.db;
+    if let Err(e) = dispatch::recover(db) {
+        eprintln!("[dispatch] recovery: {e}");
+        return;
+    }
+    while !stop.load(Ordering::Acquire) {
+        if let Err(e) = pass(&app, db, stop) {
+            eprintln!("[dispatch] {e}")
+        }
+        thread::park_timeout(Duration::from_secs(2));
+    }
+}
+
+fn pass(app: &AppHandle, db: &Db, stop: &AtomicBool) -> Result<()> {
+    if dispatch::confirm(db)? {
+        let _ = app.emit("tasks-changed", ());
+    }
+    // One head per destination. Independent cold launches must not delay the
+    // schedule clock or monopolize every other work order.
+    let orders = dispatch::pending(db)?;
+    for batch in orders.chunks(4) {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        thread::scope(|scope| {
+            for d in batch {
+                scope.spawn(move || match attempt(app, db, d) {
+                    Ok(true) => {
+                        let _ = app.emit("tasks-changed", ());
+                    }
+                    Ok(false) => (),
+                    Err(e) => eprintln!("[dispatch] {}: {e}", d.id),
+                });
+            }
+        })
+    }
+    Ok(())
+}
+
+fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
+    let _permit = crate::background::begin_terminal(Some(app))?;
+    match dispatch::eligible(db, d) {
+        Ok(false) => return dispatch::waiting(db, &d.id, "用户已退出托管，等待手动恢复"),
+        Err(e) if e.to_string().contains("permission_denied") => {
+            dispatch::finish(db, &d.id, "revoked", "发前复核未通过，身份或归属变化")?;
+            return Ok(true);
+        }
+        Err(e) if e.to_string().contains("unsupported_target") => {
+            dispatch::finish(db, &d.id, "failed", "unsupported_target: 无法在终端续接")?;
+            return Ok(true);
+        }
+        Err(e) => return Err(e),
+        _ => (),
+    }
+    let mut claimed = false;
+    let result = deliver(app, db, d, || {
+        dispatch::claim(db, d, false)?;
+        claimed = true;
+        Ok(())
+    });
+    match result {
+        Ok(Some(proof)) if claimed => dispatch::finish(db, &d.id, "queued", proof)?,
+        Ok(None) if claimed => {
+            // Transport explicitly refused before touching input. This is different
+            // from a partial write or a queue timeout.
+            dispatch::release_unwritten(db, &d.id)?;
+        }
+        Err(_) if claimed => {
+            dispatch::finish(db, &d.id, "uncertain", "写入结果不明，禁止自动重发")?
+        }
+        Ok(None) | Err(AppError::TerminalAwaitingIdentity) | Err(AppError::SessionOccupied(_)) => {
+            return dispatch::waiting(db, &d.id, "等待原会话空闲、身份就绪且无草稿")
+        }
+        Err(AppError::DirectoryConfirmationRequired) => {
+            return dispatch::waiting(db, &d.id, "等待用户确认目录")
+        }
+        Err(e) => {
+            dispatch::finish(db, &d.id, "failed", &e.to_string())?;
+        }
+        Ok(Some(_)) => (),
+    }
+    Ok(true)
+}
+
+fn deliver(
+    app: &AppHandle,
+    db: &Db,
+    d: &Delivery,
+    claim: impl FnOnce() -> Result<()>,
+) -> Result<Option<&'static str>> {
+    let session = &d.target_session_id;
+    let registry = app.state::<TerminalRegistry>();
+    if let Some(terminal) = registry.for_session(session) {
+        return Ok(registry
+            .submit_work(db, &terminal, d, claim)?
+            .then_some("已向绑定终端提交，等待原生转录或原信回报"));
+    }
+    let home = noending_home(app).ok_or_else(|| other("工作区尚未初始化"))?;
+    if let Some(sent) = registry.external_delivery(db, &home, session, |writer| {
+        writer.schedule_when_idle(db, session, &d.instruction, claim)
+    })? {
+        return Ok(sent.then_some("已进入原生队列，等待原生转录或原信回报"));
+    }
+    if d.resumed {
+        return Err(other("未确认原终端就绪，请人工检查，不重复启动"));
+    }
+    // No reliable exclusion against an external writer for these hosts yet.
+    // Their verified, already-open embedded terminals are supported above.
+    if !matches!(d.tool.as_str(), "codex" | "antigravity") {
+        return Err(other(
+            "unsupported_target: 无法确认外部占用，请在原会话手动打开内嵌终端",
+        ));
+    }
+    if d.tool == "codex" && uuid::Uuid::parse_str(&d.native_id).is_err() {
+        return Err(other("unsupported_target: 原生会话 ID 无法核验"));
+    }
+    require_terminal(db, session)?;
+    dispatch::claim(db, d, true)?;
+    // No instruction on argv. The next pass waits for native readiness and
+    // rechecks the same session binding, management, draft and authorization.
+    resume_in_background(app, session, None)?;
+    Ok(Some("原会话已启动"))
+}

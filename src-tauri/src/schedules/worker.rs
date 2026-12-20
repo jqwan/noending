@@ -22,6 +22,7 @@ pub(crate) struct Scheduler {
     gate: Arc<Mutex<()>>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    orders: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Scheduler {
@@ -29,6 +30,9 @@ impl Scheduler {
         let gate = Arc::new(Mutex::new(()));
         let stop = Arc::new(AtomicBool::new(false));
         let (worker_gate, worker_stop) = (gate.clone(), stop.clone());
+        let order_app = app.clone();
+        let order_stop = stop.clone();
+        let orders = thread::spawn(move || super::work_orders::run(order_app, &order_stop));
         let worker = thread::spawn(move || {
             while !worker_stop.load(Ordering::Acquire) {
                 if let Err(e) = tick(&app, &worker_gate, &worker_stop) {
@@ -41,6 +45,7 @@ impl Scheduler {
             gate,
             stop,
             worker: Mutex::new(Some(worker)),
+            orders: Mutex::new(Some(orders)),
         }
     }
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, ()>> {
@@ -48,7 +53,10 @@ impl Scheduler {
     }
     pub(crate) fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.lock().unwrap().take() {
+        for worker in [&self.worker, &self.orders]
+            .into_iter()
+            .filter_map(|w| w.lock().unwrap().take())
+        {
             worker.thread().unpark();
             let _ = worker.join();
         }

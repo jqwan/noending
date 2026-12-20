@@ -1683,7 +1683,13 @@ fn spawn_prepared(
             .find(|path| path.ends_with("bin/ne"))
             .and_then(|path| path.parent())
             .map(std::path::Path::to_path_buf);
-        let mut prepared = isolation::macos::Prepared::prepare(runtime_cmd, scope, state)?;
+        let mut prepared = isolation::macos::Prepared::with_resources(
+            runtime_cmd,
+            scope,
+            state,
+            prepared_identity.as_ref().map(|i| i.bridge.resource_dir()),
+            &files,
+        )?;
         if let Some(cli_bin) = cli_bin {
             let existing = prepared
                 .command
@@ -2442,22 +2448,6 @@ mod tests {
         )
         .unwrap();
         db.get_session(&id).unwrap().unwrap()
-    }
-
-    fn selected_task(db: &crate::storage::Db, title: &str) -> String {
-        let id = new_id();
-        db.upsert_workstream(&crate::domain::Workstream {
-            id: id.clone(),
-            title: title.into(),
-            description: String::new(),
-            visibility: "normal".into(),
-            created_at: now(),
-            updated_at: now(),
-        })
-        .unwrap();
-        crate::workspace::workstream::set_workstream_projects(db, &id, &["native-project".into()])
-            .unwrap();
-        id
     }
 
     #[test]
@@ -3827,32 +3817,60 @@ mod tests {
     const EXPECTED_MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
     #[test]
-    fn collaboration_invitations_remind_live_terminals_only_for_terminal_members() {
-        use crate::storage::collaboration::{SelectedMember, WAKE_DESKTOP, WAKE_TERMINAL};
-
-        let reminder = format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t");
-        for (wake_method, expected) in [(WAKE_TERMINAL, reminder.as_str()), (WAKE_DESKTOP, "")] {
-            let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
-            let peer = ingested_native(&db, AgentTool::Codex, "collaboration-peer");
-            let task = selected_task(&db, "协作任务");
-            let identity = registry.attach(&id).unwrap().summary.identity_revision;
-            registry.set_managed(&db, &id, identity, true).unwrap();
-            let members = [(session.clone(), wake_method), (peer.id, WAKE_DESKTOP)].map(
-                |(session_id, method)| SelectedMember {
-                    session_id,
-                    wake_method: method.into(),
-                },
-            );
-            db.collaboration_start(&task, &members, None, None, None, "start")
-                .unwrap();
-            assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
-            registry.check_mailboxes(&db).unwrap();
-            assert_eq!(
-                &*bytes.lock().unwrap(),
-                expected.as_bytes(),
-                "{wake_method}"
-            );
+    fn dispatch_requires_verified_idle_and_no_draft_and_only_submits_once() {
+        use crate::workspace::dispatch;
+        use activity::ActivityState::*;
+        let (_dir, db, args) = dispatch::tests::fixture();
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        let registry = registry();
+        let session = d.target_session_id.clone();
+        let id = identity_terminal(
+            &registry,
+            AgentTool::Codex,
+            Some(&d.native_id),
+            Some(&session),
+        );
+        let terminal = registry.for_session(&session).unwrap();
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let bytes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        record.lock().unwrap().writer = Some(std::sync::Arc::new(Mutex::new(Box::new(
+            ReminderWriter(bytes.clone(), false),
+        ))));
+        let denied = || {
+            assert!(!registry
+                .submit_work(&db, &terminal, &d, || panic!("unsafe claim"))
+                .unwrap())
+        };
+        registry
+            .set_managed(&db, &id, terminal.identity_revision, true)
+            .unwrap();
+        for state in [Unknown, Working, Waiting, Interrupted, Failed] {
+            record.lock().unwrap().summary.activity.state = state;
+            denied();
         }
+        record.lock().unwrap().summary.activity.state = Idle;
+        record.lock().unwrap().notification.mark_manual_input(None);
+        denied();
+        registry
+            .set_managed(&db, &id, terminal.identity_revision, false)
+            .unwrap();
+        assert!(crate::workspace::dispatch::unmanaged(&db.read(), &session).unwrap());
+        denied();
+        assert!(bytes.lock().unwrap().is_empty());
+        let draft = registry.notification_state(&id).unwrap().draft_revision;
+        registry
+            .set_managed_with_confirmation(&db, &id, terminal.identity_revision, true, draft)
+            .unwrap();
+        assert!(!crate::workspace::dispatch::unmanaged(&db.read(), &session).unwrap());
+        assert!(registry
+            .submit_work(&db, &terminal, &d, || dispatch::claim(&db, &d, false))
+            .unwrap());
+        denied();
+        let expected =
+            messaging::paste_frame(AgentTool::Codex, &d.instruction, cfg!(windows)) + "\t";
+        assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
     }
 
     #[test]
