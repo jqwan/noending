@@ -882,6 +882,20 @@ fn cli_task_space_pages_the_latest_activity_and_recovers_committed_results() {
     assert_eq!(second["items"][0]["id"], b);
     let cursor = second["cursor"].as_i64().unwrap();
     assert_eq!(page(cursor)["items"], json!([]));
+    let idle = f
+        .call(&[
+            "task",
+            "space",
+            "read",
+            "--input",
+            r#"{"kind":"changes","view":"executing"}"#,
+        ])
+        .unwrap();
+    assert_eq!(idle["items"], json!([]));
+    assert_eq!(
+        idle["cursor"], cursor,
+        "a filtered final page skips unrelated changes"
+    );
     let config =
         json!({"kind":"configure","priority":"urgent","criteria":"交付验收","status":"active"})
             .to_string();

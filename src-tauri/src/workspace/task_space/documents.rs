@@ -11,6 +11,7 @@ enum Query {
         item_id: Option<String>,
         limit: Option<u32>,
         offset: Option<u32>,
+        snapshot: Option<u64>,
     },
     Document {
         id: String,
@@ -68,13 +69,31 @@ pub(crate) fn read(
             item_id,
             limit,
             offset,
+            snapshot,
         } => {
             let limit = limit.unwrap_or(30).clamp(1, 100);
+            // Creation order survives edits. A caller traversing several pages
+            // can also freeze search membership and new arrivals at page one.
+            let latest: u64 = c.query_row(
+                "SELECT coalesce(max(id),0) FROM task_activities WHERE task_id=?1",
+                [task],
+                |r| r.get(0),
+            )?;
+            let snapshot = snapshot.unwrap_or(latest).min(latest);
             let mut stmt = c.prepare(&format!(
-                "{SELECT}{FROM} AND v.version=d.version
+                "WITH versions AS (
+                    SELECT json_extract(data,'$.document_id') AS doc, min(id) AS created,
+                           max(json_extract(data,'$.version')) AS visible
+                    FROM task_activities WHERE task_id=?1 AND id<=?6
+                      AND kind IN ('save_document','restore_document') GROUP BY doc
+                )
+                {SELECT} FROM versions s JOIN task_documents d ON d.id=s.doc AND d.task_id=?1
+                 JOIN workstreams w ON w.id=d.task_id
+                 JOIN task_document_versions v ON v.task_id=d.task_id
+                   AND v.document_id=d.id AND v.version=s.visible WHERE 1
               AND (?2='' OR instr(lower(v.title),lower(?2)) OR instr(lower(v.body),lower(?2)))
               AND (?3 IS NULL OR EXISTS(SELECT 1 FROM json_each(v.item_ids) WHERE value=?3))
-              ORDER BY v.created_at DESC,d.id LIMIT ?4 OFFSET ?5"
+              ORDER BY s.created DESC LIMIT ?4 OFFSET ?5"
             ))?;
             let mut items = stmt
                 .query_map(
@@ -83,14 +102,15 @@ pub(crate) fn read(
                         search.as_deref().unwrap_or("").trim(),
                         item_id,
                         limit + 1,
-                        offset.unwrap_or(0)
+                        offset.unwrap_or(0),
+                        snapshot
                     ],
                     |r| entry(r, who, manager),
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let more = items.len() > limit as usize;
             items.truncate(limit as usize);
-            Ok(json!({"items":items,"more":more}))
+            Ok(json!({"items":items,"more":more,"snapshot":snapshot}))
         }
         Query::Document {
             id,

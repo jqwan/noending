@@ -5014,3 +5014,112 @@ fn agent_session_start_shares_one_verified_launch_with_cli_and_preserves_private
 
 #[path = "support/team_preflight.rs"]
 mod team_preflight;
+
+#[test]
+fn task_space_five_connected_sessions_reuse_one_requirement_and_review_the_delivered_version() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "chief");
+    let actors = ["chief", "dev", "design", "docs", "qa"];
+    for id in &actors[1..] {
+        db.write()
+            .execute(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+            VALUES(?1,'codex',?1,'jsonl',?1)",
+                [id],
+            )
+            .unwrap();
+    }
+    let host = support::session_desktop(&f.home, &actors);
+    let [mut chief, mut dev, mut design, mut author, mut qa] = actors.map(|s| {
+        let program = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_ne"));
+        let mut cmd = support::restricted_session_command(&f.home, &host, program, s);
+        cmd.args(["--home", f.home.root.to_str().unwrap(), "mcp", "serve"]);
+        Client::start(cmd)
+    });
+    let task = chief.ok(
+        "workspace_write",
+        json!({"name":"task_create","arguments":{"title":"任务协作与验收"}}),
+    )["task"]["id"]
+        .clone();
+    let [backend, ui] = ["实现查询", "核对界面"].map(|title| {
+        chief.ok(
+            "workspace_write",
+            json!({"name":"task_item_create","arguments":{"task":task,"content":{"title":title}}}),
+        )["id"]
+            .clone()
+    });
+    let read = |q: Value| json!({"name":"task_space_read","arguments":{"task":task,"query":q}});
+    let write = |a: Value| json!({"name":"task_space_write","arguments":{"task":task,"action":a}});
+    let doc = author.ok(
+        "workspace_write",
+        write(json!({"kind":"save_document","title":"计划","body":"v1","item_ids":[backend,ui]})),
+    )["id"]
+        .clone();
+    let claim = |id: &Value| {
+        write(json!({"kind":"claim","item_id":id,"executor_id":null,"assignment_version":0}))
+    };
+    dev.ok("workspace_write", claim(&backend));
+    design.ok("workspace_write", claim(&ui));
+    chief.ok(
+        "workspace_write",
+        write(json!({"kind":"configure","status":"paused"})),
+    );
+    let handoff = write(
+        json!({"kind":"handoff","item_id":backend,"assignment_version":1,"executor_id":"dev","target_id":"qa","text":"已实现，待联测"}),
+    );
+    assert_eq!(dev.call("workspace_write", handoff.clone())["ok"], false);
+    author.ok("workspace_write",write(json!({"kind":"save_document","id":doc,"base_version":1,"title":"计划","body":"按交付版本复测","item_ids":[backend,ui]})));
+    let requirements = read(json!({"kind":"document","id":doc}));
+    for client in [&mut dev, &mut design, &mut qa, &mut chief] {
+        let shared = client.ok("workspace_read", requirements.clone());
+        assert_eq!(shared["version"], 2);
+        assert_eq!(shared["body"], "按交付版本复测");
+    }
+    chief.ok(
+        "workspace_write",
+        write(json!({"kind":"configure","status":"active"})),
+    );
+    assert_eq!(dev.ok("workspace_write", handoff)["notification"], "sent");
+    assert_eq!(qa.ok("mailbox_list", json!({}))["unread"], 1);
+    qa.ok(
+        "workspace_write",
+        write(json!({"kind":"claim","item_id":backend,"executor_id":"dev","assignment_version":2})),
+    );
+    let submit = |id: &Value, version: &str| {
+        write(
+            json!({"kind":"submit","item_id":id,"version":version,"text":"交付","document_id":doc,"document_version":2}),
+        )
+    };
+    let review = |id: &Value, delivery: &Value, approved: bool| {
+        write(json!({"kind":"review","item_id":id,
+        "submission_id":delivery["activity_id"],"approved":approved,"text":if approved {"通过"}else{"补充联测"}}))
+    };
+    let first = qa.ok("workspace_write", submit(&backend, "r1"));
+    chief.ok("workspace_write", review(&backend, &first, false));
+    let second = qa.ok("workspace_write", submit(&backend, "r2"));
+    let ux = design.ok("workspace_write", submit(&ui, "r2"));
+    author.ok("workspace_write",write(json!({"kind":"save_document","id":doc,"base_version":2,"title":"计划","body":"下一轮"})));
+    assert_eq!(
+        chief.call("workspace_write", review(&backend, &first, true))["ok"],
+        false
+    );
+    let state = chief.ok(
+        "workspace_read",
+        read(json!({"kind":"overview","item_id":backend})),
+    );
+    let evidence = &state["items"][0]["submission"]["data"];
+    assert_eq!(chief.ok("workspace_read",read(json!({"kind":"document","id":evidence["document_id"],"version":evidence["document_version"]})))["body"],"按交付版本复测");
+    chief.ok("workspace_write", review(&backend, &second, true));
+    chief.ok("workspace_write", review(&ui, &ux, true));
+    chief.ok(
+        "workspace_write",
+        write(json!({"kind":"configure","status":"completed"})),
+    );
+    for client in [&mut chief, &mut dev, &mut design, &mut author, &mut qa] {
+        let done = client.ok("workspace_read", read(json!({"kind":"overview"})));
+        assert_eq!(done["counts"]["completed"], 2);
+        assert_eq!(done["status"], "completed");
+        client.finish();
+    }
+}

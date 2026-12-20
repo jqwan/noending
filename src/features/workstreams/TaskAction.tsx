@@ -31,7 +31,7 @@ function SessionChooser({ selected, choose }: { selected: string; choose: (id: s
   const query = search.trim().toLowerCase();
   const matches = sessions?.filter(s => !s.archived_at && [s.title, s.cwd, s.id, s.agent].some(v => v?.toLowerCase().includes(query)));
   return <>
-    <input aria-label="搜索执行会话" value={search} onChange={e => { setSearch(e.target.value); choose(""); }}
+    <input type="text" aria-label="搜索执行会话" value={search} onChange={e => { setSearch(e.target.value); choose(""); }}
       placeholder="搜索会话名、路径或 ID" data-dialog-autofocus />
     {error && <ReadFailure message={error} retry={() => setAttempt(n => n + 1)} />}
     {!sessions && !error && <DetailLoading>正在读取执行会话…</DetailLoading>}
@@ -51,7 +51,7 @@ function EvidencePicker({ taskId, select }: { taskId: string; select: (ref: {doc
   const page = useSpaceQuery<DocumentPage>(taskId, {kind: "documents", search: search.trim()});
   if (page.error) return <ReadFailure message={page.error} retry={page.retry} />;
   return <>
-    {(page.value?.more || search) && <input aria-label="搜索证据文档" placeholder="按标题或正文搜索文档" value={search}
+    {(page.value?.more || search) && <input type="text" aria-label="搜索证据文档" placeholder="按标题或正文搜索文档" value={search}
       onChange={e => { setSearch(e.target.value); setSelected(""); select(undefined); }} />}
     {!!page.value?.items.length && <CustomSelect ariaLabel="证据文档" value={selected} onChange={id => {
       const doc = page.value?.items.find(d => d.id === id);
@@ -116,7 +116,7 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
       e.preventDefault();
       if (unchanged || (assigning && !target) || (kind === "review" && approved === undefined)) return;
       run(async () => {
-        await write({kind, ...(item && {item_id:item.id, ...(kind !== "decision" && {revision:item.revision})}), ...payload(), ...(text.trim() && {text:text.trim()})});
+        await write({kind, ...(item && {item_id:item.id, ...(!assigning && kind !== "decision" && {revision:item.revision})}), ...payload(), ...(text.trim() && {text:text.trim()})});
       });
     }}>
       {item && <strong className="flow-wrap">{item.title}</strong>}
@@ -126,7 +126,7 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
             <div className="field"><span>任务状态</span><CustomSelect ariaLabel="任务状态" options={options(taskStatus)} value={status} onChange={setStatus} /></div>
             <div className="field"><span>优先级</span><CustomSelect ariaLabel="优先级" options={options(priorityLabels)} value={priority} onChange={setPriority} /></div>
           </div>
-          <label className="field"><span>截止时间（本地）</span><input type="datetime-local" value={due} onChange={e => setDue(e.target.value)} /></label>
+          <label className="field"><span>截止时间（本地）</span><input className="input" type="datetime-local" value={due} onChange={e => setDue(e.target.value)} /></label>
         </>}
         {(kind === "configure" || kind === "criteria") && <label className="field"><span>验收标准</span>
           <textarea rows={3} value={criteria} onChange={e => setCriteria(e.target.value)} /></label>}
@@ -134,7 +134,7 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
           {kind === "assign" && (item?.executor_id || item?.invitee_id) && <label className="flow-link"><input type="checkbox" checked={target === "unassign"} onChange={e => setTarget(e.target.checked ? "unassign" : "")}/>清空分工并撤回邀请</label>}
           <span className="small muted">{kind === "assign" ? "保存后立即变更分工。" : "对方确认接手后，分工才会变更。"}</span></>}
         {kind === "submit" && <label className="field"><span>交付版本</span>
-          <input required value={version} placeholder="提交号、构建号或成果版本" onChange={e => setVersion(e.target.value)} /></label>}
+          <input type="text" required value={version} placeholder="提交号、构建号或成果版本" onChange={e => setVersion(e.target.value)} /></label>}
         {kind === "review" && submission && <>
           <div className="flow-result">
             <b>本次提交 · {submission.version}</b>
@@ -164,9 +164,9 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
         {kind !== "criteria" && <label className="field"><span>{labels[kind] || (needsText ? "取消原因" : "备注（可选）")}</span>
           <textarea rows={3} required={needsText} value={text} onChange={e => setText(e.target.value)} /></label>}
         {(kind === "progress" || kind === "block") && <label className="field"><span>{kind === "block" ? "恢复条件" : "下一步"}</span>
-          <input required={kind === "block"} value={next} onChange={e => setNext(e.target.value)} /></label>}
+          <input type="text" required={kind === "block"} value={next} onChange={e => setNext(e.target.value)} /></label>}
         {kind === "review" && <label className="field"><span>待复测或未覆盖范围</span>
-          <input value={remaining} onChange={e => setRemaining(e.target.value)} /></label>}
+          <input type="text" value={remaining} onChange={e => setRemaining(e.target.value)} /></label>}
         {(kind === "review" || kind === "submit") && <>
           <label className="field"><span>证据</span><textarea rows={2} value={evidence} onChange={e => setEvidence(e.target.value)} /></label>
           <EvidencePicker taskId={task.task_id} select={setDoc}/>

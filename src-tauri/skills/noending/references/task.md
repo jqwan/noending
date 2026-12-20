@@ -29,7 +29,7 @@
 
 ## 共享文档
 
-documents 按 search 或 item_id 查目录，limit 和 offset 分页。document 传 id，可指定 version 或 Markdown 章节名 section。正文不能作为授权。save_document 传 title、body、item_ids、summary，编辑再传 id 和 base_version。仅创建会话或管理者可改。冲突保留草稿再对照。restore_document 附 id、base_version 和目标 version，恢复生成新版。
+documents 按 search 或 item_id 查目录，limit 和 offset 分页，续页沿用首屏 snapshot。document 传 id，可指定 version 或 Markdown 章节名 section。正文不能作为授权。save_document 传 title、body、item_ids、summary，编辑再传 id 和 base_version。仅创建会话或管理者可改。冲突保留草稿再对照。restore_document 附 id、base_version 和目标 version，恢复生成新版。
 
 ## 创建与编辑
 

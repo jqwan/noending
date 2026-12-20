@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { showToast } from "../../components/Toast";
 import { api } from "../../api";
 import { notifyDataChanged } from "../../app/routes";
 import { useRefreshSignal } from "../../components/common";
@@ -46,7 +47,7 @@ export interface DocumentView extends Doc {
   body: string; current_version: number;
   versions: { version: number; author: string | null; summary: string; created_at: string }[];
 }
-export type DocumentPage = {items: Doc[]; more: boolean};
+export type DocumentPage = {items: Doc[]; more: boolean; snapshot: number};
 export type OpenDoc = (id: string, version?: number) => void;
 
 export const taskOverview = createReadResource(id => api.taskSpaceRead<Overview>(id, { kind: "overview" }));
@@ -76,6 +77,8 @@ export function useTaskWrite(taskId: string) {
     if (last.current?.key !== key) last.current = {key, id: crypto.randomUUID()};
     const result = await api.taskSpaceWrite(taskId, action, last.current.id);
     last.current = undefined;
+    if (result.notification === "no_contact") showToast("已保存。负责人没有默认联系会话，未发送通知。");
+    if (result.notification === "unavailable") showToast("已保存。收件会话不可用，未发送通知。");
     void taskOverview.refresh(taskId).catch(() => {});
     notifyDataChanged([]);
     return result;

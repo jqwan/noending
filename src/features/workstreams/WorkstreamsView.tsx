@@ -370,7 +370,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
             确定要永久删除已归档的 <b>{archivedTasks.length} 个任务</b> 吗？
           </p>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>
-            此操作不可撤销，任务的 Context、审阅状态和关联数据将被清理。
+            此操作不可撤销，任务、项目关联、事项、活动记录、文档及所有版本、协作室和摘要将被删除。
           </div>
           <p className="small" style={{ margin: "0 0 14px", maxWidth: "72ch" }}>
             工作路径、项目、会话及会话事件历史会保留。某个任务删除失败时，其他任务仍会继续处理，失败的任务会留在已归档。

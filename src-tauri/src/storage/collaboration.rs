@@ -266,13 +266,14 @@ fn latest_seq_conn(c: &Connection, room_id: &str) -> Result<i64> {
 }
 fn require_task_open(c: &Connection, task_id: &str) -> Result<()> {
     c.query_row(
-        "SELECT visibility FROM workstreams WHERE id=?1",
+        "SELECT visibility FROM workstreams WHERE id=?1
+          AND NOT EXISTS (SELECT 1 FROM task_flow WHERE task_id=?1 AND status IN ('paused','completed','cancelled'))",
         [task_id],
         |r| r.get::<_, String>(0),
     )
     .optional()?
     .filter(|visibility| visibility == "normal")
-    .ok_or_else(|| other("任务不存在或已归档，不能开启协作"))?;
+    .ok_or_else(|| other("任务不存在、已暂停、结束或归档，不能开启协作"))?;
     Ok(())
 }
 // The same source query drives discovery and transactional admission.

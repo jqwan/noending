@@ -153,7 +153,7 @@ pub(crate) fn write(
         }
         _ => task_flow::write(&tx, task, action, session, manager)?,
     };
-    if let Some(outcome) = notify(db, home, &tx, task, action, session)? {
+    if let Some(outcome) = notify(db, home, &tx, task, action, session, &result)? {
         result["notification"] = outcome.into();
     }
     tx.execute("INSERT INTO task_space_requests(request_id,actor,task_id,digest,result) VALUES (?,?,?,?,?)",params![request_id,actor,task,digest,serde_json::to_string(&result)?])?;
@@ -211,6 +211,7 @@ fn notify(
     task: &str,
     a: &Value,
     sender: Option<&str>,
+    result: &Value,
 ) -> Result<Option<&'static str>> {
     let Some(item) = a["item_id"].as_str() else {
         return Ok(None);
@@ -256,7 +257,12 @@ fn notify(
     if !task_items::can_execute(c, task, &recipient)? {
         return Ok(Some("unavailable"));
     }
-    let id = format!("assignment:{}:{task}:{item}", new_id());
+    // Only generated notifications are tied to a particular activity. Direct
+    // mail referring to the task remains separate from these state changes.
+    let activity = result["activity_id"]
+        .as_i64()
+        .ok_or_else(|| other("任务通知缺少活动编号"))?;
+    let id = format!("assignment:flow-{activity}:{task}:{item}");
     let message = format!(
         "【任务动态】{event}。任务 {task}，事项 {item}。请读取该事项的当前状态和最新活动。"
     );

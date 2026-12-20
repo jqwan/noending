@@ -81,7 +81,41 @@ pub(super) const RETIRED_INVITES: &str = "terminal.mailbox.retired-invites.v1";
 // hints) use this projection. Never change mailbox history or its unread count.
 fn reminder_allowed(conn: &Connection, session: &str, id: &str) -> Result<bool> {
     if let Some((task, item)) = crate::mailbox::reference(id) {
-        return crate::mailbox::valid_reference(conn, session, task, item);
+        if !crate::mailbox::valid_reference(conn, session, task, item)? {
+            return Ok(false);
+        }
+        let Some(reference) = id.strip_prefix("assignment:flow-") else {
+            return Ok(true);
+        };
+        let Some(activity) = reference
+            .split_once(':')
+            .and_then(|(n, _)| n.parse::<i64>().ok())
+        else {
+            return Ok(false);
+        };
+        // A later handoff, review or cancellation can overtake a queued
+        // notification. Keep the letter, but don't wake a stale assignee.
+        return Ok(conn.query_row(
+            "SELECT EXISTS(
+             SELECT 1 FROM task_activities a JOIN task_item_flow f ON f.item_id=a.item_id
+             LEFT JOIN task_flow t ON t.task_id=a.task_id
+             WHERE a.task_id=?1 AND a.item_id=?2 AND a.id=?3
+               AND coalesce(t.status,'pending') IN ('active','pending')
+               AND f.status!='cancelled'
+               AND CASE a.kind
+                 WHEN 'invite' THEN f.invitee_id=?4 AND f.assignment_version=json_extract(a.data,'$.assignment_version')
+                 WHEN 'handoff' THEN f.invitee_id=?4 AND f.assignment_version=json_extract(a.data,'$.assignment_version')
+                 WHEN 'assign' THEN f.executor_id=?4 AND f.status IN ('active','blocked')
+                 WHEN 'submit' THEN f.status='review' AND f.submission_id=a.id
+                 WHEN 'review' THEN f.executor_id=?4 AND f.review_id=a.id
+                     AND f.submission_id=json_extract(a.data,'$.submission_id')
+                 WHEN 'claim' THEN f.executor_id=a.session_id AND f.status='active'
+                 WHEN 'block' THEN f.status='blocked'
+                 WHEN 'resume' THEN f.status='active'
+                 ELSE 0 END
+               AND NOT EXISTS (SELECT 1 FROM task_activities b WHERE b.task_id=a.task_id
+                 AND b.item_id=a.item_id AND b.kind=a.kind AND b.id>a.id))",
+             params![task,item,activity,session],|row|row.get(0))?);
     }
     if let Some(reference) = id.strip_prefix(TERMINAL_INVITE_PREFIX) {
         let Some((run, _)) = reference.split_once(':') else {
@@ -93,7 +127,8 @@ fn reminder_allowed(conn: &Connection, session: &str, id: &str) -> Result<bool> 
              JOIN workstreams t ON t.id=c.task_id
              JOIN collaboration_run_members m ON m.run_id=r.id
              WHERE r.id=?1 AND m.session_id=?2 AND m.wake_method='terminal'
-               AND r.status IN ('starting','active') AND t.visibility='normal')",
+               AND r.status IN ('starting','active') AND t.visibility='normal'
+               AND NOT EXISTS (SELECT 1 FROM task_flow WHERE task_id=t.id AND status IN ('paused','completed','cancelled')))",
             params![run, session],
             |r| r.get(0),
         )?);

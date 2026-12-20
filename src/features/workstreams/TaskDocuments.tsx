@@ -41,21 +41,21 @@ export default function TaskDocuments(props: Props) {
   const [editing, setEditing] = useState<DocumentView | "new">();
   const [saved, setSaved] = useState(0);
   const [search, setSearch] = useState("");
-  const [offset, setOffset] = useState(0);
+  const [{ offset, snapshot }, setPage] = useState<{offset: number; snapshot?: number}>({offset: 0});
   const limit = 20;
-  const docs = useSpaceQuery<DocumentPage>(taskId, {kind:"documents", search:search.trim(), limit, offset}, task?.updated_at + "-" + saved);
+  const docs = useSpaceQuery<DocumentPage>(taskId, {kind:"documents", search:search.trim(), limit, offset, snapshot}, task?.updated_at + "-" + saved);
 
   const openSaved = (id: string) => {
     setTarget({id});
     setSaved(n => n+1);
     setSearch("");
-    setOffset(0);
+    setPage({offset:0});
   };
   return <>
     <DetailSection sectionId="documents" label="共享文档" title={<><Icon name="folderOpen"/>共享文档</>}
       actions={!archived && <button type="button" className="btn ghost small icon-button" title="新建文档" aria-label="新建文档" onClick={() => setEditing("new")}><Icon name="plus"/></button>}>
       <input type="search" aria-label="搜索文档" placeholder="搜索标题或正文…" value={search}
-        onChange={e => {setSearch(e.target.value); setOffset(0);}}/>
+        onChange={e => {setSearch(e.target.value); setPage({offset:0});}}/>
       {docs.error ? <ReadFailure message={docs.error} retry={docs.retry}/> : !docs.value ? <DetailLoading>正在读取文档…</DetailLoading>
         : docs.value.items.length === 0 ? <p className="detail-empty">{search || offset ? "没有匹配的文档" : "还没有共享文档"}</p>
         : <DetailList compact label="共享文档列表">
@@ -69,8 +69,8 @@ export default function TaskDocuments(props: Props) {
             </>}/>)}
         </DetailList>}
       {(offset > 0 || docs.value?.more) && <div className="flow-buttons">
-        <button className="btn small" disabled={!offset} onClick={() => setOffset(n => n-limit)}>上一页</button>
-        <button className="btn small" disabled={!docs.value?.more} onClick={() => setOffset(n => n+limit)}>下一页</button>
+        <button className="btn small" disabled={!offset} onClick={() => setPage({offset:offset-limit, snapshot:offset > limit ? snapshot : undefined})}>上一页</button>
+        <button className="btn small" disabled={!docs.value?.more} onClick={() => setPage({offset:offset+limit, snapshot:docs.value?.snapshot})}>下一页</button>
       </div>}
     </DetailSection>
     {target && <Reader {...props} key={target.id} target={target} setTarget={setTarget}
@@ -150,13 +150,13 @@ function Editor({ taskId, task, doc, onClose, onSaved }: {
     }}>
       <span className="small muted">可查看本任务的会话均可阅读这份文档及历史版本。</span>
       <fieldset disabled={busy} className="flow-fields">
-        <input required aria-label="文档标题" placeholder="文档标题" value={title} data-dialog-autofocus onChange={e => setTitle(e.target.value)}/>
+        <input type="text" required aria-label="文档标题" placeholder="文档标题" value={title} data-dialog-autofocus onChange={e => setTitle(e.target.value)}/>
         <div className="flow-buttons">
           <button type="button" className="btn small" aria-pressed={preview} onClick={() => setPreview(!preview)}>{preview ? "继续编辑" : "预览"}</button>
           <button type="button" className="btn small ghost" onClick={async () => showToast(await copyToClipboard(body) ? "已复制草稿" : "复制失败")}>复制草稿</button>
         </div>
         {preview ? <Preview body={body}/> : <textarea rows={12} aria-label="文档正文" placeholder="Markdown 正文" className="mono" value={body} onChange={e => setBody(e.target.value)}/>}
-        <input aria-label="变更说明" placeholder="变更说明（可选）" value={summary} onChange={e => setSummary(e.target.value)}/>
+        <input type="text" aria-label="变更说明" placeholder="变更说明（可选）" value={summary} onChange={e => setSummary(e.target.value)}/>
         {task && task.items.length > 0 && <details>
           <summary>关联事项（{links.length}）</summary>
           <DetailList label="选择关联事项">

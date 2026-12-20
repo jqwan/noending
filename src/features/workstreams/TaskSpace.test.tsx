@@ -120,7 +120,7 @@ it("chooses a session by name and keeps the prior assignment identity on handoff
   fireEvent.change(screen.getByLabelText(/待验证范围/),{target:{value:"请复核客户端"}});
   fireEvent.click(screen.getByRole("button",{name:"保存"}));
   await waitFor(() => expect(api.taskSpaceWrite).toHaveBeenCalledWith("task",{
-    kind:"handoff",item_id:"two",target_id:"new",assignment_version:3,executor_id:"s",revision:4,text:"请复核客户端",
+    kind:"handoff",item_id:"two",target_id:"new",assignment_version:3,executor_id:"s",text:"请复核客户端",
   },expect.any(String)));
 });
 

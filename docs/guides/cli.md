@@ -377,9 +377,9 @@ ne task item note TASK_ID --item-id ITEM_ID --text "已修复重复摄入，历�
 ne task item update TASK_ID --item-id ITEM_ID --revision 2 --file progress.json
 ```
 
-创建文件只接受 `{ "title": "修复同步", "description": "重复同步不产生重复消息" }`，描述可省略。新事项的进展细则为空。更新文件可包含 `title`、`description`、`details`，省略字段保持原值。`details` 替换该事项的全部进展细则。删除会永久移除该事项。
+创建文件只接受 `{ "title": "修复同步", "description": "重复同步不产生重复消息" }`，描述可省略。新事项的进展细则为空。更新文件可包含 `title`、`description`、`details`，省略字段保持原值。`details` 替换可编辑的细则。已有署名进展须原样保留，补充说明用 `note`。删除会永久移除该事项。
 
-每个任务事项包含 `id`、`task_id`、`title`、`description`、`details`、`revision`、`created_at`、`updated_at`。列表返回全部事项。桌面任务详情按最近更新排序，支持新增、编辑和二次确认删除，外部修改自动刷新。任务归档保留事项，永久删除任务时一并删除。
+每个任务事项包含 `id`、`task_id`、`title`、`description`、`details`、`revision`、`created_at`、`updated_at`。列表返回全部事项。桌面任务详情优先显示置顶、受阻及待验收事项，支持新增、编辑和二次确认删除，外部修改自动刷新。任务归档保留事项，永久删除任务时一并删除。
 
 会话按管理权限编辑事项。永久删除由用户在桌面操作。完整编辑使用该任务事项的 revision（note 无需版本），不使用摘要版本或事项序号。版本冲突先重新读取；相同写操作重试保持 request-id 和全部参数。不会改动摘要、消息消费位置或其他任务事项，不启动会话或发送通知。
 
@@ -403,7 +403,7 @@ ne task space write TASK_ID --file action.json --request-id save-1
 | `changes` | 省略任务 ID。按每个任务最新活动去重，含归档变化。每页 `limit` 1～50。原筛选续查用 `after` 传回 `cursor`，`has_more` 表示还有下一页 |
 | `overview` | 状态、进度统计和事项简表。可按事项 `status` 筛选，`mine:true` 只看本会话执行的事项。统计始终覆盖整个任务。传 `item_id` 读完整说明、验收标准、提交及评审依据 |
 | `history` | 可传 `item_id`。默认从新到旧，`before` 查更早活动，`after` 从指定活动 ID 后按升序读取。每页默认 20 条，最多 100 条 |
-| `documents` | 默认只列文档信息。可用 `search` 查标题及正文，用 `item_id` 筛关联。按 `limit` 和 `offset` 翻页，`more` 表示还有下一页 |
+| `documents` | 默认只列文档信息。可用 `search` 查标题及正文，用 `item_id` 筛关联。按 `limit` 和 `offset` 翻页，`more` 表示还有下一页。后续页传首屏的 `snapshot`，固定搜索结果与版本 |
 | `document` | 传 `id`，可加 `version` 查历史版本或 `section` 读取指定章节 |
 
 `changes.view` 默认 `all`。用 `assigned` 查本人现任项目和任务负责人分工，用 `executing` 查当前会话在做或受邀的未结束事项所在的任务，用 `review` 查有权验收且有待验收事项的任务。筛选按当前状态计算，任务移出筛选时不会返回删除标记。换身份、任命或筛选时从头查询。

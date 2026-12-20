@@ -247,3 +247,69 @@ fn five_sessions_work_in_parallel_handoff_submit_retest_and_sign_off() {
     .unwrap();
     assert_eq!(f.get(json!({"kind":"overview"}))["status"], "completed");
 }
+
+#[test]
+fn paging_documents_keeps_unique_ids_and_freezes_search_across_edits() {
+    let f = Space::new();
+    let create = |title: &str| {
+        f.call(
+            None,
+            json!({"kind":"save_document","title":title,"body":"计划"}),
+        )
+        .unwrap()
+    };
+    let a = create("A");
+    create("B");
+    create("C");
+    create("D");
+    let first = f.get(json!({"kind":"documents","search":"计划","limit":2}));
+    assert_eq!(first["items"][1]["title"], "C");
+    f.call(
+        None,
+        json!({"kind":"save_document","id":a["id"],"base_version":1,"title":"A","body":"结论"}),
+    )
+    .unwrap();
+    let live = f.get(json!({"kind":"documents","limit":2,"offset":2}));
+    assert_eq!(live["items"][0]["title"], "B");
+    assert_eq!(live["items"][1]["version"], 2);
+    create("E");
+    let second=f.get(json!({"kind":"documents","search":"计划","limit":2,"offset":2,"snapshot":first["snapshot"]}));
+    assert_eq!(second["items"][0]["title"], "B");
+    assert_eq!(second["items"][1]["title"], "A");
+    assert_eq!(second["items"][1]["version"], 1);
+    assert_eq!(second["more"], false);
+    assert_eq!(f.get(json!({"kind":"documents"}))["items"][0]["title"], "E");
+}
+
+#[test]
+fn paused_and_superseded_assignments_keep_mail_without_waking_stale_executors() {
+    let f = Space::new();
+    let invite = |target: &str, version: i64| {
+        f.call(
+            None,
+            json!({"kind":"invite","target_id":target,
+        "assignment_version":version,"item_id":f.item,"executor_id":null}),
+        )
+        .unwrap()
+    };
+    let reminders = |actor: &str| f.db.mailbox_unread_ids(actor).unwrap().len();
+    invite("engineering", 0);
+    assert_eq!(reminders("engineering"), 1);
+    f.call(None, json!({"kind":"configure","status":"paused"}))
+        .unwrap();
+    assert_eq!(reminders("engineering"), 0);
+    f.call(None, json!({"kind":"configure","status":"active"}))
+        .unwrap();
+    assert_eq!(reminders("engineering"), 1);
+    invite("design", 1);
+    assert_eq!(reminders("engineering"), 0);
+    assert_eq!(reminders("design"), 1);
+    f.call(
+        Some("design"),
+        json!({"kind":"claim","assignment_version":2,"executor_id":null,"item_id":f.item}),
+    )
+    .unwrap();
+    assert_eq!(reminders("design"), 0);
+    assert_eq!(f.db.mailbox_unread("engineering").unwrap(), 1);
+    assert_eq!(f.db.mailbox_unread("design").unwrap(), 1);
+}

@@ -64,21 +64,31 @@ enum View {
 
 impl Service {
     pub(super) fn task_space_read(&self, task: Option<&str>, query: &Value) -> CliResult<Value> {
-        let access = self.access()?;
-        access.require(access.active_session)?;
         if query["kind"] == "changes" {
             if task.is_some() {
                 return Err(invalid("跨任务增量查询请省略 task"));
             }
             let ChangeQuery::Changes { after, view, limit } =
                 serde_json::from_value(query.clone()).map_err(invalid)?;
+            // Scope and appointment reads may use separate SQLite snapshots.
+            // Do not advance past a change that raced their calculation.
+            let through: i64 = self.db.read().query_row(
+                "SELECT coalesce(max(id),0) FROM task_activities",
+                [],
+                |r| r.get(0),
+            )?;
+            let access = self.access()?;
+            access.require(access.active_session)?;
             return self.changes(
                 &access,
+                through,
                 after.unwrap_or(0),
                 view.unwrap_or(View::All),
                 limit.unwrap_or(20),
             );
         }
+        let access = self.access()?;
+        access.require(access.active_session)?;
         let task = task
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| invalid("需要任务 ID"))?;
@@ -97,11 +107,12 @@ impl Service {
         Ok(result)
     }
 
-    // One result per task, in activity order. The last returned activity is the
-    // cursor even on a final page. If the task changes again it reappears later.
+    // One result per task in activity order. A final page advances through
+    // nonmatching changes as well, so an idle heartbeat need not rescan them.
     fn changes(
         &self,
         access: &access::Access,
+        through: i64,
         after: i64,
         view: View,
         limit: usize,
@@ -135,7 +146,7 @@ impl Service {
         let mut stmt = conn.prepare(
             "WITH latest AS (
                 SELECT task_id, MAX(id) AS seq FROM task_activities
-                WHERE id>?1 GROUP BY task_id
+                WHERE id>?1 GROUP BY task_id HAVING max(id)<=?6
             )
             SELECT w.id,w.title,w.updated_at,w.visibility,
                    coalesce(f.status,'pending'),coalesce(f.priority,'normal'),latest.seq
@@ -158,24 +169,32 @@ impl Service {
                     ids.map(|i| json!(i).to_string()),
                     (view == View::Executing).then_some(&access.session),
                     view == View::Review,
-                    limit + 1
+                    limit + 1,
+                    through
                 ],
                 |row| {
-                    Ok(
-                        json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
-            "updated_at":row.get::<_,String>(2)?,"visibility":row.get::<_,String>(3)?,
-            "status":row.get::<_,String>(4)?,"priority":row.get::<_,String>(5)?,
-            "last_activity_id":row.get::<_,i64>(6)?}),
-                    )
+                    Ok(json!({
+                        "id":row.get::<_,String>(0)?,
+                        "title":row.get::<_,String>(1)?,
+                        "updated_at":row.get::<_,String>(2)?,
+                        "visibility":row.get::<_,String>(3)?,
+                        "status":row.get::<_,String>(4)?,
+                        "priority":row.get::<_,String>(5)?,
+                        "last_activity_id":row.get::<_,i64>(6)?
+                    }))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let more = items.len() > limit;
         items.truncate(limit);
-        let cursor = items
-            .last()
-            .and_then(|v| v["last_activity_id"].as_i64())
-            .unwrap_or(after);
+        let cursor = if more {
+            items
+                .last()
+                .and_then(|v| v["last_activity_id"].as_i64())
+                .unwrap_or(after)
+        } else {
+            through.max(after)
+        };
         Ok(json!({"items":items,"cursor":cursor,"has_more":more}))
     }
 }

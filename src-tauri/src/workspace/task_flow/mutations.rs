@@ -251,10 +251,6 @@ pub(crate) fn write(
         "UPDATE task_items SET revision=revision+1,updated_at=?2 WHERE id=?1",
         params![item, stamp],
     )?;
-    conn.execute(
-        "UPDATE workstreams SET updated_at=?2 WHERE id=?1",
-        params![task, stamp],
-    )?;
     Ok(
         json!({"activity_id":id,"item_id":item,"status":state.status,"executor_id":state.executor,
         "invitee_id":state.invitee,"assignment_version":state.assignment}),
