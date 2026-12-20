@@ -148,7 +148,7 @@ impl Link {
     fn inspect(pid: u32) -> Option<Self> {
         let connector = ProcessIdentity::for_pid(pid)?;
         let child = Process::open(pid)?;
-        super::connector::verified_revision(&child.image()?)?;
+        super::connector::verified_revision(&child.image()?, &connector)?;
         let id = parent(pid)?;
         let worker = ProcessIdentity::for_pid(id)?;
         let parent = Process::open(id)?;

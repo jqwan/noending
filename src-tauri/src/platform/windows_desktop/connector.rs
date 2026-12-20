@@ -2,7 +2,7 @@
 //! to the local user and installation, never to an imported workspace.
 use crate::{
     external_session::TOOL_REVISION,
-    platform::{file_lock, paths},
+    platform::{connector_process::ProcessIdentity, file_lock, paths},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,7 +10,10 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+    },
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
@@ -67,11 +70,20 @@ struct Manifest {
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+struct LiveBuild {
+    owner: ProcessIdentity,
+    image: PathBuf,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct Builds {
     desktop: PathBuf,
     build: Hash,
     current: Manifest,
-    // Only a verified, previously published build of this API can stay live.
+    // File retention alone is never an approval to start an older CLI.
+    #[serde(default)]
+    live: Vec<LiveBuild>,
     previous: Vec<Manifest>,
     plain: Option<Manifest>,
     pending_cleanup: Vec<Retired>,
@@ -229,19 +241,58 @@ impl Store {
         Ok(file)
     }
 
-    fn verify(&self, r: &Builds, image: &Path) -> io::Result<u32> {
+    // Capture only at the transition away from this build. A later
+    // configuration retry must never grant a newly started old image.
+    fn snapshot(&self, dir: &Path, m: &Manifest, live: &mut Vec<LiveBuild>) -> io::Result<()> {
+        let image = dir.join("ne.exe");
+        let Ok(_pin) = self.check(dir, m) else {
+            return Ok(());
+        };
+        for entry in super::processes()? {
+            let name = &entry.szExeFile;
+            let n = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+            if !std::ffi::OsString::from_wide(&name[..n]).eq_ignore_ascii_case("ne.exe") {
+                continue;
+            }
+            let pid = entry.th32ProcessID;
+            let Some(owner) = ProcessIdentity::for_pid(pid) else {
+                continue;
+            };
+            if super::process_image(pid)
+                .is_some_and(|p| paths::normalize_external_path(&p) == image)
+                && owner.is_live()
+            {
+                live.push(LiveBuild {
+                    owner,
+                    image: image.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn verify(&self, r: &Builds, image: &Path, owner: &ProcessIdentity) -> io::Result<u32> {
         if !supported(r.current.revision) {
             return Err(invalid());
         }
-        for m in std::iter::once(&r.current).chain(&r.previous) {
-            let dir = self.folder(m);
-            if image == dir.join("ne.exe") {
-                self.check(&dir, m)?;
-                return Ok(m.revision);
-            }
+        let current = self.folder(&r.current);
+        if image == current.join("ne.exe") {
+            self.check(&current, &r.current)?;
+            return Ok(r.current.revision);
         }
-        if let Some(m) = &r.plain {
-            let dir = self.plain(m.revision);
+        if !r.live.iter().any(|p| p.owner == *owner && p.image == image)
+            || !super::process_image(owner.pid())
+                .is_some_and(|p| paths::normalize_external_path(&p) == image)
+            || !owner.is_live()
+        {
+            return Err(invalid());
+        }
+        let candidates = r
+            .previous
+            .iter()
+            .map(|m| (self.folder(m), m))
+            .chain(r.plain.iter().map(|m| (self.plain(m.revision), m)));
+        for (dir, m) in candidates {
             if image == dir.join("ne.exe") {
                 self.check(&dir, m)?;
                 return Ok(m.revision);
@@ -318,6 +369,7 @@ impl Store {
             build,
             current: current.clone(),
             previous: vec![],
+            live: vec![],
             plain: None,
             pending_cleanup: vec![],
         };
@@ -326,6 +378,7 @@ impl Store {
                 if old.desktop == desktop && old.current.revision <= current.revision =>
             {
                 r.pending_cleanup = old.pending_cleanup;
+                self.snapshot(&self.plain(old.current.revision), &old.current, &mut r.live)?;
                 r.plain = Some(old.current);
             }
             Ok(Installed::Previous(old)) if old.desktop == desktop && old.minimum >= 14 => {
@@ -394,6 +447,9 @@ impl Store {
         // Neither the directory name nor a self-declared manifest is authority.
         let _image = self.check(&dir, &current)?;
         if r.current != current {
+            r.live
+                .retain(|p| p.owner.is_live() && p.image != dir.join("ne.exe"));
+            self.snapshot(&self.folder(&r.current), &r.current, &mut r.live)?;
             r.previous.retain(|m| *m != current);
             r.previous.push(std::mem::replace(&mut r.current, current));
         }
@@ -438,6 +494,7 @@ impl Store {
         }
         let _current = self.check(&self.folder(&r.current), &r.current)?;
         let before = r.clone();
+        r.live.retain(|p| p.owner.is_live());
         let keep = |dir: PathBuf, m: &Manifest| referenced(&dir) || self.retire(&dir, m).is_err();
         r.previous
             .retain(|m| m == &r.current || keep(self.folder(m), m));
@@ -567,18 +624,32 @@ pub(crate) fn cleanup(executable: &Path) {
     }
 }
 
+#[cfg(test)]
 fn verify_at(base: &Path, desktop: &Path, image: &Path) -> io::Result<u32> {
+    verify_peer(
+        base,
+        desktop,
+        image,
+        &ProcessIdentity::for_pid(std::process::id()).unwrap(),
+    )
+}
+fn verify_peer(
+    base: &Path,
+    desktop: &Path,
+    image: &Path,
+    owner: &ProcessIdentity,
+) -> io::Result<u32> {
     let store = Store::open(base, desktop, false)?;
     let r: Builds = read(&store.record())?;
     if r.desktop != desktop {
         return Err(invalid());
     }
-    store.verify(&r, image)
+    store.verify(&r, image, owner)
 }
 
 /// For local stdio inspection the CLI is its own image. The authoritative
 /// check runs independently in the desktop using the kernel pipe owner's path.
-pub(crate) fn verified_revision(image: &Path) -> Option<u32> {
+pub(crate) fn verified_revision(image: &Path, owner: &ProcessIdentity) -> Option<u32> {
     if image == crate::cli::executable().ok()?.canonicalize().ok()? {
         return Some(TOOL_REVISION);
     }
@@ -586,10 +657,11 @@ pub(crate) fn verified_revision(image: &Path) -> Option<u32> {
         return None;
     }
     let desktop = normalized(&std::env::current_exe().ok()?).ok()?;
-    verify_at(
+    verify_peer(
         &base().ok()?,
         &desktop,
         &paths::normalize_external_path(image),
+        owner,
     )
     .ok()
 }
@@ -612,7 +684,11 @@ fn resolve_at(base: &Path, image: &Path) -> io::Result<(PathBuf, File)> {
         return Err(invalid());
     }
     let store = Store::open(base, desktop, false)?;
-    store.verify(&r, image)?;
+    store.verify(
+        &r,
+        image,
+        &ProcessIdentity::for_pid(std::process::id()).ok_or_else(invalid)?,
+    )?;
     let file = pinned(desktop)?;
     if digest(&file)? != r.build {
         return Err(invalid());
@@ -710,10 +786,27 @@ mod tests {
         );
         assert_eq!(reported, image);
         assert_eq!(
-            verify_at(&f.base, &f.desktop, &reported).unwrap(),
+            verify_peer(
+                &f.base,
+                &f.desktop,
+                &reported,
+                &ProcessIdentity::for_pid(child.id()).unwrap()
+            )
+            .unwrap(),
             TOOL_REVISION
         );
-        assert_eq!(resolve_at(&f.base, &image).unwrap().0, f.desktop);
+        assert!(resolve_at(&f.base, &image).is_err());
+        let mut late = Command::new(&image)
+            .arg(".")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let later = ProcessIdentity::for_pid(late.id()).unwrap();
+        assert_eq!(next, f.install());
+        assert!(verify_peer(&f.base, &f.desktop, &reported, &later).is_err());
+        drop(late.stdin.take());
+        late.wait().unwrap();
         assert!(child.try_wait().unwrap().is_none());
         assert!(open_image(&image, true).and_then(Store::dispose).is_err());
         assert!(image.is_file());
@@ -852,7 +945,7 @@ mod tests {
             read::<Registration>(&f.store.old_record()).unwrap().build,
             digest(&pinned(&f.desktop).unwrap()).unwrap()
         );
-        assert!(verify_at(&f.base, &f.desktop, &old).is_ok());
+        assert!(verify_at(&f.base, &f.desktop, &old).is_err());
         fs::write(&f.source, "second").unwrap();
         let next = f.install();
         assert_ne!(next, first);
@@ -918,7 +1011,7 @@ mod tests {
         use serde_json::{json, Value};
         use std::io::{BufRead, BufReader, Write};
         type Rpc<'a> = dyn FnMut(&str, Value) -> Value + 'a;
-        let run = |image: &Path, body: &mut dyn FnMut(&mut Rpc<'_>)| {
+        let run = |image: &Path, body: &mut dyn FnMut(&mut Rpc<'_>, u32)| {
             let mut client = Command::new(image)
                 .env("NOENDING_HOME", &home)
                 .env("CODEX_HOME", home.join("empty-codex"))
@@ -963,7 +1056,7 @@ mod tests {
             );
             assert_eq!(init["result"]["serverInfo"]["name"], "noending");
             rpc("notifications/initialized", json!({}));
-            body(&mut rpc);
+            body(&mut rpc, client.id());
             drop(input);
             assert!(client.wait().unwrap().success());
             reader.join().unwrap();
@@ -982,7 +1075,7 @@ mod tests {
         };
         let mut published = None;
         let mut before = None;
-        run(&image, &mut |rpc| {
+        run(&image, &mut |rpc, pid| {
             // No tool has run yet. Replace the installation CLI, re-publish the
             // same wire version and make the *existing* MCP wake the desktop.
             if previous.is_none() {
@@ -993,7 +1086,16 @@ mod tests {
             assert_ne!(next, image);
             store.cleanup(&f.desktop, &next, |_| false).unwrap();
             assert!(image.exists());
-            assert_eq!(verify_at(&root, &f.desktop, &image).unwrap(), TOOL_REVISION);
+            assert_eq!(
+                verify_peer(
+                    &root,
+                    &f.desktop,
+                    &image,
+                    &ProcessIdentity::for_pid(pid).unwrap()
+                )
+                .unwrap(),
+                TOOL_REVISION
+            );
             if previous.is_some() {
                 before = Some(description(rpc));
             }
@@ -1032,7 +1134,7 @@ mod tests {
         store.cleanup(&f.desktop, &next, |_| false).unwrap();
         assert!(!image.exists());
         if let Some(before) = before {
-            run(&next, &mut |rpc| {
+            run(&next, &mut |rpc, _| {
                 let after = description(rpc);
                 eprintln!("agent_list: {before} -> {after}");
                 assert_ne!(before, after);

@@ -491,7 +491,9 @@ fn same_backend(image: &Path, bundled: &Path) -> io::Result<bool> {
 pub(crate) fn store_owns_stdio() -> bool {
     parent_owns_stdio("codex.exe")
         && process_image(std::process::id()).is_some_and(|image| {
-            connector::verified_revision(&image).is_some()
+            ProcessIdentity::for_pid(std::process::id())
+                .and_then(|owner| connector::verified_revision(&image, &owner))
+                .is_some()
                 && store_peer(std::process::id(), &image).is_some()
         })
 }
@@ -508,7 +510,7 @@ impl RegistrationPeer {
         let (pipe, pid) = pipe_owner(bytes)?;
         let process = ProcessIdentity::for_pid(pid)?;
         let image = process_image(pid)?;
-        let revision = connector::verified_revision(&image)?;
+        let revision = connector::verified_revision(&image, &process)?;
         process.is_live().then_some(Self {
             _pipe: pipe,
             process,
