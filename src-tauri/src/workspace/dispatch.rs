@@ -738,8 +738,20 @@ pub(crate) mod tests {
         let all = db.mailbox_list("x", "all", None, 10).unwrap();
         assert_eq!((all.total, all.unread, all.items.len()), (1, 0, 1));
         assert_eq!(all.items[0].id, d.message_id);
+        assert!(all.items[0].dispatch_answered);
+        let headers =
+            serde_json::to_value(db.mailbox_headers("x", "all", None, 10).unwrap()).unwrap();
+        assert_eq!(headers["items"][0]["dispatch_answered"], true);
+        let hits = crate::search::messages::mailbox(db, "x", &d.message_id).unwrap();
+        assert_eq!(hits.items.len(), 1);
+        assert_eq!(hits.items[0].id, d.message_id);
+        assert!(db
+            .mailbox_still_unread(&[d.message_id.clone()].into())
+            .unwrap()
+            .is_empty());
         let original = db.mailbox_read("x", &d.message_id).unwrap();
         assert_eq!(original.body, d.instruction);
+        assert!(original.dispatch_answered);
         assert_eq!((original.read_at, original.revision), (None, 1));
         assert!(db
             .mailbox_list("x", "read", None, 10)
@@ -785,6 +797,11 @@ pub(crate) mod tests {
             claim(&db, &d, false).unwrap();
             finish(&db, &d.id, "delivered", "native input").unwrap();
             assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
+            assert!(
+                !db.mailbox_read("x", &d.message_id)
+                    .unwrap()
+                    .dispatch_answered
+            );
             if link_fails {
                 db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'temporary'); END;").unwrap();
             }
@@ -795,6 +812,7 @@ pub(crate) mod tests {
                 db.write().execute_batch("DROP TRIGGER fail_link").unwrap();
                 assert_eq!(state(&db, &d.id).1, "none");
             }
+            assert!(!first.dispatch_answered);
             check_feedback_inbox(&db, &d);
             assert_eq!(db.mailbox_unread_ids("s").unwrap(), [first.id.clone()]);
             assert_eq!(db.mailbox_wait_probe("s").unwrap(), (true, 1));
@@ -809,6 +827,7 @@ pub(crate) mod tests {
             }
             let marked = db.mailbox_mark("x", &d.message_id, 1, true).unwrap();
             assert!(marked.read_at.is_some());
+            assert!(marked.dispatch_answered);
             assert_eq!(
                 db.mailbox_list("x", "read", None, 1).unwrap().items.len(),
                 1
@@ -823,6 +842,7 @@ pub(crate) mod tests {
             assert_eq!(page["status"], "messages");
             assert_eq!(page["items"][0]["id"], fresh.id);
             assert_eq!(page["items"][0]["body"], "ordinary mail");
+            assert_eq!(page["items"][0]["dispatch_answered"], false);
             assert_eq!(
                 (page["total"].as_i64(), page["unread"].as_i64()),
                 (Some(2), Some(1))

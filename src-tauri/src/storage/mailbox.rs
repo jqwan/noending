@@ -23,6 +23,9 @@ pub struct MailboxMessage {
     pub sender: Option<MailboxSender>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
+    /// True only on an original work order with a committed local reply.
+    #[serde(default)]
+    pub dispatch_answered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     pub origin: String,
@@ -51,22 +54,24 @@ pub(crate) struct MailboxHeader {
     created_at: String,
     read_at: Option<String>,
     revision: i64,
+    dispatch_answered: bool,
 }
 
 // Format 1 retains the retired notification column with its default. All
 // deliveries use the terminal’s management state, so mailbox reads omit it.
 const MESSAGE_COLUMNS: &str =
-    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,origin,peer_id,remote_id";
+    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,origin,peer_id,remote_id,dispatch_answered";
 
 // Only suppress the original. Its replies carry the same dispatch_id but
 // remain normal incoming mail for the sender. A committed reply still counts
 // while its link awaits repair, and after the round has ended or changed hands.
-const UNREAD: &str = "m.read_at IS NULL AND (m.dispatch_id IS NULL OR NOT EXISTS (
+const INBOX: &str = "(SELECT m.*, (m.dispatch_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM dispatches d WHERE d.message_id=m.id AND (
         EXISTS (SELECT 1 FROM dispatch_replies r WHERE r.dispatch_id=d.id)
         OR EXISTS (SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
     )
-))";
+)) AS dispatch_answered FROM visible_mailbox_messages m) AS inbox";
+const UNREAD: &str = "read_at IS NULL AND NOT dispatch_answered";
 
 struct Projection<T> {
     columns: &'static str,
@@ -81,7 +86,7 @@ const MESSAGES: Projection<MailboxMessage> = Projection {
 };
 
 const HEADERS: Projection<MailboxHeader> = Projection {
-    columns: "id,sender_session_id,created_at,read_at,revision",
+    columns: "id,sender_session_id,created_at,read_at,revision,dispatch_answered",
     decode: |r| {
         Ok(MailboxHeader {
             id: r.get(1)?,
@@ -89,6 +94,7 @@ const HEADERS: Projection<MailboxHeader> = Projection {
             created_at: r.get(3)?,
             read_at: r.get(4)?,
             revision: r.get(5)?,
+            dispatch_answered: r.get(6)?,
         })
     },
     enrich: |_, _| Ok(()),
@@ -108,6 +114,7 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
         read_at: r.get(offset + 5)?,
         revision: r.get(offset + 6)?,
         dispatch_id: r.get(offset + 7)?,
+        dispatch_answered: r.get(offset + 12)?,
         reply_to: r.get(offset + 8)?,
     })
 }
@@ -127,7 +134,7 @@ fn require_session(c: &Connection, id: &str) -> Result<()> {
 fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     require_id(id)?;
     c.query_row(
-        &format!("SELECT {MESSAGE_COLUMNS} FROM visible_mailbox_messages WHERE recipient_session_id=?1 AND id=?2"),
+        &format!("SELECT {MESSAGE_COLUMNS} FROM {INBOX} WHERE recipient_session_id=?1 AND id=?2"),
         params![session, id],
         row,
     )
@@ -553,6 +560,7 @@ impl Db {
                 origin: "user".into(),
                 reply_to: None,
                 dispatch_id: None,
+                dispatch_answered: false,
                 peer_id: None,
                 remote_id: None,
                 read_at: None,
@@ -670,7 +678,7 @@ impl Db {
         let (total, unread) = tx.query_row(
             &format!(
                 "SELECT count(*),count(*) FILTER (WHERE {UNREAD})
-                FROM visible_mailbox_messages m WHERE recipient_session_id=?1"
+                FROM {INBOX} WHERE recipient_session_id=?1"
             ),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -682,7 +690,7 @@ impl Db {
         };
         let columns = projection.columns;
         let mut stmt = tx.prepare(&format!(
-            "SELECT seq,{columns} FROM visible_mailbox_messages m
+            "SELECT seq,{columns} FROM {INBOX}
              WHERE recipient_session_id=?1 AND seq{comparison}?2
              AND (?3='all' OR (?3='unread' AND {UNREAD}) OR (?3='read' AND read_at IS NOT NULL))
              ORDER BY seq {order} LIMIT ?4"
@@ -728,7 +736,7 @@ impl Db {
     pub(crate) fn mailbox_still_unread(&self, ids: &HashSet<String>) -> Result<HashSet<String>> {
         let conn = self.read();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id FROM visible_mailbox_messages m WHERE {UNREAD}
+            "SELECT id FROM {INBOX} WHERE {UNREAD}
              AND id IN (SELECT value FROM json_each(?1))"
         ))?;
         let rows = stmt.query_map([serde_json::to_string(ids)?], |row| row.get(0))?;
@@ -746,8 +754,10 @@ impl Db {
     /// waiter from spinning forever on an inbox that can never fill again.
     pub fn mailbox_wait_probe(&self, session: &str) -> Result<(bool, i64)> {
         Ok(self.read().query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1),
-                (SELECT count(*) FROM visible_mailbox_messages m WHERE recipient_session_id=?1 AND {UNREAD})"),
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1),
+                (SELECT count(*) FROM {INBOX} WHERE recipient_session_id=?1 AND {UNREAD})"
+            ),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
