@@ -45,6 +45,10 @@ pub(crate) const FILES: &[(&str, &str)] = &[
         include_str!("../../skills/noending/references/memory.md"),
     ),
     (
+        "references/workflow.md",
+        include_str!("../../skills/noending/references/workflow.md"),
+    ),
+    (
         "references/task.md",
         include_str!("../../skills/noending/references/task.md"),
     ),

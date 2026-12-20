@@ -10,7 +10,7 @@
 
 ## 核对团队任命
 
-本人看 `positions`，他人看 `team_show`。`chief` 总负责人，`project_lead`、`task_lead` 的 `target_id` 指向项目、任务。仅列可见职位。已知对象用 `object_get {kind,id}` 查 `responsible_agent`，`null` 表示空缺，省略则未知。
+本人按 `positions` 中与本次工作有关的 `prompt` 履职，范围由职位和目标决定。查他人用 `team_show`。`chief` 总负责人，`project_lead`、`task_lead` 的 `target_id` 指向项目、任务。仅列可见职位。已知对象用 `object_get {kind,id}` 查 `responsible_agent`，`null` 表示空缺，省略则未知。
 
 ## 会话权限
 
