@@ -58,14 +58,26 @@ fn digest(mut file: &File) -> io::Result<Hash> {
     Ok(hasher.finalize().into())
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     revision: u32,
     hash: Hash,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Builds {
+    desktop: PathBuf,
+    build: Hash,
+    current: Manifest,
+    // Only a verified, previously published build of this API can stay live.
+    previous: Vec<Manifest>,
+    plain: Option<Manifest>,
+    pending_cleanup: Vec<Retired>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     desktop: PathBuf,
@@ -75,7 +87,7 @@ struct Registration {
     pending_cleanup: Vec<Retired>,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Retired {
     legacy: bool,
@@ -187,28 +199,55 @@ impl Store {
         Ok(Self { root, _pins: pins })
     }
     fn record(&self) -> PathBuf {
+        self.root.join("builds.json")
+    }
+    fn old_record(&self) -> PathBuf {
         self.root.join("registration.json")
     }
-    fn folder(&self, rev: u32) -> PathBuf {
+    fn folder(&self, image: &Manifest) -> PathBuf {
+        let mut name = format!("api-v{}-", image.revision);
+        use std::fmt::Write;
+        for byte in image.hash {
+            write!(&mut name, "{byte:02x}").unwrap();
+        }
+        self.root.join(name)
+    }
+    fn plain(&self, rev: u32) -> PathBuf {
         self.root.join(format!("api-v{rev}"))
     }
-    fn path(&self, rev: u32) -> PathBuf {
-        self.folder(rev).join("ne.exe")
-    }
 
-    fn check(&self, r: &Registration, rev: u32) -> io::Result<File> {
-        if !supported(rev) || r.current.revision != rev {
+    fn check(&self, dir: &Path, expected: &Manifest) -> io::Result<File> {
+        if !supported(expected.revision) {
             return Err(invalid());
         }
-        let expected = r.current.hash;
-        let dir = self.folder(rev);
-        let _pin = pin_dir(&dir, false)?;
+        let _pin = pin_dir(dir, false)?;
         let manifest: Manifest = read(&dir.join("manifest.json"))?;
-        let file = pinned(&self.path(rev))?;
-        if manifest.revision != rev || manifest.hash != expected || digest(&file)? != expected {
+        let file = pinned(&dir.join("ne.exe"))?;
+        if &manifest != expected || digest(&file)? != expected.hash {
             return Err(invalid());
         }
         Ok(file)
+    }
+
+    fn verify(&self, r: &Builds, image: &Path) -> io::Result<u32> {
+        if !supported(r.current.revision) {
+            return Err(invalid());
+        }
+        for m in std::iter::once(&r.current).chain(&r.previous) {
+            let dir = self.folder(m);
+            if image == dir.join("ne.exe") {
+                self.check(&dir, m)?;
+                return Ok(m.revision);
+            }
+        }
+        if let Some(m) = &r.plain {
+            let dir = self.plain(m.revision);
+            if image == dir.join("ne.exe") {
+                self.check(&dir, m)?;
+                return Ok(m.revision);
+            }
+        }
+        Err(invalid())
     }
 
     // Use the same exclusive handle for validation and disposition. A mapped
@@ -235,16 +274,8 @@ impl Store {
         Ok(())
     }
 
-    fn retire(&self, old: &Retired) -> io::Result<()> {
-        let rev = old.image.revision;
-        let dir = if old.legacy {
-            self.root.join(format!("v{rev}"))
-        } else if rev < TOOL_REVISION {
-            self.folder(rev)
-        } else {
-            return Err(invalid());
-        };
-        let pin = match pin_dir(&dir, false) {
+    fn retire(&self, dir: &Path, expected: &Manifest) -> io::Result<()> {
+        let pin = match pin_dir(dir, false) {
             Ok(pin) => pin,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
@@ -252,13 +283,13 @@ impl Store {
         let manifest = open_image(&dir.join("manifest.json"), true)?;
         if manifest.metadata()?.len() > 65536
             || serde_json::from_reader::<_, Manifest>(&manifest).map_err(|_| invalid())?
-                != old.image
+                != *expected
         {
             return Err(invalid());
         }
         match open_image(&dir.join("ne.exe"), true) {
             Ok(file) => {
-                if digest(&file)? != old.image.hash {
+                if digest(&file)? != expected.hash {
                     return Err(invalid());
                 }
                 Self::dispose(file)?;
@@ -273,38 +304,29 @@ impl Store {
         Ok(())
     }
 
-    fn publish(&self, r: &Registration) -> io::Result<()> {
+    fn publish(&self, path: &Path, record: &impl Serialize) -> io::Result<()> {
         let mut out = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(&mut out, r)?;
+        serde_json::to_writer(&mut out, record)?;
         out.as_file().sync_all()?;
-        out.persist(self.record()).map_err(|e| e.error)?;
+        out.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
 
-    fn install(&self, desktop: &Path, source: &Path, rev: u32) -> io::Result<PathBuf> {
-        if !supported(rev) {
-            return Err(invalid());
-        }
-        let _lock = file_lock::exclusive_wait(
-            &self.root.join("install.lock"),
-            std::time::Duration::from_secs(5),
-        )?;
-        let build = digest(&pinned(desktop)?)?;
-        let mut pending_cleanup = Vec::new();
-        let mut active = None;
-        let mut changed = true;
-        match read::<Installed>(&self.record()) {
-            Ok(Installed::Current(r)) if r.desktop == desktop && r.current.revision <= rev => {
-                pending_cleanup = r.pending_cleanup;
-                if r.current.revision == rev {
-                    changed = r.build != build;
-                    active = Some(r.current);
-                } else {
-                    pending_cleanup.push(Retired {
-                        legacy: false,
-                        image: r.current,
-                    });
-                }
+    fn migrate(&self, desktop: &Path, build: Hash, current: &Manifest) -> io::Result<Builds> {
+        let mut r = Builds {
+            desktop: desktop.into(),
+            build,
+            current: current.clone(),
+            previous: vec![],
+            plain: None,
+            pending_cleanup: vec![],
+        };
+        match read::<Installed>(&self.old_record()) {
+            Ok(Installed::Current(old))
+                if old.desktop == desktop && old.current.revision <= current.revision =>
+            {
+                r.pending_cleanup = old.pending_cleanup;
+                r.plain = Some(old.current);
             }
             Ok(Installed::Previous(old)) if old.desktop == desktop && old.minimum >= 14 => {
                 for (key, hash) in old.images {
@@ -312,7 +334,7 @@ impl Store {
                     if revision < 14 || key != revision.to_string() {
                         return Err(invalid());
                     }
-                    pending_cleanup.push(Retired {
+                    r.pending_cleanup.push(Retired {
                         legacy: true,
                         image: Manifest { revision, hash },
                     });
@@ -322,68 +344,149 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
-        let current = if let Some(active) = active {
-            active
-        } else {
-            // Never adopt an arbitrary executable or its self-declared hash.
-            let mut original = pinned(source)?;
-            let dir = self.folder(rev);
-            if !dir.try_exists()? {
-                let staged = tempfile::Builder::new()
-                    .prefix(".install-")
-                    .tempdir_in(&self.root)?;
-                let mut copy = File::create_new(staged.path().join("ne.exe"))?;
-                io::copy(&mut original, &mut copy)?;
-                copy.sync_all()?;
-                drop(copy);
-                let hash = digest(&pinned(&staged.path().join("ne.exe"))?)?;
-                let manifest = Manifest {
-                    revision: rev,
-                    hash,
-                };
-                let mut f = File::create_new(staged.path().join("manifest.json"))?;
-                serde_json::to_writer(&mut f, &manifest)?;
-                f.sync_all()?;
-                drop(f);
-                fs::rename(staged.path(), &dir)?;
+        Ok(r)
+    }
+
+    fn install(&self, desktop: &Path, source: &Path, rev: u32) -> io::Result<PathBuf> {
+        use std::io::Seek;
+        if !supported(rev) {
+            return Err(invalid());
+        }
+        let _lock = file_lock::exclusive_wait(
+            &self.root.join("install.lock"),
+            std::time::Duration::from_secs(5),
+        )?;
+        let app = pinned(desktop)?;
+        let build = digest(&app)?;
+        let mut original = pinned(source)?;
+        let current = Manifest {
+            revision: rev,
+            hash: digest(&original)?,
+        };
+        let dir = self.folder(&current);
+        let mut changed = true;
+        let mut r = match read::<Builds>(&self.record()) {
+            Ok(r) if r.desktop == desktop && r.current.revision <= rev => {
+                changed = r.build != build || r.current != current;
+                r
             }
-            // Recover an interrupted publication only when the installed
-            // connector is byte-identical to this release's bundled CLI.
-            use std::io::Seek;
+            Ok(_) => return Err(invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.migrate(desktop, build, &current)?
+            }
+            Err(e) => return Err(e),
+        };
+        if !dir.try_exists()? {
+            let staged = tempfile::Builder::new()
+                .prefix(".install-")
+                .tempdir_in(&self.root)?;
+            let mut copy = File::create_new(staged.path().join("ne.exe"))?;
             original.rewind()?;
-            Manifest {
-                revision: rev,
-                hash: digest(&original)?,
-            }
-        };
-        let mut r = Registration {
-            desktop: desktop.into(),
-            build,
-            current,
-            pending_cleanup,
-        };
-        let _image = self.check(&r, rev)?;
+            io::copy(&mut original, &mut copy)?;
+            copy.sync_all()?;
+            drop(copy);
+            let mut file = File::create_new(staged.path().join("manifest.json"))?;
+            serde_json::to_writer(&mut file, &current)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(staged.path(), &dir)?;
+        }
+        // Neither the directory name nor a self-declared manifest is authority.
+        let _image = self.check(&dir, &current)?;
+        if r.current != current {
+            r.previous.retain(|m| *m != current);
+            r.previous.push(std::mem::replace(&mut r.current, current));
+        }
+        r.build = build;
         if changed {
-            self.publish(&r)?;
+            self.publish(&self.record(), &r)?;
         }
-        let before = r.pending_cleanup.len();
-        r.pending_cleanup.retain(|old| self.retire(old).is_err());
-        if r.pending_cleanup.len() != before {
-            self.publish(&r)?;
+        // The first api-vN executable has a strict record reader. Keep its
+        // desktop digest current until it has exited and is safe to retire.
+        if let Some(m) = r.plain.as_ref().filter(|m| supported(m.revision)) {
+            if let Ok(mut old) = read::<Registration>(&self.old_record()) {
+                if old.desktop == desktop
+                    && old.current == *m
+                    && old.build != build
+                    && self.check(&self.plain(rev), m).is_ok()
+                {
+                    old.build = build;
+                    self.publish(&self.old_record(), &old)?;
+                }
+            }
         }
-        Ok(self.path(rev))
+        Ok(dir.join("ne.exe"))
+    }
+
+    // Only called after the entire host configuration batch succeeded.
+    fn cleanup(
+        &self,
+        desktop: &Path,
+        executable: &Path,
+        referenced: impl Fn(&Path) -> bool,
+    ) -> io::Result<()> {
+        let _lock = file_lock::exclusive_wait(
+            &self.root.join("install.lock"),
+            std::time::Duration::from_secs(5),
+        )?;
+        let mut r: Builds = read(&self.record())?;
+        if r.desktop != desktop
+            || self.folder(&r.current).join("ne.exe") != executable
+            || digest(&pinned(desktop)?)? != r.build
+        {
+            return Err(invalid());
+        }
+        let _current = self.check(&self.folder(&r.current), &r.current)?;
+        let before = r.clone();
+        let keep = |dir: PathBuf, m: &Manifest| referenced(&dir) || self.retire(&dir, m).is_err();
+        r.previous
+            .retain(|m| m == &r.current || keep(self.folder(m), m));
+        if let Some(m) = &r.plain {
+            if !keep(self.plain(m.revision), m) {
+                r.plain = None;
+            }
+        }
+        r.pending_cleanup.retain(|old| {
+            let rev = old.image.revision;
+            let dir = if old.legacy {
+                self.root.join(format!("v{rev}"))
+            } else if rev < TOOL_REVISION {
+                self.plain(rev)
+            } else {
+                return true;
+            };
+            keep(dir, &old.image)
+        });
+        // Retire the strict single-build record only when its own image
+        // has been released. Never unlink a replacement by name.
+        if r.plain.is_none() && r.pending_cleanup.is_empty() {
+            if let Ok(file) = open_image(&self.old_record(), true) {
+                if file.metadata()?.len() <= 65536 {
+                    let owned = match serde_json::from_reader::<_, Installed>(&file) {
+                        Ok(Installed::Current(old)) => {
+                            old.desktop == desktop && before.plain.as_ref() == Some(&old.current)
+                        }
+                        Ok(Installed::Previous(old)) => {
+                            old.desktop == desktop && !before.pending_cleanup.is_empty()
+                        }
+                        Err(_) => false,
+                    };
+                    if owned {
+                        Self::dispose(file)?;
+                    }
+                }
+            }
+        }
+        if r != before {
+            self.publish(&self.record(), &r)?;
+        }
+        Ok(())
     }
 }
 
 fn normalized(path: &Path) -> io::Result<PathBuf> {
     Ok(paths::normalize_external_path(&path.canonicalize()?))
 }
-fn revision(path: &Path) -> Option<u32> {
-    let dir = path.parent()?.file_name()?.to_str()?;
-    let v = dir.strip_prefix("api-v")?.parse().ok()?;
-    (dir == format!("api-v{v}") && path.file_name()? == "ne.exe").then_some(v)
-}
-
 pub(crate) fn install() -> io::Result<PathBuf> {
     let source = crate::cli::executable()?;
     if cfg!(debug_assertions) {
@@ -400,18 +503,77 @@ pub(crate) fn install() -> io::Result<PathBuf> {
     store.install(&desktop, &source, TOOL_REVISION)
 }
 
-fn verify_at(base: &Path, desktop: &Path, image: &Path) -> io::Result<u32> {
-    let rev = revision(image).ok_or_else(invalid)?;
-    let store = Store::open(base, desktop, false)?;
-    if image != store.path(rev) {
-        return Err(invalid());
+// Some supported hosts may not be installed during this refresh. Their
+// settings can still refer to an older build. Unreadable settings defer GC.
+fn profile_text() -> Option<String> {
+    use crate::domain::AgentTool;
+    let home = paths::resolve_home()?;
+    let zcode = paths::resolve_agent_data_dir(AgentTool::ZCode)?.join("cli/config.json");
+    let mut configs = vec![
+        paths::resolve_agent_data_dir(AgentTool::Codex)?.join("config.toml"),
+        paths::resolve_agent_data_dir(AgentTool::Dsh)?
+            .join("profiles/desktop/noending-connector.json"),
+        home.join(".qoder/settings.json"),
+        home.join(".qoder-cn/settings.json"),
+        home.join(".gemini/config/mcp_config.json"),
+        home.join(".workbuddy/mcp.json"),
+        zcode.clone(),
+    ];
+    let mut text = String::new();
+    while let Some(path) = configs.pop() {
+        let content = match fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        if path == zcode {
+            let config: serde_json::Value = serde_json::from_str(&content).ok()?;
+            if let Some(dirs) = config.pointer("/plugins/dirs") {
+                for dir in dirs.as_array()? {
+                    let dir = Path::new(dir.as_str()?);
+                    if dir.ends_with("zcode-mailbox-plugin") {
+                        configs.push(dir.join(".mcp.json"));
+                    }
+                }
+            }
+        }
+        text.push_str(&content);
+        text.push('\n');
     }
-    let r: Registration = read(&store.record())?;
+    text.make_ascii_lowercase();
+    Some(text)
+}
+
+pub(crate) fn cleanup(executable: &Path) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let run = || -> io::Result<()> {
+        let desktop = normalized(&std::env::current_exe()?)?;
+        let store = Store::open(&base()?, &desktop, false)?;
+        let record: Builds = read(&store.record())?;
+        if record.plain.is_none() && record.previous.is_empty() && record.pending_cleanup.is_empty()
+        {
+            return Ok(());
+        }
+        let text = profile_text().ok_or_else(invalid)?;
+        store.cleanup(&desktop, executable, |dir| {
+            let name = dir.file_name().unwrap().to_string_lossy();
+            text.contains(&format!("{name}/")) || text.contains(&format!("{name}\\"))
+        })
+    };
+    if let Err(e) = run() {
+        eprintln!("[noending] connector cleanup deferred: {e}");
+    }
+}
+
+fn verify_at(base: &Path, desktop: &Path, image: &Path) -> io::Result<u32> {
+    let store = Store::open(base, desktop, false)?;
+    let r: Builds = read(&store.record())?;
     if r.desktop != desktop {
         return Err(invalid());
     }
-    store.check(&r, rev)?;
-    Ok(rev)
+    store.verify(&r, image)
 }
 
 /// For local stdio inspection the CLI is its own image. The authoritative
@@ -439,7 +601,7 @@ fn resolve_at(base: &Path, image: &Path) -> io::Result<(PathBuf, File)> {
     }
     let _base = pin_dir(base, false)?;
     let _dir = pin_dir(dir, false)?;
-    let r: Registration = read(&dir.join("registration.json"))?;
+    let r: Builds = read(&dir.join("builds.json"))?;
     let desktop = &r.desktop;
     if !desktop.is_absolute()
         || !desktop
@@ -449,7 +611,8 @@ fn resolve_at(base: &Path, image: &Path) -> io::Result<(PathBuf, File)> {
     {
         return Err(invalid());
     }
-    verify_at(base, desktop, image)?;
+    let store = Store::open(base, desktop, false)?;
+    store.verify(&r, image)?;
     let file = pinned(desktop)?;
     if digest(&file)? != r.build {
         return Err(invalid());
@@ -527,7 +690,21 @@ mod tests {
         fs::write(&f.source, "new cli").unwrap();
         fs::write(&f.desktop, "desktop two").unwrap();
         assert!(resolve_at(&f.base, &image).is_err());
-        assert_eq!(f.install(), image);
+        let next = f.install();
+        let name = next
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(
+            name,
+            format!("api-v{}-{:x}", TOOL_REVISION, Sha256::digest(b"new cli"))
+        );
+        assert_ne!(next, image);
+        assert_eq!(next, f.install());
+        f.store.cleanup(&f.desktop, &next, |_| false).unwrap();
         let reported = paths::normalize_external_path(
             &crate::platform::windows_desktop::process_image(child.id()).unwrap(),
         );
@@ -542,6 +719,9 @@ mod tests {
         assert!(image.is_file());
         drop(child.stdin.take());
         child.wait().unwrap();
+        f.store.cleanup(&f.desktop, &next, |_| false).unwrap();
+        assert!(!image.exists());
+        assert!(resolve_at(&f.base, &next).is_ok());
     }
 
     #[test]
@@ -561,7 +741,7 @@ mod tests {
             "desktop": f.desktop, "build": vec![0u8; 32],
             "images": {"14": hash}, "minimum": 14
         });
-        fs::write(f.store.record(), previous.to_string()).unwrap();
+        fs::write(f.store.old_record(), previous.to_string()).unwrap();
         let busy = pinned(&old).unwrap();
         assert!(resolve_at(&f.base, &old).is_err());
         let new = f.install();
@@ -570,21 +750,26 @@ mod tests {
         assert!(!supported(0));
         assert!(verify_at(&f.base, &f.desktop, &old).is_err());
         assert!(old.exists());
-        let reg: Registration = read(&f.store.record()).unwrap();
+        let reg: Builds = read(&f.store.record()).unwrap();
         assert_eq!(reg.pending_cleanup.len(), 1);
-        assert!(f.store.check(&reg, TOOL_REVISION + 1).is_err());
-        assert_ne!(f.store.folder(14), dir);
+        assert!(f
+            .store
+            .install(&f.desktop, &f.source, TOOL_REVISION + 1)
+            .is_err());
+        assert_ne!(f.store.folder(&reg.current), dir);
+        f.store.cleanup(&f.desktop, &new, |_| false).unwrap();
         drop(busy);
         fs::write(&old, "user replacement").unwrap();
-        f.install();
+        f.store.cleanup(&f.desktop, &new, |_| false).unwrap();
         assert_eq!(fs::read(&old).unwrap(), b"user replacement");
         fs::write(&old, "previous cli").unwrap();
         fs::write(dir.join("keep"), "custom").unwrap();
         assert_eq!(f.install(), new);
+        f.store.cleanup(&f.desktop, &new, |_| false).unwrap();
         assert!(!old.exists());
         assert!(!dir.join("manifest.json").exists());
         assert!(dir.join("keep").exists());
-        assert!(read::<Registration>(&f.store.record())
+        assert!(read::<Builds>(&f.store.record())
             .unwrap()
             .pending_cleanup
             .is_empty());
@@ -628,12 +813,58 @@ mod tests {
         fs::remove_file(f.store.record()).unwrap();
         assert_eq!(f.install(), image);
         fs::remove_file(f.store.record()).unwrap();
-        fs::write(&f.source, "different cli").unwrap();
+        fs::write(&image, "wrong bytes").unwrap();
         assert!(f
             .store
             .install(&f.desktop, &f.source, TOOL_REVISION)
             .is_err());
         assert!(!f.store.record().exists());
+    }
+
+    #[test]
+    fn same_api_migrates_plain_image_and_keeps_conflicting_profile() {
+        let f = Fixture::new();
+        let dir = f.store.plain(TOOL_REVISION);
+        fs::create_dir(&dir).unwrap();
+        let old = dir.join("ne.exe");
+        fs::write(&old, "plain").unwrap();
+        let current = Manifest {
+            revision: TOOL_REVISION,
+            hash: digest(&pinned(&old).unwrap()).unwrap(),
+        };
+        f.store
+            .publish(&dir.join("manifest.json"), &current)
+            .unwrap();
+        f.store
+            .publish(
+                &f.store.old_record(),
+                &Registration {
+                    current,
+                    desktop: f.desktop.clone(),
+                    build: [0; 32],
+                    pending_cleanup: vec![],
+                },
+            )
+            .unwrap();
+        let first = f.install();
+        assert_ne!(first, old);
+        assert_eq!(
+            read::<Registration>(&f.store.old_record()).unwrap().build,
+            digest(&pinned(&f.desktop).unwrap()).unwrap()
+        );
+        assert!(verify_at(&f.base, &f.desktop, &old).is_ok());
+        fs::write(&f.source, "second").unwrap();
+        let next = f.install();
+        assert_ne!(next, first);
+        assert!(f.store.cleanup(&f.desktop, &first, |_| false).is_err());
+        f.store.cleanup(&f.desktop, &next, |_| true).unwrap();
+        assert!(old.exists() && first.exists());
+        fs::write(&f.source, "cli one").unwrap();
+        assert_eq!(first, f.install());
+        f.store.cleanup(&f.desktop, &first, |_| false).unwrap();
+        assert!(!old.exists() && !next.exists());
+        assert!(!f.store.old_record().exists());
+        assert!(resolve_at(&f.base, &first).is_ok());
     }
 
     // Run with NE_WINDOWS_RELEASE_DIR pointing to a freshly built release pair.
@@ -643,6 +874,13 @@ mod tests {
     #[ignore = "requires Windows release binaries and an interactive logon"]
     fn managed_release_wakes_only_the_registered_desktop() {
         let bin = PathBuf::from(std::env::var_os("NE_WINDOWS_RELEASE_DIR").unwrap());
+        exercise_release(&bin, None);
+        if let Some(path) = std::env::var_os("NE_WINDOWS_PREVIOUS_V1_CLI") {
+            exercise_release(&bin, Some(Path::new(&path)));
+        }
+    }
+
+    fn exercise_release(bin: &Path, previous: Option<&Path>) {
         let f = Fixture::new();
         fs::copy(bin.join("ne.exe"), &f.source).unwrap();
         fs::copy(bin.join("noending.exe"), &f.desktop).unwrap();
@@ -651,97 +889,163 @@ mod tests {
         let test_dir = root.join(install_key(&f.desktop));
         assert!(!test_dir.exists());
         let store = Store::open(&root, &f.desktop, true).unwrap();
-        let image = store.install(&f.desktop, &f.source, TOOL_REVISION).unwrap();
+        let image = if let Some(previous) = previous {
+            // Reproduce the exact pre-hash v1 layout with a trusted older release.
+            let dir = store.plain(TOOL_REVISION);
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join("ne.exe");
+            fs::copy(previous, &path).unwrap();
+            let current = Manifest {
+                revision: TOOL_REVISION,
+                hash: digest(&pinned(&path).unwrap()).unwrap(),
+            };
+            store.publish(&dir.join("manifest.json"), &current).unwrap();
+            store
+                .publish(
+                    &store.old_record(),
+                    &Registration {
+                        desktop: f.desktop.clone(),
+                        build: [0; 32],
+                        current,
+                        pending_cleanup: vec![],
+                    },
+                )
+                .unwrap();
+            path
+        } else {
+            store.install(&f.desktop, &f.source, TOOL_REVISION).unwrap()
+        };
         use serde_json::{json, Value};
         use std::io::{BufRead, BufReader, Write};
-        let mut client = Command::new(&image)
-            .env("NOENDING_HOME", &home)
-            .env("CODEX_HOME", home.join("empty-codex"))
-            .env("NOENDING_EXTERNAL_HOST", "codex")
-            .env_remove("NOENDING_CODEX_LAUNCH_KEY")
-            .args(["--home", home.to_str().unwrap(), "mcp", "serve"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = client.stdin.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let output = client.stdout.take().unwrap();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let v: Value = serde_json::from_str(&line).unwrap();
-                if v.get("id").is_some() && tx.send(v).is_err() {
+        type Rpc<'a> = dyn FnMut(&str, Value) -> Value + 'a;
+        let run = |image: &Path, body: &mut dyn FnMut(&mut Rpc<'_>)| {
+            let mut client = Command::new(image)
+                .env("NOENDING_HOME", &home)
+                .env("CODEX_HOME", home.join("empty-codex"))
+                .env("NOENDING_EXTERNAL_HOST", "codex")
+                .env_remove("NOENDING_CODEX_LAUNCH_KEY")
+                .args(["--home", home.to_str().unwrap(), "mcp", "serve"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = client.stdin.take().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let output = client.stdout.take().unwrap();
+            let reader = std::thread::spawn(move || {
+                for line in BufReader::new(output).lines().map_while(Result::ok) {
+                    let v: Value = serde_json::from_str(&line).unwrap();
+                    if v.get("id").is_some() && tx.send(v).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut serial = 0;
+            let mut rpc = |method: &str, params: Value| {
+                serial += 1;
+                let mut msg = json!({"jsonrpc":"2.0","method":method,"params":params});
+                let request = !method.starts_with("notifications/");
+                if request {
+                    msg["id"] = json!(serial)
+                }
+                writeln!(input, "{msg}").unwrap();
+                input.flush().unwrap();
+                if !request {
+                    return Value::Null;
+                }
+                let v = rx.recv_timeout(std::time::Duration::from_secs(45)).unwrap();
+                assert_eq!(v["id"], serial);
+                v
+            };
+            let init = rpc(
+                "initialize",
+                json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade-test","version":"1"}}),
+            );
+            assert_eq!(init["result"]["serverInfo"]["name"], "noending");
+            rpc("notifications/initialized", json!({}));
+            body(&mut rpc);
+            drop(input);
+            assert!(client.wait().unwrap().success());
+            reader.join().unwrap();
+        };
+        let description = |rpc: &mut Rpc<'_>| {
+            let list = rpc("tools/list", json!({}));
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "agent_list")
+                .unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let mut published = None;
+        let mut before = None;
+        run(&image, &mut |rpc| {
+            // No tool has run yet. Replace the installation CLI, re-publish the
+            // same wire version and make the *existing* MCP wake the desktop.
+            if previous.is_none() {
+                fs::rename(&f.source, f.source.with_extension("old")).unwrap();
+                fs::write(&f.source, b"different CLI").unwrap();
+            }
+            let next = store.install(&f.desktop, &f.source, TOOL_REVISION).unwrap();
+            assert_ne!(next, image);
+            store.cleanup(&f.desktop, &next, |_| false).unwrap();
+            assert!(image.exists());
+            assert_eq!(verify_at(&root, &f.desktop, &image).unwrap(), TOOL_REVISION);
+            if previous.is_some() {
+                before = Some(description(rpc));
+            }
+            let mut cli = |op: &str| {
+                rpc(
+                    "tools/call",
+                    json!({"name":format!("service_{op}"),"arguments":{}}),
+                )["result"]["structuredContent"]
+                    .take()
+            };
+            assert_eq!(cli("status")["data"]["state"], "stopped");
+            let result = cli("start");
+            let data = &result["data"];
+            assert_eq!(data["home"], home.to_str().unwrap(), "{result}");
+            assert_eq!(data["state"], "running");
+            let pid = data["pid"].as_u64().unwrap() as u32;
+            let process =
+                crate::platform::connector_process::ProcessIdentity::for_pid(pid).unwrap();
+            let actual = super::super::process_image(pid).unwrap();
+            assert_eq!(actual, f.desktop.canonicalize().unwrap());
+            assert_eq!(data["window_open"], false);
+            let stop = cli("stop");
+            assert_eq!(stop["ok"], true, "{stop}");
+            for _ in 0..100 {
+                if !process.is_live() {
                     break;
                 }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
+            assert!(!process.is_live());
+            assert_eq!(cli("status")["data"]["state"], "stopped");
+            published = Some(next);
         });
-        let mut serial = 0;
-        let mut rpc = |method: &str, params: Value| {
-            serial += 1;
-            let mut msg = json!({"jsonrpc":"2.0","method":method,"params":params});
-            let request = !method.starts_with("notifications/");
-            if request {
-                msg["id"] = json!(serial)
-            }
-            writeln!(input, "{msg}").unwrap();
-            input.flush().unwrap();
-            if !request {
-                return Value::Null;
-            }
-            let v = rx.recv_timeout(std::time::Duration::from_secs(45)).unwrap();
-            assert_eq!(v["id"], serial);
-            v
-        };
-        let init = rpc(
-            "initialize",
-            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade-test","version":"1"}}),
-        );
-        assert_eq!(init["result"]["serverInfo"]["name"], "noending");
-        rpc("notifications/initialized", json!({}));
-        // No tool has run yet. Replace the installation CLI, re-publish the
-        // same wire version and make the *existing* MCP wake the desktop.
-        fs::rename(&f.source, f.source.with_extension("old")).unwrap();
-        fs::write(&f.source, b"different CLI").unwrap();
-        assert_eq!(
-            store.install(&f.desktop, &f.source, TOOL_REVISION).unwrap(),
-            image
-        );
-        let mut cli = |op: &str| {
-            rpc(
-                "tools/call",
-                json!({"name":format!("service_{op}"),"arguments":{}}),
-            )["result"]["structuredContent"]
-                .take()
-        };
-        assert_eq!(cli("status")["data"]["state"], "stopped");
-        let result = cli("start");
-        let data = &result["data"];
-        assert_eq!(data["home"], home.to_str().unwrap(), "{result}");
-        assert_eq!(data["state"], "running");
-        let pid = data["pid"].as_u64().unwrap() as u32;
-        let process = crate::platform::connector_process::ProcessIdentity::for_pid(pid).unwrap();
-        let actual = super::super::process_image(pid).unwrap();
-        assert_eq!(actual, f.desktop.canonicalize().unwrap());
-        assert_eq!(data["window_open"], false);
-        let stop = cli("stop");
-        assert_eq!(stop["ok"], true, "{stop}");
-        for _ in 0..100 {
-            if !process.is_live() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        assert!(!process.is_live());
-        assert_eq!(cli("status")["data"]["state"], "stopped");
-        drop(input);
-        assert!(client.wait().unwrap().success());
-        reader.join().unwrap();
+        let next = published.unwrap();
         // Remove only files published for this unique test install.
+        store.cleanup(&f.desktop, &next, |_| false).unwrap();
+        assert!(!image.exists());
+        if let Some(before) = before {
+            run(&next, &mut |rpc| {
+                let after = description(rpc);
+                eprintln!("agent_list: {before} -> {after}");
+                assert_ne!(before, after);
+                assert!(after.contains("specialty"));
+            });
+        }
+        let image = next;
+        assert!(!store.old_record().exists());
         drop(store);
         for file in [
             &image,
             &image.with_file_name("manifest.json"),
-            &test_dir.join("registration.json"),
+            &test_dir.join("builds.json"),
             &test_dir.join("install.lock"),
         ] {
             assert!(file.starts_with(&test_dir));
