@@ -15,9 +15,8 @@
 - [CLI 使用说明](guides/cli.md)：独立命令的安装、查询、编辑、同步及提取。
 - [MCP 使用说明](guides/mcp.md)：stdio 服务接入、工具与请求语义。
 - [会话指令](guides/session-schedules.md)：设置单次或周期提示，管理模板并查看投递结果。
-- [任务空间](guides/tasks.md)介绍分工、交接、文档和验收流程。
-- [任务协作室](guides/collaboration.md)：成员加入、共享消息、持续监听、在线状态及协作收尾。
-- [智能体档案、团队与职位](guides/agent-roles.md)：职业专长、团队调度、任免和终端隔离。
+- [任务、调度和验收](guides/tasks.md)介绍自办、并行执行、原信反馈、共享文档、移交及交付。
+- [智能体档案与会话权限](guides/agents.md)介绍分身、联系方式、心跳、模板和终端隔离。
 - [NoEnding 统一技能](../src-tauri/skills/noending/SKILL.md)：按需读取[记忆检索](../src-tauri/skills/noending/references/memory.md)、[任务管理](../src-tauri/skills/noending/references/task.md)、[会话信箱](../src-tauri/skills/noending/references/mailbox.md)与[摘要提取](../src-tauri/skills/noending/references/extraction.md)，共用接入和身份说明。
 
 ## 开发约定

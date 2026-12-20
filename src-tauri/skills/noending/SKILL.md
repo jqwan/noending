@@ -1,15 +1,13 @@
 ---
 name: noending
-description: NoEnding 工作区查询、来信提醒与回信、智能体任命、需求澄清、团队调度、任务交付、心跳、定时指令、记忆与摘要。
+description: NoEnding 工作区查询、工作指令与原信回报、任务调度和验收、共享文档、智能体档案、心跳、定时指令与摘要。
 ---
 
-按授权优先用 MCP，权限被拒即停。缺操作查 `workspace_tools {name}`。写入不明查 `request_get {id}`，原号原参重试。
+优先用 MCP。缺操作查 `workspace_tools {name}`，权限被拒即停。写入结果不明先查 `request_get {id}`，重试用原号原参。
 
-- 完整交付或协作先看[任务交付](references/workflow.md)，关键取舍不明先澄清。咨询和小改动按需查。
-- 【来信提醒】`mailbox_list {}` 无未读即止，有信[核验](references/mailbox.md)。
-- 档案会话用 `team_self {}` 查[在队身份](references/identity.md)、任命与约定，全队 `team_show {}`。[团队与调度](references/team.md)
-- `object_list {kind:"task",assigned:true}` 查职责内任务，指定项目改用 `project`。[任务简览与接手](references/task.md)按需查分工和下一步。
-- 【心跳】按 `HEARTBEAT.md`。跨轮续办见[事项接手](references/task.md#事项接手) · [协作室](references/collaboration.md)
-- 【定时指令】执行所附提示。[管理指令](references/schedule.md)
+- 【NoEnding 工作指令】按项目规则执行，完成、受阻或需确认时[回复原信](references/mailbox.md)。无需管理任务。文档默认参考，按指令[维护文档](references/task.md#共享文档)。
+- 【来信提醒】`mailbox_list {}` 查本会话，确无未读即止。[查信与回信](references/mailbox.md#日常通信)
+- 智能体受托交付先看[任务交付](references/workflow.md)，按需查[身份、档案与权限](references/identity.md)和[任务、调度与验收](references/task.md)。
+- 【心跳】按本人 `HEARTBEAT.md` [跟进和接续](references/task.md#心跳和接续)。收到【定时指令】执行所附提示。[管理指令](references/schedule.md)
 
-[回忆与个人经验](references/memory.md) · [摘要与 `--connection … extraction`](references/extraction.md) · [后台与调用](references/service.md) · [CLI](references/cli.md) · [产品](references/product.md)
+[记忆检索](references/memory.md) · [摘要与 `--connection … extraction`](references/extraction.md) · [后台与调用](references/service.md) · [CLI](references/cli.md) · [产品](references/product.md)

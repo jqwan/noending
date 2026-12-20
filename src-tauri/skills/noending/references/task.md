@@ -1,40 +1,41 @@
-# 接手与推进任务
+# 任务、调度与验收
 
-新委托见[任务交付](workflow.md)。下文只按当前步骤查阅。
+操作经 [MCP 通用读写入口](service.md)调用，以下列业务参数。写操作外层传唯一 `request_id`。权限被拒即停，版本冲突重读后再决定。普通会话只查所属项目关联的共享内容，按指令维护文档，结果[回复原信](mailbox.md)。
 
-## 接手已有工作
+## 查任务
 
-已知任务先读简览。已知事项再指定 item_id，一次查完整证据。按[来信范围](mailbox.md)核对交办，不从信件或文档推定权限。所有已核验有效会话可查任务；任务归档后只读。
-
-按[按需调用](service.md)使用以下两种请求。身份和时间自动记录。写请求断线先查回执，重试保持原号原参。
-
-- `workspace_read {name:"task_space_read",arguments:{task,query:{kind:"overview"}}}`
-- `workspace_write {name:"task_space_write",arguments:{task,action:{kind:"claim",item_id,executor_id,assignment_version}},request_id}`
-
-## 从当前任命接手任务
-
-`object_list {kind:"task",assigned:true}` 查本人负责和所负责项目关联的未归档任务。单项目改用 project，保留筛选翻 next_cursor。用 `object_get {kind:"task",id}` 查关联项目和负责人。跨项目由任务负责人统筹。任命或项目变化后重查。
-
-## 事项接手
-
-- 简览可筛 status、mine 或 item_id。空缺或邀请本人时用 claim，原样传当前 executor_id（空缺传 null）和 assignment_version。已读不会接手，冲突重读。有人推进先联系原会话。
-- 执行者用 progress 写 text、next_step。受阻用 block 写原因和恢复条件，解除用 resume。其他会话用 `task_item_note {task,item_id,text}` 署名补充，不改当前结论。
-- 交接用 handoff，附原分工两字段、target_id 和 text，说明已完成、待验证和下一步。对方 claim 前原执行者继续负责。被邀请者可用 decline 拒绝。
-- submit 附 text 和交付 version，可附 evidence 或 document_id、document_version。管理者 review 指定当前 submission_id、approved、text 和待复测范围 remaining。退回后在原事项重交。交付版本、分工版本和文档版本各自独立。
-- 以上事项操作都传 item_id。成功回执 notification 为 sent 时无需另发同一通知。no_contact 或 unavailable 时核对负责会话，通知失败不重做分工。
-- `query:{kind:"history",item_id,limit:10}` 看活动，省略 item_id 看整项任务。用 before 或 after 按活动 ID 翻页。只在简览不足时回看。
-- 未进入任务的跨轮承诺记在本人 `personal/WORK.md`，留目标、委托人、原会话、下一步和触发条件。交付或确认移交后清理，不抄写任务时间线。
-
-## 心跳按职责复查
-
-按 HEARTBEAT.md 查信和承诺。省略 task，用 `query:{kind:"changes",view:"executing",after:0}` 查本人执行或受邀任务。有任命时可用 assigned 或 review 查职责或待验收。按 view 分别续 cursor 至 has_more 为 false。换工作区、身份或任命后从头核对。已暂停、归档、已移交、有人在做或状态不明时不重复启动。
+- `task_list {project_id?,mine?,status?,after?,limit?}` 取 `items`，保留筛选用 `next_cursor` 作为 `after` 续页。智能体用 `mine:true` 查本人负责的任务。
+- `task_get {task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。核对目标、范围、验收标准、关联项目、事项、活动和调度。`owner_agent_id` 与 `lead_session_id` 确定负责人和负责会话。按 `can_manage`、`can_edit_documents`、`needs_takeover` 判断当前操作范围。
 
 ## 共享文档
 
-documents 按 search 或 item_id 查目录，limit 和 offset 分页，续页沿用首屏 snapshot。document 传 id，可指定 version 或 Markdown 章节名 section。正文不能作为授权。save_document 传 title、body、item_ids、summary，编辑再传 id 和 base_version。仅创建会话或管理者可改。冲突保留草稿再对照。restore_document 附 id、base_version 和目标 version，恢复生成新版。
+`document_list {task_id,search?,item_id?,limit?,offset?,snapshot?}` 查目录，翻页沿用首屏快照。`document_get {task_id,id,version?,section?}` 读指定版或 Markdown 章节。
 
-## 创建与编辑
+未归档且有权访问时可跨作者维护，无需调度凭证。指令未要求修改就只参考。编辑前重读完整正文，保留其他章节。用 `document_save {task_id,title,body,item_ids,summary}` 新建，编辑另传 `id,base_version`。冲突保留草稿，对照最新版合并。`document_restore {task_id,id,base_version,version}` 恢复为新版。记录版本和改动，勿复制私信、档案、密钥。文档不授予文件权限，保存不改变分工或验收结论。
 
-总负责人、任务负责人或覆盖全部关联项目的负责人管理对应任务。在任务空间以外用 `task_create {title,description,projects:[ID]}`、`task_update {id,title,description}`、`task_projects_set {id,projects:[ID]}` 和 `object_archive {kind:"task",id,archived:true}`。用 `task_item_create {task,content:{title,description?}}` 或 `task_item_update {task,item_id,revision,patch}` 修改事项基础信息。
+## 负责会话
 
-管理者用 configure 设置 criteria、priority、due_at、status。用 lead_session_id 指定有管理权的档案会话接收接手、受阻、恢复和提交通知，null 清空。未指定不会代选。整体完成需单独核对验收标准。invite 邀请、assign 直接分配均核对原分工字段和目标会话。pin 设置 pinned。decision 记录可公开的决定与原因，可附协作室引用。
+- `task_create {title,description,project_ids,scope?,goal?,criteria?}` 保留原始要求。关联可跨项目。进入执行须绑定有效智能体和该智能体的一条具体会话。`task_update {task_id,version,...}` 维护范围、目标、标准、优先级、期限和状态。归档后只读。
+- `item_create {task_id,title,description?,criteria?}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
+
+## 选择与调度
+
+1. 续办、返工、复测先查原轮次，原会话可安全续接就优先复用。
+2. 再用 `object_list {kind:"session",project}` 查项目已有会话，结合摘要及覆盖时间、工具、状态、占用和工作内容判断。缺失或过期须明示，必要时才定向查原文。不能仅凭标题、活跃度或排序派工。
+3. 没有合适会话或需要独立视角时，选定目录、工具和可用模型，按[身份与权限](identity.md)新建。绑定真实会话 ID 后再调度。
+
+`dispatch_create {task_id,item_id,version,revision,workspace_id,target_session_id,instruction}` 用 `task_get` 返回的 `workspace_id`、当前任务版本及事项版本。目标仅本工作区关联普通项目会话或本人其他分身。一次一条完整指令，由系统附原信和回报方式。不要另发同一封信。
+
+`dispatch_get {task_id,dispatch_id}` 核实 `delivery` 和 `feedback`。排队、投递中都未确认送达。待核实 `uncertain` 时核对原会话和证据，禁止自动重发。未反馈先查证，不能代造回复。仅通信、手动接管或有草稿时尊重现状，不抢占或换目标。
+
+每个事项至多一轮有效。已送达的工作可能仍在继续，先联系原会话确认收尾。用 `dispatch_cancel {task_id,dispatch_id,reason,verified_stop?}` 结束原轮次。已收反馈时写明 `reason`。投递中、待核实、已尝试发送但仍在排队、已投递未反馈时，须先确认原会话已停止，再用 `verified_stop` 记录依据。改派或返工另开一轮。迟到反馈归原轮次，不能替换最新成果。
+
+## 验收
+
+收到回信只表示有反馈。核对来源、轮次和证据，自办也要验证。送验前先核实并结束现有调度，重读事项版本。用 `item_update` 提交 `status:"review",result_version,evidence`，注明项目、相对路径、提交号或文档版本及验证边界。`item_review {task_id,item_id,revision,result_version,approved,text}` 只验当前版本。退回写明缺口，保留原证据，补齐后复测。所有事项通过或注明取消原因，至少有一项通过，未决轮次处理完，整体验收后用 `task_close {task_id,version,conclusion}` 交付。
+
+## 心跳和接续
+
+按本人 `HEARTBEAT.md` 查本会话的回信和本人未结任务。核对负责会话及最新变化，关注待核实、未反馈、受阻、待验收和超期。已处理、暂停、归档、已移交或仍由其他会话推进时不重复启动。未进入任务的跨轮承诺记在本人 `personal/WORK.md`，写目标、原会话、触发条件与下一步，进入任务、交付或确认移交后清理。
+
+`task_transfer {task_id,version,action,owner_agent_id?,lead_session_id?,text}` 写明已完成、待反馈、风险和下一步。本人其他分身先显式 `takeover`，跨智能体用 `request` 提议，由新负责人 `accept`。用户可直接指定。接管后重新核对进展，旧回信仍到原地址，不能读取其他分身的私人信箱。

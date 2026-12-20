@@ -1716,14 +1716,12 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
         "SKILL.md",
         "references/service.md",
         "references/cli.md",
-        "references/team.md",
         "references/identity.md",
         "references/product.md",
         "references/memory.md",
         "references/workflow.md",
         "references/task.md",
         "references/mailbox.md",
-        "references/collaboration.md",
         "references/extraction.md",
         "references/schedule.md",
     ] {
@@ -1755,7 +1753,7 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     let entry = Path::new(&source.path);
     let previous_entry = fs::read_to_string(entry)
         .unwrap()
-        .replace("(references/team.md)", "(references/assistant.md)");
+        .replace("(references/workflow.md)", "(references/assistant.md)");
     f.write(entry, &previous_entry);
     let customized = directory.join("references/agent.md");
     f.write(&customized, "My own notes.");
@@ -1763,6 +1761,22 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     assert!(!previous_agent_reference.exists());
     assert_eq!(fs::read_to_string(customized).unwrap(), "My own notes.");
     let entry = fs::read_to_string(entry).unwrap();
+    let task = fs::read_to_string(directory.join("references/task.md")).unwrap();
+    let mailbox = fs::read_to_string(directory.join("references/mailbox.md")).unwrap();
+    assert!(task.contains("dispatch_create") && task.contains("item_review"));
+    let sample = mailbox
+        .split_once("```json")
+        .unwrap()
+        .1
+        .split("```")
+        .next()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(sample).unwrap();
+    assert_eq!(reply["name"], "mailbox_reply");
+    assert!(reply["request_id"].is_string());
+    assert_eq!(reply["arguments"].as_object().unwrap().len(), 2);
+    assert!(reply["arguments"]["message_id"].is_string());
+    assert!(reply["arguments"]["message"].is_string());
     for link in entry.split("](").skip(1) {
         let page = link.split([')', '#']).next().unwrap();
         assert!(directory.join(page).is_file(), "missing {page}");

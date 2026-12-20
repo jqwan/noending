@@ -7,7 +7,7 @@
 优先专用工具。操作缺失用 `workspace_tools {name}` 查 `via` 与 `arguments_schema`，未知名称才列目录。DeepSeek Harness 外层入口加 `noending_` 前缀。
 
 - `workspace_read {name:"schedule_list",arguments:{}}`
-- `workspace_write {name:"team_member",arguments:{action:"add",agent_id,revision},request_id}`。请求号只放外层。
+- `workspace_write {name:"mailbox_reply",arguments:{message_id,message},request_id}`。请求号只放外层。
 
 `direct_tool_required` 用专用工具。版本不符或缺工具时核对 Home，打开新版 NoEnding 后重载宿主的 `noending` 连接器。禁用或拒绝不换入口。目录登记、来源同步、项目与会话归档恢复、永久删除由用户在桌面操作。
 

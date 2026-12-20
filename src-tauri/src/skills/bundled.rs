@@ -16,10 +16,6 @@ const INITIALIZED: &str = "skills.noending_initialized";
 
 pub(crate) const FILES: &[(&str, &str)] = &[
     (
-        "references/team.md",
-        include_str!("../../skills/noending/references/team.md"),
-    ),
-    (
         "references/access.json",
         include_str!("../../skills/noending/references/access.json"),
     ),
@@ -57,10 +53,6 @@ pub(crate) const FILES: &[(&str, &str)] = &[
         include_str!("../../skills/noending/references/mailbox.md"),
     ),
     (
-        "references/collaboration.md",
-        include_str!("../../skills/noending/references/collaboration.md"),
-    ),
-    (
         "references/extraction.md",
         include_str!("../../skills/noending/references/extraction.md"),
     ),
@@ -86,6 +78,14 @@ fn retire_old_pages(references: &Path) -> Result<()> {
         (
             "extraction-protocol.md",
             "86e427a93a08f6af8714d0a592a4c51f1e6089105119893ed24eddcad2536221",
+        ),
+        (
+            "team.md",
+            "2ca84d3f586fb06296925326b52600fd84becd3bcf780e49b49664d7945cdc36",
+        ),
+        (
+            "collaboration.md",
+            "7a3e0c3b2604cbe7e90db7d22210631006a026ef6cea537f75fda412e91cc1f1",
         ),
     ] {
         let path = references.join(name);
