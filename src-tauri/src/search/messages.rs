@@ -43,6 +43,23 @@ fn read_hit(row: &Row<'_>, snippet: String) -> rusqlite::Result<MessageSearchHit
 /// Search only current conversation prose. The literal pass handles partial
 /// words, Chinese substrings and punctuation that FTS5 does not tokenize.
 pub fn history(db: &Db, query: &str, session_id: Option<&str>) -> Result<MessageSearchResults> {
+    find_history(db, query, session_id, false)
+}
+
+pub(crate) fn active_history(
+    db: &Db,
+    query: &str,
+    session_id: Option<&str>,
+) -> Result<MessageSearchResults> {
+    find_history(db, query, session_id, true)
+}
+
+fn find_history(
+    db: &Db,
+    query: &str,
+    session_id: Option<&str>,
+    active_only: bool,
+) -> Result<MessageSearchResults> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(MessageSearchResults::new(Vec::new()));
@@ -52,16 +69,16 @@ pub fn history(db: &Db, query: &str, session_id: Option<&str>) -> Result<Message
     // unicode61 groups continuous CJK text into words. Search literal CJK
     // substrings even if the same text also occurs as a complete FTS token.
     let items = if query.chars().any(is_cjk) {
-        let items = literal_history(&tx, query, session_id)?;
+        let items = literal_history(&tx, query, session_id, active_only)?;
         if items.is_empty() {
-            indexed_history(&tx, query, session_id)?
+            indexed_history(&tx, query, session_id, active_only)?
         } else {
             items
         }
     } else {
-        let items = indexed_history(&tx, query, session_id)?;
+        let items = indexed_history(&tx, query, session_id, active_only)?;
         if items.is_empty() {
-            literal_history(&tx, query, session_id)?
+            literal_history(&tx, query, session_id, active_only)?
         } else {
             items
         }
@@ -78,14 +95,20 @@ fn indexed_history(
     conn: &rusqlite::Connection,
     query: &str,
     session_id: Option<&str>,
+    active_only: bool,
 ) -> Result<Vec<MessageSearchHit>> {
+    let visibility = if active_only {
+        "AND s.archived_at IS NULL"
+    } else {
+        ""
+    };
     let join = "JOIN session_messages m ON m.id=search_index.ref_id
                 JOIN sessions s ON s.id=m.session_id";
     let mut statement = conn.prepare(&format!(
         "SELECT m.id,m.session_id,s.title,m.ts,snippet(search_index,4,'「','」','…',10)
          FROM search_index {join}
          WHERE search_index MATCH ?1 AND search_index.kind='message'
-           AND (?2 IS NULL OR m.session_id=?2) AND {CURRENT_MESSAGE_GUARD}
+           AND (?2 IS NULL OR m.session_id=?2) AND {CURRENT_MESSAGE_GUARD} {visibility}
          ORDER BY bm25(search_index),m.ts DESC,m.id LIMIT ?3"
     ))?;
     let expression = format!("body : ({})", to_fts_query(query));
@@ -101,7 +124,13 @@ fn literal_history(
     conn: &rusqlite::Connection,
     query: &str,
     session_id: Option<&str>,
+    active_only: bool,
 ) -> Result<Vec<MessageSearchHit>> {
+    let visibility = if active_only {
+        "AND s.archived_at IS NULL"
+    } else {
+        ""
+    };
     let scoped = if session_id.is_some() {
         "AND p.session_id=?2"
     } else {
@@ -112,7 +141,7 @@ fn literal_history(
          FROM session_message_projection p
          JOIN session_messages m ON m.id=p.session_message_id
          JOIN sessions s ON s.id=p.session_id
-         WHERE instr(lower(m.content),lower(?1))>0 {scoped}
+         WHERE instr(lower(m.content),lower(?1))>0 {scoped} {visibility}
          ORDER BY m.ts DESC,m.id LIMIT ?3"
     ))?;
     let rows = statement.query_map(params![query, session_id, RESULT_LIMIT + 1], |row| {

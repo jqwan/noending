@@ -44,13 +44,23 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         return Err(INVALID.into());
     }
     let keys: &[&str] = match (post, parts.as_slice()) {
+        (false, ["history-search"]) => &["q", "session_id"],
+        (false, ["terminals", _]) => &["offset", "identity"],
         (false, ["sessions"]) => &["project_id", "limit", "offset", "resume"],
         (false, ["tasks", _, "documents", _]) => &["version"],
         (false, ["tasks"]) => &["project_id"],
         (false, ["sessions", _, "messages"]) => &["before_ordinal", "after_ordinal", "limit"],
         (false, ["sessions", _, "mailbox"]) => &["cursor", "limit"],
-        (false, ["discover" | "status" | "hosts" | "running" | "agents" | "projects"])
+        (
+            false,
+            ["directory-version" | "discover" | "status" | "hosts" | "running" | "agents"
+            | "projects"],
+        )
         | (false, ["sessions" | "projects" | "tasks" | "requests", _])
+        | (false, ["sessions", _, "terminal"])
+        | (false, ["projects", _, "launch-tools"])
+        | (true, ["projects", _, "launch"])
+        | (true, ["terminals", _, "input" | "managed"])
         | (true, ["access"])
         | (true, ["sessions", _, "mailbox" | "terminal-message" | "resume"])
         | (true, ["projects", _, "files"]) => &[],
@@ -62,8 +72,21 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
                 !pair.split_once('=').is_some_and(|(k, v)| {
                     keys.contains(&k)
                         && !v.is_empty()
-                        && v.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        && if k == "q" {
+                            // Only URLSearchParams-encoded search text can use % escapes.
+                            url::form_urlencoded::parse(pair.as_bytes())
+                                .next()
+                                .is_some_and(|(_, text)| {
+                                    !text.chars().any(char::is_control)
+                                        && url::form_urlencoded::Serializer::new(String::new())
+                                            .append_pair("q", &text)
+                                            .finish()
+                                            == pair
+                                })
+                        } else {
+                            v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        }
                 })
             }))
     {

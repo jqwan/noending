@@ -1,3 +1,4 @@
+import { DeviceMark } from "../workspaces/linked";
 import { matchesLinked, useLinkedItems } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
@@ -145,6 +146,7 @@ export default function SessionsView({ navigate, scope }: {
 
   const directory = useLinkedItems("session");
   const linkedProjects = useLinkedItems("project");
+  const selectedDevice = !archivedMode && linkedProjects.find(project => project.ref_id === projectId);
   const linked = useMemo(() => archivedMode ? [] : directory.filter(item =>
     (agent === "all" || item.agent === agent) && (projectId === "all" || item.projectKey === projectId)
     && matchesLinked(item, query)), [archivedMode, directory, agent, projectId, query]);
@@ -308,11 +310,12 @@ export default function SessionsView({ navigate, scope }: {
                 <CustomSelect
                   value={projectId}
                   onChange={(val) => setProjectId(val)}
+                  prefix={selectedDevice && <DeviceMark name={selectedDevice.name} origin={selectedDevice.route.origin} />}
                   ariaLabel="全部项目"
                   title="按工作目录所属项目筛选"
                   options={[
                     { value: "all", label: "全部项目" },
-                    ...(!archivedMode ? linkedProjects.map(p => ({ value: p.ref_id, label: p.title + " · " + p.name, icon: "desktop" as const })) : []),
+                    ...(!archivedMode ? linkedProjects.map(p => ({ value: p.ref_id, label: p.title, icon: <DeviceMark name={p.name} origin={p.route.origin} /> })) : []),
                     ...projects.map((p) => ({
                       value: p.id,
                       label: p.name,

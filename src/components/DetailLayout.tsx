@@ -8,7 +8,7 @@ import Icon from "./Icon";
 import type { ProjectFileRoots } from "../types";
 import { ProjectFilesPane, type ProjectFileOpenRequest } from "../features/projects/ProjectFilesPane";
 
-export type FilePanelContext = { project: ProjectFileRoots; scopeKey: string; cwd?: string | null };
+export type FilePanelContext = { reads?: import("../features/projects/projectFileSource").ProjectFileSource; project: ProjectFileRoots; scopeKey: string; cwd?: string | null };
 
 type FileControls = {
   context: FilePanelContext;

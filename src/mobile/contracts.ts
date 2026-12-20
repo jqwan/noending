@@ -1,7 +1,7 @@
 import type { TerminalMessageDelivery } from "../types";
 
 export type ObjectKind = "session" | "agent" | "project" | "task";
-export type Agent = { id: string; name: string; specialty: string | null; project_id: string | null };
+export type Agent = { task_ids?: string[]; id: string; name: string; specialty: string | null; project_id: string | null };
 export type Project = {
   id: string; name: string; kind?: string; last_activity_at?: string;
   path_count?: number; missing_path_count?: number;
@@ -24,6 +24,7 @@ export type TaskDetail = Task & Partial<TaskSummary> & {
 };
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;
+  latest_message_seq?: number;
   started_at?: string | null; last_conversation_at?: string | null;
   archived_at: string | null; last_activity_at: string | null;
   activity: { state: string; revision: number; unread: boolean } | null;
@@ -42,6 +43,8 @@ export type LettersPage = { items: Letter[]; next_cursor: number | null; unread:
 export type Status = {
   authorized: boolean;
   allow_project_files?: boolean;
+  allow_terminal_control?: boolean;
+  history_search?: boolean;
   pairing_state: "none" | "pending" | "approved" | "disabled" | "denied";
   device_name: string | null;
   device_id?: string | null;
@@ -61,10 +64,15 @@ export type FileResult = {
   kind?: "text" | "binary";
   text?: string;
   truncated?: boolean;
+  revision?: string;
+  size?: number;
 };
 export interface MobileApi {
   readonly workspaceKey?: string;
   forDevice?(id: string): MobileApi;
+  terminalRequest?<T>(path: string, body?: unknown): Promise<T>;
+  directoryVersion?(): Promise<string>;
+  searchHistory?(query: string, sessionId?: string): Promise<{ items: (import("../types").MessageSearchHit & { ordinal: number })[]; has_more: boolean }>;
   hosts?(): Promise<string[]>;
   files?(id: string, request: FileRequest): Promise<FileResult>;
   status(signal?: AbortSignal): Promise<Status>;

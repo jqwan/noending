@@ -381,7 +381,7 @@ async fn owner_auto_access_is_explicit_and_block_is_durable() {
     h.insert(DEVICE, id.parse().unwrap());
     assert_eq!(files(&remote, &h).status(), StatusCode::FORBIDDEN);
     control(&remote, |a, o| {
-        a.change(o, id, Access::Approved, true).unwrap()
+        a.change(o, id, Access::Approved, true, false).unwrap()
     });
     assert_ne!(files(&remote, &h).status(), StatusCode::OK);
     let access = data(get(&remote, &h, status)).await;
@@ -389,7 +389,7 @@ async fn owner_auto_access_is_explicit_and_block_is_durable() {
     h.insert(DEVICE, next.parse().unwrap());
     assert_eq!(files(&remote, &h).status(), StatusCode::OK);
     control(&remote, |a, o| {
-        a.change(o, next, Access::Blocked, false).unwrap()
+        a.change(o, next, Access::Blocked, false, false).unwrap()
     });
     drop(remote);
     let remote = site(dir.path());
@@ -431,7 +431,7 @@ async fn other_account_requires_request_and_approval_and_cannot_inherit_owner_or
     assert_eq!(devices.len(), 1);
     let id = &devices[0].id;
     control(&remote, |a, o| {
-        a.change(o, id, Access::Approved, false).unwrap()
+        a.change(o, id, Access::Approved, false, false).unwrap()
     });
     assert_eq!(data(get(&remote, &h, status)).await["authorized"], true);
     assert_eq!(
@@ -470,4 +470,56 @@ fn forwarded_identity_must_be_unambiguous_and_match_the_device() {
         get(&remote, &h, "/api/v1/status").status(),
         StatusCode::FORBIDDEN
     );
+}
+
+#[tokio::test]
+async fn terminal_access_is_an_independent_desktop_grant_and_revokes_open_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = site(dir.path());
+    let mut h = headers(DESKTOP, None);
+    let status = "/api/v1/status";
+    let output = "/api/v1/terminals/t";
+    control(&remote, |a, o| a.set_auto(o, true).unwrap());
+    let old = data(get(&remote, &h, status)).await;
+    assert_eq!(old["allow_terminal_control"], false);
+    let id = old["device_id"].as_str().unwrap();
+    h.insert(DEVICE, id.parse().unwrap());
+    for path in [
+        output,
+        "/api/v1/sessions/s/terminal",
+        "/api/v1/projects/p/launch-tools",
+    ] {
+        assert_eq!(get(&remote, &h, path).status(), StatusCode::FORBIDDEN);
+    }
+    for path in [
+        "/api/v1/terminals/t/input",
+        "/api/v1/terminals/t/managed",
+        "/api/v1/projects/p/launch",
+    ] {
+        assert_eq!(
+            call(&remote, &h, Method::POST, path, json!({})).status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    control(&remote, |a, o| {
+        a.change(o, id, Access::Approved, false, true).unwrap()
+    });
+    let granted = data(get(&remote, &h, status)).await;
+    assert_eq!(granted["allow_terminal_control"], true);
+    let next = granted["device_id"].as_str().unwrap();
+    assert_ne!(get(&remote, &h, output).status(), StatusCode::OK);
+    assert_eq!(
+        get(&remote, &headers(DESKTOP, None), output).status(),
+        StatusCode::FORBIDDEN
+    );
+    h.insert(DEVICE, next.parse().unwrap());
+    assert_eq!(get(&remote, &h, output).status(), StatusCode::OK);
+    assert_eq!(files(&remote, &h).status(), StatusCode::FORBIDDEN);
+    let mut web = headers(MOBILE, None);
+    web.insert(DEVICE, next.parse().unwrap());
+    assert_eq!(get(&remote, &web, output).status(), StatusCode::FORBIDDEN);
+    control(&remote, |a, o| {
+        a.change(o, next, Access::Approved, false, false).unwrap()
+    });
+    assert_ne!(get(&remote, &h, output).status(), StatusCode::OK);
 }

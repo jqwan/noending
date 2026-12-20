@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import type { Route } from "../app/routes";
 import { DeviceMark } from "../features/workspaces/linked";
+import PopupMenu, { PopupMenuItem } from "../components/PopupMenu";
 import Icon from "../components/Icon";
 import AgentToolIcon from "../components/AgentToolIcon";
 import type { AgentToolStatusEntry, TerminalResumeState } from "../types";
@@ -98,6 +99,15 @@ export default function SidebarSessionRow({
     );
   };
 
+  const rowButton = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState(false);
+  const openPage = (entry: "conversation" | "detail") => {
+    setMenu(false);
+    if (s.linked) navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry } });
+    else if (s.sessionId) navigate({ view: "session", sessionId: s.sessionId,
+      initialTitle: title, initialTool: s.agent, entry: entry === "conversation" ? entry : undefined });
+  };
+
   const titleRef = useRef<HTMLSpanElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
   const [overflow, setOverflow] = useState(0);
@@ -138,18 +148,33 @@ export default function SidebarSessionRow({
   return (
     <div
       className={`nav-item sidebar-recent-item ${active ? "active" : ""}`}
+      onContextMenu={event => {
+        if (!s.linked && !s.sessionId) return;
+        event.preventDefault();
+        setMenu(true);
+      }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest(".sidebar-session-action")) return;
+        if ((e.target as HTMLElement).closest(".sidebar-session-action, .popup-menu")) return;
+        setMenu(false);
         onSelectSession();
       }}
     >
       <button
+        ref={rowButton}
         className="sidebar-session-link"
+        aria-haspopup={s.linked || s.sessionId ? "menu" : undefined}
+        onKeyDown={event => {
+          if ((s.linked || s.sessionId) && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+            event.preventDefault();
+            setMenu(true);
+          }
+        }}
         title={s.linked ? title + " · " + s.linked.name : `${s.cwd ? `${title} · ${s.cwd}` : title}${s.archived_at ? " · 已归档" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
+          setMenu(false);
           onSelectSession();
         }}
       >
@@ -195,7 +220,14 @@ export default function SidebarSessionRow({
             <Icon name="pin" />
           </button>
         )}
-        {s.linked ? null : selected || caps.terminal ? (
+        {s.linked ? s.linked.controlled && s.linked.live && (
+          <button type="button" className="sidebar-session-action terminal-action terminal-running"
+            title="切回终端" aria-label={"切回终端：" + title}
+            onClick={event => {
+              event.stopPropagation();
+              if (s.linked) navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: "terminal" } });
+            }}><Icon name="terminal" /></button>
+        ) : selected || caps.terminal ? (
           <button
             className={`sidebar-session-action terminal-action${
               connecting
@@ -239,6 +271,13 @@ export default function SidebarSessionRow({
           )
         )}
       </span>
+      {menu && <PopupMenu anchorRef={rowButton} aria-label={"会话操作：" + title} onDismiss={() => setMenu(false)}>
+        <PopupMenuItem role="menuitem" onClick={() => openPage("conversation")}><Icon name="chatLines" />历史消息</PopupMenuItem>
+        <PopupMenuItem role="menuitem" onClick={() => openPage("detail")}><Icon name="info" />会话详情</PopupMenuItem>
+        {onTogglePin && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); onTogglePin(); }}>
+          <Icon name="pin" />{isPinned ? "取消置顶" : "置顶会话"}
+        </PopupMenuItem>}
+      </PopupMenu>}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type RemoteDevice = {
   id: string; name: string; account: string; created_at: string; own: boolean;
-  access: "pending" | "approved" | "blocked"; allow_project_files: boolean;
+  access: "pending" | "approved" | "blocked"; allow_project_files: boolean; allow_terminal_control?: boolean;
 };
 export type RemoteSettingsState = {
   enabled: boolean;
@@ -25,7 +25,7 @@ export interface RemoteSettingsApi {
   probe(): Promise<RemoteSettingsState>;
   start(): Promise<RemoteSettingsState>;
   stop(): Promise<RemoteSettingsState>;
-  setAccess(account: string, enabled: boolean, deviceId?: string, allowProjectFiles?: boolean): Promise<RemoteSettingsState>;
+  setAccess(account: string, enabled: boolean, deviceId?: string, allowProjectFiles?: boolean, allowTerminalControl?: boolean): Promise<RemoteSettingsState>;
 }
 export const remoteSettingsClient: RemoteSettingsApi = {
   state: () => invoke("remote_status"),
@@ -33,6 +33,6 @@ export const remoteSettingsClient: RemoteSettingsApi = {
   probe: () => invoke("remote_probe_tailscale"),
   start: () => invoke("remote_start"),
   stop: () => invoke("remote_stop"),
-  setAccess: (account, enabled, deviceId, allowProjectFiles) =>
-    invoke("remote_set_access", { account, enabled, deviceId, allowProjectFiles }),
+  setAccess: (account, enabled, deviceId, allowProjectFiles, allowTerminalControl) =>
+    invoke("remote_set_access", { account, enabled, deviceId, allowProjectFiles, allowTerminalControl }),
 };

@@ -31,6 +31,8 @@ pub(super) struct Device {
     pub own: bool,
     pub access: Access,
     pub allow_project_files: bool,
+    #[serde(default)]
+    pub allow_terminal_control: bool,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,7 +126,14 @@ impl Auth {
         }
         self.commit(p)
     }
-    pub fn change(&mut self, owner: &Node, id: &str, access: Access, files: bool) -> CliResult<()> {
+    pub fn change(
+        &mut self,
+        owner: &Node,
+        id: &str,
+        access: Access,
+        files: bool,
+        terminal: bool,
+    ) -> CliResult<()> {
         let mut p = self.scoped(owner);
         let d = p
             .devices
@@ -132,13 +141,15 @@ impl Auth {
             .find(|v| v.id == id)
             .ok_or_else(super::unavailable)?;
         if access == Access::Pending
-            || (files && access != Access::Approved)
+            || ((files || terminal) && access != Access::Approved)
+            || (terminal && d.access != Access::Approved)
             || (d.own && !p.auto && access == Access::Approved)
         {
             return Err(super::unavailable());
         }
         d.id = Uuid::new_v4().to_string();
         d.allow_project_files = files;
+        d.allow_terminal_control = terminal;
         d.access = access;
         self.commit(p)
     }
@@ -188,6 +199,7 @@ impl Auth {
                 Access::Pending
             },
             allow_project_files: false,
+            allow_terminal_control: false,
         };
         p.devices.insert(node.key.clone(), d.clone());
         self.commit(p)?;
@@ -251,8 +263,11 @@ mod tests {
         let id = auth.visit(&owner, &a, false).unwrap().unwrap().id;
         let old = auth.visit(&owner, &b, false).unwrap().unwrap().id;
         assert!(auth.current(&node("other"), &a).is_none());
-        auth.change(&owner, &id, Access::Blocked, false).unwrap();
-        assert!(auth.change(&owner, &id, Access::Approved, true).is_err());
+        auth.change(&owner, &id, Access::Blocked, false, false)
+            .unwrap();
+        assert!(auth
+            .change(&owner, &id, Access::Approved, true, false)
+            .is_err());
         auth.set_auto(&owner, false).unwrap();
         assert!(auth.visit(&owner, &b, true).unwrap().is_none());
         auth.set_auto(&owner, true).unwrap();

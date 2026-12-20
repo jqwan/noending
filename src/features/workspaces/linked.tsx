@@ -2,13 +2,13 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import type { Agent, MobileApi, Project, Session, Status, Task } from "../../mobile/contracts";
 import { MobileError } from "../../mobile/contracts";
 import { resetMemory, type WorkspaceMemory } from "../../mobile/MobileApp";
-import Icon from "../../components/Icon";
+import { createPortal } from "react-dom";
 import type { Connection } from "./clients";
 import "./linked.css";
 
 export type Source = { origin: string; name: string; api: MobileApi; memory: WorkspaceMemory };
 type Directory = { sessions: Session[]; projects: Project[]; agents: Agent[]; tasks: Task[] };
-export type LinkedSource = Source & Directory & { state: Connection; grant?: string; access?: Status; onGrantChange?: () => void };
+export type LinkedSource = Source & Directory & { state: Connection; grant?: string; access?: Status; onGrantChange?: (expectedGrant?: string) => void; refresh?: () => void };
 const empty: Directory = { sessions: [], projects: [], agents: [], tasks: [] };
 const RequestResume = createContext<((enabled: boolean) => void) | null>(null);
 export function useLinkedResumeFilter(enabled: boolean) {
@@ -23,11 +23,53 @@ const Linked = createContext<LinkedSource[]>([]);
 export const useLinked = () => useContext(Linked);
 export const linkedKey = (origin: string, id: string) => JSON.stringify([origin, id]);
 
-export function DeviceMark({ name, origin, compact }: Pick<Source, "name" | "origin"> & { compact?: boolean }) {
+// The same mark is used for group headers, flat rows and board results.
+export function DeviceMark({ name, origin }: Pick<Source, "name" | "origin"> & { compact?: boolean }) {
+  const sources = useLinked();
+  const index = sources.findIndex(source => source.origin === origin);
+  const offline = sources[index]?.state === "offline";
   const label = "来自 " + name;
-  return <span className="linked-mark" title={label + " · " + origin} aria-label={label}>
-    <Icon name="desktop" />{!compact && <span className="truncate">{name}</span>}
+  return <span className="linked-mark" role="img" data-tone={Math.max(index, 0) % 6} data-offline={offline || undefined}
+    data-device={label + (offline ? " · 暂时离线" : "")} title={label + " · " + origin} aria-label={label}>
+    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+      <g stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+        <path d="M3.6 10V4.2c0-1 .7-1.7 1.7-1.7h9.4c1 0 1.7.7 1.7 1.7V10"/>
+        <path d="M1.5 10h17v.9a2.1 2.1 0 0 1-2.1 2.1H3.6a2.1 2.1 0 0 1-2.1-2.1Z"/>
+      </g>
+      <g fill="currentColor"><circle cx="10" cy="15.4" r=".85"/><circle cx="10" cy="18" r=".85"/>
+        <circle cx="6.7" cy="18" r=".85"/><circle cx="13.3" cy="18" r=".85"/></g>
+    </svg>
   </span>;
+}
+
+// One keyboard tooltip for the window. A mark never adds a tab stop to a row.
+function DeviceFocusHint() {
+  const [hint, setHint] = useState<{ text: string; top: number; left: number }>();
+  useEffect(() => {
+    const hide = () => setHint(undefined);
+    function show(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.matches(":focus-visible")) return;
+      const icon = target.querySelector<HTMLElement>(".linked-mark") ??
+        target.closest(".sidebar-recent-item")?.querySelector<HTMLElement>(".linked-mark");
+      if (!icon?.dataset.device) return;
+      const rect = icon.getBoundingClientRect();
+      setHint({ text: icon.dataset.device, top: rect.bottom + 32 > innerHeight ? rect.top - 32 : rect.bottom + 5,
+        left: Math.max(8, Math.min(rect.left - 5, innerWidth - 210)) });
+    }
+    document.addEventListener("focusin", show);
+    document.addEventListener("focusout", hide);
+    document.addEventListener("scroll", hide, true);
+    document.addEventListener("keydown", hide);
+    return () => {
+      document.removeEventListener("focusin", show);
+      document.removeEventListener("focusout", hide);
+      document.removeEventListener("scroll", hide, true);
+      document.removeEventListener("keydown", hide);
+    };
+  }, []);
+  return hint ? createPortal(<span aria-hidden="true" className="device-focus-hint"
+    style={{ top: hint.top, left: hint.left }}>{hint.text}</span>, document.body) : null;
 }
 
 // Keep the previous server's first page usable until both computers update.
@@ -62,8 +104,13 @@ function Reader({ source, publish, resume }: { source: Source; publish: Publish;
     let again = false;
     let timer: number | undefined;
     let generation = 0;
+    let version: string | undefined;
+    let cached: Snapshot | undefined;
+    let fullReadAt = 0;
     function clear(state: Connection, access?: Status) {
       if (state === "unauthorized" || state === "pending") resetMemory(memory, origin);
+      version = undefined;
+      cached = undefined;
       publish(origin, { state, access, data: empty });
     }
     async function update() {
@@ -74,8 +121,13 @@ function Reader({ source, publish, resume }: { source: Source; publish: Publish;
       const current = generation;
       const cancelled = () => disposed || current !== generation;
       try {
+        const before = memory.grant;
         const status = await api.status();
         if (cancelled()) return;
+        if (before !== memory.grant && memory.grant !== status.device_id) {
+          again = true;
+          return;
+        }
         if (!status.authorized || !status.device_id || !api.forDevice) {
           clear(status.pairing_state === "pending" ? "pending" : "unauthorized", status.authorized
             ? { ...status, authorized: false, pairing_state: "none", device_name: null } : status);
@@ -86,27 +138,48 @@ function Reader({ source, publish, resume }: { source: Source; publish: Publish;
         const bound = api.forDevice(status.device_id);
         memory.grant = status.device_id;
         memory.intentKey = bound.workspaceKey;
+        const revision = status.history_search && bound.directoryVersion ? await bound.directoryVersion() : undefined;
+        if (cancelled()) return;
+        // A periodic full check also picks up changes outside SQLite (CLI availability, files).
+        if (revision && revision === version && cached && cached.grant === status.device_id &&
+            cached.access?.allow_project_files === status.allow_project_files &&
+            cached.access?.allow_terminal_control === status.allow_terminal_control &&
+            Date.now() - fullReadAt < 90000) return;
         const [sessions, projects, agents, tasks] = await Promise.all([
           sessionDirectory(bound, cancelled, resume), bound.projects(), bound.agents(), bound.tasks(),
         ]);
-        if (!cancelled() && memory.grant === status.device_id)
-          publish(origin, { state: "online", grant: status.device_id, data: { sessions, projects, agents, tasks } });
+        if (!cancelled() && memory.grant === status.device_id) {
+          version = revision;
+          fullReadAt = Date.now();
+          cached = { state: "online", access: status, grant: status.device_id, data: { sessions, projects, agents, tasks } };
+          publish(origin, cached);
+        }
       } catch (error) {
-        if (!cancelled()) clear(error instanceof MobileError && [401, 403].includes(error.status) ? "unauthorized" : "offline");
+        if (!cancelled()) {
+          if (error instanceof MobileError && [401, 403].includes(error.status)) clear("unauthorized");
+          else offline();
+        }
       } finally {
         pending = false;
-        if (!disposed && !document.hidden) timer = window.setTimeout(update, again ? 0 : 15000);
+        if (!disposed && !document.hidden) timer = window.setTimeout(update, again ? 0 : version ? 6500 : 15000);
         again = false;
       }
     }
-    const refresh = () => { generation++; void update(); };
+    const refresh = () => { generation++; version = undefined; void update(); };
+    function offline() {
+      generation++;
+      version = undefined;
+      publish(origin, { state: "offline", data: cached && cached.grant === memory.grant ? cached.data : empty });
+    }
     void update();
+    window.addEventListener("offline", offline);
     window.addEventListener("online", refresh);
     window.addEventListener("pageshow", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("online", refresh);
       window.removeEventListener("pageshow", refresh);
       document.removeEventListener("visibilitychange", refresh);
@@ -131,13 +204,16 @@ export function LinkedProvider({ sources, children }: { sources: Source[]; child
   const [generations, setGenerations] = useState(new Map<string, number>());
   const readers = useMemo(() => sources.map(source => {
     const id = source.origin;
-    return { ...source, onGrantChange: () => {
+    const refresh = () => setGenerations(previous => new Map(previous).set(id, (previous.get(id) ?? 0) + 1));
+    return { ...source, refresh, onGrantChange: (expectedGrant?: string) => {
+      if (expectedGrant && source.memory.grant && expectedGrant !== source.memory.grant) return;
+      resetMemory(source.memory, id);
       setSnapshots(previous => {
         const next = new Map(previous);
         next.delete(id);
         return next;
       });
-      setGenerations(previous => new Map(previous).set(id, (previous.get(id) ?? 0) + 1));
+      refresh();
     } };
   }), [sources]);
   const links = useMemo(() => readers.map(source => {
@@ -145,6 +221,7 @@ export function LinkedProvider({ sources, children }: { sources: Source[]; child
     return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, access: snapshot?.access, state: snapshot?.state ?? "checking" as const };
   }), [readers, snapshots]);
   return <Linked.Provider value={links}>
+    {!!sources.length && <DeviceFocusHint />}
     {sources.map(source => <Reader key={linkedKey(source.origin, String(generations.get(source.origin) ?? 0))} source={source} publish={publish} resume={resume} />)}
     <RequestResume.Provider value={setResume}>{children}</RequestResume.Provider>
   </Linked.Provider>;

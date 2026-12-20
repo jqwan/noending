@@ -29,6 +29,16 @@ async fn only_known_origins_and_business_paths_reach_the_transport() {
         ("/sessions?limit=100&offset=100&resume=1", false),
         ("/sessions/x/messages?after_ordinal=0&limit=60", false),
         ("/projects/id/files", true),
+        (
+            "/history-search?q=%E6%B5%8B%E8%AF%95+text&session_id=abc",
+            false,
+        ),
+        ("/projects/p/launch-tools", false),
+        ("/projects/p/launch", true),
+        ("/sessions/s/terminal", false),
+        ("/terminals/t?offset=1&identity=2", false),
+        ("/terminals/t/input", true),
+        ("/terminals/t/managed", true),
         ("/hosts", false),
         ("/running", false),
         ("/requests/id", false),
@@ -38,6 +48,12 @@ async fn only_known_origins_and_business_paths_reach_the_transport() {
         validate(path, post).unwrap();
     }
     for (path, post) in [
+        ("/history-search?q=%0D%0A", false),
+        ("/history-search?q=abc&redirect=admin", false),
+        ("/terminals/t/input", false),
+        ("/terminals/t/restart", true),
+        ("/sessions/s/terminal", true),
+        ("/projects/p/launch", false),
         ("/pair?", true),
         ("/running", true),
         ("/running?", false),

@@ -1,3 +1,4 @@
+import { DeviceMark } from "../workspaces/linked";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
@@ -52,12 +53,13 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   }, [action, actionSeq]);
 
   const remoteProjects = useLinkedItems("project");
+  const selectedDevice = !archivedMode && remoteProjects.find(project => project.ref_id === projectId);
   const projectOptions = useMemo(() => {
     const projects = new Map<string, string>();
     for (const card of cards ?? []) {
       for (const project of card.projects) projects.set(project.id, project.name);
     }
-    if (!archivedMode) for (const p of remoteProjects) projects.set(p.ref_id, p.title + " · " + p.name);
+    if (!archivedMode) for (const p of remoteProjects) projects.set(p.ref_id, p.title);
     return [...projects.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-Hans"));
   }, [cards, archivedMode, remoteProjects]);
 
@@ -200,14 +202,15 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                 <CustomSelect
                   value={projectId}
                   onChange={(val) => setProjectId(val)}
+                  prefix={selectedDevice && <DeviceMark name={selectedDevice.name} origin={selectedDevice.route.origin} />}
                   ariaLabel="全部项目"
                   options={[
                     { value: "all", label: "全部项目" },
-                    ...projectOptions.map(([id, name]) => ({
-                      value: id,
-                      label: name,
-                      icon: "project",
-                    })),
+                    ...projectOptions.map(([id, name]) => {
+                      const device = remoteProjects.find(project => project.ref_id === id);
+                      return { value: id, label: name, icon: device
+                        ? <DeviceMark name={device.name} origin={device.route.origin} /> : "project" };
+                    }),
                     { value: "none", label: "无项目" },
                   ]}
                 />

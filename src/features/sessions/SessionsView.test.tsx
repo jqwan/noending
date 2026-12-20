@@ -176,7 +176,7 @@ it("isolates project filters and search results across devices sharing a reposit
   expect(screen.getByText("本机代码")).toBeTruthy();
   expect(screen.queryByText("远程代码")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^全部项目/ }));
-  fireEvent.click(await screen.findByRole("option", { name: /远端别名.*dev/ }));
+  fireEvent.click(await screen.findByRole("option", { name: /来自 dev.*远端别名/ }));
   expect(screen.queryByText("本机代码")).toBeNull();
   expect(screen.getByText("远程代码")).toBeTruthy();
   board.rerender(<LinkedProvider sources={sources}><CommandPalette navigate={navigate} onClose={vi.fn()} /></LinkedProvider>);

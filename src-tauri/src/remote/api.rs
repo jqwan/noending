@@ -13,6 +13,8 @@ use std::{collections::HashMap, path::PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::auth::digest;
+mod create;
+mod pty;
 
 fn err(code: &str, msg: &str) -> CliError {
     CliError::new(code, msg)
@@ -107,6 +109,7 @@ fn session_view(registry: &TerminalRegistry, row: &SessionListItem) -> Value {
     json!({
         "id": row.id, "title": row.title, "agent": row.agent,
         "started_at":row.started_at,"last_conversation_at":row.last_conversation_at,
+        "latest_message_seq":row.latest_message_seq,
         "project_id":row.project_id,"archived_at":row.archived_at,"last_activity_at":row.last_activity_at,
         "live":terminal.is_some(), "activity":terminal.map(|x|x.activity)
     })
@@ -415,9 +418,37 @@ pub(super) fn dispatch(
     let db = &state.db;
     let registry = app.state::<TerminalRegistry>();
     match (method, path) {
+        ("GET", ["directory-version"]) => {
+            query_allowed(q, &[])?;
+            super::history_search::directory_version(db, &registry)
+        }
+        ("GET", ["history-search"]) => {
+            query_allowed(q, &["q", "session_id"])?;
+            super::history_search::search(db, q)
+        }
+        ("GET", ["projects", id, "launch-tools"]) => {
+            query_allowed(q, &[])?;
+            create::tools(app, db, home, id)
+        }
+        ("POST", ["projects", id, "launch"]) => {
+            query_allowed(q, &[])?;
+            create::launch(app, db, home, device, id, body)
+        }
+        ("GET", ["sessions", id, "terminal"]) => {
+            query_allowed(q, &[])?;
+            let terminal = registry.for_session(id).ok_or_else(missing)?;
+            pty::read(db, &registry, &terminal.terminal_id, Some(id), q)
+        }
+        ("GET", ["terminals", id]) => pty::read(db, &registry, id, None, q),
+        ("POST", ["terminals", id, action @ ("input" | "managed")]) => {
+            query_allowed(q, &[])?;
+            pty::control(db, &registry, id, action, body)
+        }
         ("GET", ["agents"]) => {
             query_allowed(q, &[])?;
             let profiles = crate::agent::board_profiles(db, home).map_err(|_| rejected())?;
+            // Failure to load optional duties must not remove the agent directory.
+            let duties = crate::agent::responsibility_tasks(db, home, None).ok();
             let mut rows = Vec::new();
             for profile in profiles {
                 let Some(project) = db
@@ -427,7 +458,18 @@ pub(super) fn dispatch(
                     continue;
                 };
                 if project.visibility == "normal" {
-                    rows.push(json!({"id":profile.id,"name":project.name,"specialty":profile.specialty,"project_id":project.id}));
+                    let task_ids = duties
+                        .as_ref()
+                        .and_then(|map| map.get(&profile.id))
+                        .into_iter()
+                        .flatten()
+                        .filter(|task| task.visibility == "normal")
+                        .map(|task| &task.id)
+                        .collect::<Vec<_>>();
+                    rows.push(
+                        json!({"id":profile.id,"name":project.name,"specialty":profile.specialty,
+                        "project_id":project.id,"task_ids":task_ids}),
+                    );
                 }
             }
             Ok(json!(rows))
@@ -491,6 +533,7 @@ pub(super) fn dispatch(
             let reason = (!available).then_some("当前会话不可在远程接续，请在桌面检查。");
             Ok(
                 json!({"id":row.id,"title":row.title,"agent":row.agent,"project_id":row.project_id,
+                "started_at":row.started_at,"last_conversation_at":row.last_conversation_at,
                 "archived_at":row.archived_at,"last_activity_at":row.last_activity_at,"live":terminal.is_some(),
                 "activity":terminal.map(|x|x.activity),"can_resume":available,"resume_reason":reason}),
             )

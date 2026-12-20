@@ -224,6 +224,17 @@ impl TerminalRegistry {
         managed: bool,
         confirmed_draft_revision: Option<u64>,
     ) -> Result<NotificationSnapshot> {
+        self.set_managed_at_revision(db, id, identity, managed, confirmed_draft_revision, None)
+    }
+    pub(crate) fn set_managed_at_revision(
+        &self,
+        db: &Db,
+        id: &str,
+        identity: u64,
+        managed: bool,
+        confirmed_draft_revision: Option<u64>,
+        expected_input: Option<u64>,
+    ) -> Result<NotificationSnapshot> {
         #[cfg(windows)]
         if managed {
             let binding = self
@@ -243,8 +254,11 @@ impl TerminalRegistry {
                 .ok_or_else(|| other("终端不存在"))?
                 .lock()
                 .map_err(|_| other("终端不可用"))?;
-            if !r.summary.live || r.summary.identity_revision != identity {
-                return Err(other("终端身份已变化或尚未绑定"));
+            if !r.summary.live
+                || r.summary.identity_revision != identity
+                || expected_input.is_some_and(|epoch| epoch != r.notification.input_revision)
+            {
+                return Err(other("终端身份或输入状态已变化"));
             }
             // A fresh CLI may need login or a first prompt before it can
             // bind. The user can always take over that exact live terminal.

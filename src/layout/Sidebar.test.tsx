@@ -1112,6 +1112,13 @@ it("separates local and linked pins and routes identical project and session IDs
   expect(screen.getByLabelText("来自 jqw")).toBeTruthy();
   fireEvent.click(remote);
   expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "互联工作" } });
+  fireEvent.contextMenu(remote);
+  fireEvent.click(screen.getByRole("menuitem", { name: "会话详情" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin,
+    target: { kind: "session", id: local.id, title: "互联工作", entry: "detail" } });
+  fireEvent.keyDown(screen.getByRole("button", { name: "本机工作" }), { shiftKey: true, key: "F10" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "历史消息" }));
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ view: "session", entry: "conversation", sessionId: local.id }));
   fireEvent.click(screen.getByRole("button", { name: "置顶会话：互联工作" }));
   expect(screen.getByRole("button", { name: "置顶会话：本机工作" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消置顶：互联工作" }));

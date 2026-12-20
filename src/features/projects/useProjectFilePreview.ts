@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { FileSource } from "./projectFileSource";
+import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { api } from "../../api";
 import type { ProjectFilePreview } from "../../types";
 
@@ -16,6 +17,7 @@ const initial: PreviewState = {
 };
 
 export function useProjectFilePreview(projectId: string, rootId: string, path: string[], reader: RefObject<HTMLElement>) {
+  const reads = useContext(FileSource);
   const [state, setState] = useState(initial);
   const reload = useRef<(beforePublish?: () => void) => void>(() => {});
   // Two jumps to the same pathname can have distinct arrays and reading positions.
@@ -34,7 +36,7 @@ export function useProjectFilePreview(projectId: string, rootId: string, path: s
       queuedFocus = false;
       setState(previous => ({ ...previous, loading: true }));
       try {
-        const preview = await api.readProjectFile(projectId, rootId, path);
+        const preview = await (reads ?? api).readProjectFile(projectId, rootId, path);
         if (!current || generation !== request) return;
         beforePublish?.();
         loadedRevision = preview.revision;
@@ -85,6 +87,7 @@ export function useProjectFilePreview(projectId: string, rootId: string, path: s
     setState(initial);
     reload.current = load;
     void load();
+    if (reads) return () => { current = false; };
     const interval = window.setInterval(check, 5000);
     const onFocus = () => { void check(true); };
     window.addEventListener("focus", onFocus);
@@ -96,7 +99,7 @@ export function useProjectFilePreview(projectId: string, rootId: string, path: s
       document.removeEventListener("visibilitychange", onFocus);
     };
     // The key compares path components by value instead of array identity.
-  }, [projectId, rootId, pathKey, reader]);
+  }, [projectId, rootId, pathKey, reader, reads]);
 
   return { ...state, reload: (beforePublish?: () => void) => reload.current(beforePublish) };
 }

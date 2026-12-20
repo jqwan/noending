@@ -17,7 +17,7 @@ export default function WorkspaceAccess({ origin, close }: { origin: string; clo
     } else if (!source) close();
   }, [source, close]);
   if (!source || source.state === "online" || (checking && !showProgress)) return null;
-  const refresh = () => source.onGrantChange?.();
+  const refresh = () => source.refresh?.();
   return <Modal title={source.name} onClose={close}>
     {checking ? <p role="status">正在连接工作区…</p> : source.access ?
       <AccessView inline api={source.api} status={source.access} online reconnect={refresh} /> :

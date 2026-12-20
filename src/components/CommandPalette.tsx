@@ -10,10 +10,11 @@ import type { Route } from "../app/routes";
 import type { MessageSearchHit, NavigationItem } from "../types";
 
 import { matchesLinked, useLinkedItems, type LinkedItem } from "../features/workspaces/LinkedItems";
+import { useLinkedSearch, type LinkedHit } from "../features/workspaces/useLinkedSearch";
 import { DeviceMark } from "../features/workspaces/linked";
 
 type SearchMode = "objects" | "history" | "mailbox";
-type PaletteItem = NavigationItem | MessageSearchHit | LinkedItem;
+type PaletteItem = NavigationItem | MessageSearchHit | LinkedItem | LinkedHit;
 type SearchResults = { items: PaletteItem[]; has_more: boolean };
 
 const MODES: Record<SearchMode, { label: string; icon: IconName }> = {
@@ -44,11 +45,12 @@ function normalizeMatch(text: string) {
   return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
-function MessageResult({ item, terms }: { item: MessageSearchHit; terms: Set<string> }) {
+function MessageResult({ item, terms }: { item: MessageSearchHit | LinkedHit; terms: Set<string> }) {
   const title = sessionDisplayTitle(item.title);
   return <div className="palette-result-copy">
     <div className="palette-result-meta">
       <span className="palette-ellipsis" title={title}>{title}</span>
+      {"peer" in item && <DeviceMark {...item.peer} />}
       {item.timestamp && <time dateTime={item.timestamp}>{formatDateTime(item.timestamp)}</time>}
     </div>
     <div className="palette-snippet">{item.snippet.split(/(「[^「」]+」)/u).map((part, index) => (
@@ -71,14 +73,15 @@ function destination(item: NavigationItem): Route | null {
   }
 }
 
-export default function CommandPalette({ onClose, navigate, session }: {
+export default function CommandPalette({ onClose, navigate, session, linkedSession }: {
   onClose: () => void;
   navigate: (r: Route) => void;
+  linkedSession?: { id: string; origin: string };
   session?: { id: string; openMail: (messageId: string) => void };
 }) {
   const [q, setQ] = useState("");
   const query = q.trim();
-  const sessionId = session?.id;
+  const sessionId = session?.id ?? linkedSession?.id;
   const [mode, setMode] = useState<SearchMode>(sessionId ? "history" : "objects");
   const [snapshot, setSnapshot] = useState<{ key: string; result?: SearchResults; failed?: boolean }>({ key: "" });
   const [selected, setSelected] = useState(0);
@@ -86,15 +89,17 @@ export default function CommandPalette({ onClose, navigate, session }: {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const key = JSON.stringify([sessionId, mode, query, attempt]);
+  const key = JSON.stringify([sessionId, linkedSession?.origin, mode, query, attempt]);
   const result = snapshot.key === key ? snapshot.result : undefined;
   const failed = snapshot.key === key && snapshot.failed;
   const waitingForQuery = mode !== "objects" && query === "";
-  const busy = !waitingForQuery && !result && !failed;
+  const remote = useLinkedSearch(mode === "history" && !session ? query : "", attempt, linkedSession);
+  const busy = !waitingForQuery && ((!result && !failed && !linkedSession) || remote.pending > 0);
   const showLoading = useLoadingDelay(busy, 300);
   const linked = useLinkedItems();
   const items = result?.items.filter(item => !("kind" in item) || Object.prototype.hasOwnProperty.call(KINDS, item.kind)) ?? [];
-  let morePeers = false;
+  items.push(...remote.items);
+  let morePeers = remote.more;
   if (result && mode === "objects") {
     const term = query.trim().toLocaleLowerCase();
     const matches = linked.filter(item => matchesLinked(item, query));
@@ -108,7 +113,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
     morePeers = matches.length > 50;
     items.push(...matches.slice(0, 50));
   }
-  const modes: SearchMode[] = sessionId ? ["history", "mailbox"] : ["objects", "history"];
+  const modes: SearchMode[] = linkedSession ? ["history"] : sessionId ? ["history", "mailbox"] : ["objects", "history"];
   const title = sessionId ? "搜索当前会话" : "全局搜索";
   const terms = new Set([query, ...(query.match(/[\p{L}\p{N}]+/gu) ?? [])].map(normalizeMatch));
   const changeQuery = (value: string) => { setQ(value); setSelected(0); };
@@ -118,7 +123,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
   }, [selected, result]);
 
   useEffect(() => {
-    if (waitingForQuery) return;
+    if (waitingForQuery || linkedSession) return;
     let active = true;
     setSelected(0);
     const timer = setTimeout(() => {
@@ -132,7 +137,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
       });
     }, query ? 180 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [key, query, mode, sessionId, waitingForQuery]);
+  }, [key, query, mode, sessionId, waitingForQuery, linkedSession]);
 
   const go = (item: PaletteItem | undefined) => {
     if (!item) return;
@@ -140,6 +145,10 @@ export default function CommandPalette({ onClose, navigate, session }: {
       const route = "route" in item ? item.route : destination(item);
       if (!route) return;
       navigate(route);
+    } else if ("peer" in item) {
+      navigate({ view: "linked", origin: item.peer.origin, target: { kind: "session", id: item.session_id,
+        title: sessionDisplayTitle(item.title), entry: "conversation",
+        messageAnchor: { id: item.id, ordinal: item.ordinal, requestId: ++nextMessageJump } } });
     } else if (mode === "mailbox") {
       session?.openMail(item.id);
     } else {
@@ -191,7 +200,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
         <div ref={listRef} id={listId} className="palette-list" role="listbox" aria-label="查找结果" aria-busy={busy}>
           {items.map((item, i) => (
             <div
-              key={"kind" in item ? `${item.kind}:${item.ref_id}` : item.id}
+              key={"kind" in item ? `${item.kind}:${item.ref_id}` : "peer" in item ? JSON.stringify([item.peer.origin, item.id]) : item.id}
               className={`palette-item ${i === selected ? "selected" : ""}`}
               role="option"
               id={`${listId}-${i}`}
@@ -216,9 +225,9 @@ export default function CommandPalette({ onClose, navigate, session }: {
           ))}
         </div>
         {busy && <div className="palette-loading" role="status">{showLoading && "正在查找…"}</div>}
-        {failed && <Notice className="palette-error">搜索失败。<button type="button" className="btn small ghost"
+        {(failed || remote.failed) && <Notice className="palette-error">{remote.failed ? "部分工作区暂时无法搜索，请检查连接和对端版本。" : "搜索失败。"}<button type="button" className="btn small ghost"
           onClick={() => { setAttempt(a => a + 1); inputRef.current?.focus(); }}>重试</button></Notice>}
-        {result && items.length === 0 && <div className="palette-status" role="status"><EmptyState
+        {!waitingForQuery && !busy && !failed && !remote.failed && items.length === 0 && <div className="palette-status" role="status"><EmptyState
           title={query ? `没有找到匹配的${MODES[mode].label}` : "暂无可查找的对象"}
           hint={query ? "试试更短的关键词。" : undefined} /></div>}
       </div>

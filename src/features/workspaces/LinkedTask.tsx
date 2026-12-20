@@ -1,0 +1,91 @@
+import { useState } from "react";
+import { Field } from "../../components/common";
+import { DetailLayout } from "../../components/DetailLayout";
+import { DetailContent, DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
+import Icon from "../../components/Icon";
+import Notice from "../../components/Notice";
+import type { MobileApi, Task, TaskDetail } from "../../mobile/contracts";
+import { useRead } from "../../mobile/hooks";
+import { taskDate } from "../../taskDate";
+import { itemStatus, priorityLabels, taskStatus } from "../workstreams/taskSpace";
+import type { LinkedSource } from "./linked";
+import type { Destination } from "./clients";
+
+type Read = { api: MobileApi; onError: (e: unknown) => void };
+function Document({ api, id, doc, onError }: Read & { id: string; doc: NonNullable<TaskDetail["documents"]>[number] }) {
+  const { data, error } = useRead(() => api.taskDocument!(id, doc.id, doc.version), doc.version, onError);
+  if (error) return <Notice>{error}</Notice>;
+  return data ? <DetailContent label={data.title} className="linked-prose">{data.body || "暂无正文"}</DetailContent>
+    : <DetailLoading>正在读取文档…</DetailLoading>;
+}
+
+function Item({ item }: { item: TaskDetail["items"][number] }) {
+  const stage = itemStatus[item.status as keyof typeof itemStatus];
+  return <DetailSection sectionId={"item-" + item.id} variant="row" label={item.title} defaultExpanded={false}
+    title={<>{item.pinned && <Icon name="pin" />}<span>{item.title}</span></>}
+    actions={<span className="small muted">{[item.executor_name, stage].filter(Boolean).join(" · ")}</span>}>
+    <DetailContent label="事项详情" className="linked-prose">
+      {item.description}
+      {item.details?.length > 0 && <ul>{item.details.map((text, i) => <li key={i}>{text}</li>)}</ul>}
+      {[["验收标准", item.criteria], ["阻碍", item.blocker], ["当前进展", item.progress], ["下一步", item.next_step],
+        ["交付版本", item.version], ["验收", item.review], ["待复测", item.remaining]].map(([label, value]) =>
+        value && <p key={label}><strong>{label}</strong>{"\n"}{value}</p>)}
+    </DetailContent>
+  </DetailSection>;
+}
+
+export default function LinkedTask({ task, source, api, onError, open }: Read & {
+  task: Task; source: LinkedSource; open: (target: Destination) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const [opened, setOpened] = useState("");
+  const [revision, setRevision] = useState(0);
+  const { data, error } = useRead(() => api.task(task.id), (Date.parse(task.updated_at ?? "") || 0) + revision, onError);
+  const projects = source.projects.filter(p => task.project_ids?.includes(p.id));
+  const counts = data?.counts;
+  const filtered = data?.items.filter(i => !filter || i.status === filter);
+  const flow = data ?? task.flow;
+  return <DetailLayout panel={<>
+    <DetailSection sectionId="properties" label="任务信息" title={<><Icon name="info" />任务信息</>}>
+      <DetailFields>
+        {flow?.status && <Field label="状态">{taskStatus[flow.status as keyof typeof taskStatus]}</Field>}
+        {flow?.priority && <Field label="优先级">{priorityLabels[flow.priority as keyof typeof priorityLabels]}</Field>}
+        {flow?.due_at && <Field label="截止日期">{taskDate(flow.due_at)}</Field>}
+        {counts && <Field label="完成进度">{counts.completed} / {counts.total}</Field>}
+      </DetailFields>
+    </DetailSection>
+    <DetailSection sectionId="projects" label="关联项目" title={<><Icon name="project" />关联项目（{projects.length}）</>}>
+      <DetailList label="关联项目列表">{projects.map(p => <DetailListRow key={p.id} icon={<Icon name="project" />} title={p.name}
+        onOpen={() => open({ kind: "project", id: p.id, title: p.name })} />)}
+        {!projects.length && <p className="detail-empty">未关联项目</p>}
+      </DetailList>
+    </DetailSection>
+    <DetailIdentifiers><Field label="任务 ID" copyValue={task.id}>{task.id}</Field></DetailIdentifiers>
+  </>}>
+    <DetailSection sectionId="description" label="任务描述" title={<><Icon name="info" />任务描述</>}>
+      <DetailContent label="说明" className="linked-prose">{(data ?? task).description || "暂无说明"}
+        {data?.criteria && <p><strong>验收标准</strong>{"\n"}{data.criteria}</p>}
+      </DetailContent>
+    </DetailSection>
+    {error ? <Notice>{error} <button className="btn small" onClick={() => setRevision(n => n+1)}>重试</button></Notice> :
+      !data ? <DetailLoading>正在读取任务…</DetailLoading> : <>
+        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasks" />任务事项</>}
+          actions={counts && <div className="settings-seg" role="group" aria-label="筛选事项">
+            {([["", "全部", counts.total], ["blocked", "受阻", counts.blocked], ["review", "待验收", counts.review]] as const)
+              .map(([key, label, count]) => <button key={key} className={key === filter ? "on" : ""} aria-pressed={key === filter}
+                onClick={() => setFilter(key)}>{label} {count}</button>)}
+          </div>}>
+          {filtered?.map(item => <Item key={item.id} item={item} />)}
+          {!filtered?.length && <p className="detail-empty">{filter ? "没有符合条件的事项" : "暂无事项"}</p>}
+        </DetailSection>
+        {api.taskDocument && !!data.documents?.length && <DetailSection sectionId="documents" label="共享文档"
+          title={<><Icon name="file" />共享文档（{data.documents.length}）</>}>
+          <DetailList label="共享文档列表">{data.documents.map(doc => <div key={doc.id}>
+            <DetailListRow icon={<Icon name="file" />} title={doc.title} meta={"第 " + doc.version + " 版"}
+              onOpen={() => setOpened(doc.id === opened ? "" : doc.id)} />
+            {doc.id === opened && <Document key={doc.version} id={task.id} doc={doc} api={api} onError={onError} />}
+          </div>)}</DetailList>
+        </DetailSection>}
+      </>}
+  </DetailLayout>;
+}

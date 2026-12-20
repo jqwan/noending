@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { FileSource, type ProjectFileSource } from "./projectFileSource";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
 import CompactPath from "../../components/CompactPath";
@@ -47,6 +48,7 @@ function ReadFailure({ error, retry }: { error: string; retry: (button: HTMLButt
 
 function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeContext }) {
   const { projectId, selected, onSelect } = tree;
+  const reads = useContext(FileSource) ?? api;
   const [request, setRequest] = useState({ cursor: null as string | null });
   const [listing, setListing] = useState<ProjectFileListing | null>(null);
   const [status, setStatus] = useState<{ loading: boolean; error: string | null }>({ loading: true, error: null });
@@ -58,7 +60,7 @@ function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeCont
 
   useEffect(() => {
     let active = true;
-    api.listProjectFiles(projectId, rootId, path, request.cursor).then(page => {
+    reads.listProjectFiles(projectId, rootId, path, request.cursor).then(page => {
       if (!active) return;
       setListing(previous => {
         if (!previous || request.cursor === null) return page;
@@ -71,7 +73,7 @@ function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeCont
       if (active) setStatus({ loading: false, error: String(error) });
     });
     return () => { active = false; };
-  }, [projectId, rootId, path, request]);
+  }, [projectId, rootId, path, request, reads]);
 
   // A resolved location can sit past the first page. Only follow its own ancestors.
   useEffect(() => {
@@ -190,6 +192,7 @@ export interface ProjectFileOpenRequest {
 }
 
 interface ProjectFilesPaneProps {
+  reads?: ProjectFileSource;
   project: ProjectFileRoots;
   scopeKey: string;
   cwd?: string | null;
@@ -230,10 +233,12 @@ function directoryForCwd(roots: WorkspacePath[], cwd: string | null | undefined)
 }
 
 export function ProjectFilesPane(props: ProjectFilesPaneProps) {
-  return <ScopedProjectFilesPane key={JSON.stringify([props.project.project.id, props.scopeKey])} {...props} />;
+  return <FileSource.Provider value={props.reads}>
+    <ScopedProjectFilesPane key={JSON.stringify([props.project.project.id, props.scopeKey])} {...props} />
+  </FileSource.Provider>;
 }
 
-function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }: ProjectFilesPaneProps) {
+function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathActions }: ProjectFilesPaneProps) {
   const projectId = project.project.id;
   const roots = useMemo(() => [...project.workspace_paths].sort((a, b) =>
     Number(b.git_kind === "main") - Number(a.git_kind === "main")
@@ -369,7 +374,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
 
   // The lookup can be superseded by a newer request, a direct tree selection or a scope change.
   useEffect(() => {
-    if (!lookup) return;
+    if (!lookup || reads) return;
     let active = true;
     resolveProjectFileLocation(project, lookup.text, lookup.cwd).then(candidates => {
       if (!active) return;
@@ -435,7 +440,7 @@ function ScopedProjectFilesPane({ project, scopeKey, cwd, request, pathActions }
     const label = roots.length > 1 ? formatFilePath(root.canonical_path, item.path) : item.path.join("/");
     return [{ item, label }];
   });
-  const pathAction = <button type="button" ref={pathButton} className="btn ghost small open-file-path" aria-label="打开路径"
+  const pathAction = !reads && <button type="button" ref={pathButton} className="btn ghost small open-file-path" aria-label="打开路径"
     title="打开文件路径或路径中的行号" aria-expanded={pathOpen} aria-controls={pathFormId}
     onClick={() => pathOpen ? closePath() : setPathOpen(true)}><Icon name="folderOpen" /><span>打开路径…</span></button>;
 

@@ -259,6 +259,7 @@
   margin: var(--space-xs) 0;
 }
 .remote-access-hint { margin-inline-start: calc(var(--icon-size-sm) + var(--space-sm)); }
+.remote-permissions { display: inline-grid; gap: var(--space-xs); }
 .remote-file-consent {
   display: inline-flex;
   align-items: center;
