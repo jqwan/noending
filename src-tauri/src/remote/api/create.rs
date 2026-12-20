@@ -163,7 +163,11 @@ mod tests {
     #[test]
     fn launch_directory_must_be_current_visible_and_outside_storage() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        // Windows canonicalize() returns a verbatim path. Register the same
+        // normalized spelling used by workspace discovery and path_identity_of.
+        let physical = tmp.path().canonicalize().unwrap();
+        let base = crate::workspace::normalize_path(physical.to_str().unwrap()).unwrap();
+        let base = Path::new(&base);
         let home = NoEndingHome::new(base.join("store").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Db::open(&home.db_path).unwrap();
