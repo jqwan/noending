@@ -203,3 +203,12 @@ it("opens the reconciliation round from task progress and clears the notice on r
   expect(screen.queryByText(/待核对/)).toBeNull();
   expect(screen.getByText("第 1 轮")).toBeTruthy();
 });
+
+it("withholds delivery until pending reply links are resolved even after a verified stop", () => {
+  const done: Overview = { ...unlinked, dispatches: [invalidated], items: [{ ...item, status: "completed" }] };
+  const ui = render(<TaskFlow task={done} navigate={vi.fn()} />);
+  expect(screen.getByText("待核对回信（2）")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "交付任务" })).toBeNull();
+  ui.rerender(<TaskFlow task={{ ...done, reconcile_pending: [] }} navigate={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "交付任务" })).toBeTruthy();
+});

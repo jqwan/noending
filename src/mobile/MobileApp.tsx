@@ -226,12 +226,15 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     <p className="mobile-list-caption">浏览来信不会将其标记为智能体已查阅。</p>
     <Loading loaded={!!data} error={error} />
     {data && !letters.length && <EmptyState title="暂无来信" />}
-    {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封尚未被智能体查阅</p>}
+    {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封待查阅</p>}
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
       <div className="mobile-message-meta"><strong>{letter.remote_contact?.personal && remoteOrigin(letter) === "远程会话"
           ? letter.remote_contact.agent_name || letter.remote_contact.title
           : remoteOrigin(letter) ?? (letter.origin==="user" ? "用户" : letter.origin==="local" ? "会话" : "未知来源")}来信</strong>
-        <MailId id={letter.id}/><span>{letter.read_at ? "已查阅" : "未查阅"}</span></div>
+        <MailId id={letter.id}/>
+        {letter.dispatch_answered && <span>已反馈</span>}
+        {letter.read_at ? <span>已查阅</span> : !letter.dispatch_answered && <span>未查阅</span>}
+      </div>
       {letter.dispatch_id && <span className="badge">{letter.reply_to ? "工作回信" : "工作指令"}</span>}
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}

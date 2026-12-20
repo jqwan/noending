@@ -475,3 +475,14 @@ it("copies the complete local ID of each letter even when their prefixes coincid
     else Reflect.deleteProperty(navigator,"clipboard");
   }
 });
+
+it("shows answered work in history without presenting it as fresh or marking it read", async () => {
+  vi.mocked(api.mailboxList).mockResolvedValue({
+    items: [{ ...message, dispatch_id: "order", dispatch_answered: true }, { ...message, id: "other" }],
+    total: 2, unread: 1, next_cursor: null,
+  });
+  render(<MailboxHistory navigate={navigate} sessionId="self" />);
+  await screen.findByText("已反馈");
+  expect(screen.getAllByText("未读")).toHaveLength(1);
+  expect(screen.queryByText("已读")).toBeNull();
+});

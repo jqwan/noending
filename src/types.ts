@@ -806,6 +806,7 @@ export interface WorkspaceQueued {
 }
 
 export interface MailboxMessage {
+  dispatch_answered?: boolean;
   origin: import("./features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?: string | null;
   reply_to?: string | null;

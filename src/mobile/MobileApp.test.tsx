@@ -468,3 +468,18 @@ it("filters task status and reads only the selected version of a shared document
   await screen.findByText("逐项验证结果");
   expect(api.taskDocument).toHaveBeenCalledWith("t", "report", 2);
 });
+
+it("keeps answered orders in mobile history and counts only outstanding mail", async () => {
+  const { api } = mock();
+  const mail = { body: "正文", created_at: "2026-12-21", read_at: null, sender_session_id: "s", revision: 1, origin: "local" as const };
+  vi.mocked(api.mailbox).mockResolvedValue({ unread: 1, total: 2, next_cursor: null, items: [
+    { ...mail, id: "original", dispatch_id: "round", dispatch_answered: true }, { ...mail, id: "other" },
+  ] });
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  await screen.findByText("已反馈");
+  expect(screen.getByText("1 封待查阅")).toBeTruthy();
+  expect(screen.getAllByText("未查阅")).toHaveLength(1);
+  expect(screen.queryByText("已查阅")).toBeNull();
+});

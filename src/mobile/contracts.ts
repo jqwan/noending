@@ -34,6 +34,7 @@ export type HistoryPage = {
   tail_ordinal: number; remaining: number; next_before_ordinal: number | null;
 };
 export type Letter = {
+  dispatch_answered?: boolean;
   origin: import("../features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?:string|null; reply_to?:string|null;
   remote_contact?: import("../types").WorkspaceContact;

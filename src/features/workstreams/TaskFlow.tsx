@@ -99,7 +99,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch}: {
   const item = task.items.find(i=>i.id===selected.itemId);
   const manage = task.can_manage && task.visibility==="normal";
   const executing = manage && task.status==="active" && !task.needs_takeover;
-  const canClose = executing && task.items.some(i=>i.status==="completed") &&
+  const canClose = executing && !task.reconcile_pending?.length && task.items.some(i=>i.status==="completed") &&
     task.items.every(i=>i.status==="completed" || i.status==="cancelled") && !task.dispatches.some(unresolved);
   const waiting = task.dispatches.filter(d=>unresolved(d) && d.feedback==="none");
   const checks = task.dispatches.filter(d => needsStopCheck(d) ||

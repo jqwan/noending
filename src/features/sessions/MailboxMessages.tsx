@@ -85,7 +85,9 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       {message.dispatch_id && <span className="badge">{message.reply_to ? "工作回信" : "工作指令"}</span>}
       <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
-      <span className={`badge${message.read_at ? "" : " accent"}`}>{message.read_at ? "已读" : "未读"}</span>
+      {message.dispatch_answered && <span className="badge">已反馈</span>}
+      {message.read_at ? <span className="badge">已读</span>
+        : !message.dispatch_answered && <span className="badge accent">未读</span>}
     </span>
   </span>;
 }
@@ -138,7 +140,9 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
     {message.dispatch_id && <div className="flow-wrap small">
       调度 ID · {message.dispatch_id}
       {!linked && !remote && <DispatchLink key={message.dispatch_id} id={message.dispatch_id} navigate={navigate}/>}
-      {message.reply_to ? <p>原信 ID · <MailId id={message.reply_to} label="原信 ID"/></p> : <p>请在收件会话中按此原信回报，普通发信不会关联本轮调度。</p>}
+      {message.reply_to ? <p>原信 ID · <MailId id={message.reply_to} label="原信 ID"/></p> : <p>{message.dispatch_answered
+        ? "已按原信反馈。如需补充，请在收件会话中继续回复这封信。"
+        : "请在收件会话中按此原信回报，普通发信不会关联本轮调度。"}</p>}
       {!linked && !remote && <button className="btn small" onClick={()=>navigate({view:"session",sessionId:message.recipient_session_id,entry:"conversation"})}>前往收件会话</button>}
     </div>}
     <div className="mailbox-message-ids small muted">
