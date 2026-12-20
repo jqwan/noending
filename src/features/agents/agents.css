@@ -39,7 +39,7 @@
   height: var(--icon-size-xs);
 }
 
-.agent-card-name, .agent-card-label, .agent-card-form-row {
+.agent-card-name, .agent-card-form-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -50,11 +50,6 @@
 .agent-card-name strong { overflow-wrap: anywhere; font-size: var(--font-size-section); }
 .agent-card .agent-card-id { color: var(--text-secondary); padding-inline: var(--space-xs); }
 .agent-card-id .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); }
-.agent-card-label { white-space: normal; overflow-wrap: anywhere; }
-.agent-card .detail-list { margin-inline-end: 0; padding-inline-end: 0; }
 .agent-card-duty { display: block; overflow-wrap: anywhere; color: var(--text-secondary); }
 .agent-card-source { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: var(--font-size-sm); }
-.agent-card-contacts { display: flex; flex-direction: column; gap: var(--space-xs); padding-top: var(--space-md); border-top: 1px solid var(--border-subtle); }
 .agent-card-form-row { justify-content: space-between; flex-wrap: nowrap; }
-.agent-card-native { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.agent-card-editor-row { display: grid; min-width: 0; gap: var(--space-sm); padding-block: var(--space-sm); border-top: 1px solid var(--border-subtle); }

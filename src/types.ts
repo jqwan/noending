@@ -953,8 +953,7 @@ export interface AgentFile {
 }
 
 export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "peers";
-export type AgentContact = { session_id: string; label: string; responsibility: string; is_default: boolean };
-export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; specialty?: string; contacts: AgentContact[] };
+export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; specialty: string };
 
 export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, string | null> & {
   peers?: string | null;
@@ -973,7 +972,6 @@ export interface ProjectAgent {
   peers: AgentFile;
   card: Pick<AgentFile, "revision" | "state">;
   specialty?: string;
-  contacts?: AgentContact[];
   identity?: string;
   positions?: string[];
 }

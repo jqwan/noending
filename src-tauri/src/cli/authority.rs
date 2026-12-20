@@ -56,6 +56,19 @@ pub(crate) fn check_task_manager_locked(
     task: &str,
     tx: &rusqlite::Connection,
 ) -> crate::error::Result<bool> {
+    let team = crate::agent::list_teams_locked(db, home)?;
+    let Some(team) = team.teams.first() else {
+        return Ok(false);
+    };
+    task_manager_session(tx, team, session, task)
+}
+
+pub(crate) fn task_manager_session(
+    tx: &rusqlite::Connection,
+    team: &crate::agent::Team,
+    session: &str,
+    task: &str,
+) -> crate::error::Result<bool> {
     use crate::agent::{self, TeamPositionKind};
     if !crate::workspace::task_items::can_execute(tx, task, session)? {
         return Ok(false);
@@ -63,14 +76,8 @@ pub(crate) fn check_task_manager_locked(
     let Some(actor) = agent::session_agent_id_conn(tx, session)? else {
         return Ok(false);
     };
-    let team = agent::list_teams_locked(db, home)?;
     let mut projects = std::collections::HashSet::new();
-    for seat in team
-        .teams
-        .iter()
-        .flat_map(|t| &t.positions)
-        .filter(|s| s.members.contains(&actor))
-    {
+    for seat in team.positions.iter().filter(|s| s.members.contains(&actor)) {
         match (&seat.kind, seat.target_id.as_deref()) {
             (TeamPositionKind::Chief, _) => return Ok(true),
             (TeamPositionKind::TaskLead, Some(id)) if id == task => return Ok(true),

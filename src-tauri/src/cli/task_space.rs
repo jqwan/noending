@@ -95,6 +95,7 @@ impl Service {
         let manager = manages_task(&self.db, &access, task)?;
         let mut result = crate::workspace::task_space::read(
             &self.db,
+            &self.home,
             task,
             query,
             Some(&access.session),

@@ -41,15 +41,55 @@ pub(crate) fn denied() -> CliError {
 
 impl Access {
     pub(crate) fn load(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Self> {
-        use agent::TeamPositionKind::*;
         let actor = db.get_session(session)?.ok_or_else(denied)?;
         let authority = agent::session_authority(db, home, &actor)?;
-        let agent_id = authority.agent_id;
-        let active = authority.can_execute_tasks(&actor);
+        let conn = db.read();
+        let tx = conn.unchecked_transaction()?;
+        let access = Self::from_snapshot(
+            &tx,
+            actor,
+            authority.agent_id,
+            authority.active_agent,
+            authority.positions.iter(),
+        )?;
+        tx.commit()?;
+        Ok(access)
+    }
+
+    // The caller already holds the team lock. Reuse its seats and SQLite
+    // snapshot, so a concurrent reassignment cannot expose newly linked work.
+    pub(crate) fn for_contacts(
+        tx: &Connection,
+        session: &str,
+        team: &agent::Team,
+    ) -> CliResult<Self> {
+        let actor = Db::get_session_conn(tx, session)?.ok_or_else(denied)?;
+        let id = agent::session_agent_id_conn(tx, session)?;
+        let active = match id {
+            Some(id) if !actor.is_archived() => agent::active_agent(tx, id)?,
+            _ => false,
+        };
+        let positions = team
+            .positions
+            .iter()
+            .filter(|p| active && id.is_some_and(|id| p.members.contains(&id)));
+        Self::from_snapshot(tx, actor, id, active, positions)
+    }
+
+    fn from_snapshot<'a>(
+        tx: &Connection,
+        actor: crate::domain::Session,
+        agent_id: Option<uuid::Uuid>,
+        active_agent: bool,
+        positions: impl Iterator<Item = &'a agent::TeamPosition>,
+    ) -> CliResult<Self> {
+        use agent::TeamPositionKind::*;
+        let session = actor.id.as_str();
+        let active = !actor.is_archived() && (agent_id.is_none() || active_agent);
         let mut access = Self {
             session: session.into(),
             agent_id,
-            active_agent: authority.active_agent,
+            active_agent,
             own_project: actor.project_id,
             chief: false,
             project_leads: Ids::new(),
@@ -61,8 +101,8 @@ impl Access {
             tasks: Ids::new(),
             active_session: active,
         };
-        for position in authority.positions {
-            match (position.kind, position.target_id) {
+        for position in positions {
+            match (position.kind, position.target_id.clone()) {
                 (Chief, _) => access.chief = true,
                 (ProjectLead, Some(id)) => {
                     access.project_leads.insert(id);
@@ -73,8 +113,6 @@ impl Access {
                 _ => {}
             }
         }
-        let conn = db.read();
-        let tx = conn.unchecked_transaction()?;
         let agent = agent_id.map(|id| id.to_string());
         let project_leads = serde_json::to_string(&access.project_leads)?;
         let task_leads = serde_json::to_string(&access.task_leads)?;
@@ -84,13 +122,13 @@ impl Access {
               WHERE (a.agent_id=?1 AND p.id=?2) OR (a.project_id IS NULL AND
                 (p.id=?2 OR ?3 OR p.id IN (SELECT value FROM json_each(?4))))";
         access.base_projects = ids(
-            &tx,
+            tx,
             projects,
             params![agent, access.own_project, false, project_leads],
         )?;
-        access.projects = if authority.active_agent {
+        access.projects = if active_agent {
             ids(
-                &tx,
+                tx,
                 projects,
                 params![agent, access.own_project, true, project_leads],
             )?
@@ -106,7 +144,7 @@ impl Access {
           WHERE r.task_id IN (SELECT value FROM json_each(?3))
             AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=m.project_id)";
         access.base_sessions = ids(
-            &tx,
+            tx,
             session_sql,
             params![
                 serde_json::to_string(&access.base_projects)?,
@@ -118,7 +156,7 @@ impl Access {
             access.base_sessions.clone()
         } else {
             ids(
-                &tx,
+                tx,
                 session_sql,
                 params![
                     serde_json::to_string(&access.projects)?,
@@ -129,13 +167,12 @@ impl Access {
         };
         // Project history alone does not grant full task details.
         let task_projects = access.responsibility_projects();
-        access.tasks = ids(&tx, "SELECT w.id FROM workstreams w WHERE
+        access.tasks = ids(tx, "SELECT w.id FROM workstreams w WHERE
                 w.id IN (SELECT value FROM json_each(?1))
              OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id IN (SELECT value FROM json_each(?2)))
              OR (?3 AND NOT EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id))
              OR EXISTS(SELECT 1 FROM collaboration_rooms r JOIN json_each(r.selected_members) m WHERE r.task_id=w.id AND json_extract(m.value,'$.session_id')=?4)",
             params![task_leads,serde_json::to_string(task_projects)?,access.chief,session])?;
-        tx.commit()?;
         Ok(access)
     }
     pub(crate) fn is_chief(&self) -> bool {

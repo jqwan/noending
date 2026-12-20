@@ -45,6 +45,20 @@ function SessionChooser({ selected, choose }: { selected: string; choose: (id: s
   </>;
 }
 
+function LeadSessionPicker({taskId, selected, choose}: {taskId: string; selected: string; choose: (id: string) => void}) {
+  const result = useSpaceQuery<{sessions: {id: string; label: string}[]}>(taskId, {kind:"lead_candidates"});
+  if (result.error) return <ReadFailure message={result.error} retry={result.retry} />;
+  if (!result.value) return <DetailLoading>正在读取负责会话…</DetailLoading>;
+  return <div className="field">
+    <span>负责会话</span>
+    <CustomSelect ariaLabel="负责会话" value={selected} onChange={choose} placeholder="原会话已失效"
+      options={[{value:"", label:"不指定负责会话"}, ...result.value.sessions.map(s => ({
+        value:s.id, label:s.label,
+      }))]} />
+    <span className="small muted">仅列出有管理权限的会话。接手、受阻、恢复和待验收时通知此会话。</span>
+  </div>;
+}
+
 function EvidencePicker({ taskId, select }: { taskId: string; select: (ref: {document_id: string; document_version: number} | undefined) => void }) {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState("");
@@ -77,6 +91,8 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
   const [due, setDue] = useState(localDateInput(task.due_at));
   const [criteria, setCriteria] = useState(item?.criteria ?? task.criteria);
   const [target, setTarget] = useState("");
+  const originalLead = task.lead_unavailable ? "stale" : task.lead_session_id ?? "";
+  const [lead, setLead] = useState(originalLead);
   const [text, setText] = useState("");
   const [next, setNext] = useState(kind === "progress" ? item?.next_step ?? "" : "");
   const [version, setVersion] = useState("");
@@ -92,6 +108,7 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
     switch (kind) {
       case "decision": return citation;
       case "configure": return {
+        ...(lead !== originalLead && {lead_session_id: lead || null}),
         ...(status !== task.status && {status}),
         ...(priority !== task.priority && {priority}),
         ...(criteria !== task.criteria && {criteria}),
@@ -106,7 +123,7 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
     }
   };
   const unchanged = kind === "configure" && status === task.status && priority === task.priority
-    && criteria === task.criteria && due === localDateInput(task.due_at);
+    && lead === originalLead && criteria === task.criteria && due === localDateInput(task.due_at);
   const labels: Partial<Record<ActionName,string>> = {
     decision: citation ? "引用协作消息 #" + citation.message_seq + "，记录决定与依据" : "决定与依据", progress: "当前进展", block: "阻碍原因",
     reopen: "重新打开的原因和下一步", handoff: "已完成内容、待验证范围及下一步", submit: "交付说明", review: "验收范围与结论", cancel: "取消原因",
@@ -126,6 +143,7 @@ export default function TaskAction({ kind, item, task, onClose, citation }: {
             <div className="field"><span>任务状态</span><CustomSelect ariaLabel="任务状态" options={options(taskStatus)} value={status} onChange={setStatus} /></div>
             <div className="field"><span>优先级</span><CustomSelect ariaLabel="优先级" options={options(priorityLabels)} value={priority} onChange={setPriority} /></div>
           </div>
+          <LeadSessionPicker taskId={task.task_id} selected={lead} choose={setLead}/>
           <label className="field"><span>截止时间（本地）</span><input className="input" type="datetime-local" value={due} onChange={e => setDue(e.target.value)} /></label>
         </>}
         {(kind === "configure" || kind === "criteria") && <label className="field"><span>验收标准</span>
@@ -205,6 +223,7 @@ export function Activities({ task, itemId, openDoc }: {task: Overview; itemId?: 
             d.approved != null && (d.approved ? "通过" : "退回"), d.text, d.criteria, d.next_step, d.remaining, d.evidence,
             d.previous_executor_id && "原执行会话 " + d.previous_executor_id,
             d.target_id && "接收会话 " + d.target_id,
+            d.lead_session_id === null ? "清空负责会话" : d.lead_session_id && "负责会话 " + d.lead_session_id,
             d.priority && priorityLabels[d.priority] + "优先级",
             d.due_at && "截止 " + taskDate(d.due_at), d.pinned != null && (d.pinned ? "已置顶" : "已取消置顶"),
           ].filter(Boolean).join(" · ")}</div>

@@ -1312,8 +1312,14 @@ pub fn mailbox_send(
     state: State<AppState>,
     session: String,
     body: String,
+    expected_agent_id: Option<uuid::Uuid>,
 ) -> Result<crate::storage::mailbox::MailboxMessage> {
-    let m = state.db.mailbox_send(&session, None, &body)?;
+    let m = if let Some(id) = expected_agent_id {
+        let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
+        state.db.mailbox_send_contact(&home, id, &session, &body)?
+    } else {
+        state.db.mailbox_send(&session, None, &body)?
+    };
     notify_mailbox_changed(&app);
     Ok(m)
 }

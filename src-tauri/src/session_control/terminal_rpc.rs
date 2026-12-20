@@ -379,7 +379,7 @@ impl Backend {
                     instance_id,
                     Arc::new(verify),
                 )?
-                .dispatch(command)
+                .dispatch_with_control(command, |control| (self.dispatch)(control, Some(terminal)))
             }
         }
     }

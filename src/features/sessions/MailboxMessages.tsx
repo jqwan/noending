@@ -135,7 +135,8 @@ export function MailboxHistory(props: MailboxHistoryProps) {
   return <MailboxHistoryContent key={props.sessionId} {...props} />;
 }
 
-export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localRecipient, localUnavailable }: {
+export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localRecipient, localUnavailable, expectedAgentId }: {
+  expectedAgentId?: string;
   localRecipient?: string; localUnavailable?: boolean;
   sessionId: string; replyTo?: string; onClose: () => void; onSent: () => void;
 }) {
@@ -168,7 +169,8 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
         mail.queued(queued, contact);
         showToast("已加入待投递队列，可在投递记录中查看回执。");
       } else {
-        await api.mailboxSend(sessionId, body);
+        if (expectedAgentId) await api.mailboxSend(sessionId, body, expectedAgentId);
+        else await api.mailboxSend(sessionId, body);
       }
       if (active.current) onSent();
     } catch (e) {

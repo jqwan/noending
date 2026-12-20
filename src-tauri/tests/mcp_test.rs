@@ -3634,6 +3634,10 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let (manager_bound, peer_bound, sender_bound) = (manager.clone(), peer.clone(), sender.clone());
     let _host = DesktopHost::start(&f.home, move |command, terminal| {
         let (access, profile) = match command {
+            ControlCommand::List { session: None } => return Ok(json!({"items":[
+              {"session_id":manager_bound,"live":true,"activity":{"state":"working"},"session_title":"私密名称","cwd":"私密目录"},
+              {"session_id":peer_bound,"live":true,"activity":{"state":"completed"}}
+            ]})),
             ControlCommand::VerifyAgentSession { access } => (access, false),
             ControlCommand::VerifyAgentProfile { access } => (access, true),
             _ => unreachable!(),
@@ -3681,10 +3685,22 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let card = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(card["name"], "交付协调员");
     assert!(card.get("intro").is_none());
-    assert_eq!(card["contacts"], json!([]));
-    let publish = json!({"specialty":"质量工程","revision":card["revision"],"contacts":[{"label":"验收","session_id":manager}],"request_id":"publish-card-once"});
+    let contacts = card["contacts"].as_array().unwrap();
+    assert_eq!(contacts.len(), 2);
+    for (session, state) in [(&manager, "busy"), (&peer, "idle")] {
+        let entry = contacts
+            .iter()
+            .find(|c| c["session_id"] == *session)
+            .unwrap();
+        assert_eq!(
+            entry,
+            &json!({"session_id":session,"state":state,"tool":"codex","last_activity_at":null,"tasks":[]})
+        );
+    }
+    assert!(!card.to_string().contains("私密"));
+    let publish = json!({"specialty":"质量工程","revision":card["revision"],"request_id":"publish-card-once"});
     let mut invalid = publish.clone();
-    invalid["contacts"][0]["session_id"] = json!("other-id");
+    invalid["contacts"] = json!([{"session_id":manager}]);
     invalid["request_id"] = json!("invalid-publish");
     assert_eq!(manager_client.call("agent_publish", invalid)["ok"], false);
     assert_eq!(
@@ -3696,21 +3712,19 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         true
     );
     let published = manager_client.ok("agent_get", json!({"id":recipient}));
-    assert_eq!(published["contacts"][0]["session_id"], manager);
-    assert_eq!(published["contacts"][0]["is_default"], true);
-    assert_eq!(published["contacts"][0]["responsibility"], "");
+    assert_eq!(published["contacts"], card["contacts"]);
     assert!(!published.to_string().contains("私有印象"));
     assert!(!published.to_string().contains("协作者私密记录"));
     assert!(published.get("peers").is_none());
     assert_eq!(published["specialty"], "质量工程");
-    let updated = json!({"revision":published["revision"],"contacts":published["contacts"]});
-    manager_client.ok("agent_publish", updated);
+    let updated = json!({"revision":published["revision"]});
+    assert_eq!(manager_client.call("agent_publish", updated)["ok"], false);
     let kept = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(kept["specialty"], "质量工程");
     assert!(kept.get("intro").is_none());
     manager_client.ok(
         "agent_publish",
-        json!({"specialty":"","revision":kept["revision"],"contacts":kept["contacts"]}),
+        json!({"specialty":"","revision":kept["revision"]}),
     );
     let cleared = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(cleared["specialty"], "");

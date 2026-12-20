@@ -128,6 +128,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 前两例调用 `workspace_read`，最后一例调用 `workspace_write`。接手时用刚读取的执行会话和分工版本，避免覆盖他人变更。分工、受阻、提交和验收等动作可能发信。成功回执中的 `notification` 只反映通知投递情况。
 
+管理者通过 `configure` 的 `lead_session_id` 指定具体负责会话接收接手、受阻、恢复和提交通知。该会话必须属于对本任务有管理权限的智能体。省略保留原设置，传 null 解除。此项不授予权限或改变任命。未设置时返回 `no_contact`，已失效时返回 `unavailable`，不另选其他会话。指派、邀请、交接和验收结果仍直接通知对应会话。
+
 总负责人、该任务负责人或负责全部关联项目的项目负责人可调用 `object_archive {kind:"task",id,archived:true}` 归档任务，传 `archived:false` 恢复。归档会停止当前协作。可用 `session_permissions {task:ID}` 查询 `archive` 和 `restore` 权限。
 
 来源枚举与同步、摘要配置、目录登记、项目和会话的归档与恢复、永久删除任务事项由用户在桌面操作。会话工具只开放职责范围内的管理动作。见[工作区团队与权限](agent-roles.md#会话的默认权限)。
@@ -265,12 +267,16 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 | `agent_create` | `{name,template?:{id,revision},soul_md?,specialty?,request_id?}` |
 | `agent_list` | `{name?}` |
 | `agent_get` | `{}` 查本人 ID 和名称，`{id}` 查公开名片 |
-| `agent_publish` | `{revision,contacts,specialty?,request_id?}` |
+| `agent_publish` | `{revision,specialty,request_id?}` |
 | `agent_rename` | `{id,name,revision,request_id?}` |
 
 更名前按用户授权核对 `session_permissions`。`agent_rename` 表示当前活跃档案会话可以自改，不要求在队。`agent_rename_all` 表示现任团队总负责人可为本工作区任一未归档智能体改名，包含非成员。项目或任务负责人没有额外的代改权限。使用目标 `agent_get` 返回的名片版本，不能使用团队版本。收到 `stale_revision` 时重读名片并用新的请求编号提交。更名保留 ID、任命、联系人和历史。`agent_publish` 不接受名称字段。
 
-仅可用已核验的档案会话更新自己的名片。省略 `specialty` 保留原专长，传空字符串可清除。先读 `agent_get`，提交最新版本和**完整**联系会话列表。每项包含档案下未归档的 `session_id`、公开名称 `label`（1 至 32 字），可选填分工 `responsibility`（最多 120 字）和 `is_default`。仅一条可设为默认，未指定时用首条。空数组撤下全部联系方式。
+档案会话可用最新名片版本修改自己的职业专长，传空字符串清除。联系方式不接受手动编辑。
+
+`contacts` 按最近活跃时间列出本档案有效且未归档的会话。每项只含 `session_id`、`tool`、`state`、`last_activity_at` 和 `tasks`。后者仅列出有权查看的未完成任务及本会话尚未完成的事项，`lead` 表示任务指定的负责会话。会话名、路径、历史和摘要不在名片内。
+
+`busy`、`idle`、`waiting` 分别表示工作中、空闲、等待输入。`running` 表示运行中但忙闲不明，`external` 表示检测到外部占用，`unknown` 表示状态不可用。`not_running` 仅表示未检测到运行实例，外部应用的状态可能不可观测。发信仍须选择具体会话。
 
 受信宿主从 NoEnding 内嵌终端启动 stdio MCP。macOS 上的 `ne mcp serve` 需继承 `NOENDING_TERMINAL_ID`、`NOENDING_SESSION_ACCESS` 和 `NOENDING_TERMINAL_RPC_SOCKET`，通过桌面端代理访问工作区。不要把这些变量的值写入配置或转发给其他服务。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
@@ -284,7 +290,7 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 | `team_show` | 查询工作区团队、`member_ids`、`labels`、团队版本 `revision`、协作约定和可见职位。用 `kind`、`target_id` 和 `members` 核对现任者。 |
 | `team_update` | 总负责人经用户授权修改团队文字。必传 `revision`。可选 `name`、`description`（简介）、`guidelines`、`user_label`、`chief_label`、`member_label`、`project_lead_label`、`task_lead_label`、`request_id`。 |
 | `team_update_position` | 总负责人经用户授权修改职位文字，传 `position_id`、`revision` 和要改的 `description` 或 `prompt`，可带 `request_id`。 |
-| `agent_health` | 本人或总负责人用 `id` 核对在册成员的初始化、公开联系入口、技能及心跳状态，不返回私人内容。 |
+| `agent_health` | 本人或总负责人用 `id` 核对在册成员的初始化、有效联系会话数、技能及心跳状态，不返回私人内容。 |
 | `agent_templates` | 总负责人查询用户开放的模板名称、ID 和版本。创建时仅套用选填的 SOUL 和专长。 |
 | `agent_session_status` | 总负责人传 `id`（本人原启动请求号）查绑定状态。不会列出收件人的其他会话。 |
 | `session_permissions` | 不带参数查当前会话的能力。可选 `task` 或 `project` 核对单个对象。 |

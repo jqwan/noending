@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) mod documents;
+mod lead;
+pub(crate) use lead::{lead_sessions, reminder_targets};
 #[cfg(test)]
 mod tests;
 
@@ -78,17 +80,36 @@ pub(crate) fn card(c: &Connection, task: &str) -> Result<(Card, Option<String>)>
 
 pub(crate) fn read(
     db: &Db,
+    home: &NoEndingHome,
     task: &str,
     query: &Value,
     session: Option<&str>,
     manager: bool,
 ) -> Result<Value> {
+    let overview = query.get("kind").is_none() || query["kind"] == "overview";
+    let candidates = query["kind"] == "lead_candidates" && session.is_none() && manager;
+    let _guard = (overview || candidates)
+        .then(|| agent::lock(home))
+        .transpose()?;
+    // The team snapshot also uses the single reader. Load it before opening
+    // the task transaction, with the same team guard as configure/notify.
+    let binding = if overview {
+        lead::binding(&db.read(), task)?
+    } else {
+        None
+    };
+    let team = if candidates || binding.is_some() {
+        agent::list_teams_locked(db, home)?.teams.pop()
+    } else {
+        None
+    };
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     if !query.is_object() {
         return Err(other("请指定任务查询类型"));
     }
-    let result = match query["kind"].as_str() {
+    let mut result = match query["kind"].as_str() {
+        _ if candidates => lead::candidates(home, team.as_ref(), &tx, task)?,
         Some("document" | "documents") => {
             if crate::storage::get_workstream_conn(&tx, task)?.is_none() {
                 return Err(other("任务不存在"));
@@ -97,6 +118,17 @@ pub(crate) fn read(
         }
         _ => task_flow::read(&tx, task, query, session)?,
     };
+    if overview {
+        lead::project(
+            home,
+            team.as_ref(),
+            binding,
+            &tx,
+            task,
+            &mut result,
+            session.is_none(),
+        )?;
+    }
     tx.commit()?;
     Ok(result)
 }
@@ -147,6 +179,16 @@ pub(crate) fn write(
         }
         return Ok(serde_json::from_str(&body)?);
     }
+    if kind == "configure" && !action["lead_session_id"].is_null() {
+        let lead = action["lead_session_id"]
+            .as_str()
+            .ok_or_else(|| other("负责会话 ID 无效"))?;
+        if !crate::cli::check_task_manager_locked(db, home, lead, task, &tx)?
+            || !agent::valid_contact_directory(&tx, home, lead)?
+        {
+            return Err(other("请选择具有本任务管理权限的有效档案会话"));
+        }
+    }
     let mut result = match kind {
         "save_document" | "restore_document" => {
             documents::write(&tx, task, action, session, manager)?
@@ -159,49 +201,6 @@ pub(crate) fn write(
     tx.execute("INSERT INTO task_space_requests(request_id,actor,task_id,digest,result) VALUES (?,?,?,?,?)",params![request_id,actor,task,digest,serde_json::to_string(&result)?])?;
     tx.commit()?;
     Ok(result)
-}
-
-// Resolve the effective lead while both the team and the task are stable.
-// Never guess a private session or broadcast to a whole project.
-fn lead_contact(
-    db: &Db,
-    home: &NoEndingHome,
-    c: &Connection,
-    task: &str,
-) -> Result<Option<String>> {
-    use agent::TeamPositionKind::*;
-    let Some(team) = agent::list_teams_locked(db, home)?.teams.pop() else {
-        return Ok(None);
-    };
-    let owner = |kind, target: Option<&str>| {
-        team.positions
-            .iter()
-            .find(|p| p.kind == kind && p.target_id.as_deref() == target)
-            .and_then(|p| p.members.first())
-            .copied()
-    };
-    let mut lead = owner(TaskLead, Some(task));
-    if lead.is_none() {
-        let projects = crate::storage::workstream_projects::project_ids_for_workstream(c, task)?;
-        if let Some(first) = projects.first() {
-            lead = owner(ProjectLead, Some(first.as_str()));
-            if !projects
-                .iter()
-                .all(|id| owner(ProjectLead, Some(id.as_str())) == lead)
-            {
-                lead = None
-            }
-        }
-    }
-    let Some(id) = lead.or_else(|| owner(Chief, None)) else {
-        return Ok(None);
-    };
-    Ok(agent::public_card_locked(db, home, id)?.and_then(|card| {
-        card.contacts
-            .into_iter()
-            .find(|contact| contact.is_default)
-            .map(|contact| contact.session_id)
-    }))
 }
 
 fn notify(
@@ -232,7 +231,14 @@ fn notify(
                 Some("submit") => "成果待验收",
                 _ => "事项已接手",
             };
-            (lead_contact(db, home, c, task)?, label)
+            let Some(binding) = lead::binding(c, task)? else {
+                return Ok(Some("no_contact"));
+            };
+            let team = agent::list_teams_locked(db, home)?;
+            if !lead::valid(home, team.teams.first(), &binding, c, task)? {
+                return Ok(Some("unavailable"));
+            }
+            (Some(binding.0), label)
         }
         Some("review") => (
             c.query_row(

@@ -2,23 +2,19 @@ import { useState } from "react";
 import { api } from "../../api";
 import { ActionDialog } from "../../components/ActionDialog";
 import { copyToClipboard, Field } from "../../components/common";
-import CustomSelect from "../../components/CustomSelect";
-import { DetailContent, DetailFields, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailContent, DetailFields, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import { showToast } from "../../components/Toast";
-import type { AgentContact, AgentPatch, ProjectAgent, SessionListItem } from "../../types";
-import { MailboxComposer } from "../sessions/MailboxMessages";
-import { agentDisplayLabel, sessionDisplayTitle } from "../sessions/sessionDisplay";
+import type { ProjectAgent } from "../../types";
 import SpecialtyField, { validSpecialty } from "./SpecialtyField";
 
 type Props = {
-  agent: ProjectAgent & { id: string; workspace_path_id: string };
+  agent: ProjectAgent & { id: string };
   projectId: string;
   name: string;
   archived: boolean;
-  sessions: SessionListItem[];
   onSaved: (agent: ProjectAgent, file: "card") => void;
   onRefresh: () => void;
 };
@@ -30,18 +26,15 @@ function CopyId({ id, label }: { id: string; label: string }) {
   </button>;
 }
 
-export default function AgentPublicCard({ agent, projectId, name, archived, sessions, onSaved, onRefresh }: Props) {
+export default function AgentPublicCard({ agent, projectId, name, archived, onSaved, onRefresh }: Props) {
   const [source, setSource] = useState(false);
   const [edit, setEdit] = useState<ProjectAgent | null>(null);
-  const [target, setTarget] = useState<AgentContact | null>(null);
-  const available = sessions.filter(s => !s.archived_at && s.workspace_path_id === agent.workspace_path_id);
-  const contacts = (agent.contacts ?? []).filter(c => available.some(s => s.id === c.session_id));
   const { revision, state } = agent.card;
   const editable = !archived && state !== "unavailable";
   const toggle = source ? "查看名片" : "查看 IDENTITY.md";
-  async function save(expected: string | null, patch: AgentPatch) {
+  async function save(expected: string | null, specialty: string) {
     try {
-      onSaved(await api.updateAgentProfile(projectId, expected, patch), "card");
+      onSaved(await api.updateAgentProfile(projectId, expected, { file: "card", specialty }), "card");
       setSource(false);
     } catch (err) {
       onRefresh();
@@ -66,77 +59,25 @@ export default function AgentPublicCard({ agent, projectId, name, archived, sess
         {!!agent.positions?.length && <div className="row detail-field-badges">{agent.positions.map((title, i) =>
           <span className="badge accent" key={i}>{title}</span>)}</div>}
         {agent.specialty && <DetailFields><Field label="职业专长">{agent.specialty}</Field></DetailFields>}
-        {!archived && <div className="agent-card-contacts">
-          <div className="small muted">联系会话</div>
-          {contacts.length ? <DetailList compact label="公开联系会话">{contacts.map(c =>
-            <DetailListRow key={c.session_id} title={<span className="agent-card-label"><bdi>{c.label}</bdi>
-              {c.is_default && <span className="badge">默认</span>}</span>}
-              description={<>{c.responsibility && <span className="agent-card-duty">{c.responsibility}</span>}
-                <CopyId id={c.session_id} label={`${c.label}会话 ID`} /></>}
-              actions={<button type="button" className="btn small ghost icon-button" title={`给${c.label}写信`}
-                aria-label={`给${c.label}写信`} onClick={() => setTarget(c)}><Icon name="chatPlus" /></button>} />
-          )}</DetailList> : <p className="detail-empty">暂无公开会话</p>}
-        </div>}
       </>}
-    {edit && editable && <CardEditor profile={edit} sessions={available} changed={edit.card.revision !== revision}
-      onClose={() => setEdit(null)} save={patch => save(edit.card.revision, patch)} />}
-    {target && <MailboxComposer sessionId={target.session_id} localRecipient={`${name} · ${target.label}`}
-      localUnavailable={archived || !contacts.some(c => c.session_id === target.session_id && c.label === target.label)}
-      onClose={() => setTarget(null)} onSent={() => { setTarget(null); showToast("已发信"); }} />}
+    {edit && editable && <CardEditor profile={edit} changed={edit.card.revision !== revision}
+      onClose={() => setEdit(null)} save={specialty => save(edit.card.revision, specialty)} />}
   </DetailSection>;
 }
 
-function CardEditor({ profile, sessions, changed, onClose, save }: {
-  profile: ProjectAgent; sessions: SessionListItem[]; changed: boolean; onClose: () => void;
-  save: (patch: AgentPatch) => Promise<void>;
+function CardEditor({ profile, changed, onClose, save }: {
+  profile: ProjectAgent; changed: boolean; onClose: () => void;
+  save: (specialty: string) => Promise<void>;
 }) {
   const [specialty, setSpecialty] = useState(profile.specialty ?? "");
-  const [contacts, setContacts] = useState<AgentContact[]>(profile.contacts ?? []);
-  const remaining = sessions.filter(s => !contacts.some(c => c.session_id === s.id));
-  const valid = validSpecialty(specialty) && contacts.every(c => c.label.trim() && !c.label.trim().endsWith("（默认）")
-    && sessions.some(s => s.id === c.session_id));
-  const sessionLabel = (s: SessionListItem) => `${sessionDisplayTitle(s.title)} · ${agentDisplayLabel(s.agent)} · ${s.id.slice(0, 8)}`;
-  function update(id: string, fields: Partial<AgentContact>) {
-    setContacts(rows => rows.map(c => c.session_id === id ? { ...c, ...fields } : c));
-  }
-  function remove(id: string) {
-    const next = contacts.filter(c => c.session_id !== id);
-    if (next.length && !next.some(c => c.is_default)) next[0] = { ...next[0], is_default: true };
-    setContacts(next);
-  }
+  const valid = validSpecialty(specialty);
   return <ActionDialog title="编辑名片" onClose={onClose}>
     {({ busy, onCancel, run }) => <form className="ui-form" onSubmit={event => {
       event.preventDefault();
       if (busy || !valid || changed) return;
-      run(() => save({ file: "card", contacts,
-        ...(specialty.trim() !== (profile.specialty ?? "") && { specialty: specialty.trim() }) }));
+      run(() => save(specialty.trim()));
     }}>
       <SpecialtyField value={specialty} onChange={setSpecialty} disabled={busy} />
-      <div className="dialog-field">
-        <span className="label bold">联系会话</span>
-        <span className="muted small">只公开名称、分工和会话 ID。名片中不显示原会话标题。</span>
-        {contacts.map((c,i) => {
-          const session = sessions.find(s => s.id === c.session_id);
-          return <div className="agent-card-editor-row" key={c.session_id}>
-            <div className="agent-card-form-row">
-              <span className="small muted agent-card-native" title={c.session_id}>{session ? sessionLabel(session) : "会话已失效，请移除"}</span>
-              <button type="button" className="btn small ghost" disabled={busy} aria-pressed={c.is_default}
-                onClick={() => setContacts(contacts.map(row => ({ ...row, is_default: row === c })))}
-                aria-label={`将第${i+1}条会话设为默认`}>{c.is_default ? "默认" : "设为默认"}</button>
-              <button type="button" className="btn small ghost icon-button" disabled={busy} title="取消公开"
-                aria-label={`取消公开第${i+1}条会话`} onClick={() => remove(c.session_id)}><Icon name="close" /></button>
-            </div>
-            <input type="text" className="input" value={c.label} aria-label={`公开名称 ${i+1}`} placeholder="公开名称，如日常协调" disabled={busy}
-              maxLength={32} onChange={e => update(c.session_id,{label:e.target.value})} />
-            <input type="text" className="input" value={c.responsibility} aria-label={`会话分工 ${i+1}`} placeholder="分工选填，多个会话时可说明区别" disabled={busy}
-              maxLength={120} onChange={e => update(c.session_id,{responsibility:e.target.value})} />
-          </div>;
-        })}
-        {remaining.length ? <CustomSelect ariaLabel="添加联系会话" placeholder="添加联系会话" value="" disabled={busy}
-          onChange={id => setContacts([...contacts, { session_id:id, label:"", responsibility:"", is_default:!contacts.length }])}
-          options={remaining.map(s => ({ value:s.id, label:sessionLabel(s) }))} />
-          : !contacts.length && <div className="detail-empty">档案下暂无可选会话</div>}
-      </div>
       {changed && <Notice tone="warning">名片已更新。请保留需要的草稿并重新打开编辑。</Notice>}
       <DialogActions>
         <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>

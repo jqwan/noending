@@ -285,14 +285,14 @@ ne agent publish --file card.json --request-id publish-card
 
 总负责人可按用户要求创建智能体，仅名称必填。`specialty` 为单行职业专长，最多 80 字。`soul_md` 可选，支持自由文本。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。新档案使用默认运行指南和 NoEnding Skill。
 
-`ne agent list` 返回同一 Home 内未归档智能体的 `id`、`name` 和 `specialty`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片。名录和名片向每个已核验的会话开放。用 `ne team show` 查可见任命。名片列出公开联系会话，按分工将信发给对应的 `session_id`。
+`ne agent list` 返回同一 Home 内未归档智能体的 `id`、`name` 和 `specialty`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片。名录和名片向每个已核验的会话开放。用 `ne team show` 查可见任命。`contacts` 自动列出有效档案会话，字段见[名片说明](mcp.md)。自行选择 `session_id` 发信。
 
 **团队调度**　总负责人可为其他在册、未归档的成员新建独立会话。`ne agent start` 需要指定成员 ID、运行工具和任务内容。长消息可用 `--file FILE` 替代 `--message TEXT`。NoEnding 自动定位成员档案，标明发起智能体和发起会话。不能指定目录、历史会话或覆盖对方运行参数。`binding: pending` 表示终端已启动，等待真实会话绑定。重试用原请求号。后续通过信箱沟通。
 
-在自己的档案会话里，用 `ne agent show` 返回的最新 `revision`和完整联系会话列表填写 `card.json`。每条联系会话必须属于该档案且未归档。填写公开名称，分工可选。传空数组会撤下全部联系方式。省略 `specialty` 保留原专长，传空字符串可清除。
+在自己的档案会话里，用 `ne agent show` 返回的最新名片版本和职业专长填写 `card.json`，再用 `ne agent publish --file card.json` 更新。传空字符串可清除专长。会话的新增、归档或恢复不更改名片版本。
 
 ```json
-{"revision":"名片版本","contacts":[{"session_id":"会话 ID","label":"交付复验","responsibility":"核对验收记录","is_default":true}]}
+{"revision":"名片版本","specialty":"交互设计"}
 ```
 
 `ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，本人任命用 `ne team self` 查询。见[智能体档案、团队与职位](agent-roles.md)。
@@ -306,7 +306,7 @@ ne agent publish --file card.json --request-id publish-card
 `ne team show` 返回 `member_ids`、`labels`、协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。称呼只影响显示。
 
 - 总负责人经用户授权可调用 `ne team update --revision REV`，只传需要改的 `--name`、`--description`（简介）、`--guidelines`、`--user-label`、`--chief-label`、`--member-label`、`--project-lead-label` 和 `--task-lead-label`。修改某席职责用 `ne team update-position POSITION_ID --revision REV --description TEXT --prompt TEXT`。写操作可带 `--request-id ID`。
-- `ne session permissions [--task ID | --project ID]` 核对本人能力。`ne agent health AGENT_ID` 查看本人或总负责人名下成员的初始化、公开联系入口、技能和心跳情况。`ne agent templates` 仅供总负责人列出允许初始化的模板。`ne agent create --file PROFILE.json` 可传 `template: {id, revision}`。
+- `ne session permissions [--task ID | --project ID]` 核对本人能力。`ne agent health AGENT_ID` 查看本人或总负责人名下成员的初始化、有效会话数、技能和心跳情况。`ne agent templates` 仅供总负责人列出允许初始化的模板。`ne agent create --file PROFILE.json` 可传 `template: {id, revision}`。
 - `ne agent session-status REQUEST_ID` 供发起人查询成员启动回执的绑定进度。`ne mailbox send --session SESSION_ID --message TEXT --task TASK_ID [--item ITEM_ID]` 可关联本地任务。读信时用 `sender_authority.assignment` 核实最新范围。
 
 ```sh
@@ -412,7 +412,7 @@ ne task space write TASK_ID --file action.json --request-id save-1
 
 | 写入 | 参数与权限 |
 | --- | --- |
-| `configure` | 管理者按需改任务 `status`、`priority`、`criteria`、`due_at`。状态包括 pending、active、paused、completed、cancelled。取消须传 `text`，完成前所有事项须已完成或取消。优先级包括 low、normal、high、urgent。截止时间传日期或带时区时间，传 null 清除 |
+| `configure` | 管理者按需改任务 `status`、`priority`、`criteria`、`due_at`、`lead_session_id`。负责会话传当前有管理权限的档案会话 ID，null 清除。状态包括 pending、active、paused、completed、cancelled。取消须传 `text`，完成前所有事项须已完成或取消。优先级包括 low、normal、high、urgent。截止时间传日期或带时区时间，传 null 清除 |
 | `decision` | 管理者用 `text` 记录公开决议，可选 `item_id`。引用协作室可传 `room_id` 及可选 `message_seq`，仅限有权访问的房间或轮次 |
 | `pin`、`criteria`、`cancel`、`reopen` | 管理者分别传 `pinned` 布尔值、`criteria` 验收标准、`text` 取消原因或 `text` 重开后的下一步 |
 | `assign`、`invite`、`handoff` | 管理者用 `target_id` 直接指定或邀请会话，指定为 null 解除分工。执行者或管理者用 handoff 邀请接班并传 `text` 交接说明。接手前原执行者不变 |
@@ -421,7 +421,7 @@ ne task space write TASK_ID --file action.json --request-id save-1
 | `submit`、`review` | 执行者或管理者用 `version` 字符串和 `text` 提交。管理者用当前提交的活动 ID `submission_id`、布尔值 `approved`、`text` 验收，可传 `remaining`。两者都可传 `evidence`，或用 `document_id` 与 `document_version` 锁定依据 |
 | `save_document`、`restore_document` | 新建传 `title`、`body`、完整的 `item_ids`，可选 `summary`。创建者或管理者更新时另传 `id` 和当前 `base_version`。恢复传 `id`、`base_version` 和历史 `version`，生成新版本 |
 
-指定、邀请、交接、接手和拒绝都要传概览中的 `assignment_version` 与 `executor_id`，空缺也要明确传 null。冲突时重读后再决定。分工变化、受阻与恢复、提交和验收可触发信箱通知。回执中的 `notification` 为 `sent` 表示已投信，`no_contact` 或 `unavailable` 表示联系人缺失或不可用。断线先查 `ne request show REQUEST_ID`，重试保持相同编号和参数。
+指定、邀请、交接、接手和拒绝都要传概览中的 `assignment_version` 与 `executor_id`，空缺也要明确传 null。冲突时重读后再决定。分工变化、受阻与恢复、提交和验收可触发信箱通知。回执中的 `notification` 为 `sent` 表示已投信，`no_contact` 或 `unavailable` 分别表示未指定负责会话或目标已失效。断线先查 `ne request show REQUEST_ID`，重试保持相同编号和参数。
 
 ## 记忆更新状态
 

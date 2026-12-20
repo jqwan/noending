@@ -218,8 +218,7 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
         &project.id,
         version,
         agent::AgentPatch::Card {
-            specialty: Some("字".repeat(81)),
-            contacts: vec![]
+            specialty: "字".repeat(81),
         }
     )
     .is_err());
@@ -229,8 +228,7 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
         &project.id,
         version,
         agent::AgentPatch::Card {
-            specialty: other.input.documents.specialty.clone(),
-            contacts: vec![],
+            specialty: other.input.documents.specialty.clone().unwrap(),
         },
     )
     .unwrap();
@@ -338,35 +336,16 @@ fn starter_adoption_preserves_existing_ids_contacts_and_unrelated_namesakes() {
     let other = create_profile(&f, "另一个朋友");
     let contact = profile_session(&f, &engineer, "previous");
     let old_intro = "我负责推进 NoEnding 项目。需求怎么拆、开发进展如何、过去为什么做了某个决定，都可以找我核对。遇到具体问题，带上复现步骤会更快。\n";
-    agent::update_profile(
-        f.db(),
-        &f.home,
-        &engineer.project.id,
-        engineer.files.card.revision.as_deref(),
-        agent::AgentPatch::Card {
-            specialty: None,
-            contacts: vec![agent::CardContact {
-                session_id: contact.clone(),
-                label: "开发".into(),
-                responsibility: "联调".into(),
-                is_default: true,
-            }],
-        },
-    )
-    .unwrap();
-    // A manually provisioned starter from before the specialty field.
+    // Older cards can include both an introduction and a hand-picked contact.
     let path = PathBuf::from(&engineer.workspace_path.canonical_path).join("IDENTITY.md");
-    let legacy = std::fs::read_to_string(&path).unwrap().replace(
-        "\n\n## 联系会话",
-        &format!("\n\n## 简介\n\n{old_intro}\n\n## 联系会话"),
-    );
+    let legacy = format!("{}\n## 简介\n\n{old_intro}\n\n## 联系会话\n\n### 开发（默认）\n\n- 会话 ID：`{contact}`\n- 分工：联调\n",std::fs::read_to_string(&path).unwrap());
     std::fs::write(&path, legacy).unwrap();
     let read = |p: &Profile| f.project_detail(&p.project.id).unwrap().agent.unwrap();
     let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer, &roots).unwrap();
     prepare();
     let adopted = read(&engineer);
     assert_eq!(adopted.id, engineer.id);
-    assert_eq!(adopted.files.contacts[0].session_id, contact);
+    assert!(!adopted.files.identity.contains(&contact));
     assert_eq!(adopted.files.soul.content, engineer.files.soul.content);
     assert!(adopted.files.specialty.contains("软件工程"));
     assert!(!adopted.files.identity.contains(old_intro));
@@ -386,8 +365,7 @@ fn starter_adoption_preserves_existing_ids_contacts_and_unrelated_namesakes() {
         &engineer.project.id,
         adopted.files.card.revision.as_deref(),
         agent::AgentPatch::Card {
-            specialty: Some(String::new()),
-            contacts: adopted.files.contacts,
+            specialty: String::new(),
         },
     )
     .unwrap();
@@ -397,7 +375,7 @@ fn starter_adoption_preserves_existing_ids_contacts_and_unrelated_namesakes() {
     let next = read(&engineer);
     assert!(!next.files.identity.contains("## 简介"));
     assert!(next.files.specialty.is_empty());
-    assert_eq!(next.files.contacts[0].session_id, contact);
+    assert!(!next.files.identity.contains("联系会话"));
     assert_eq!(workspace_team(&f)["member_ids"], team["member_ids"]);
     assert_eq!(f.db().list_projects().unwrap().len(), 6);
 }
@@ -741,7 +719,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
         .id;
     assert_eq!(
         std::fs::read_to_string(&identity_path).unwrap(),
-        format!("# Atlas\n\n- 智能体 ID：`{identity_id}`\n\n## 联系会话\n\n暂无公开会话。\n")
+        format!("# Atlas\n\n- 智能体 ID：`{identity_id}`\n")
     );
     std::fs::write(root.join("notes.txt"), "保留用户资料").unwrap();
     let renamed =
@@ -755,7 +733,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
     assert_eq!(agent.id, identity_id);
     assert_eq!(
         std::fs::read_to_string(&identity_path).unwrap(),
-        format!("# Atlas 改名\n\n- 智能体 ID：`{identity_id}`\n\n## 联系会话\n\n暂无公开会话。\n")
+        format!("# Atlas 改名\n\n- 智能体 ID：`{identity_id}`\n")
     );
     assert_eq!(agent.files.soul.content, "角色代号：Atlas");
     assert_eq!(agent.workspace_path_id, first.workspace_path.id);
@@ -793,10 +771,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
 fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replacements() {
     let f = Fixture::new();
     let owner = create_profile(&f, "A");
-    let other = create_profile(&f, "B");
-    let one = profile_session(&f, &owner, "one");
     let two = profile_session(&f, &owner, "two");
-    let foreign = profile_session(&f, &other, "foreign");
     let root = PathBuf::from(&owner.workspace_path.canonical_path);
     let path = root.join("IDENTITY.md");
     let id = f
@@ -812,55 +787,38 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
     let old = repair();
     assert!(!old.identity.contains(text));
     assert!(old.specialty.is_empty());
-    assert!(old.contacts.is_empty());
+    assert!(!old.identity.contains("联系会话"));
     assert_eq!(
         std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
         text
     );
     assert_eq!(old.card.revision, repair().card.revision);
-    let update = |target: &str, make_default: bool| {
+    let update = || {
         agent::update_profile(
             f.db(),
             &f.home,
             &owner.project.id,
             old.card.revision.as_deref(),
             agent::AgentPatch::Card {
-                specialty: Some("  跨平台测试  ".into()),
-                contacts: vec![
-                    agent::CardContact {
-                        session_id: one.clone(),
-                        label: "研发".into(),
-                        responsibility: "跨平台验证".into(),
-                        is_default: make_default,
-                    },
-                    agent::CardContact {
-                        session_id: target.into(),
-                        label: "接待".into(),
-                        responsibility: String::new(),
-                        is_default: true,
-                    },
-                ],
+                specialty: "  跨平台测试  ".into(),
             },
         )
     };
-    assert!(update(&one, false).is_err());
-    assert!(update(&two, true).is_err());
-    assert!(update(&foreign, false).is_err());
-    assert!(update("missing", false).is_err());
-    let ready = update(&two, false).unwrap();
+    let ready = update().unwrap();
     assert_eq!(ready.specialty, "跨平台测试");
-    assert_eq!(ready.contacts[0].session_id, two);
-    assert!(ready.contacts[0].is_default);
-    assert!(update(&two, false).is_err());
+    assert!(update().is_err());
+    assert!(
+        serde_json::from_value::<agent::AgentPatch>(serde_json::json!({
+            "file":"card","specialty":"改写","contacts":[]
+        }))
+        .is_err()
+    );
     project::rename_project(f.db(), &f.home, &owner.project.id, "新名字").unwrap();
     let next = repair();
     assert!(next.identity.starts_with("# 新名字"));
     assert_eq!(next.specialty, "跨平台测试");
     assert!(!next.identity.contains("## 简介"));
-    assert_eq!(next.contacts.len(), 2);
-    assert!(next.contacts[0].responsibility.is_empty());
-    assert_eq!(next.identity.matches("- 分工：").count(), 1);
-    assert!(!next.identity.contains("Manager"));
+    assert!(!next.identity.contains("联系会话"));
     // Simulate a pre-card desktop opening this profile and overwriting its file.
     std::fs::write(
         &path,
@@ -869,28 +827,10 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
     .unwrap();
     let recovered = repair();
     assert_eq!(recovered.identity, next.identity);
-    assert_eq!(recovered.contacts.len(), 2);
     noending::lifecycle::archive_session(f.db(), &two).unwrap();
-    let hidden = repair();
-    assert_eq!(hidden.contacts.len(), 1);
-    assert!(hidden.contacts[0].is_default);
-    assert_eq!(hidden.contacts[0].session_id, one);
-    assert!(!hidden.identity.contains(&two));
-    assert!(!std::fs::read_to_string(&path).unwrap().contains(&two));
+    assert_eq!(repair().card.revision, recovered.card.revision);
     noending::lifecycle::restore_session(f.db(), &two).unwrap();
-    assert_eq!(repair().contacts.len(), 1);
-    noending::lifecycle::archive_session(f.db(), &two).unwrap();
-    assert!(agent::update_profile(
-        f.db(),
-        &f.home,
-        &owner.project.id,
-        hidden.card.revision.as_deref(),
-        agent::AgentPatch::Card {
-            specialty: None,
-            contacts: ready.contacts
-        }
-    )
-    .is_err());
+    assert_eq!(repair().card.revision, recovered.card.revision);
     std::fs::write(root.join("INTRO.md"), "不能覆盖名片").unwrap();
     assert!(!repair().identity.contains("不能覆盖名片"));
     assert_eq!(

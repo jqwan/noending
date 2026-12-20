@@ -1197,7 +1197,7 @@ impl ExternalSessions {
                 } else {
                     command
                 };
-                let value = service.dispatch(command)?;
+                let value = service.dispatch_with_control(command, control)?;
                 if task_changed {
                     on_mailbox_sent();
                 }

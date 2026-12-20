@@ -13,15 +13,8 @@ use crate::lifecycle;
 use super::{with_db, AppState};
 
 #[tauri::command]
-pub fn archive_session(
-    state: State<AppState>,
-    home: State<'_, crate::workspace::home::NoEndingHome>,
-    session_id: String,
-) -> Result<Session> {
-    let owner = crate::agent::session_agent_id(&state.db, &session_id)?;
-    let result = with_db(&state, |db| lifecycle::archive_session(db, &session_id))?;
-    crate::agent::refresh_contact_owner(&state.db, &home, owner);
-    Ok(result)
+pub fn archive_session(state: State<AppState>, session_id: String) -> Result<Session> {
+    with_db(&state, |db| lifecycle::archive_session(db, &session_id))
 }
 
 #[tauri::command]
@@ -73,17 +66,14 @@ pub struct SessionDeleteResult {
 #[tauri::command]
 pub fn permanently_delete_session(
     state: State<AppState>,
-    home: State<'_, crate::workspace::home::NoEndingHome>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
     session_id: String,
 ) -> Result<SessionDeleteResult> {
-    let owner = crate::agent::session_agent_id(&state.db, &session_id)?;
     let (result, ids) = terminal.with_session_removal(&session_id, || {
         with_db(&state, |db| {
             lifecycle::permanently_delete_session(db, &session_id)
         })
     })?;
-    crate::agent::refresh_contact_owner(&state.db, &home, owner);
     Ok(SessionDeleteResult {
         outcome: result,
         terminal_ids: ids,

@@ -29,6 +29,7 @@ beforeEach(() => {
   vi.spyOn(api,"listTaskItems").mockResolvedValue(task.items.map(i => ({...i,task_id:"task",details:[],created_at:"",updated_at:""})));
   vi.spyOn(api,"taskSpaceRead").mockImplementation(async (_,query) => {
     switch (query.kind) {
+      case "lead_candidates": return {sessions:[{id:"chosen", label:"Mora · Codex · chosen"}]};
       case "history": return {activities:[],has_more:false};
       case "documents": return {items:[document],more:false};
       case "document": return query.version === 1 ? {...document,version:1,body:"上一版"} : document;
@@ -131,6 +132,27 @@ it("changes only the task settings the user edited", async () => {
   fireEvent.click(screen.getByRole("button",{name:"保存"}));
   await waitFor(() => expect(api.taskSpaceWrite).toHaveBeenCalledWith("task",{
     kind:"configure",criteria:"跨端通过",
+  },expect.any(String)));
+});
+
+it("sets an explicit lead and lets the user clear a stale session without changing the task owner", async () => {
+  const view = render(<TaskFlow task={task} id="task" archived={false} openDoc={vi.fn()} navigate={vi.fn()}>{null}</TaskFlow>);
+  fireEvent.click(screen.getByRole("button",{name:"设置任务"}));
+  fireEvent.click(await screen.findByRole("button",{name:/负责会话：不指定负责会话/}));
+  fireEvent.click(screen.getByRole("option",{name:/Mora · Codex · chosen/}));
+  fireEvent.click(screen.getByRole("button",{name:"保存"}));
+  await waitFor(() => expect(api.taskSpaceWrite).toHaveBeenCalledWith("task",{
+    kind:"configure",lead_session_id:"chosen",
+  },expect.any(String)));
+  view.unmount();
+  render(<TaskFlow task={{...task,lead_unavailable:true}} id="task" archived={false} openDoc={vi.fn()} navigate={vi.fn()}>{null}</TaskFlow>);
+  screen.getByText(/负责会话已失效/);
+  fireEvent.click(screen.getByRole("button",{name:"设置任务"}));
+  fireEvent.click(await screen.findByRole("button",{name:/负责会话：原会话已失效/}));
+  fireEvent.click(screen.getByRole("option",{name:"不指定负责会话"}));
+  fireEvent.click(screen.getByRole("button",{name:"保存"}));
+  await waitFor(() => expect(api.taskSpaceWrite).toHaveBeenCalledWith("task",{
+    kind:"configure",lead_session_id:null,
   },expect.any(String)));
 });
 

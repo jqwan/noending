@@ -45,8 +45,7 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
     assert_eq!(chief.ok("team_show", json!({})), team);
 
     let card = reviewer.ok("agent_get", json!({"id":member}));
-    let mut publish = json!({"revision":card["revision"],"specialty":"复核",
-        "contacts":[{"session_id":"reviewer","label":"交付","responsibility":"检查交付"}]});
+    let mut publish = json!({"revision":card["revision"],"specialty":"复核"});
     publish["name"] = json!("不能用发布接口更名");
     assert_eq!(
         reviewer.call("agent_publish", publish.clone())["error"]["code"],
@@ -197,7 +196,7 @@ fn rename_preserves_the_old_card_when_the_recovery_copy_cannot_be_saved() {
 }
 
 #[test]
-fn published_contact_checks_current_directory_without_disclosing_paths() {
+fn automatic_contacts_follow_archive_and_directory_without_disclosing_paths() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     support::workspace_manager(&db, &f.home, "chief");
@@ -213,15 +212,22 @@ fn published_contact_checks_current_directory_without_disclosing_paths() {
     let mut chief = f.start_as("chief");
     let mut reviewer = f.start_as("reviewer");
     let card = reviewer.ok("agent_get", json!({"id":member}));
-    reviewer.ok(
-        "agent_publish",
-        json!({
-            "revision":card["revision"],
-            "contacts":[{"session_id":"reviewer","label":"体验","responsibility":"核对交互"}]
-        }),
-    );
-    let mut health = || chief.ok("agent_health", json!({"id":member}));
-    assert_eq!(health()["default_contact"], "ready");
+    assert_eq!(card["contacts"][0]["session_id"], "reviewer");
+    assert_eq!(card["contacts"][0]["state"], "unknown");
+    let mut health = || {
+        let result = chief.ok("agent_health", json!({"id":member}));
+        let card = chief.ok("agent_get", json!({"id":member}));
+        assert_eq!(
+            result["contact_count"],
+            card["contacts"].as_array().unwrap().len()
+        );
+        result
+    };
+    assert_eq!(health()["contact_count"], 1);
+    noending_lib::lifecycle::archive_session(&db, "reviewer").unwrap();
+    assert_eq!(health()["contact_count"], 0);
+    noending_lib::lifecycle::restore_session(&db, "reviewer").unwrap();
+    assert_eq!(health()["contact_count"], 1);
     for cwd in [f.home.root.join("missing-contact-dir"), f.home.root.clone()] {
         db.write()
             .execute(
@@ -230,7 +236,16 @@ fn published_contact_checks_current_directory_without_disclosing_paths() {
             )
             .unwrap();
         let result = health();
-        assert_eq!(result["default_contact"], "check_directory");
+        assert_eq!(result["contact_count"], 0);
+        assert_eq!(
+            reviewer.ok("agent_get", json!({"id":member}))["contacts"],
+            json!([])
+        );
+        let edit = reviewer.call(
+            "agent_publish",
+            json!({"specialty":"错误目录","revision":card["revision"]}),
+        );
+        assert_eq!(edit["ok"], false, "{edit}");
         assert!(!result.to_string().contains("missing-contact-dir"));
         assert!(result.get("cwd").is_none());
     }
@@ -319,6 +334,62 @@ fn project_and_task_leads_to_invited_member() {
         json!({"task":task,"content":{"title":"Check interaction"}}),
     )["id"]
         .clone();
+    {
+        let task = pl.ok(
+            "task_create",
+            json!({"title":"Contact scope","projects":["p"]}),
+        )["task"]["id"]
+            .clone();
+        let item = pl.ok(
+            "task_item_create",
+            json!({"task":task,"content":{"title":"Check interaction"}}),
+        )["id"]
+            .clone();
+        // A task owner and an executor can be contacted without publishing anything.
+        let work = |client: &mut Client, id: &str| {
+            client.ok("agent_get", json!({"id":id}))["contacts"][0]["tasks"].clone()
+        };
+        let edit = |action: Value| json!({"task":task,"action":action});
+        pl.ok(
+            "task_space_write",
+            edit(json!({"kind":"configure","lead_session_id":"author"})),
+        );
+        assert_eq!(
+            work(&mut inside, &lead),
+            json!([{"id":task,"title":"Contact scope","lead":true,"items":[]}])
+        );
+        assert_eq!(work(&mut review, &lead), json!([]));
+        let claim = review.ok(
+            "task_space_write",
+            edit(json!({"kind":"claim","item_id":item,"executor_id":null,"assignment_version":0})),
+        );
+        assert_eq!(claim["notification"], "sent");
+        let assigned = work(&mut chief, &member);
+        assert_eq!(
+            assigned,
+            json!([{"id":task,"title":"Contact scope","lead":false,
+      "items":[{"id":item,"title":"Check interaction","status":"active"}]}])
+        );
+        assert_eq!(work(&mut review, &lead), json!([]));
+        let cli = support::command_as(env!("CARGO_BIN_EXE_ne"), "manager")
+            .arg("--home")
+            .arg(&f.home.root)
+            .args(["agent", "show", &member])
+            .output()
+            .unwrap();
+        let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(cli["data"]["contacts"][0]["tasks"], assigned, "{cli}");
+        pl.ok(
+            "task_space_write",
+            edit(json!({"kind":"cancel","item_id":item,"text":"无需继续"})),
+        );
+        assert_eq!(work(&mut chief, &member), json!([]));
+        pl.ok(
+            "task_space_write",
+            edit(json!({"kind":"configure","status":"completed"})),
+        );
+        assert_eq!(work(&mut chief, &lead), json!([]));
+    }
     let mut invited = Value::Null;
     for (target, client) in [("reviewer", &mut review), ("in-project", &mut inside)] {
         let sent = pl.ok(
@@ -594,7 +665,7 @@ fn labels_team_text_and_template_are_scoped_and_revisioned() {
     let health = client.ok("agent_health", json!({"id":id}));
     assert_eq!(
         health,
-        json!({"id":id,"archive":"registered","missing":[],"skill_ready":true,"default_contact":"missing","heartbeat":"unconfigured"})
+        json!({"id":id,"archive":"registered","missing":[],"skill_ready":true,"contact_count":0,"heartbeat":"unconfigured"})
     );
     assert_eq!(cli(&["agent", "health", id])["data"], health);
     assert_eq!(cli(&["agent", "templates"])["data"], list);

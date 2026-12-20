@@ -50,6 +50,13 @@ export default function TaskFlow({ id, task, archived, navigate, openDoc, childr
           {key === "blocked" ? "受阻" : "待验收"} {n[key]}
         </button>)}
       </div>
+      {task.lead_session_id && <div className="flow-meta"><span>负责会话</span>
+        <button className="btn ghost small" title={task.lead_session_id}
+          onClick={() => navigate({view:"session",sessionId:task.lead_session_id!})}>
+          <Icon name="chat"/><span className="truncate">{task.lead_session_label || task.lead_session_id}</span>
+        </button>
+      </div>}
+      {task.lead_unavailable && !archived && <span className="flow-warn small">负责会话已失效，请在任务设置中重新选择。</span>}
       {!active.length && status !== "all" && <span className="detail-empty">没有符合条件的事项</span>}
       {active.length > 0 && <DetailList label="当前动态列表" compact>
         {(showAll ? active : active.slice(0,4)).map(row => <DetailListRow key={row.id} icon={row.pinned && <Icon name="pin"/>}

@@ -303,7 +303,7 @@ export const api = {
     invoke<void>("send_summary_delegation", { kind, target, mode, recipient }),
   latestSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string) =>
     invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { kind, target }),
-  mailboxSend: (session: string, body: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body }),
+  mailboxSend: (session: string, body: string, expectedAgentId?: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, expectedAgentId }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),

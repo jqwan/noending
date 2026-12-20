@@ -22,7 +22,7 @@ export interface Activity {
   data: {
     text?: string; next_step?: string; version?: string; evidence?: string; approved?: boolean; remaining?: string;
     document_id?: string; document_version?: number; title?: string; criteria?: string; status?: TaskStatus;
-    priority?: Priority; due_at?: string | null; previous_executor_id?: string | null;
+    priority?: Priority; due_at?: string | null; lead_session_id?: string | null; previous_executor_id?: string | null;
     message_seq?: number; target_id?: string; executor_id?: string; assignment_version?: number; pinned?: boolean;
   };
 }
@@ -36,6 +36,7 @@ export interface FlowItem {
 }
 export interface Overview {
   task_id: string; status: TaskStatus; priority: Priority; criteria: string; due_at: string | null; updated_at: string;
+  lead_session_id?: string | null; lead_session_label?: string | null; lead_unavailable?: boolean;
   counts: Record<keyof typeof itemStatus | "total", number>;
   items: FlowItem[];
 }
@@ -77,7 +78,7 @@ export function useTaskWrite(taskId: string) {
     if (last.current?.key !== key) last.current = {key, id: crypto.randomUUID()};
     const result = await api.taskSpaceWrite(taskId, action, last.current.id);
     last.current = undefined;
-    if (result.notification === "no_contact") showToast("已保存。负责人没有默认联系会话，未发送通知。");
+    if (result.notification === "no_contact") showToast("已保存。未指定负责会话，未发送通知。");
     if (result.notification === "unavailable") showToast("已保存。收件会话不可用，未发送通知。");
     void taskOverview.refresh(taskId).catch(() => {});
     notifyDataChanged([]);

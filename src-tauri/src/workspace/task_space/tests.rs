@@ -56,7 +56,7 @@ impl Space {
         )
     }
     fn get(&self, query: Value) -> Value {
-        read(&self.db, &self.task, &query, None, true).unwrap()
+        read(&self.db, &self.home, &self.task, &query, None, true).unwrap()
     }
 }
 
@@ -107,7 +107,7 @@ fn immutable_versions_search_section_conflict_and_restore() {
     let other = workstream::create_workstream(&f.db, "另一个任务", "", &[])
         .unwrap()
         .id;
-    assert!(read(&f.db, &other, &q, None, true).is_err());
+    assert!(read(&f.db, &f.home, &other, &q, None, true).is_err());
     assert!(write(
         &f.db,
         &other,
@@ -119,7 +119,15 @@ fn immutable_versions_search_section_conflict_and_restore() {
     )
     .is_err());
     assert_eq!(
-        read(&f.db, &other, &json!({"kind":"documents"}), None, true).unwrap()["items"],
+        read(
+            &f.db,
+            &f.home,
+            &other,
+            &json!({"kind":"documents"}),
+            None,
+            true
+        )
+        .unwrap()["items"],
         json!([])
     );
     workstream::archive_workstream(&f.db, &f.task).unwrap();
@@ -312,4 +320,214 @@ fn paused_and_superseded_assignments_keep_mail_without_waking_stale_executors() 
     assert_eq!(reminders("design"), 0);
     assert_eq!(f.db.mailbox_unread("engineering").unwrap(), 1);
     assert_eq!(f.db.mailbox_unread("design").unwrap(), 1);
+}
+
+#[test]
+fn only_the_explicit_current_manager_session_receives_task_updates() {
+    use crate::{domain::AgentTool, workspace::wiring::WorkspaceLayer};
+    let f = Space::new();
+    let base = f._root.path();
+    let roots = crate::skills::Roots {
+        home: base.into(),
+        codex: base.join("codex"),
+        claude: base.join("claude"),
+        pi: base.join("pi"),
+        dsh: base.join("dsh"),
+    };
+    let profile = agent::create_profile_with_roots(
+        &f.db,
+        &f.home,
+        &WorkspaceLayer::new(&f.home),
+        agent::AgentCreate {
+            name: "负责".into(),
+            soul_md: None,
+            template: None,
+        },
+        &roots,
+    )
+    .unwrap();
+    let path =
+        f.db.list_workspace_paths_for_project(&profile.id)
+            .unwrap()
+            .remove(0);
+    let make = |native| {
+        f.db.upsert_logical_session_unchecked(
+            AgentTool::Codex,
+            native,
+            None,
+            Some(&path.canonical_path),
+            Some(&path.id),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let first = make("first");
+    let second = make("second");
+    let agent_id = agent::session_agent_id(&f.db, &first).unwrap().unwrap();
+    let team = || {
+        agent::list_teams(&f.db, &f.home)
+            .unwrap()
+            .teams
+            .pop()
+            .unwrap()
+    };
+    let position_id = team()
+        .positions
+        .iter()
+        .find(|p| p.target_id.as_ref() == Some(&f.task))
+        .unwrap()
+        .role
+        .version
+        .id
+        .parse()
+        .unwrap();
+    let lead = |id: &str| json!({"kind":"configure","lead_session_id":id});
+    let current = || f.get(json!({"kind":"overview"}));
+    let links = || {
+        let t = team();
+        lead_sessions(&f.db.read(), &t, agent_id, &f.home).unwrap()
+    };
+    let inbox = |id: &str| f.db.mailbox_list(id, "unread", None, 10).unwrap().total;
+    assert!(f.call(None, lead(&first)).is_err());
+    agent::change_team(
+        &f.db,
+        &f.home,
+        team().version,
+        agent::TeamEdit::Appoint {
+            agent_id,
+            position_id,
+        },
+    )
+    .unwrap();
+    assert!(f.call(None, lead("engineering")).is_err());
+    assert!(f.call(Some("engineering"), lead(&first)).is_err());
+    let candidates = json!({"kind":"lead_candidates"});
+    assert_eq!(
+        f.get(candidates.clone())["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(read(&f.db, &f.home, &f.task, &candidates, Some(&first), true).is_err());
+    let claim = json!({"kind":"claim","item_id":f.item,"executor_id":null,"assignment_version":0});
+    assert_eq!(
+        f.call(Some("engineering"), claim).unwrap()["notification"],
+        "no_contact"
+    );
+    f.call(None, lead(&first)).unwrap();
+    f.call(None, lead(&second)).unwrap();
+    f.call(None, json!({"kind":"configure","criteria":"保留负责会话"}))
+        .unwrap();
+    assert_eq!(current()["lead_session_id"], second);
+    assert_eq!(
+        current()["lead_session_label"],
+        format!("负责 · Codex · {:.8}", second)
+    );
+    let via_api = read(
+        &f.db,
+        &f.home,
+        &f.task,
+        &json!({"kind":"overview"}),
+        Some("engineering"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(via_api["lead_session_id"], second);
+    assert!(via_api.get("lead_session_label").is_none());
+    assert_eq!(links(), [(f.task.clone(), second.clone())]);
+    let block = || {
+        f.call(
+            Some("engineering"),
+            json!({"kind":"block","item_id":f.item,"text":"待确认","next_step":"复测"}),
+        )
+        .unwrap()
+    };
+    let resume = || {
+        f.call(
+            Some("engineering"),
+            json!({"kind":"resume","item_id":f.item}),
+        )
+        .unwrap()
+    };
+    assert_eq!(block()["notification"], "sent");
+    assert_eq!((inbox(&first), inbox(&second)), (0, 1));
+    let pending = || f.db.mailbox_unread_ids(&second).unwrap().len();
+    assert_eq!(pending(), 1);
+    f.call(None, lead(&first)).unwrap();
+    assert_eq!(pending(), 0);
+    f.call(None, lead(&second)).unwrap();
+    assert_eq!(pending(), 0);
+    assert_eq!(resume()["notification"], "sent");
+    assert_eq!(pending(), 1);
+    f.call(None, json!({"kind":"configure","lead_session_id":null}))
+        .unwrap();
+    assert!(links().is_empty());
+    assert_eq!(pending(), 0);
+    assert_eq!(block()["notification"], "no_contact");
+    f.call(None, lead(&first)).unwrap();
+    f.db.write()
+        .execute(
+            "UPDATE sessions SET archived_at='2026-12-21' WHERE id=?1",
+            [&first],
+        )
+        .unwrap();
+    assert!(links().is_empty());
+    assert_eq!(resume()["notification"], "unavailable");
+    f.call(None, lead(&second)).unwrap();
+    assert_eq!(block()["notification"], "sent");
+    assert_eq!(pending(), 1);
+    f.db.write()
+        .execute(
+            "UPDATE sessions SET cwd='/unrelated' WHERE id=?1",
+            [&second],
+        )
+        .unwrap();
+    assert_eq!(pending(), 0);
+    assert!(f.call(None, lead(&second)).is_err());
+    f.db.write()
+        .execute(
+            "UPDATE sessions SET cwd=?1 WHERE id=?2",
+            [&path.canonical_path, &second],
+        )
+        .unwrap();
+    assert_eq!(pending(), 1);
+    #[cfg(unix)]
+    {
+        let profiles = agent::directory(&f.home);
+        let moved = base.join("other-profiles");
+        std::fs::rename(&profiles, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &profiles).unwrap();
+        assert_eq!(pending(), 0);
+        assert!(!agent::valid_contact_directory(&f.db.read(), &f.home, &second).unwrap());
+        std::fs::remove_file(&profiles).unwrap();
+        std::fs::rename(moved, profiles).unwrap();
+    }
+    agent::change_team(
+        &f.db,
+        &f.home,
+        team().version,
+        agent::TeamEdit::Dismiss {
+            agent_id,
+            position_id,
+        },
+    )
+    .unwrap();
+    assert!(current()["lead_session_id"].is_null());
+    assert_eq!(current()["lead_unavailable"], true);
+    assert!(links().is_empty());
+    assert_eq!(resume()["notification"], "unavailable");
+    assert_eq!(pending(), 0);
+    assert_eq!((inbox(&first), inbox(&second)), (0, 3));
+    // A draft composed before an archive or reassignment may not be delivered
+    // under the stale profile. Contacting a session does not require an office.
+    let send = |owner, id: &str| f.db.mailbox_send_contact(&f.home, owner, id, "联系");
+    assert!(send(agent_id, &first).is_err());
+    assert!(send(uuid::Uuid::new_v4(), &second).is_err());
+    assert_eq!((inbox(&first), inbox(&second)), (0, 3));
+    send(agent_id, &second).unwrap();
+    assert_eq!(inbox(&second), 4);
 }

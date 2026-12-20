@@ -19,6 +19,8 @@ import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
 import ProjectSummary from "./ProjectSummary";
 import SessionMiniList from "../sessions/SessionMiniList";
+import { MailboxComposer } from "../sessions/MailboxMessages";
+import { sessionDisplayTitle } from "../sessions/sessionDisplay";
 import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
@@ -55,6 +57,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const [failure, setFailure] = useState("");
   const showSkeleton = useLoadingDelay(data === null && failure === "" && !gone);
   const [renaming, setRenaming] = useState(false);
+  const [recipient, setRecipient] = useState<{ agentId: string; id: string; label: string } | null>(null);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [renameError, setRenameError] = useState("");
@@ -148,7 +151,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     setData(current => {
       if (!current?.agent) return current;
       const next = { ...current, agent: { ...current.agent, [file]: updated[file],
-        ...(file === "card" ? { specialty: updated.specialty, contacts: updated.contacts, identity: updated.identity, positions: updated.positions } : {}),
+        ...(file === "card" ? { specialty: updated.specialty, identity: updated.identity, positions: updated.positions } : {}),
       } };
       projectDetailCache.set(projectId, next);
       return next;
@@ -198,8 +201,10 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       )}><Icon name="shield" /></button>;
   }
   const displayedSessions = agentView
-    ? detail?.sessions.filter(session => session.workspace_path_id === agent?.workspace_path_id) ?? []
+    ? detail?.sessions.filter(session => session.workspace_path_id === agent?.workspace_path_id && session.project_id === projectId) ?? []
     : detail?.sessions ?? [];
+  const canWrite = agentView && archivePath?.project_id === projectId && project?.id === projectId
+    && project.visibility === "normal" && !failure;
   let latestActivity: string | null = null;
   if (agentView) {
     let latestTimestamp = -Infinity;
@@ -353,7 +358,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       />
 
       <DetailLayout panel={<>
-        {agent && agentView && <AgentPublicCard key={`card-${agent.id}`} agent={agent} name={project.name} projectId={projectId} sessions={displayedSessions}
+        {agent && agentView && <AgentPublicCard key={`card-${agent.id}`} agent={agent} name={project.name} projectId={projectId}
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>
@@ -496,6 +501,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 <NewProjectSessionButton projectId={project.id} navigate={navigate} preferArchive={agentView} />
               )}>
             <SessionMiniList sessions={displayedSessions}
+              onWrite={canWrite && agent ? s => setRecipient({
+                agentId: agent.id, id: s.id, label: `${project.name} · ${sessionDisplayTitle(s.title)}`,
+              }) : undefined}
               emptyText={agentView ? "这个智能体还没有会话。" : "这个项目下还没有会话。"} navigate={navigate} />
           </DetailSection>
         {agent && <div className="agent-detail-sections" hidden={!agentView}>
@@ -503,6 +511,11 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
         </div>}
       </DetailLayout>
+
+      {recipient && <MailboxComposer sessionId={recipient.id} expectedAgentId={recipient.agentId} localRecipient={recipient.label}
+        localUnavailable={!canWrite || agent?.id !== recipient.agentId
+          || !displayedSessions.some(s => s.id === recipient.id && !s.archived_at)}
+        onClose={() => setRecipient(null)} onSent={() => { setRecipient(null); showToast("已发信"); }} />}
 
       {newTaskOpen && (
         <WorkstreamFormModal

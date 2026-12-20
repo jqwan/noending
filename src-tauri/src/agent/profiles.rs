@@ -142,7 +142,7 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
             };
             match validated_archive_root(home, Path::new(&row.path)) {
                 Ok(root) => {
-                    let (status, specialty, _) = card::inspect(&root);
+                    let (status, specialty) = card::inspect(&root);
                     profile.specialty = specialty;
                     if status.state == "unavailable" {
                         profile.warning = Some("无法读取名片".into());
@@ -153,44 +153,6 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
             profile
         })
         .collect())
-}
-
-pub(crate) fn public_card(
-    db: &Db,
-    home: &NoEndingHome,
-    id: uuid::Uuid,
-) -> Result<Option<AgentCard>> {
-    let _guard = lock(home)?;
-    public_card_locked(db, home, id)
-}
-
-pub(crate) fn public_card_locked(
-    db: &Db,
-    home: &NoEndingHome,
-    id: uuid::Uuid,
-) -> Result<Option<AgentCard>> {
-    let Some((project, path)) = project_archive_by_id(db, home, id)? else {
-        return Ok(None);
-    };
-    if project.visibility != "normal" {
-        return Ok(None);
-    }
-    let root = match validate_directory(home, &path) {
-        Ok(root) => root,
-        Err(AppError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(AgentCard {
-                agent: Agent {
-                    id,
-                    name: project.name,
-                },
-                specialty: String::new(),
-                revision: None,
-                contacts: Vec::new(),
-            }))
-        }
-        Err(e) => return Err(e),
-    };
-    Ok(Some(card::project_public(db, &root, id, project.name)?))
 }
 
 /// Only operational hints for an active team member. No paths, personal
@@ -213,7 +175,7 @@ pub(crate) fn health(
     {
         return Err(denied());
     }
-    let (project, path) = project_archive_by_id(db, home, id)?
+    let (_, path) = project_archive_by_id(db, home, id)?
         .filter(|(p, _)| p.visibility == "normal")
         .ok_or_else(denied)?;
     let Ok(root) = validate_directory(home, &path) else {
@@ -237,34 +199,9 @@ pub(crate) fn health(
                     .any(|s| s.name == "noending" && Path::new(&s.path) == file)
             })
     });
-    let contacts = public_card(db, home, id)
-        .ok()
-        .flatten()
-        .map(|card| card.contacts);
-    let contact = match contacts
-        .as_ref()
-        .and_then(|list| list.iter().find(|c| c.is_default))
-    {
-        Some(c) => {
-            let ready = db.get_session(&c.session_id)?.is_some_and(|s| {
-                !s.is_archived()
-                    && s.project_id.as_deref() == Some(&project.id)
-                    && s.cwd
-                        .as_deref()
-                        .and_then(|cwd| Path::new(cwd).canonicalize().ok())
-                        .is_some_and(|cwd| Some(cwd) == root.canonicalize().ok())
-            });
-            if ready {
-                "ready"
-            } else {
-                "check_directory"
-            }
-        }
-        None if contacts.is_none() => "unavailable",
-        None => "missing",
-    };
+    let sessions = super::contacts::sessions(&db.read(), &path, &root)?;
     Ok(
-        json!({"id":id,"archive":"registered","missing":missing,"skill_ready":skill_ready,"default_contact":contact,
+        json!({"id":id,"archive":"registered","missing":missing,"skill_ready":skill_ready,"contact_count":sessions.len(),
               "heartbeat":crate::schedules::heartbeat_status(db,id).unwrap_or("unavailable")}),
     )
 }
@@ -322,7 +259,7 @@ fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathB
     Ok(expected)
 }
 
-pub(super) fn validate_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
+pub(crate) fn validate_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
     let expected = expected_directory(home, path)?;
     validated_archive_root(home, &expected)
 }
@@ -708,13 +645,7 @@ pub fn update_profile(
         .ok_or_else(|| other("智能体项目不存在"))?;
     let edit = |patch| card::edit(db, home, &root, id, revision, patch, None);
     match patch {
-        AgentPatch::Card {
-            specialty,
-            contacts,
-        } => edit(card::Edit {
-            specialty,
-            contacts,
-        })?,
+        AgentPatch::Card { specialty } => edit(specialty)?,
         patch => files::save(&root, revision, patch)?,
     }
     card::inspect_project(db, home, &root, id, &project.name)
@@ -744,7 +675,6 @@ pub fn prepare_profile_files(
         &root,
         id,
         &project.name,
-        &db.read(),
         &mut IdentityWrite::default(),
     )?;
     let members = preset_members(db)?;
@@ -783,7 +713,7 @@ pub(crate) fn sync_project_identity(
         }
         return Ok(());
     };
-    card::sync(home, &root, id, &project.name, conn, write)
+    card::sync(home, &root, id, &project.name, write)
 }
 
 fn registered_archive(
@@ -798,22 +728,6 @@ fn registered_archive(
         Ok(root) => Ok(Some((id, root))),
         Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
-    }
-}
-
-/// The database change already succeeded. A missing or temporarily inaccessible
-/// archive must not turn a completed deletion into an apparent failure.
-pub(crate) fn refresh_contact_owner(db: &Db, home: &NoEndingHome, id: Option<uuid::Uuid>) {
-    let Some(id) = id else { return };
-    let result = (|| {
-        let _guard = lock(home)?;
-        if let Some((project, _)) = project_archive_by_id(db, home, id)? {
-            sync_project_identity(&db.read(), home, &project, &mut IdentityWrite::default())?;
-        }
-        Ok::<(), AppError>(())
-    })();
-    if let Err(error) = result {
-        eprintln!("[noending] could not update contact card {id}: {error}");
     }
 }
 
@@ -835,10 +749,7 @@ pub(crate) fn publish_as_session(
         &root,
         id,
         Some(&input.revision),
-        card::Edit {
-            specialty: input.specialty,
-            contacts: input.contacts,
-        },
+        input.specialty,
         Some(session),
     )
 }
@@ -877,7 +788,6 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                         &root,
                         id,
                         &project.name,
-                        &db.read(),
                         &mut IdentityWrite::default(),
                     )?;
                     files::refresh_defaults(db, id, &root, presets.get(&id).copied())?;

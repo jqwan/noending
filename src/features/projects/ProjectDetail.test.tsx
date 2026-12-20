@@ -385,16 +385,14 @@ describe("ProjectDetail", () => {
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1" });
   });
 
-  it("publishes only chosen profile sessions and addresses their mailbox from the public card", async () => {
+  it("edits just the specialty and keeps session data out of the identity card", async () => {
     const detail = agentProject();
     const specialty = "跨平台回归、用户体验测试";
     detail.agent.card = { revision: "first", state: "current" };
-    detail.sessions.push({ ...detail.sessions[1], id: "archived", title: "已归档会话", archived_at: "2026-10-01T00:00:00Z" });
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    const contact = { session_id: "archive-session", label: "交付验收", responsibility: "安排复测", is_default: true };
     vi.mocked(api.updateAgentProfile).mockImplementationOnce(async () => {
       const agent = { ...detail.agent, card: { ...detail.agent.card, revision: "second" },
-        specialty, positions: ["任务负责人 · 合并验收"], contacts: [contact], identity: "# Test Project\n\n## 联系会话" };
+        specialty, positions: ["任务负责人 · 合并验收"], identity: `# Test Project\n\n- 职业专长：${specialty}` };
       vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent });
       return agent;
     });
@@ -402,33 +400,55 @@ describe("ProjectDetail", () => {
     const card = within(await screen.findByRole("region", { name: "公开名片" }));
     fireEvent.click(card.getByRole("button", { name: "编辑名片" }));
     const edit = within(screen.getByRole("dialog", { name: "编辑名片" }));
-    fireEvent.click(edit.getByRole("button", { name: /添加联系会话/ }));
-    expect(screen.queryByRole("option", { name: /已归档会话|Session 1/ })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: /档案会话/ }));
+    expect(edit.queryByRole("button", { name: /添加联系会话/ })).toBeNull();
+    expect(edit.getAllByRole("textbox")).toHaveLength(1);
     const submit = edit.getByRole("button", { name: "保存修改" });
-    expect(submit).toHaveProperty("disabled", true);
-    fireEvent.change(edit.getByLabelText("公开名称 1"), { target: { value: contact.label } });
-    expect(submit).toHaveProperty("disabled", false);
-    fireEvent.change(edit.getByLabelText("会话分工 1"), { target: { value: contact.responsibility } });
-    expect(edit.queryByLabelText("名片简介")).toBeNull();
     const expertise = edit.getByRole("textbox", { name: "职业专长" });
     fireEvent.change(expertise, { target: { value: "字".repeat(81) } });
     expect(submit).toHaveProperty("disabled", true);
     fireEvent.change(expertise, { target: { value: specialty } });
     fireEvent.click(submit);
-    await card.findByText("安排复测");
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "first", { file: "card", specialty, contacts: [contact] });
-    expect(card.getByText(specialty)).toBeTruthy();
+    expect(await card.findByText(specialty)).toBeTruthy();
+    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "first", { file: "card", specialty });
     expect(card.getByText("任务负责人 · 合并验收")).toBeTruthy();
-    expect(card.getByTitle("交付验收会话 ID · archive-session")).toBeTruthy();
+    expect(card.queryByText("档案会话")).toBeNull();
     fireEvent.click(card.getByRole("button", { name: "查看 IDENTITY.md" }));
-    expect(card.getByText(/## 联系会话/)).toBeTruthy();
-    fireEvent.click(card.getByRole("button", { name: "查看名片" }));
-    fireEvent.click(card.getByRole("button", { name: "给交付验收写信" }));
+    expect(card.getByText(/职业专长：跨平台回归/)).toBeTruthy();
+  });
+
+  it("lets users write to eligible agent sessions, checks the ID on refresh, and keeps drafts if a session moves", async () => {
+    const detail = agentProject();
+    const session = detail.sessions[1];
+    detail.sessions.push(
+      { ...session, id: "archived", title: "已归档会话", archived_at: "2026-10-01T00:00:00Z" },
+      { ...session, id: "same-title" },
+    );
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.mailboxSend).mockClear();
+    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+    const list = within(await screen.findByRole("region", { name: "会话" }));
+    expect(list.getAllByRole("button", { name: "给档案会话写信" })).toHaveLength(2);
+    expect(list.queryByRole("button", { name: /给已归档会话写信|给Session 1写信/ })).toBeNull();
+    fireEvent.click(list.getByTitle("给档案会话写信 · same-title"));
     const compose = within(screen.getByRole("dialog", { name: "写信" }));
+    expect(compose.getByText("same-title")).toBeTruthy();
     fireEvent.change(compose.getByLabelText("信件正文"), { target: { value: "请复测" } });
     fireEvent.click(compose.getByRole("button", { name: "发信" }));
-    await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith(contact.session_id, "请复测"));
+    await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("same-title", "请复测", detail.agent.id));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
+
+    fireEvent.click(list.getByTitle("给档案会话写信 · archive-session"));
+    const draft = within(screen.getByRole("dialog", { name: "写信" }));
+    fireEvent.change(draft.getByLabelText("信件正文"), { target: { value: "保留正文" } });
+    const send = draft.getByRole("button", { name: "发信" });
+    expect(send).toHaveProperty("disabled", false);
+    vi.mocked(api.getProjectDetail).mockResolvedValue({
+      ...detail, sessions: detail.sessions.map(s => s === session ? { ...s, workspace_path_id: "wp-main" } : s),
+    });
+    act(() => notifyDataChanged([]));
+    await waitFor(() => expect(send).toHaveProperty("disabled", true));
+    expect(draft.getByLabelText("信件正文")).toHaveProperty("value", "保留正文");
+    expect(api.mailboxSend).toHaveBeenCalledTimes(1);
   });
 
   it("creates an absent USER.md from the archive editor and renders the saved Markdown", async () => {

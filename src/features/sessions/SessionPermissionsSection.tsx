@@ -72,7 +72,7 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
       p.agent_id ? "本人档案" : "本会话", projects.length > 0 && "负责的项目及其会话",
       chief ? allTasks : tasks.length > 0 && "负责的任务",
     ])}</Field>
-    {p.history_scope === "ordinary_projects" && <Field label="名片编辑">本人的专长、简介和联系会话</Field>}
+    {p.history_scope === "ordinary_projects" && <Field label="名片编辑">本人的职业专长</Field>}
     {p.task_execution && <Field label="任务执行">向未归档任务的已有事项追加署名进展</Field>}
     {(chief || projects.length > 0) && <>
       <Field label="项目管理">{projectScope}</Field>

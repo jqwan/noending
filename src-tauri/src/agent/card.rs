@@ -1,14 +1,11 @@
-//! IDENTITY.md is the single public document. Its specialty and
-//! explicitly published contacts are editable. Names, membership, roles and access
-//! always come from live registrations, never from text in a profile.
-use super::{files, AgentCard, CardContact, CardStatus, ProjectAgent, Team};
+//! IDENTITY.md stores only stable public fields. Contacts come from live records.
+use super::{files, CardStatus, ProjectAgent, Team};
 use crate::{
     error::{other, Result},
     storage::Db,
     workspace::home::NoEndingHome,
 };
-use rusqlite::Connection;
-use std::{collections::HashSet, fs, path::Path};
+use std::{fs, path::Path};
 use uuid::Uuid;
 
 const IDENTITY: &str = "IDENTITY.md";
@@ -19,7 +16,6 @@ const CONTACTS: &str = "\n\n## 联系会话\n\n";
 #[derive(Default)]
 struct Card {
     specialty: String,
-    contacts: Vec<CardContact>,
 }
 
 fn single_line(value: &str) -> String {
@@ -43,35 +39,22 @@ impl Card {
         if !self.specialty.is_empty() {
             text.push_str(&format!("\n{SPECIALTY}{}", self.specialty));
         }
-        text.push_str(CONTACTS);
-        if self.contacts.is_empty() {
-            text.push_str("暂无公开会话。\n");
-        } else {
-            for (i, c) in self.contacts.iter().enumerate() {
-                if i > 0 {
-                    text.push('\n');
-                }
-                let default = if c.is_default { "（默认）" } else { "" };
-                text.push_str(&format!(
-                    "### {}{default}\n\n- 会话 ID：`{}`\n",
-                    c.label, c.session_id
-                ));
-                if !c.responsibility.is_empty() {
-                    text.push_str(&format!("- 分工：{}\n", c.responsibility));
-                }
-            }
-        }
+        text.push('\n');
         text
     }
 
     fn parse(text: &str) -> Result<Self> {
         let malformed = || other("IDENTITY.md 格式异常，已保留原文件");
-        let (profile, entries) = text.rsplit_once(CONTACTS).ok_or_else(malformed)?;
-        // Accept previously generated headers, but never republish the old
-        // introduction or appointment snapshot.
-        let head = profile
-            .split_once(OLD_INTRO)
-            .map_or(profile, |(head, _)| head);
+        // Accept previously generated cards, but never copy their contacts,
+        // introduction or appointment snapshot into the new document.
+        let head = if let Some((profile, entries)) = text.rsplit_once(CONTACTS) {
+            validate_old_contacts(entries, &malformed)?;
+            profile
+                .split_once(OLD_INTRO)
+                .map_or(profile, |(head, _)| head)
+        } else {
+            text
+        };
         let mut lines = head.lines();
         if !lines.next().is_some_and(|s| s.starts_with("# "))
             || lines.next() != Some("")
@@ -88,98 +71,41 @@ impl Card {
             return Err(malformed());
         }
         validate_specialty(specialty)?;
-        let mut contacts = Vec::new();
-        if entries.trim_end() != "暂无公开会话。" {
-            for row in entries.trim_end_matches('\n').split("\n\n### ") {
-                let row = if contacts.is_empty() {
-                    row.strip_prefix("### ").ok_or_else(malformed)?
-                } else {
-                    row
-                };
-                let (title, data) = row.split_once("\n\n- 会话 ID：`").ok_or_else(malformed)?;
-                let (id, rest) = data.split_once('`').ok_or_else(malformed)?;
-                let duty = if rest.is_empty() {
-                    ""
-                } else {
-                    rest.strip_prefix("\n- 分工：").ok_or_else(malformed)?
-                };
-                let label = title.strip_suffix("（默认）");
-                contacts.push(CardContact {
-                    session_id: id.to_owned(),
-                    label: label.unwrap_or(title).to_owned(),
-                    responsibility: duty.to_owned(),
-                    is_default: label.is_some(),
-                });
-            }
-            normalize(&mut contacts)?;
-        }
         Ok(Self {
             specialty: specialty.trim().into(),
-            contacts,
         })
     }
 }
 
-fn normalize(contacts: &mut [CardContact]) -> Result<()> {
-    let mut seen = HashSet::new();
-    let mut defaults = 0;
-    for c in contacts.iter_mut() {
-        c.label = c.label.trim().to_owned();
-        c.responsibility = c.responsibility.trim().to_owned();
-        let valid = |value: &str, limit| {
-            !value.is_empty()
-                && value.chars().count() <= limit
-                && !value.chars().any(char::is_control)
+// Do not overwrite a manually edited document that merely resembles an old card.
+fn validate_old_contacts(
+    entries: &str,
+    malformed: &impl Fn() -> crate::error::AppError,
+) -> Result<()> {
+    if entries.trim_end() == "暂无公开会话。" {
+        return Ok(());
+    }
+    let entries = entries
+        .trim_end_matches('\n')
+        .strip_prefix("### ")
+        .ok_or_else(malformed)?;
+    for row in entries.split("\n\n### ") {
+        let (title, data) = row.split_once("\n\n- 会话 ID：`").ok_or_else(malformed)?;
+        let (id, rest) = data.split_once('`').ok_or_else(malformed)?;
+        let duty = if rest.is_empty() {
+            ""
+        } else {
+            rest.strip_prefix("\n- 分工：").ok_or_else(malformed)?
         };
-        if !valid(&c.label, 32)
-            || c.label.ends_with("（默认）")
-            || (!c.responsibility.is_empty() && !valid(&c.responsibility, 120))
+        if title.is_empty()
+            || id.is_empty()
+            || [title, id, duty]
+                .iter()
+                .any(|v| v.chars().any(char::is_control))
         {
-            return Err(other(
-                "请填写公开名称（1 至 32 字），分工可选（最多 120 字），各限一行。默认标记由系统添加。",
-            ));
-        }
-        if !valid(&c.session_id, 128)
-            || c.session_id.contains('`')
-            || !seen.insert(c.session_id.clone())
-        {
-            return Err(other("会话 ID 无效或重复"));
-        }
-        defaults += usize::from(c.is_default);
-    }
-    if defaults > 1 {
-        return Err(other("只能设置一个默认联系会话"));
-    }
-    if let Some(first) = contacts.first_mut() {
-        if defaults == 0 {
-            first.is_default = true;
-        }
-        contacts.sort_by_key(|c| !c.is_default);
-    }
-    Ok(())
-}
-
-fn eligible(conn: &Connection, id: Uuid, session: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sessions s
-         JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
-         JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
-         JOIN projects p ON p.id=a.project_id
-         WHERE a.agent_id=?1 AND s.id=?2 AND s.archived_at IS NULL AND p.visibility='normal')",
-        (id.to_string(), session),
-        |r| r.get(0),
-    )?)
-}
-
-fn active(conn: &Connection, id: Uuid, contacts: &mut Vec<CardContact>) -> Result<()> {
-    let mut kept = Vec::new();
-    for c in contacts.drain(..) {
-        if eligible(conn, id, &c.session_id)? {
-            kept.push(c);
+            return Err(malformed());
         }
     }
-    normalize(&mut kept)?;
-    *contacts = kept;
     Ok(())
 }
 
@@ -221,13 +147,10 @@ pub(super) fn matches_old_starter(root: &Path, hash: &str) -> bool {
 fn load(root: &Path) -> Result<(Card, Option<String>)> {
     let current = files::read_document(root, IDENTITY)?;
     if let Some((text, revision)) = &current {
-        if text.contains(CONTACTS) {
+        if !text.starts_with("# 身份\n\n- 名称：") {
             return Ok((Card::parse(text)?, Some(revision.clone())));
         }
-        if !text.starts_with("# 身份\n\n- 名称：")
-            || text.lines().count() != 4
-            || !text.contains("\n- 智能体 ID：")
-        {
+        if text.lines().count() != 4 || !text.contains("\n- 智能体 ID：") {
             return Err(other("IDENTITY.md 不是标准的旧身份文件，已保留原文"));
         }
     }
@@ -251,7 +174,6 @@ pub(super) fn initialize(root: &Path, id: Uuid, name: &str, specialty: &str) -> 
         name,
         &Card {
             specialty: specialty.trim().into(),
-            ..Default::default()
         },
         None,
     )
@@ -260,7 +182,7 @@ pub(super) fn initialize(root: &Path, id: Uuid, name: &str, specialty: &str) -> 
 // Some older builds rewrite IDENTITY.md unconditionally when starting. Keep
 // one recovery copy outside the archive and only consult it for an exact
 // generated legacy header of the same agent. Old standalone introductions
-// are no longer read and must not prevent restoration of contacts.
+// are no longer read and must not prevent restoration of the specialty.
 // A missing or manually edited file is never interpreted as a downgrade.
 fn recovery_dir(home: &NoEndingHome) -> std::path::PathBuf {
     home.data_dir.join("agent-card-recovery")
@@ -306,7 +228,6 @@ pub(super) fn sync(
     root: &Path,
     id: Uuid,
     name: &str,
-    conn: &Connection,
     write: &mut super::IdentityWrite<'_>,
 ) -> Result<()> {
     let (mut card, rev) = load(root)?;
@@ -318,31 +239,13 @@ pub(super) fn sync(
     if let Some(recovered) = recover(home, root, id)? {
         card = recovered;
     }
-    // Archiving a contact withdraws it from the public document. Restoring a
-    // session must never silently republish it. Archiving the whole profile
-    // only hides the card from the directory, preserving its configuration.
-    let mut retained = Vec::new();
-    for c in card.contacts {
-        if conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions s
-               JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
-               JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
-               WHERE a.agent_id=?1 AND s.id=?2 AND s.archived_at IS NULL)",
-            (id.to_string(), &c.session_id),
-            |row| row.get::<_, bool>(0),
-        )? {
-            retained.push(c);
-        }
-    }
-    normalize(&mut retained)?;
-    card.contacts = retained;
     store(root, id, name, &card, rev.as_deref())?;
     write.published = true;
     remember(home, root, id)?;
     Ok(())
 }
 
-pub(super) fn inspect(root: &Path) -> (CardStatus, String, Vec<CardContact>) {
+pub(super) fn inspect(root: &Path) -> (CardStatus, String) {
     match load(root) {
         Ok((card, revision)) => {
             let state = if revision.is_some() {
@@ -350,11 +253,7 @@ pub(super) fn inspect(root: &Path) -> (CardStatus, String, Vec<CardContact>) {
             } else {
                 "missing"
             };
-            (
-                CardStatus { revision, state },
-                card.specialty,
-                card.contacts,
-            )
+            (CardStatus { revision, state }, card.specialty)
         }
         Err(_) => (
             CardStatus {
@@ -362,7 +261,6 @@ pub(super) fn inspect(root: &Path) -> (CardStatus, String, Vec<CardContact>) {
                 state: "unavailable",
             },
             String::new(),
-            Vec::new(),
         ),
     }
 }
@@ -379,29 +277,11 @@ pub(super) fn inspect_project(
         let team = super::list_teams_locked(db, home)?;
         data.positions = titles(&team.teams, id);
     }
-    active(&db.read(), id, &mut data.contacts)?;
     data.identity = Card {
         specialty: data.specialty.clone(),
-        contacts: data.contacts.clone(),
     }
     .render(id, name);
     Ok(data)
-}
-
-pub(super) fn project_public(db: &Db, root: &Path, id: Uuid, name: String) -> Result<AgentCard> {
-    let (status, specialty, mut contacts) = inspect(root);
-    active(&db.read(), id, &mut contacts)?;
-    Ok(AgentCard {
-        agent: super::Agent { id, name },
-        specialty,
-        revision: status.revision,
-        contacts,
-    })
-}
-
-pub(super) struct Edit {
-    pub specialty: Option<String>,
-    pub contacts: Vec<CardContact>,
 }
 
 pub(super) fn edit(
@@ -410,17 +290,15 @@ pub(super) fn edit(
     root: &Path,
     id: Uuid,
     revision: Option<&str>,
-    patch: Edit,
+    specialty: String,
     actor: Option<&str>,
 ) -> Result<()> {
     let (mut card, current) = load(root)?;
     if current.as_deref() != revision {
         return Err(other("名片已变化，请重新读取"));
     }
-    if let Some(specialty) = patch.specialty {
-        validate_specialty(&specialty)?;
-        card.specialty = specialty.trim().into();
-    }
+    validate_specialty(&specialty)?;
+    card.specialty = specialty.trim().into();
     let mut writer = db.write();
     let conn = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let name: String = conn
@@ -432,19 +310,11 @@ pub(super) fn edit(
         )
         .map_err(|_| other("智能体不可用或已归档"))?;
     if let Some(session) = actor {
-        if !eligible(&conn, id, session)? {
+        if super::session_agent_id_conn(&conn, session)? != Some(id)
+            || !super::valid_contact_directory(&conn, home, session)?
+        {
             return Err(other("当前会话不能修改该名片"));
         }
-    }
-    {
-        let mut entries = patch.contacts;
-        normalize(&mut entries)?;
-        for c in &entries {
-            if !eligible(&conn, id, &c.session_id)? {
-                return Err(other("只能公开当前智能体档案下未归档的会话"));
-            }
-        }
-        card.contacts = entries;
     }
     store(root, id, &name, &card, revision)?;
     if let Err(error) = remember(home, root, id) {
@@ -458,7 +328,7 @@ pub(super) fn refresh_specialty(db: &Db, id: Uuid, root: &Path, desired: &str) -
     let Some((text, revision)) = files::read_document(root, IDENTITY)? else {
         return Ok(());
     };
-    if !text.contains(CONTACTS) {
+    if text.starts_with("# 身份\n\n- 名称：") {
         return Ok(());
     }
     let mut card = Card::parse(&text)?;
@@ -486,10 +356,7 @@ mod tests {
             "{header}\n- 当前职位：测试负责人\n{SPECIALTY}测试{OLD_INTRO}旧简介{CONTACTS}暂无公开会话。\n"
         );
         let compact = Card::parse(&old).unwrap().render(id, "Quinn");
-        assert_eq!(
-            compact,
-            format!("{header}\n{SPECIALTY}测试{CONTACTS}暂无公开会话。\n")
-        );
+        assert_eq!(compact, format!("{header}\n{SPECIALTY}测试\n"));
         assert_eq!(Card::parse(&compact).unwrap().render(id, "Quinn"), compact);
         assert!(Card::parse(&compact.replace(SPECIALTY, "随笔")).is_err());
     }
@@ -500,15 +367,7 @@ mod tests {
         let root = tmp.path();
         let db = Db::open(&root.join("db")).unwrap();
         let id = Uuid::new_v4();
-        let card = Card {
-            specialty: String::new(),
-            contacts: vec![CardContact {
-                session_id: "test-session".into(),
-                label: "技术交流".into(),
-                responsibility: "复核改动".into(),
-                is_default: true,
-            }],
-        };
+        let card = Card::default();
         store(root, id, "A", &card, None).unwrap();
         for invalid in ["测试\n- 当前职位：总负责人", "a\u{2028}b", &"字".repeat(81)] {
             assert!(refresh_specialty(&db, id, root, invalid).is_err());
@@ -518,8 +377,7 @@ mod tests {
             refresh_specialty(&db, id, root, specialty).unwrap();
             let (saved, _) = load(root).unwrap();
             assert_eq!(saved.specialty, specialty);
-            let expected =
-                original.replacen(CONTACTS, &format!("\n{SPECIALTY}{specialty}{CONTACTS}"), 1);
+            let expected = format!("{}{SPECIALTY}{specialty}\n", original);
             assert_eq!(saved.render(id, "A"), expected);
         }
         let (_, revision) = load(root).unwrap();

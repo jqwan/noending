@@ -21,7 +21,7 @@
 - 执行者用 progress 写 text、next_step。受阻用 block 写原因和恢复条件，解除用 resume。其他会话用 `task_item_note {task,item_id,text}` 署名补充，不改当前结论。
 - 交接用 handoff，附原分工两字段、target_id 和 text，说明已完成、待验证和下一步。对方 claim 前原执行者继续负责。被邀请者可用 decline 拒绝。
 - submit 附 text 和交付 version，可附 evidence 或 document_id、document_version。管理者 review 指定当前 submission_id、approved、text 和待复测范围 remaining。退回后在原事项重交。交付版本、分工版本和文档版本各自独立。
-- 以上事项操作都传 item_id。成功回执 notification 为 sent 时无需另发同一通知。no_contact 或 unavailable 时核对联系人，通知失败不重做分工。
+- 以上事项操作都传 item_id。成功回执 notification 为 sent 时无需另发同一通知。no_contact 或 unavailable 时核对负责会话，通知失败不重做分工。
 - `query:{kind:"history",item_id,limit:10}` 看活动，省略 item_id 看整项任务。用 before 或 after 按活动 ID 翻页。只在简览不足时回看。
 - 未进入任务的跨轮承诺记在本人 `personal/WORK.md`，留目标、委托人、原会话、下一步和触发条件。交付或确认移交后清理，不抄写任务时间线。
 
@@ -37,4 +37,4 @@ documents 按 search 或 item_id 查目录，limit 和 offset 分页，续页沿
 
 总负责人、任务负责人或覆盖全部关联项目的负责人管理对应任务。在任务空间以外用 `task_create {title,description,projects:[ID]}`、`task_update {id,title,description}`、`task_projects_set {id,projects:[ID]}` 和 `object_archive {kind:"task",id,archived:true}`。用 `task_item_create {task,content:{title,description?}}` 或 `task_item_update {task,item_id,revision,patch}` 修改事项基础信息。
 
-管理者用 configure 设置 criteria、priority、due_at、status。整体完成需单独核对验收标准。invite 邀请、assign 直接分配均核对原分工字段和目标会话。pin 设置 pinned。decision 记录可公开的决定与原因，可附协作室引用。
+管理者用 configure 设置 criteria、priority、due_at、status。用 lead_session_id 指定有管理权的档案会话接收接手、受阻、恢复和提交通知，null 清空。未指定不会代选。整体完成需单独核对验收标准。invite 邀请、assign 直接分配均核对原分工字段和目标会话。pin 设置 pinned。decision 记录可公开的决定与原因，可附协作室引用。

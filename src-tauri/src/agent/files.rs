@@ -209,7 +209,7 @@ pub(crate) fn read_document(root: &Path, name: &str) -> Result<Option<(String, S
 }
 
 pub fn inspect(root: &Path) -> ProjectAgent {
-    let (card, specialty, contacts) = super::card::inspect(root);
+    let (card, specialty) = super::card::inspect(root);
     ProjectAgent {
         agents: inspect_document(root, AGENTS),
         soul: inspect_document(root, SOUL),
@@ -218,7 +218,6 @@ pub fn inspect(root: &Path) -> ProjectAgent {
         peers: inspect_document(root, PEERS),
         card,
         specialty,
-        contacts,
         positions: Vec::new(),
         identity: String::new(),
     }

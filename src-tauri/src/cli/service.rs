@@ -512,15 +512,32 @@ impl Service {
         }
     }
     pub(crate) fn dispatch(self: &Arc<Self>, command: Command) -> CliResult<Value> {
+        self.dispatch_with_control(command, |control| {
+            crate::session_control::request(&self.home, control, None)
+        })
+    }
+
+    // Calls already served inside the desktop host use the local registry;
+    // asking the same IPC listener for its own snapshot would deadlock.
+    pub(crate) fn dispatch_with_control(
+        self: &Arc<Self>,
+        command: Command,
+        control: impl FnOnce(crate::session_control::ControlCommand) -> CliResult<Value>,
+    ) -> CliResult<Value> {
         let actual = match &command {
             Command::ExecuteOnce { command, .. } => command.as_ref(),
             other => other,
         };
         self.authorize(actual)?;
-        self.execute(command)
+        let snapshot = if matches!(command, Command::AgentGet { .. }) {
+            control(crate::session_control::ControlCommand::List { session: None }).ok()
+        } else {
+            None
+        };
+        self.execute(command, snapshot.as_ref())
     }
 
-    fn execute(self: &Arc<Self>, command: Command) -> CliResult<Value> {
+    fn execute(self: &Arc<Self>, command: Command, terminals: Option<&Value>) -> CliResult<Value> {
         match command {
             Command::Mcp { .. } => Err(super::access::denied()),
             Command::ExecuteOnce {
@@ -595,7 +612,8 @@ impl Service {
             Command::AgentGet { id } => {
                 let id = uuid::Uuid::parse_str(&id)
                     .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 无效"))?;
-                let card = crate::agent::public_card(&self.db, &self.home, id)?
+                let caller = self.verified_session(None)?;
+                let card = crate::agent::public_card(&self.db, &self.home, id, &caller, terminals)?
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }
@@ -1283,7 +1301,7 @@ impl Service {
             );
         }
         super::receipts::execute_for(&self.home, id, Some(&session), &payload, || {
-            self.execute(command)
+            self.execute(command, None)
         })
     }
     fn summary(&self, kind: Kind, id: &str) -> CliResult<Value> {

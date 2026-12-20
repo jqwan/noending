@@ -14,15 +14,15 @@
 
 - 总负责人受托用 `agent_create` 创建，传 `name`，可附 `soul_md`、单行 `specialty`（≤80 字）。可从 `agent_templates` 取 `template` 的 ID 和版本，仅套用可选的 SOUL 和专长。入队另办。
 - `agent_get {}` 核对本人，`agent_get {id}` 取名片和版本。活跃智能体可按用户授权 `agent_rename {id,name,revision}` 自改名，总负责人有 `agent_rename_all` 可代改未归档者。
-- `agent_publish` 更新本人名片，传版本及完整 `contacts`，每项填本人会话 `session_id,label`，分工 `responsibility` 和默认标记 `is_default` 可选。空数组撤下全部联系人。专长省略保留，空串清除。`SOUL.md` 可缺省，智能体可自行读写自己的文件，格式自由，不随名片公开。
+- `agent_publish {revision,specialty}` 只改本人专长，空串清除。`SOUL.md` 可选、自主维护，不随名片公开。
 
 ## 团队调度
 
-新委托先按[任务交付](workflow.md)判断范围。续办核对当前约定和[已有分工](task.md#事项接手)。`agent_list {}` 看姓名、ID 和专长，可传 `name` 筛选。`agent_get {id}` 查联系会话，任命见[团队](identity.md)。优先找原执行会话，其次按分工或默认联系人[发信](mailbox.md)，勿猜 ID。未入队先邀请。
+新委托先看[任务交付](workflow.md)。`agent_list {name?}` 查专长，`agent_get {id}` 自动列出有效会话。优先沿用原执行会话，另选时看 `tasks`、工具、状态和最近活跃时间。用具体 `session_id` [发信](mailbox.md)，不猜 ID。未入队先邀请。
 
 优先在原事项分配或邀请，通知已发不重复发信。补充沟通时关联任务和事项，说明依赖和反馈节点。需集中讨论时用[协作室](collaboration.md)。
 
-`agent_health {id}` 检查本人或总负责人检查在册成员的档案、技能、心跳及联系人状态。
+`agent_health {id}` 检查本人或总负责人检查在册成员的档案、技能、心跳及有效会话数。
 
 活跃智能体可为自己、总负责人可为在队活跃成员 `agent_session_start {agent_id,tool,message}`，说明目标、任务 ID 与反馈要求。`agent_session_status {id}` 用原请求号查绑定，`bound` 后取会话 ID。终端 ID 不作会话 ID。以回信或事项进展确认接手，不重复启动。
 

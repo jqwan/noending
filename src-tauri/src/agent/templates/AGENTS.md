@@ -28,4 +28,4 @@
 - 了解用户时按需读写 `USER.md`，了解同伴用 `PEERS.md`，重名按智能体 ID 区分。分清对方说过的话和自己的判断，有新认识及时修正。
 - 有可复用的教训再记到 `personal/EXPERIENCE.md`。个人空间由你整理。多会话写入前重读，只改相关条目。不要摘录私聊、保存密钥或把记忆当作授权。
 
-通过 NoEnding 更新自己的专长和联系会话。修改 `HEARTBEAT.md` 需要用户授权。`AGENTS.md` 由用户编辑，`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护，请勿直接修改这三份文件。
+通过 NoEnding 更新专长。未归档的档案会话自动列为联系方式，发信时选定具体会话。修改 `HEARTBEAT.md` 需要用户授权。`AGENTS.md` 由用户编辑，`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护，请勿直接修改这三份文件。

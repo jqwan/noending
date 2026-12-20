@@ -134,7 +134,6 @@ pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathB
     storage_home_root(std::path::Path::new(conn.path()?)).map(|root| root.join("terminal-state"))
 }
 
-#[cfg(target_os = "macos")]
 fn storage_home_root(path: &std::path::Path) -> Option<&std::path::Path> {
     let data = path.parent()?;
     if path.file_name()? != crate::workspace::home::DB_FILE_NAME
@@ -489,7 +488,10 @@ impl Db {
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>> {
-        let conn = self.read();
+        Self::get_session_conn(&self.read(), id)
+    }
+
+    pub(crate) fn get_session_conn(conn: &Connection, id: &str) -> Result<Option<Session>> {
         Ok(conn
             .query_row(
                 &format!("{SESSION_SELECT} WHERE id = ?1"),

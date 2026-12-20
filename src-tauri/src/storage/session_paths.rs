@@ -12,10 +12,16 @@ impl Db {
         &self,
         path_id: &str,
     ) -> Result<Vec<crate::domain::Session>> {
-        let conn = self.read();
+        Self::sessions_for_path_conn(&self.read(), path_id)
+    }
+
+    pub(crate) fn sessions_for_path_conn(
+        conn: &Connection,
+        path_id: &str,
+    ) -> Result<Vec<crate::domain::Session>> {
         let mut st = conn.prepare(&format!(
             "{} WHERE workspace_path_id = ?1
-              ORDER BY COALESCE(last_activity_at, started_at) DESC",
+              ORDER BY COALESCE(last_activity_at, started_at) DESC, id",
             super::SESSION_SELECT
         ))?;
         let mapped = st.query_map(params![path_id], super::row_session)?;

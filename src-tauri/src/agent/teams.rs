@@ -910,7 +910,7 @@ pub(crate) fn position_authority_active(
     active_agent(&db.read(), agent_id)
 }
 
-pub(super) fn active_agent(conn: &rusqlite::Connection, agent_id: Uuid) -> Result<bool> {
+pub(crate) fn active_agent(conn: &rusqlite::Connection, agent_id: Uuid) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
           WHERE a.agent_id=?1 AND p.visibility='normal')",

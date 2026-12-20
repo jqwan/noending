@@ -44,31 +44,16 @@ pub(crate) struct AgentCard {
     pub agent: Agent,
     pub specialty: String,
     pub revision: Option<String>,
-    pub contacts: Vec<CardContact>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CardContact {
-    /// A current NoEnding session in the owner's archive, never an external thread ID.
-    pub session_id: String,
-    /// Short public name, not the private conversation title.
-    pub label: String,
-    #[serde(default)]
-    pub responsibility: String,
-    #[serde(default)]
-    pub is_default: bool,
+    pub contacts: Vec<super::contacts::CardContact>,
 }
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PublishCard {
-    /// Current revision from agent_get. Send the complete list of public contacts.
+    /// Current revision from agent_get.
     pub revision: String,
-    /// Public professional specialty, one line, up to 80 characters. Omit to keep, use "" to clear.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub specialty: Option<String>,
-    pub contacts: Vec<CardContact>,
+    /// One line, at most 80 characters. Send "" to clear.
+    pub specialty: String,
 }
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
@@ -96,7 +81,6 @@ pub struct ProjectAgent {
     pub peers: AgentFile,
     pub card: CardStatus,
     pub specialty: String,
-    pub contacts: Vec<CardContact>,
     pub positions: Vec<String>,
     pub identity: String,
 }
@@ -135,25 +119,12 @@ pub(crate) struct AgentProfileInput {
 #[derive(Deserialize)]
 #[serde(tag = "file", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentPatch {
-    Agents {
-        content: String,
-    },
-    Soul {
-        content: String,
-    },
-    Heartbeat {
-        content: String,
-    },
-    User {
-        content: String,
-    },
-    Peers {
-        content: String,
-    },
-    Card {
-        specialty: Option<String>,
-        contacts: Vec<CardContact>,
-    },
+    Agents { content: String },
+    Soul { content: String },
+    Heartbeat { content: String },
+    User { content: String },
+    Peers { content: String },
+    Card { specialty: String },
 }
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]

@@ -283,15 +283,38 @@ fn configure(
     current: &mut Value,
     data: &mut Value,
 ) -> Result<Value> {
-    keys(data, &["priority", "due_at", "status", "criteria", "text"])?;
-    if !["priority", "due_at", "status", "criteria"]
-        .iter()
-        .any(|k| data.get(k).is_some())
+    keys(
+        data,
+        &[
+            "priority",
+            "due_at",
+            "status",
+            "criteria",
+            "text",
+            "lead_session_id",
+        ],
+    )?;
+    if ![
+        "priority",
+        "due_at",
+        "status",
+        "criteria",
+        "lead_session_id",
+    ]
+    .iter()
+    .any(|k| data.get(k).is_some())
     {
         return Err(other("请选择需要更新的任务属性"));
     }
     if data.get("text").is_some() {
         string(data, "text")?;
+    }
+    if let Some(id) = optional(data, "lead_session_id")? {
+        // Pin the original agent as well as the session. A moved session must
+        // not inherit delivery even if its new owner also manages this task.
+        let agent = crate::agent::session_agent_id_conn(conn, id)?
+            .ok_or_else(|| other("请选择负责人的有效档案会话"))?;
+        data["lead_agent_id"] = json!(agent);
     }
     if data.get("status").is_some() {
         let s = required(data, "status")?;

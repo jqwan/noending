@@ -262,11 +262,14 @@ pub fn delete_task_item(
 
 #[tauri::command(async)]
 pub fn task_space_read(
+    app: tauri::AppHandle,
     state: State<AppState>,
     task_id: String,
     query: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    crate::workspace::task_space::read(&state.db, &task_id, &query, None, true)
+    let home =
+        super::noending_home(&app).ok_or_else(|| crate::error::other("NoEnding Home 未初始化"))?;
+    crate::workspace::task_space::read(&state.db, &home, &task_id, &query, None, true)
 }
 
 #[tauri::command(async)]

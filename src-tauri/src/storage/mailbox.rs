@@ -79,7 +79,12 @@ pub(super) const RETIRED_INVITES: &str = "terminal.mailbox.retired-invites.v1";
 
 // All automatic entry points (including cold resume, re-enable and connector
 // hints) use this projection. Never change mailbox history or its unread count.
-fn reminder_allowed(conn: &Connection, session: &str, id: &str) -> Result<bool> {
+fn reminder_allowed(
+    conn: &Connection,
+    session: &str,
+    id: &str,
+    leads: &mut BTreeMap<String, String>,
+) -> Result<bool> {
     if let Some((task, item)) = crate::mailbox::reference(id) {
         if !crate::mailbox::valid_reference(conn, session, task, item)? {
             return Ok(false);
@@ -95,9 +100,8 @@ fn reminder_allowed(conn: &Connection, session: &str, id: &str) -> Result<bool> 
         };
         // A later handoff, review or cancellation can overtake a queued
         // notification. Keep the letter, but don't wake a stale assignee.
-        return Ok(conn.query_row(
-            "SELECT EXISTS(
-             SELECT 1 FROM task_activities a JOIN task_item_flow f ON f.item_id=a.item_id
+        let kind:Option<String> = conn.query_row(
+            "SELECT a.kind FROM task_activities a JOIN task_item_flow f ON f.item_id=a.item_id
              LEFT JOIN task_flow t ON t.task_id=a.task_id
              WHERE a.task_id=?1 AND a.item_id=?2 AND a.id=?3
                AND coalesce(t.status,'pending') IN ('active','pending')
@@ -113,9 +117,20 @@ fn reminder_allowed(conn: &Connection, session: &str, id: &str) -> Result<bool> 
                  WHEN 'block' THEN f.status='blocked'
                  WHEN 'resume' THEN f.status='active'
                  ELSE 0 END
+               AND (a.kind NOT IN ('claim','submit','block','resume') OR NOT EXISTS (
+                 SELECT 1 FROM task_activities b WHERE b.task_id=a.task_id AND b.kind='configure'
+                   AND b.id>a.id AND json_type(b.data,'$.lead_session_id') IS NOT NULL
+                   AND json_extract(b.data,'$.lead_session_id') IS NOT ?4))
                AND NOT EXISTS (SELECT 1 FROM task_activities b WHERE b.task_id=a.task_id
-                 AND b.item_id=a.item_id AND b.kind=a.kind AND b.id>a.id))",
-             params![task,item,activity,session],|row|row.get(0))?);
+                 AND b.item_id=a.item_id AND b.kind=a.kind AND b.id>a.id)",
+             params![task,item,activity,session],|row|row.get(0)).optional()?;
+        if matches!(
+            kind.as_deref(),
+            Some("claim" | "submit" | "block" | "resume")
+        ) {
+            leads.insert(id.into(), task.into());
+        }
+        return Ok(kind.is_some());
     }
     if let Some(reference) = id.strip_prefix(TERMINAL_INVITE_PREFIX) {
         let Some((run, _)) = reference.split_once(':') else {
@@ -277,6 +292,28 @@ impl Db {
         task: Option<&str>,
         item: Option<&str>,
     ) -> Result<MailboxMessage> {
+        self.mailbox_send_checked(session, sender, body, task, item, None)
+    }
+
+    pub(crate) fn mailbox_send_contact(
+        &self,
+        home: &crate::workspace::home::NoEndingHome,
+        agent: uuid::Uuid,
+        session: &str,
+        body: &str,
+    ) -> Result<MailboxMessage> {
+        self.mailbox_send_checked(session, None, body, None, None, Some((home, agent)))
+    }
+
+    fn mailbox_send_checked(
+        &self,
+        session: &str,
+        sender: Option<&str>,
+        body: &str,
+        task: Option<&str>,
+        item: Option<&str>,
+        contact: Option<(&crate::workspace::home::NoEndingHome, uuid::Uuid)>,
+    ) -> Result<MailboxMessage> {
         if sender == Some(session) {
             return Err(other("不能给自己发送信箱消息"));
         }
@@ -288,6 +325,13 @@ impl Db {
         // a WAL read snapshot can fail immediately despite busy_timeout.
         let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         require_session(&tx, session)?;
+        if let Some((home, expected)) = contact {
+            if crate::agent::session_agent_id_conn(&tx, session)? != Some(expected)
+                || !crate::agent::valid_contact_directory(&tx, home, session)?
+            {
+                return Err(other("该联系会话已变更，请重新选择。"));
+            }
+        }
         if let Some(sender) = sender {
             require_session(&tx, sender)?;
         }
@@ -442,14 +486,36 @@ impl Db {
             |r| r.get::<_, String>(0),
         )?;
         let mut ids = Vec::new();
+        let mut leads = BTreeMap::new();
         for row in rows {
             let id = row?;
-            if reminder_allowed(&conn, session, &id)? {
+            if reminder_allowed(&conn, session, &id, &mut leads)? {
+                let direct = !leads.contains_key(&id);
                 ids.push(id);
-                if user_only {
+                if user_only && direct {
                     break;
                 }
             }
+        }
+        if !leads.is_empty() {
+            let home = conn
+                .path()
+                .and_then(|p| super::storage_home_root(std::path::Path::new(p)))
+                .and_then(|root| crate::workspace::home::NoEndingHome::new(root.to_str()?, None));
+            // Reacquire the DB reader only under the team lock, never in reverse.
+            drop(stmt);
+            drop(conn);
+            let valid = if let Some(home) = home {
+                crate::workspace::task_space::reminder_targets(
+                    self,
+                    &home,
+                    session,
+                    &leads.values().cloned().collect(),
+                )?
+            } else {
+                BTreeSet::new()
+            };
+            ids.retain(|id| leads.get(id).is_none_or(|task| valid.contains(task)));
         }
         Ok(ids)
     }
