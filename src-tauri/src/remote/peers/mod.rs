@@ -136,6 +136,8 @@ enum Status {
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<String>,
     id: String,
     seq: u64,
     from: String,
@@ -149,7 +151,13 @@ struct Sent {
 }
 #[derive(Serialize, Deserialize)]
 struct Received {
-    id: String,
+    // Local mailbox identity is assigned only on delivery. The authenticated
+    // remote ID and sequence belong to this link, never to the local session.
+    id: Option<String>,
+    #[serde(default)]
+    remote_id: Option<String>,
+    #[serde(default)]
+    fingerprint: Option<String>,
     seq: u64,
     to: String,
     status: Status,
@@ -289,7 +297,7 @@ impl Link {
             .map(str::to_owned)
             .unwrap_or_else(|| receipt_placeholder(&msg.to));
         json!({"message_id":msg.id,"address":self.address(&msg.to),"workspace":self.name,
-            "title":title,"created_at":msg.created_at,"status":msg.status})
+            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to})
     }
 
     fn unshare(&mut self, id: &str) {
@@ -452,6 +460,32 @@ pub(crate) fn enqueue(
     message: &str,
     user: bool,
 ) -> CliResult<Value> {
+    enqueue_message(db, home, session, address, message, user, None)
+}
+
+pub(crate) fn enqueue_reply(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    address: &str,
+    message: &str,
+    remote_id: &str,
+) -> CliResult<Value> {
+    if !uuid(remote_id) {
+        return Err(invalid());
+    }
+    enqueue_message(db, home, session, address, message, false, Some(remote_id))
+}
+
+fn enqueue_message(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    address: &str,
+    message: &str,
+    user: bool,
+    reply_to: Option<&str>,
+) -> CliResult<Value> {
     let (pair, to) = address
         .strip_prefix("peer:")
         .and_then(|s| s.split_once(':'))
@@ -460,7 +494,14 @@ pub(crate) fn enqueue(
     if !body_ok(message) {
         return Err(invalid());
     }
-    if let Some(result) = personal::enqueue(db, home, session, pair, to, message, user)? {
+    if let Some(id) = reply_to {
+        let known:bool=db.read().query_row("SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=? AND origin IN ('remote_user','remote_session'))",
+            [pair,id,session,address],|r|r.get(0))?;
+        if !known {
+            return Err(denied());
+        }
+    }
+    if let Some(result) = personal::enqueue(db, home, session, pair, to, message, user, reply_to)? {
         return Ok(result);
     }
     store(home, true, |s| {
@@ -469,7 +510,7 @@ pub(crate) fn enqueue(
             .iter_mut()
             .find(|l| l.id == pair && l.linked && l.shared.contains_key(session))
             .ok_or_else(denied)?;
-        queue(db, link, session, to, message, user)
+        queue(db, link, session, to, message, user, reply_to)
     })
 }
 
@@ -484,6 +525,7 @@ fn queue(
     to: &str,
     message: &str,
     user: bool,
+    reply_to: Option<&str>,
 ) -> CliResult<Value> {
     let address = link.address(to);
     let contact = link.contacts.get(to).ok_or_else(denied)?;
@@ -505,6 +547,7 @@ fn queue(
         link.sent.remove(idx);
     }
     link.sent.push(Sent {
+        reply_to: reply_to.map(str::to_owned),
         id: id.clone(),
         seq: link.next,
         from: session.into(),
@@ -528,7 +571,7 @@ pub(crate) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
                     share.wake
                         && l.received.iter().any(|r| {
                             r.to == session
-                                && r.id == id
+                                && r.id.as_deref() == Some(id)
                                 && r.wake
                                 && r.generation == share.generation
                         })

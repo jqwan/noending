@@ -1,5 +1,5 @@
 //! IDENTITY.md stores only stable public fields. Contacts come from live records.
-use super::{files, CardStatus, ProjectAgent, Team};
+use super::{files, CardStatus, ProjectAgent};
 use crate::{
     error::{other, Result},
     storage::Db,
@@ -107,41 +107,6 @@ fn validate_old_contacts(
         }
     }
     Ok(())
-}
-
-fn titles(teams: &[Team], id: Uuid) -> Vec<String> {
-    teams
-        .iter()
-        .flat_map(|team| {
-            team.positions
-                .iter()
-                .map(move |p| (&team.content.labels, p))
-        })
-        .filter(|(_, p)| p.members.contains(&id))
-        .map(|(labels, p)| {
-            let name = &p.role.content.name;
-            match p.kind {
-                super::TeamPositionKind::ProjectLead | super::TeamPositionKind::TaskLead => {
-                    format!("{} · {name}", labels.position(p.kind))
-                }
-                _ => name.clone(),
-            }
-        })
-        .collect()
-}
-
-// Only used when identifying a manually provisioned starter prior to its first upgrade.
-pub(super) fn matches_old_starter(root: &Path, hash: &str) -> bool {
-    files::read_document(root, IDENTITY)
-        .ok()
-        .flatten()
-        .is_some_and(|(text, _)| {
-            Card::parse(&text).is_ok()
-                && text
-                    .rsplit_once(CONTACTS)
-                    .and_then(|(profile, _)| profile.split_once(OLD_INTRO))
-                    .is_some_and(|(_, old)| super::preset::fingerprint(old) == hash)
-        })
 }
 
 fn load(root: &Path) -> Result<(Card, Option<String>)> {
@@ -265,18 +230,8 @@ pub(super) fn inspect(root: &Path) -> (CardStatus, String) {
     }
 }
 
-pub(super) fn inspect_project(
-    db: &Db,
-    home: &NoEndingHome,
-    root: &Path,
-    id: Uuid,
-    name: &str,
-) -> Result<ProjectAgent> {
+pub(super) fn inspect_project(root: &Path, id: Uuid, name: &str) -> Result<ProjectAgent> {
     let mut data = files::inspect(root);
-    if super::workspace_team_path(home).try_exists()? {
-        let team = super::list_teams_locked(db, home)?;
-        data.positions = titles(&team.teams, id);
-    }
     data.identity = Card {
         specialty: data.specialty.clone(),
     }
@@ -323,6 +278,7 @@ pub(super) fn edit(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn refresh_specialty(db: &Db, id: Uuid, root: &Path, desired: &str) -> Result<()> {
     validate_specialty(desired)?;
     let Some((text, revision)) = files::read_document(root, IDENTITY)? else {

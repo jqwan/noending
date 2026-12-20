@@ -44,6 +44,9 @@ pub(super) struct FileScope {
     project: String,
     pub(super) agent: Option<uuid::Uuid>,
     pub(super) cwd: PathBuf,
+    // Keep physical identities as well as spellings so replacing a root
+    // invalidates an existing lease, even if the new name is unchanged.
+    pub(super) grants: std::collections::BTreeMap<PathBuf, (u64, u64)>,
     excluded: BTreeSet<PathBuf>,
     archive_root: Option<PathBuf>,
     own_archives: BTreeSet<PathBuf>,
@@ -51,6 +54,39 @@ pub(super) struct FileScope {
 
 fn real_directory(path: &Path) -> Option<PathBuf> {
     path.canonicalize().ok().filter(|path| path.is_dir())
+}
+
+fn directory_stamp(path: &Path) -> Result<(u64, u64)> {
+    let m = path.symlink_metadata()?;
+    if !m.is_dir() {
+        return Err(other("项目目录已被替换。"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Ok((m.creation_time(), m.file_attributes() as u64))
+    }
+}
+
+fn registered_location(raw: &Path, path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    for alias in ["/tmp", "/var", "/etc"] {
+        if let Ok(suffix) = raw.strip_prefix(alias) {
+            return Path::new("/private").join(&alias[1..]).join(suffix) == path;
+        }
+    }
+    #[cfg(windows)]
+    return crate::workspace::is_within(&raw.to_string_lossy(), &path.to_string_lossy())
+        && crate::workspace::is_within(&path.to_string_lossy(), &raw.to_string_lossy());
+    #[cfg(not(windows))]
+    {
+        raw == path
+    }
 }
 
 impl FileScope {
@@ -83,7 +119,7 @@ impl FileScope {
                     if path != crate::workspace::vault::physical(&home_root, relative) {
                         return None;
                     }
-                } else if path.starts_with(&home_root) {
+                } else if path.starts_with(&home_root) || !registered_location(raw, &path) {
                     return None;
                 }
                 if !raw.starts_with(&home.root)
@@ -94,6 +130,14 @@ impl FileScope {
                 Some((row, path))
             })
             .collect();
+        let ordinary = {
+            let mut stmt = read.prepare(
+                "SELECT p.id FROM projects p LEFT JOIN project_agents a ON p.id=a.project_id
+                WHERE a.agent_id IS NULL AND p.visibility='normal' AND p.id!='noending-system'",
+            )?;
+            let ids = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            ids.collect::<rusqlite::Result<BTreeSet<_>>>()?
+        };
         let (owner_path, owner_root) = physical
             .iter()
             .filter(|(_, path)| cwd.starts_with(path))
@@ -163,9 +207,48 @@ impl FileScope {
                 return Err(other("当前会话没有此智能体档案的终端启动权限。"));
             }
         }
+        if agent.is_none() && !ordinary.contains(project) {
+            return Err(other("当前目录不属于可用的普通项目或本人档案。"));
+        }
+        let mut grants = std::collections::BTreeMap::new();
+        let mut foreign = BTreeSet::new();
+        for (row, path) in &physical {
+            if path.parent().is_none() || path.starts_with(&home_root) {
+                continue;
+            }
+            if ordinary.contains(&row.project_id) && (agent.is_some() || row.project_id == project)
+            {
+                grants.insert(path.clone(), directory_stamp(path)?);
+            } else {
+                foreign.insert(path.clone());
+            }
+        }
+        // Protect nested registrations even when currently missing. Do not
+        // follow an alias to grant a directory outside its registered root.
+        for row in &registered {
+            if !ordinary.contains(&row.project_id) || (agent.is_none() && row.project_id != project)
+            {
+                let raw = Path::new(&row.canonical_path);
+                if !raw.starts_with(&home.root) {
+                    if let Ok(path) = protected_path(raw) {
+                        foreign.insert(path);
+                    }
+                }
+            }
+        }
+        if agent.is_some() {
+            grants.insert(cwd.clone(), directory_stamp(&cwd)?);
+        }
         read.commit()?;
         drop(connection);
-        let mut excluded = BTreeSet::new();
+        let mut excluded = BTreeSet::from([home_root.clone()]);
+        // An unrelated project nested below an allowed root is an exception,
+        // never an implicit addition to the parent's permission.
+        excluded.extend(
+            foreign
+                .into_iter()
+                .filter(|p| grants.keys().any(|r| p.starts_with(r))),
+        );
         // Retired Homes are recovery copies, never extra authorizations. Preserve
         // access to ordinary projects and independently attached directories.
         for root in crate::workspace::home::relocation::protected_homes(home)? {
@@ -227,6 +310,7 @@ impl FileScope {
             project: project.into(),
             agent,
             cwd,
+            grants,
             excluded,
             archive_root: Some(archives),
             own_archives,
@@ -246,15 +330,11 @@ impl FileScope {
         };
         #[cfg(not(windows))]
         let within = |path: &Path, root: &Path| path.starts_with(root);
-        if self
-            .archive_root
-            .as_deref()
-            .is_some_and(|root| within(path, root) && within(root, path))
-            || self.own_archives.iter().any(|own| path.starts_with(own))
-        {
+        if self.own_archives.iter().any(|own| within(path, own)) {
             return false;
         }
-        self.excluded.iter().any(|root| within(path, root))
+        !self.grants.keys().any(|root| within(path, root))
+            || self.excluded.iter().any(|root| within(path, root))
             || self
                 .archive_root
                 .as_ref()
@@ -335,6 +415,10 @@ impl FileScope {
         self.project == current.project
             && self.agent == current.agent
             && self.cwd == current.cwd
+            && self
+                .grants
+                .iter()
+                .all(|(p, stamp)| current.grants.get(p) == Some(stamp))
             && self.archive_root == current.archive_root
             && self.own_archives.is_subset(&current.own_archives)
             && current.excluded.iter().all(|path| {
@@ -350,6 +434,15 @@ impl FileScope {
     }
 
     #[cfg(windows)]
+    pub(super) fn nested_denials(&self) -> Vec<&Path> {
+        self.excluded
+            .iter()
+            .filter(|p| self.grants.keys().any(|r| p.starts_with(r)))
+            .map(PathBuf::as_path)
+            .collect()
+    }
+
+    #[cfg(windows)]
     pub(super) fn windows_layout(
         &self,
         home: &Path,
@@ -362,7 +455,10 @@ impl FileScope {
                     crate::workspace::is_within(&path.to_string_lossy(), &root.to_string_lossy())
                 })
         };
-        if !self.excluded.iter().all(|path| covered(path))
+        if !self
+            .excluded
+            .iter()
+            .all(|path| covered(path) || self.grants.keys().any(|r| path.starts_with(r)))
             || previous.iter().any(|p| self.cwd.starts_with(p))
         {
             return Err(other("终端权限涉及未受保护的目录。"));
@@ -393,7 +489,7 @@ fn protected_path(path: &Path) -> Result<PathBuf> {
     Err(other("无法解析智能体档案路径。"))
 }
 
-// Role and team edits cannot change an embedded process's file access.
+// SQLite writes trigger an early lease recheck.
 pub(super) fn stamp(db: &Db) -> Result<i64> {
     Ok(db
         .read()
@@ -409,7 +505,7 @@ pub(super) fn unavailable(tool: AgentTool) -> crate::error::AppError {
 }
 
 #[cfg(test)]
-mod position_tests;
+mod scope_tests;
 
 #[cfg(test)]
 mod tests {
@@ -530,19 +626,20 @@ mod tests {
         assert_eq!(member_scope.agent, Some(member));
         assert_eq!(resolve(&archive.canonicalize().unwrap()), member_scope);
         check(&member_scope, false, false);
-        check(&resolve(&home.root.join("agents")), false, false);
+
         let normal = resolve(&linked);
-        let parent_scope = resolve(&home.root);
-        for scope in [&member_scope, &normal, &parent_scope] {
+        assert!(member_scope.denies(&archived_worktree));
+        assert!(!member_scope.denies(&linked));
+        assert!(normal.denies(&parent));
+        assert!(!normal.denies(&linked));
+        for scope in [&member_scope, &normal] {
             for path in [
-                &parent,
-                &linked,
-                &archived_worktree,
                 &home.runtime_dir,
                 &home.root.join("agents"),
                 &attached,
+                &home.root,
             ] {
-                assert!(!scope.denies(path));
+                assert!(scope.denies(path));
             }
             assert!(scope.denies(&other_archive.canonicalize().unwrap()));
             assert!(scope.denies(&home.root.join("agents/not-yet-registered")));
@@ -551,14 +648,14 @@ mod tests {
             assert!(scope.denies(&home.data_dir.join("noending.db-wal")));
             assert!(scope.denies(&home.data_dir));
             assert!(scope.denies(&home.data_dir.join("backups/ordinary.txt")));
-            assert!(!scope.denies(&home.root.join("data-sibling")));
+            assert!(scope.denies(&home.root.join("data-sibling")));
         }
         assert!(FileScope::resolve(&db, &home, &home.data_dir, None, true).is_err());
         assert!(normal.denies(&archive.canonicalize().unwrap()));
         assert!(!member_scope.denies(&archive.canonicalize().unwrap()));
-        assert_eq!(resolve(&attached).agent, None);
-        assert!(resolve(&attached).denies(&archive.canonicalize().unwrap()));
-        assert!(FileScope::resolve(&db, &home, &home.root.join("agents"), None, false).is_ok());
+        for dir in [&attached, &home.root, &home.root.join("agents")] {
+            assert!(FileScope::resolve(&db, &home, dir, None, false).is_err());
+        }
         db.write()
             .execute(
                 "UPDATE projects SET visibility='archived' WHERE id='stranger'",
@@ -596,21 +693,15 @@ mod tests {
         assert_eq!(resume(&linked).unwrap(), normal);
         assert!(resume(&archive).is_err());
         assert_eq!(resolve(&archive), member_scope);
-        check(&resolve(&home.root), false, false);
-        check(&resolve(&attached), false, false);
-        assert!(FileScope::resolve(&db, &home, &home.data_dir, None, false).is_err());
-        check(&resolve(&home.root.join("agents")), false, false);
-        assert_eq!(
-            resolve(&home.root).excluded,
-            resolve(&home.root.join("agents")).excluded
-        );
         assert_eq!(resume(&linked).unwrap(), normal);
         assert_eq!(resolve(&linked), normal);
         assert_eq!(resolve(&archive), member_scope);
 
         let merged = crate::workspace::project::merge_projects(&db, "linked", "archived").unwrap();
         assert_eq!(merged.loser, "linked");
-        check(&resolve(&linked), false, false);
-        assert!(!normal.retains(&resolve(&linked)));
+        assert!(
+            FileScope::resolve(&db, &home, &linked, Some(&session), false)
+                .map_or(true, |merged| !normal.retains(&merged))
+        );
     }
 }

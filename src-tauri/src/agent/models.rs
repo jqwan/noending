@@ -22,15 +22,6 @@ pub(crate) struct DirectoryEntry {
 }
 
 #[derive(Serialize)]
-pub(crate) struct TeamAgent {
-    #[serde(flatten)]
-    pub agent: Agent,
-    pub project_id: String,
-    pub archived: bool,
-    pub specialty: String,
-}
-
-#[derive(Serialize)]
 pub struct AgentBoardProfile {
     pub id: uuid::Uuid,
     pub project_id: String,
@@ -56,16 +47,6 @@ pub(crate) struct PublishCard {
     pub specialty: String,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RenameAgent {
-    /// Your own stable ID, or another active agent's ID for the workspace chief.
-    pub id: String,
-    pub name: String,
-    /// Public card revision from agent_get, not the team revision.
-    pub revision: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct CardStatus {
     pub revision: Option<String>,
@@ -81,7 +62,6 @@ pub struct ProjectAgent {
     pub peers: AgentFile,
     pub card: CardStatus,
     pub specialty: String,
-    pub positions: Vec<String>,
     pub identity: String,
 }
 
@@ -101,21 +81,6 @@ pub struct AgentCreate {
     pub template: Option<super::AgentTemplateVersion>,
 }
 
-/// Initial content for a new identity. Archive paths and IDs are allocated by NoEnding.
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AgentProfileInput {
-    /// Approved template from agent_templates. Only personality and public fields are copied.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<SharedTemplateRef>,
-    pub name: String,
-    /// Optional free-form SOUL.md, maintained by the agent.
-    pub soul_md: Option<String>,
-    /// Optional public professional specialty in IDENTITY.md, one line, up to 80 characters.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub specialty: Option<String>,
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "file", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentPatch {
@@ -127,9 +92,10 @@ pub enum AgentPatch {
     Card { specialty: String },
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SharedTemplateRef {
-    pub id: String,
-    pub revision: String,
+#[cfg(test)]
+pub(crate) struct AgentProfileInput {
+    pub template: Option<super::AgentTemplateVersion>,
+    pub name: String,
+    pub soul_md: Option<String>,
+    pub specialty: Option<String>,
 }

@@ -82,8 +82,7 @@ pub async fn delete_agent_template(app: AppHandle, version: AgentTemplateVersion
     run_on_blocking_worker(move || agent::delete_agent_template(&home, version)).await?
 }
 
-/// A desktop user may inspect a session's effective role sources. This command
-/// returns role metadata, never another session's credential.
+/// Display the same live scope enforced by CLI and MCP.
 #[tauri::command]
 pub async fn get_session_permissions(
     app: AppHandle,
@@ -101,44 +100,28 @@ fn session_permissions(
     session_id: &str,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
-    let session = db
-        .get_session(session_id)?
-        .ok_or_else(|| other("会话不存在"))?;
-    let authority = agent::session_authority(db, home, &session)?;
-    let project = match session.project_id.as_deref() {
-        Some(id) => db.get_project(id)?,
-        None => None,
-    };
-    // A secondary or stale path inside a profile does not confer its identity.
-    let ordinary = match &project {
-        Some(p) => crate::storage::agent_profiles::path_for_project(&db.read(), &p.id)?.is_none(),
-        None => false,
-    };
-    let history = if authority.active_agent {
-        "ordinary_projects"
-    } else if authority.agent_id.is_some() {
-        "profile"
-    } else if ordinary {
-        "project"
+    let a = crate::cli::access::Access::load(db, home, session_id)
+        .map_err(|_| other("无法读取当前会话权限"))?;
+    let project = a
+        .own_project
+        .as_deref()
+        .map(|id| db.get_project(id))
+        .transpose()?
+        .flatten();
+    let (history, files, tasks) = if a.active_agent {
+        ("ordinary_projects", "ordinary_projects", "workspace")
+    } else if a.own_project.as_ref().is_some_and(|id| a.project_read(id)) {
+        ("project", "project", "project")
     } else {
-        "self"
+        ("self", "none", "none")
     };
-    let positions: Vec<_> = authority.positions.iter().map(|p| json!({
-        "id":p.role.version.id, "kind":p.kind,"name":p.role.content.name,"target_id":p.target_id
-    })).collect();
     Ok(json!({
-        "session_id":session_id, "agent_id":authority.agent_id,
-        "project_id":session.project_id, "project_name":project.map(|p|p.name),
-        "history_scope":history, "task_execution":authority.can_execute_tasks(&session),
-        "labels":authority.labels, "positions":positions
+        "session_id":session_id, "agent_id":a.agent_id,
+        "project_id":a.own_project, "project_name":project.map(|p|p.name),
+        "history_scope":history, "file_scope":files, "task_scope":tasks,
+        "can_dispatch":a.active_agent,"managed_task_ids":a.managed,
+        "can_edit_documents":tasks!="none","mailbox_scope":"self"
     }))
-}
-
-#[tauri::command]
-pub async fn list_teams(app: AppHandle, state: State<'_, AppState>) -> Result<TeamCatalog> {
-    let home = home(&app)?;
-    let db = state.db.clone();
-    run_on_blocking_worker(move || agent::list_teams(&db, &home)).await?
 }
 
 #[tauri::command]
@@ -151,44 +134,8 @@ pub(crate) async fn list_agent_board_profiles(
     run_on_blocking_worker(move || agent::board_profiles(&db, &home)).await?
 }
 
-#[tauri::command]
-pub(crate) async fn list_team_agents(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<TeamAgent>> {
-    let home = home(&app)?;
-    let db = state.db.clone();
-    run_on_blocking_worker(move || agent::list_team_agents(&db, &home)).await?
-}
-
-#[tauri::command]
-pub async fn get_team(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<Option<Team>> {
-    let home = home(&app)?;
-    let db = state.db.clone();
-    run_on_blocking_worker(move || agent::get_team(&db, &home, &id)).await?
-}
-
-#[tauri::command]
-pub async fn change_team(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    version: RoleVersion,
-    edit: TeamEdit,
-) -> Result<Team> {
-    let db = state.db.clone();
-    let home = home(&app)?;
-    let team =
-        run_on_blocking_worker(move || agent::change_team(&db, &home, version, edit)).await??;
-    changed(&app);
-    Ok(team)
-}
-
 #[test]
-fn permission_card_and_history_agree_for_an_unappointed_agent_and_after_archival() {
+fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
     use crate::{cli::access::Access, storage::Db, workspace::home::NoEndingHome};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -205,12 +152,17 @@ fn permission_card_and_history_agree_for_an_unappointed_agent_and_after_archival
         INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
             VALUES ('s','codex','s','jsonl','s','work'),('alone','codex','alone','jsonl','alone',NULL);
     ").unwrap();
-    db.write().execute("INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES('profile',?1,'profile')",
-        [profile.to_str().unwrap()]).unwrap();
-    db.write().execute("INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES(?1,'profile','profile')",
-        [agent.to_string()]).unwrap();
-    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
-        VALUES ('review','codex','review','jsonl','review','profile')",[]).unwrap();
+    let path_id = agent::archive_path_id(&home, agent).unwrap();
+    db.write()
+        .execute(
+            "INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES(?1,?2,'profile')",
+            [&path_id, profile.to_str().unwrap()],
+        )
+        .unwrap();
+    db.write().execute("INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES(?1,'profile',?2)",
+        [agent.to_string(),path_id.clone()]).unwrap();
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+        VALUES ('review','codex','review','jsonl','review',?1,?2)",[&path_id,profile.to_str().unwrap()]).unwrap();
 
     let inspect = |id| session_permissions(&db, &home, id).unwrap();
     assert_eq!(inspect("s")["history_scope"], "project");
@@ -218,17 +170,17 @@ fn permission_card_and_history_agree_for_an_unappointed_agent_and_after_archival
     let card = inspect("review");
     assert_eq!(card["project_name"], "Reviewer");
     assert_eq!(card["history_scope"], "ordinary_projects");
-    assert_eq!(card["task_execution"], true);
-    assert_eq!(card["positions"], serde_json::json!([]));
+    assert_eq!(card["can_dispatch"], true);
+    assert!(card.get("positions").is_none());
     let access = Access::load(&db, &home, "review").unwrap();
     assert!(access.session_read("s"));
     assert!(!access.session_read("alone"));
-    assert!(!access.base_session_access("s"));
+    assert!(access.base_session_access("s"));
 
     crate::lifecycle::archive_session(&db, "review").unwrap();
     let card = inspect("review");
-    assert_eq!(card["history_scope"], "profile");
-    assert_eq!(card["task_execution"], false);
+    assert_eq!(card["history_scope"], "self");
+    assert_eq!(card["can_dispatch"], false);
     assert!(!Access::load(&db, &home, "review")
         .unwrap()
         .session_read("s"));

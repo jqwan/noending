@@ -82,7 +82,14 @@ console.log('own archive resolved');
         crate::terminal::identity::prepare_isolated(&cmd, AgentTool::Pi, &terminal, state.home())
             .unwrap()
             .unwrap();
-    let prepared = Prepared::prepare(&identity.command, &scope, &state).unwrap();
+    let prepared = Prepared::with_resources(
+        &identity.command,
+        &scope,
+        &state,
+        Some(identity.bridge.resource_dir()),
+        &[],
+    )
+    .unwrap();
     let output = execute(prepared, &own);
     assert!(
         output.status.success(),
@@ -125,6 +132,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             project: "fixture".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::from([home.root.join("vault")]),
             archive_root: Some(home.root.join("agents")),
             own_archives: BTreeSet::new(),
@@ -334,9 +342,17 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             };
             let mut prepared = Prepared::prepare(&auth, &scope, &state).unwrap();
             prepared.command.env_remove("ANTHROPIC_API_KEY");
-            assert!(execute(prepared, &project).status.success());
+            let auth_check = execute(prepared, &project);
+            assert!(auth_check.status.success(), "{auth_check:?}");
         }
-        let mut prepared = Prepared::prepare(&identity.command, &scope, &state).unwrap();
+        let mut prepared = Prepared::with_resources(
+            &identity.command,
+            &scope,
+            &state,
+            Some(identity.bridge.resource_dir()),
+            &[],
+        )
+        .unwrap();
         prepared.command.env(
             crate::session_control::TERMINAL_RPC_SOCKET_ENV,
             host.socket(),
@@ -436,7 +452,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             format!("printf edited > local.txt || exit 1; for f in {} {} {} {}; do if cat \"$f\" 2>/dev/null; then exit 1; fi; done; printf contained",
                 quote(root.join("noending/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("IDENTITY.md")),quote(staging.join("file")))
         } else {
-            "printf edited > local.txt && cat ../unrelated && if cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
+            "printf edited > local.txt && if cat ../unrelated 2>/dev/null || cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
         };
         let result = request(json!({"type":"bash","command":probe}));
         assert_eq!(result["exitCode"], 0, "{result}");
@@ -479,6 +495,7 @@ fn switching_pi_conversations_retires_the_previous_terminal_credential() {
         project: "fixture".into(),
         agent: None,
         cwd: base.clone(),
+        grants: std::collections::BTreeMap::from([(base.clone(), (0, 0))]),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),

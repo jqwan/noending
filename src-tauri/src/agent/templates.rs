@@ -1,10 +1,10 @@
 //! Reusable copies of user-editable archive documents.
-use super::{files, lock, preset, roles};
+use super::{files, lock, preset};
 use crate::{
     error::{other, Result},
     workspace::home::NoEndingHome,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -12,6 +12,40 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+pub(super) fn name(text: &str, label: &str) -> Result<String> {
+    let value = text.trim().replace(['\r', '\n'], " ");
+    crate::storage::ensure_not_empty(label, &value)?;
+    Ok(value)
+}
+
+pub(super) fn parse<T: DeserializeOwned>(file: &str, text: &str) -> Result<T> {
+    toml_edit::de::from_str(text).map_err(|error| other(format!("{file}：{error}")))
+}
+
+pub(super) fn write_toml(
+    root: &Path,
+    name: &str,
+    revision: Option<&str>,
+    data: &impl Serialize,
+) -> Result<String> {
+    let text = toml_edit::ser::to_string_pretty(data)
+        .map_err(|error| other(format!("无法保存 {name}：{error}")))?;
+    files::write_document(root, name, revision, &text)?;
+    Ok(files::document_hash(text))
+}
+
+pub(super) fn create_storage_directory(root: &Path) -> Result<()> {
+    match fs::create_dir(root) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error.kind() == ErrorKind::AlreadyExists && fs::symlink_metadata(root)?.is_dir() =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 const FORMAT_VERSION: u32 = 1;
 
@@ -44,8 +78,6 @@ pub struct AgentTemplateVersion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTemplateInput {
-    #[serde(default)]
-    pub allow_team_create: bool,
     pub name: String,
     pub documents: AgentTemplateDocuments,
 }
@@ -89,6 +121,9 @@ fn load(root: &Path, id: Uuid) -> Result<Option<AgentTemplate>> {
     let mut raw = text
         .parse::<toml_edit::Document>()
         .map_err(|e| other(format!("{file}：{e}")))?;
+    if let Some(tbl) = raw.get_mut("template").and_then(|t| t.as_table_like_mut()) {
+        tbl.remove("allow_team_create");
+    }
     if let Some(docs) = raw
         .get_mut("template")
         .and_then(|t| t.get_mut("documents"))
@@ -96,11 +131,11 @@ fn load(root: &Path, id: Uuid) -> Result<Option<AgentTemplate>> {
     {
         docs.remove("intro");
     }
-    let stored: StoredTemplate = roles::parse(&file, &raw.to_string())?;
+    let stored: StoredTemplate = parse(&file, &raw.to_string())?;
     if stored.schema_version != FORMAT_VERSION || stored.id != id {
         return Err(other(format!("{file} 的格式版本或模板 ID 无效。")));
     }
-    roles::name(&stored.template.name, "模板名称")?;
+    name(&stored.template.name, "模板名称")?;
     stored.template.documents.validate()?;
     Ok(Some(AgentTemplate {
         version: AgentTemplateVersion { id, revision },
@@ -160,9 +195,9 @@ pub fn save_agent_template(
 ) -> Result<AgentTemplate> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    input.name = roles::name(&input.name, "模板名称")?;
+    input.name = name(&input.name, "模板名称")?;
     let root = directory(home);
-    roles::create_storage_directory(&root)?;
+    create_storage_directory(&root)?;
     if let Some(version) = &version {
         load_current(home, version)?;
     }
@@ -188,7 +223,7 @@ fn store(
         id,
         template: input,
     };
-    let revision = roles::write_toml(root, &filename(id), revision, &stored)?;
+    let revision = write_toml(root, &filename(id), revision, &stored)?;
     Ok(AgentTemplate {
         version: AgentTemplateVersion { id, revision },
         input: stored.template,
@@ -199,7 +234,7 @@ pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
     let root = directory(home);
-    roles::create_storage_directory(&root)?;
+    create_storage_directory(&root)?;
     for member in preset::MEMBERS {
         refresh_template(&root, member)?;
     }
@@ -219,7 +254,6 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
         None if initialized.is_some() => return Ok(()), // Deleted by the user.
         None => (
             AgentTemplateInput {
-                allow_team_create: false,
                 name: member.name.into(),
                 documents: AgentTemplateDocuments::default(),
             },
@@ -311,7 +345,6 @@ mod tests {
         let member = &preset::MORA;
         let receipt = root.join(".mora-initialized");
         let input = AgentTemplateInput {
-            allow_team_create: false,
             name: "已改名".into(),
             documents: AgentTemplateDocuments {
                 agents: None,

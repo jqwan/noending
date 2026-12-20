@@ -95,14 +95,21 @@ pub struct IdentityBridge {
 }
 
 impl IdentityBridge {
-    fn new(state: Arc<Mutex<BridgeState>>, token: &str) -> Result<Self> {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(in crate::terminal) fn resource_dir(&self) -> &Path {
+        &self.resource_dir
+    }
+
+    fn new(state: Arc<Mutex<BridgeState>>) -> Result<Self> {
+        // The temporary root can be listed by another project. Never put
+        // the identity broker's bearer credential in its directory name.
         #[cfg(not(windows))]
-        let resource_dir = std::env::temp_dir().join(format!("noending-identity-{token}"));
+        let resource_dir =
+            std::env::temp_dir().join(format!("noending-identity-{}", crate::storage::new_id()));
         // Keep hook secrets below a separate boundary. Listing TEMP must
         // not disclose any session token.
         #[cfg(windows)]
         let (resource_dir, root_pin) = {
-            let _ = token;
             let root = windows_resource_root();
             std::fs::create_dir_all(&root)?;
             let pin = super::windows_acl::pin(&root, true)?;
@@ -221,7 +228,7 @@ fn prepare_with_hooks(
     let address = listener.local_addr()?;
     let token = crate::storage::new_id();
     let state = Arc::new(Mutex::new(BridgeState::default()));
-    let bridge = IdentityBridge::new(state.clone(), &token)?;
+    let bridge = IdentityBridge::new(state.clone())?;
 
     let mut environment = Vec::new();
     let args = match agent {
@@ -1684,7 +1691,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(BridgeState::default()));
-        let bridge = IdentityBridge::new(state.clone(), &crate::storage::new_id()).unwrap();
+        let bridge = IdentityBridge::new(state.clone()).unwrap();
         std::thread::spawn(move || {
             receive_events(
                 listener,
@@ -1788,7 +1795,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(BridgeState::default()));
-        let bridge = IdentityBridge::new(state.clone(), &crate::storage::new_id()).unwrap();
+        let bridge = IdentityBridge::new(state.clone()).unwrap();
         let path = bridge.resource_dir.join("123.json");
         write_record(&path, "before", "interactive");
         std::thread::spawn(move || {

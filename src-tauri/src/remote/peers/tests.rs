@@ -186,7 +186,7 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     b.exchange(&a);
     assert_eq!(b.status(), "read");
     let reply = &b.inbox()[0];
-    assert!(reply.id.starts_with("peer:user:"));
+    assert!(uuid(&reply.id));
     assert_eq!(reply.body, "reply");
     assert!(!b.db.has_unread_user_mail(&b.id).unwrap());
     assert_eq!(
@@ -464,8 +464,6 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
             &b.home,
             &b.id,
             crate::mailbox::Send {
-                task_id: None,
-                item_id: None,
                 session: address.clone(),
                 message: "request receipt".into(),
             },
@@ -642,4 +640,157 @@ fn explicit_share_never_exports_profile_details_or_private_session_titles() {
     );
     assert_eq!(renewed["sent"][0]["status"], "delivered");
     assert!(!renewed.to_string().contains("PRIVATE"));
+}
+
+#[test]
+fn link_replay_binds_the_exact_letter_and_local_wake_id() {
+    let (a, b, pair) = paired();
+    a.allow(&pair, true);
+    b.exchange(&a);
+    let queued = b.send("same text", false);
+    // Retries of a delivery are distinct authenticated HTTP rounds. Never
+    // weaken the transport's rejection of a repeated envelope.
+    let frame = store(&b.home, false, |s| {
+        let link = &mut s.links[0];
+        let cards = link
+            .shared
+            .iter()
+            .map(|(id, share)| Contact {
+                card: card(&b.db, id).unwrap().unwrap(),
+                generation: share.generation.clone(),
+            })
+            .collect();
+        Ok(serde_json::to_value(link.sync_frame(&b.db, cards)?)?)
+    })
+    .unwrap();
+    let fresh = std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    store(&a.home, true, |s| {
+                        s.links[0].apply_frame(&a.db, serde_json::from_value(frame.clone())?, None)
+                    })
+                    .unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|t| usize::from(t.join().unwrap()))
+            .sum::<usize>()
+    });
+    assert_eq!(fresh, 1);
+    let received = a.inbox().remove(0);
+    let source = queued["message_id"].as_str().unwrap();
+    assert!(uuid(source) && uuid(&received.id));
+    assert_ne!(received.id, source);
+    assert_eq!(received.remote_id.as_deref(), Some(source));
+    assert_eq!(received.peer_id.as_deref(), Some(pair.as_str()));
+    assert_eq!(received.origin, "remote_session");
+    assert!(can_wake(&a.home, &a.id, &received.id));
+    assert!(!can_wake(&a.home, &a.id, source));
+    let reopened = Db::open(&a.home.db_path).unwrap();
+    let job = b.outbound();
+    assert!(!incoming(&reopened, &a.home, HOST, &job.body).unwrap().1);
+    assert!(incoming(&reopened, &a.home, HOST, &job.body).is_err());
+    for (key, value) in [
+        ("body", json!("replacement")),
+        ("user", json!(true)),
+        ("to", json!(new_id())),
+        ("id", json!(new_id())),
+        ("seq", json!(2)),
+        ("reply_to", json!(new_id())),
+    ] {
+        let mut changed = frame.clone();
+        changed["Sync"]["letter"][key] = value;
+        let result = store(&a.home, true, |s| {
+            s.links[0].apply_frame(&reopened, serde_json::from_value(changed)?, None)
+        });
+        assert_eq!(result.unwrap_err().code, "request_conflict", "{key}");
+    }
+    assert_eq!(a.inbox().len(), 1);
+    assert!(a.db.mailbox_read(&a.id, &received.id[..8]).is_err());
+    let mut ack = store(&a.home, false, |s| {
+        Ok(serde_json::to_value(s.links[0].sync_frame(&a.db, vec![])?)?)
+    })
+    .unwrap();
+    assert_eq!(ack["Sync"]["receipts"][0]["id"], source);
+    ack["Sync"]["receipts"][0]["id"] = json!(new_id());
+    let mismatch = store(&b.home, true, |s| {
+        s.links[0].apply_frame(&b.db, serde_json::from_value(ack)?, None)
+    });
+    assert_eq!(mismatch.unwrap_err().code, "request_conflict");
+    assert_eq!(b.status(), "queued");
+    b.exchange(&a);
+    let reply = || {
+        enqueue_reply(
+            &a.db,
+            &a.home,
+            &a.id,
+            received.sender_session_id.as_ref().unwrap(),
+            "same reply",
+            source,
+        )
+        .unwrap()
+    };
+    let first = reply();
+    let second = reply();
+    assert_ne!(first["message_id"], second["message_id"]);
+    for _ in 0..3 {
+        b.exchange(&a);
+    }
+    let replies = b.inbox();
+    assert_eq!(replies.len(), 2);
+    assert_ne!(replies[0].id, replies[1].id);
+    assert!(replies
+        .iter()
+        .all(|r| uuid(&r.id) && r.reply_to.as_deref() == Some(source) && r.body == "same reply"));
+    assert!(enqueue_reply(
+        &a.db,
+        &a.home,
+        &a.id,
+        received.sender_session_id.as_ref().unwrap(),
+        "bad",
+        &received.id
+    )
+    .is_err());
+    a.allow(&pair, false);
+    assert!(!can_wake(&a.home, &a.id, &received.id));
+}
+
+#[test]
+fn identical_remote_ids_on_independent_links_do_not_share_receipts() {
+    let (a, b, first) = paired();
+    let c = Site::new("third");
+    let invite = a.issue();
+    let second = c.join(&invite)["pending"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.exchange(&a);
+    a.edit(json!({"type":"decide","id":second,"accept":true}));
+    c.exchange(&a);
+    c.edit(json!({"type":"decide","id":second,"accept":true}));
+    c.exchange(&a);
+    a.allow(&second, false);
+    c.allow(&second, false);
+    c.exchange(&a);
+    let source = b.send("one", false)["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.send("two", false);
+    store(&c.home, true, |s| {
+        s.links[0].sent[0].id = source.clone();
+        Ok(())
+    })
+    .unwrap();
+    b.exchange(&a);
+    c.exchange(&a);
+    let inbox = a.inbox();
+    assert_eq!(inbox.len(), 2);
+    assert_ne!(inbox[0].id, inbox[1].id);
+    assert_ne!(first, second);
+    assert_ne!(inbox[0].peer_id, inbox[1].peer_id);
+    assert!(inbox.iter().all(|r| r.remote_id.as_ref() == Some(&source)));
 }

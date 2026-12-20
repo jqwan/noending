@@ -1,10 +1,8 @@
-//! Exercise desktop appointment edits against the same scope used for a new
+//! Exercise project changes against the same scope used for a new
 //! terminal, resume, automatic wake and the ongoing process lease.
 use super::*;
 use crate::{
-    agent::{self, TeamEdit, TeamPositionKind},
-    storage::workspace::insert_workspace_path_conn,
-    workspace::wiring::WorkspaceLayer,
+    agent, storage::workspace::insert_workspace_path_conn, workspace::wiring::WorkspaceLayer,
 };
 use uuid::Uuid;
 
@@ -16,9 +14,6 @@ struct Workspace {
     archive: PathBuf,
     other: PathBuf,
     session: String,
-    chief: Uuid,
-    project_lead: Uuid,
-    task_lead: Uuid,
     _tmp: tempfile::TempDir,
 }
 
@@ -68,13 +63,6 @@ impl Workspace {
             updated_at: "now".into(),
         };
         db.upsert_project(&sample).unwrap();
-        crate::workspace::workstream::create_workstream(&db, "one", "", &[sample.id]).unwrap();
-        let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        let seat = |kind| {
-            let position = team.positions.iter().find(|p| p.kind == kind).unwrap();
-            assert!(position.members.is_empty());
-            position.role.version.id.parse().unwrap()
-        };
         Self {
             db,
             home,
@@ -83,9 +71,6 @@ impl Workspace {
             archive,
             other,
             session,
-            chief: seat(TeamPositionKind::Chief),
-            project_lead: seat(TeamPositionKind::ProjectLead),
-            task_lead: seat(TeamPositionKind::TaskLead),
             _tmp: tmp,
         }
     }
@@ -104,28 +89,6 @@ impl Workspace {
         .unwrap()
         .0
     }
-    fn edit(&self, edit: TeamEdit) -> agent::Team {
-        let version = agent::list_teams(&self.db, &self.home)
-            .unwrap()
-            .teams
-            .pop()
-            .unwrap()
-            .version;
-        agent::change_team(&self.db, &self.home, version, edit).unwrap()
-    }
-    fn appoint(&self, position_id: Uuid) {
-        self.edit(TeamEdit::Appoint {
-            agent_id: self.actor,
-            position_id,
-        });
-    }
-    #[cfg(target_os = "macos")]
-    fn dismiss(&self, position_id: Uuid) {
-        self.edit(TeamEdit::Dismiss {
-            agent_id: self.actor,
-            position_id,
-        });
-    }
     fn scope(&self) -> FileScope {
         FileScope::resolve(
             &self.db,
@@ -136,35 +99,10 @@ impl Workspace {
         )
         .unwrap()
     }
-    fn verify(&self, allowed: bool) {
-        let scope = self.scope();
-        assert_eq!(scope.agent, Some(self.actor));
-        assert_eq!(
-            scope,
-            FileScope::resolve(&self.db, &self.home, &self.archive, None, true).unwrap()
-        );
-        assert_eq!(!scope.denies(&self.home.db_path), allowed);
-        assert_eq!(!scope.denies(&self.other.canonicalize().unwrap()), allowed);
-        assert!(!scope.denies(&self.archive.canonicalize().unwrap()));
-        #[cfg(target_os = "macos")]
-        {
-            let file = agent::workspace_team_path(&self.home);
-            let before = std::fs::read(&file).unwrap();
-            macos::tests::check_project_files(&scope, &self.home, &self.other, allowed, allowed);
-            assert_eq!(std::fs::read(&file).unwrap(), before);
-        }
-        #[cfg(windows)]
-        assert_eq!(
-            scope
-                .windows_layout(&self.home.root.canonicalize().unwrap(), &[])
-                .unwrap(),
-            windows::Layout::Owner(self.actor)
-        );
-    }
 }
 
 #[test]
-fn unappointed_agent_can_start_and_resume_only_its_own_active_sessions() {
+fn agent_can_start_and_resume_only_its_own_active_sessions() {
     use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
     use serde_json::json;
     let w = Workspace::new();
@@ -257,152 +195,9 @@ fn unappointed_agent_can_start_and_resume_only_its_own_active_sessions() {
 }
 
 #[test]
-fn dispatch_uses_only_the_recipients_scope_and_cannot_replay_after_removal() {
-    use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
-    use serde_json::json;
+fn attached_paths_overlaps_and_archived_identities_never_borrow_identity() {
     let w = Workspace::new();
-    let target: Uuid = w
-        .other
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    w.appoint(w.chief);
-    assert!(w.scope().denies(&w.home.db_path));
-    let spec = StartAgentSession {
-        agent_id: target.to_string(),
-        tool: "codex".into(),
-        message: "核对交付范围".into(),
-    };
-    let call = |request: &str| {
-        dispatch_verified(
-            &w.home,
-            &w.db,
-            &w.session,
-            ControlCommand::StartAgent(spec.clone()),
-            Some(request),
-            |command| {
-                let ControlCommand::Start(options) = command else {
-                    panic!("unresolved request")
-                };
-                let path = Path::new(&options.cwd);
-                assert_eq!(
-                    path.canonicalize().unwrap(),
-                    w.other.canonicalize().unwrap()
-                );
-                #[cfg(windows)]
-                {
-                    // npm launchers run via cmd.exe. Check its real working
-                    // directory, not just the path in the dispatch record.
-                    use std::os::windows::process::CommandExt;
-                    let cmd = crate::adapters::AgentToolCommand {
-                        program: "cmd.exe".into(),
-                        args: vec!["/d".into(), "/c".into(), "cd".into()],
-                        cwd: Some(path.to_owned()),
-                    };
-                    let wrapped = crate::terminal::spawn::wrapped_command(&cmd, true);
-                    let args = wrapped.get_argv();
-                    let out = std::process::Command::new(&args[0])
-                        .args(&args[1..])
-                        .creation_flags(0x08000000)
-                        .output()
-                        .unwrap();
-                    assert!(out.status.success(), "{out:?}");
-                    let actual = String::from_utf8(out.stdout).unwrap();
-                    assert_eq!(
-                        Path::new(actual.trim()).canonicalize().unwrap(),
-                        w.other.canonicalize().unwrap()
-                    );
-                }
-                let scope = FileScope::resolve(&w.db, &w.home, path, None, false).unwrap();
-                assert_eq!(scope.agent, Some(target));
-                assert_eq!(scope.cwd, w.other.canonicalize().unwrap());
-                assert!(!scope.denies(&scope.cwd));
-                assert!(scope.denies(&w.home.db_path));
-                assert!(scope.denies(&w.archive));
-                #[cfg(target_os = "macos")]
-                macos::tests::check_project_files(&scope, &w.home, &w.archive, false, false);
-                let mut ordinary = serde_json::to_value(&options).unwrap();
-                assert!(ordinary.get("member_origin").is_none());
-                ordinary["member_origin"] =
-                    json!({"sender":w.session, "chief":w.actor, "recipient":target});
-                assert!(
-                    serde_json::from_value::<crate::session_control::StartSession>(ordinary)
-                        .is_err()
-                );
-                Ok(
-                    json!({"launch":{"terminal_id":"new-pty"},"binding":"pending","session_id":null}),
-                )
-            },
-        )
-    };
-    assert_eq!(call("not-a-member").unwrap_err().code, "permission_denied");
-    w.edit(TeamEdit::AddMember { agent_id: target });
-    assert_eq!(call("member").unwrap()["launch"]["terminal_id"], "new-pty");
-    let assigned = spec.prepare(&w.db, &w.home, &w.session).unwrap();
-    let mut raw = serde_json::to_value(&assigned).unwrap();
-    raw["action"] = json!("start");
-    let replay = serde_json::from_value(raw).unwrap();
-    assert_eq!(
-        dispatch_verified(
-            &w.home,
-            &w.db,
-            &w.session,
-            replay,
-            Some("plain"),
-            |_| panic!("ordinary start crossed into an archive")
-        )
-        .unwrap_err()
-        .code,
-        "permission_denied"
-    );
-    w.edit(TeamEdit::RemoveMember { agent_id: target });
-    assert_eq!(call("member").unwrap_err().code, "permission_denied");
-    w.edit(TeamEdit::AddMember { agent_id: target });
-    #[cfg(unix)]
-    {
-        let saved = w.other.with_extension("saved");
-        std::fs::rename(&w.other, &saved).unwrap();
-        std::os::unix::fs::symlink(&w.archive, &w.other).unwrap();
-        assert_eq!(call("redirected").unwrap_err().code, "permission_denied");
-        std::fs::remove_file(&w.other).unwrap();
-        std::fs::rename(&saved, &w.other).unwrap();
-    }
-    w.db.write()
-        .execute(
-            "UPDATE sessions SET archived_at='now' WHERE id=?",
-            [&w.session],
-        )
-        .unwrap();
-    assert_eq!(call("member").unwrap_err().code, "permission_denied");
-}
 
-#[test]
-fn changing_positions_never_expands_archive_access() {
-    let w = Workspace::new();
-    let mut previous = None;
-    for id in [w.chief, w.project_lead, w.task_lead] {
-        if let Some(from) = previous {
-            w.edit(TeamEdit::Transfer {
-                agent_id: w.actor,
-                from_position_ids: vec![from],
-                to_position_id: id,
-            });
-        } else {
-            w.appoint(id)
-        }
-        assert!(w.scope().denies(&w.home.db_path), "{id}");
-        w.verify(false);
-        previous = Some(id);
-    }
-}
-
-#[test]
-fn attached_paths_overlaps_and_archived_identities_never_borrow_positions() {
-    let w = Workspace::new();
-    w.appoint(w.chief);
     let full = w.scope();
     assert!(full.denies(&w.home.db_path));
     let sibling = w.home.root.join("attached");
@@ -414,16 +209,9 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_positions() {
     let resolve = |path: &Path, session: Option<&str>| {
         FileScope::resolve(&w.db, &w.home, path, session, false)
     };
-    for scope in [
-        resolve(&sibling, None),
-        resolve(&sibling, Some(&ordinary)),
-        resolve(&w.home.root, None),
-    ] {
-        let scope = scope.unwrap();
-        assert!(scope.agent.is_none());
-        assert!(scope.denies(&w.home.db_path));
-        assert!(scope.denies(&w.archive.canonicalize().unwrap()));
-    }
+    assert!(resolve(&sibling, None).is_err());
+    assert!(resolve(&sibling, Some(&ordinary)).is_err());
+    assert!(resolve(&w.home.root, None).is_err());
     let resume = |path: &Path| resolve(path, Some(&w.session));
     assert!(resume(&sibling).is_err());
     assert!(resume(&w.other).is_err());
@@ -473,14 +261,14 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_positions() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn role_changes_keep_the_pty_but_archiving_its_identity_stops_it() {
+fn archiving_its_identity_stops_it() {
     use crate::{
         adapters::AgentToolCommand,
         terminal::{spawn::PtyPair, Scrollback, TerminalRegistry, TerminalSummary},
     };
     use std::time::{Duration, Instant};
     let w = Workspace::new();
-    w.appoint(w.chief);
+
     let scope = w.scope();
     let id = crate::storage::new_id();
     let state = macos::tests::stage_at(
@@ -560,10 +348,10 @@ fn role_changes_keep_the_pty_but_archiving_its_identity_stops_it() {
                 Some(w.session.clone()),
             )
         });
-        w.dismiss(w.chief);
+
         std::thread::sleep(Duration::from_millis(700));
         assert!(registry.for_session(&w.session).is_some());
-        w.appoint(w.chief);
+
         assert!(scope.retains(&w.scope()));
         w.db.write()
             .execute(
@@ -582,4 +370,158 @@ fn role_changes_keep_the_pty_but_archiving_its_identity_stops_it() {
         libc::kill(pid as i32, 0) == -1
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }));
+}
+
+impl Workspace {
+    fn roots(&self) -> [PathBuf; 3] {
+        let parent = self.home.root.parent().unwrap();
+        let p = parent.join("P");
+        let linked = parent.join("linked");
+        let q = p.join("Q");
+        for path in [&q, &linked] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let tx = self.db.write();
+        tx.execute(
+            "INSERT INTO projects(id,name,created_at,updated_at) VALUES('q','Q','now','now')",
+            [],
+        )
+        .unwrap();
+        for (path, id) in [(&p, "ordinary"), (&linked, "ordinary"), (&q, "q")] {
+            insert_workspace_path_conn(&tx, path.to_str().unwrap(), id).unwrap();
+        }
+        [p, linked, q]
+    }
+}
+
+#[test]
+fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
+    use crate::cli::access::Access;
+    let w = Workspace::new();
+    let [p, linked, q] = w.roots();
+    let ordinary = Workspace::add_session(&w.db, &p);
+    let same = Workspace::add_session(&w.db, &linked);
+    let foreign = Workspace::add_session(&w.db, &q);
+    let sibling = Workspace::add_session(&w.db, &w.archive);
+    let private = Workspace::add_session(&w.db, &w.other);
+    let task = crate::storage::new_id();
+    {
+        let tx = w.db.write();
+        tx.execute(
+            "INSERT INTO workstreams(id,title,owner_agent_id,lead_session_id,created_at,updated_at)
+        VALUES(?1,'shared-marker',?2,?3,'now','now')",
+            [&task, &w.actor.to_string(), &w.session],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO workstream_projects VALUES(?1,'ordinary'),(?1,'q')",
+            [&task],
+        )
+        .unwrap();
+    }
+    let access = |id: &str| Access::load(&w.db, &w.home, id).unwrap();
+    let card = |id: &str| {
+        serde_json::to_string(
+            &agent::public_card(&w.db, &w.home, w.actor, id, None)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let a = access(&ordinary);
+    assert!(a.session_read(&same) && a.task_details(&task) && a.can_edit_documents(&task));
+    assert!(!a.session_read(&foreign) && !a.session_read(&w.session) && !a.manages_task(&task));
+    assert!(!card(&ordinary).contains("shared-marker"));
+    assert!(card(&sibling).contains("shared-marker"));
+    let lead = access(&w.session);
+    assert!(lead.session_read(&sibling) && lead.session_read(&foreign) && lead.manages_task(&task));
+    assert!(!lead.session_read(&private) && !access(&sibling).manages_task(&task));
+    w.db.write()
+        .execute(
+            "UPDATE workstreams SET lead_session_id=?1 WHERE id=?2",
+            [&sibling, &task],
+        )
+        .unwrap();
+    assert!(!access(&w.session).manages_task(&task) && access(&sibling).manages_task(&task));
+    w.db.write()
+        .execute(
+            "DELETE FROM workstream_projects WHERE project_id='ordinary'",
+            [],
+        )
+        .unwrap();
+    assert!(!access(&ordinary).task_details(&task) && !access(&ordinary).can_edit_documents(&task));
+    assert!(access(&foreign).task_details(&task));
+    std::fs::rename(&w.archive, w.archive.with_extension("gone")).unwrap();
+    assert!(!access(&sibling).active_agent && !access(&sibling).manages_task(&task));
+}
+
+#[test]
+fn nested_foreign_roots_and_replacements_revoke_file_access() {
+    let w = Workspace::new();
+    let [p, linked, q] = w.roots();
+    let ordinary = Workspace::add_session(&w.db, &p);
+    let resolve = || FileScope::resolve(&w.db, &w.home, &p, Some(&ordinary), true).unwrap();
+    let local = resolve();
+    let all = w.scope();
+    assert!(!local.denies(&linked) && local.denies(&q) && local.denies(&w.archive));
+    assert!(
+        !all.denies(&linked)
+            && !all.denies(&q)
+            && all.denies(&w.other)
+            && all.denies(&w.home.db_path)
+    );
+    #[cfg(target_os = "macos")]
+    {
+        use crate::adapters::AgentToolCommand;
+        let peer_hook = p.join(format!("noending-identity-{}", crate::storage::new_id()));
+        std::fs::create_dir(&peer_hook).unwrap();
+        std::fs::write(peer_hook.join("secret"), "peer").unwrap();
+        let alias = p.join("alias");
+        std::os::unix::fs::symlink(&q, &alias).unwrap();
+        std::fs::write(q.join("secret"), "protected").unwrap();
+        let state = macos::tests::stage_at(
+            w.home
+                .root
+                .join("terminal-state")
+                .join(crate::storage::new_id()),
+            AgentTool::Codex,
+        );
+        let cmd = AgentToolCommand {
+            program: "/bin/sh".into(),
+            cwd: Some(p.clone()),
+            args: vec![
+                "-c".into(),
+                r#"
+              echo ok > allowed && echo ok > "$1/allowed" || exit 2
+              for name in Q/secret alias/secret "$2/IDENTITY.md" "$3/secret"; do
+                if ( : <"$name" ) 2>/dev/null; then exit 3; fi
+                if ( : >>"$name" ) 2>/dev/null; then exit 4; fi
+              done
+              exit 0
+            "#
+                .into(),
+                "scope".into(),
+                linked.to_string_lossy().into(),
+                w.archive.to_string_lossy().into(),
+                peer_hook.to_string_lossy().into(),
+            ],
+        };
+        let result =
+            macos::tests::execute(macos::Prepared::prepare(&cmd, &local, &state).unwrap(), &p);
+        assert!(result.status.success(), "{result:?}");
+    }
+    std::fs::rename(&linked, linked.with_extension("old")).unwrap();
+    std::fs::create_dir(&linked).unwrap();
+    assert!(!local.retains(&resolve()) && !all.retains(&w.scope()));
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(&w.other, &linked).unwrap();
+        assert!(resolve().denies(&linked) && w.scope().denies(&w.other));
+    }
+    let before = w.scope();
+    w.db.write()
+        .execute("UPDATE projects SET visibility='archived' WHERE id='q'", [])
+        .unwrap();
+    assert!(!before.retains(&w.scope()) && w.scope().denies(&q));
 }

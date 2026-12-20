@@ -7,7 +7,7 @@ use crate::{
     domain::{AgentTool, Session, WorkspacePath},
     error::{AppError, Result},
     storage::Db,
-    workspace::{home::NoEndingHome, path_identity_of, task_space},
+    workspace::{home::NoEndingHome, path_identity_of},
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -44,15 +44,21 @@ pub(crate) fn valid_contact_directory(
     home: &NoEndingHome,
     session: &str,
 ) -> Result<bool> {
-    let Some((cwd, path_id)) = conn
+    let Some((cwd, path_id, owner)) = conn
         .query_row(
-            "SELECT s.cwd,s.workspace_path_id FROM sessions s
+            "SELECT s.cwd,s.workspace_path_id,a.agent_id FROM sessions s
         JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
         JOIN projects p ON p.id=a.project_id
         JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
         WHERE s.id=?1 AND s.archived_at IS NULL AND p.visibility='normal'",
             [session],
-            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
         )
         .optional()?
     else {
@@ -61,6 +67,12 @@ pub(crate) fn valid_contact_directory(
     let Some(path) = crate::storage::workspace::get_workspace_path_conn(conn, &path_id)? else {
         return Ok(false);
     };
+    let Ok(owner) = Uuid::parse_str(&owner) else {
+        return Ok(false);
+    };
+    if path_id != profiles::archive_path_id(home, owner)? || cwd.is_none() {
+        return Ok(false);
+    }
     Ok(profiles::validate_directory(home, &path)
         .is_ok_and(|root| contact_cwd_matches(cwd.as_deref(), &path_id, &root)))
 }
@@ -160,28 +172,22 @@ fn work(
     conn: &Connection,
     access: &Access,
     path: &WorkspacePath,
-    leads: Vec<(String, String)>,
+    agent: Uuid,
 ) -> Result<HashMap<String, Vec<ContactTask>>> {
-    // One query per card. Pending invitations are not work the recipient has taken on.
+    if !access.active_agent {
+        return Ok(HashMap::new());
+    }
+    // Only current ownership is public work. Dispatches never turn into
+    // local appointments or expose the text of a private instruction.
     let mut stmt = conn.prepare(
-        "WITH owners(task_id,session_id) AS (
-           SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?1)
-         ), current_items AS (
-           SELECT i.task_id,f.executor_id,i.id,i.title,f.status FROM task_item_flow f
-           JOIN task_items i ON i.id=f.item_id JOIN sessions s ON s.id=f.executor_id
-           WHERE s.workspace_path_id=?2 AND s.archived_at IS NULL
-             AND f.status NOT IN ('completed','cancelled')
-         ), work AS (
-           SELECT * FROM owners UNION SELECT task_id,executor_id FROM current_items
-         )
-         SELECT work.session_id,w.id,w.title,o.session_id IS NOT NULL,i.id,i.title,i.status
-         FROM work JOIN workstreams w ON w.id=work.task_id
-         LEFT JOIN task_flow t ON t.task_id=w.id
-         LEFT JOIN owners o ON o.task_id=w.id AND o.session_id=work.session_id
-         LEFT JOIN current_items i ON i.task_id=w.id AND i.executor_id=work.session_id
-         WHERE w.visibility='normal' AND coalesce(t.status,'pending') NOT IN ('completed','cancelled')
-         ORDER BY work.session_id,w.updated_at DESC,w.id,i.id")?;
-    let mut rows = stmt.query(rusqlite::params![serde_json::to_string(&leads)?, path.id])?;
+        "SELECT w.lead_session_id,w.id,w.title,1,i.id,i.title,i.status
+        FROM workstreams w JOIN sessions s ON s.id=w.lead_session_id
+        LEFT JOIN task_items i ON i.task_id=w.id AND i.status NOT IN ('completed','cancelled')
+        WHERE w.owner_agent_id=?1 AND s.workspace_path_id=?2 AND s.archived_at IS NULL
+        AND w.visibility='normal' AND w.status NOT IN ('completed','cancelled')
+        ORDER BY w.lead_session_id,w.updated_at DESC,w.id,i.id",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![agent.to_string(), path.id])?;
     let mut result: HashMap<String, Vec<ContactTask>> = HashMap::new();
     while let Some(row) = rows.next()? {
         let id: String = row.get(1)?;
@@ -241,10 +247,6 @@ pub(crate) fn public_card(
     let (status, specialty) = card::inspect(&root);
     result.revision = status.revision;
     result.specialty = specialty;
-    let team = super::list_teams_locked(db, home)?
-        .teams
-        .pop()
-        .ok_or_else(crate::cli::access::denied)?;
     let (sessions, access, mut tasks) = {
         let conn = db.read();
         let tx = conn.unchecked_transaction()?;
@@ -252,9 +254,8 @@ pub(crate) fn public_card(
         if sessions.is_empty() {
             return Ok(Some(result));
         }
-        let access = Access::for_contacts(&tx, caller, &team)?;
-        let leads = task_space::lead_sessions(&tx, &team, id, home)?;
-        let tasks = work(&tx, &access, &path, leads)?;
+        let access = Access::from_conn(&tx, home, caller)?;
+        let tasks = work(&tx, &access, &path, id)?;
         tx.commit()?;
         (sessions, access, tasks)
     };

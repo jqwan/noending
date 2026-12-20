@@ -72,7 +72,7 @@ pub(crate) fn session_agent_id_conn(
         [session],
         |row| {
             // Older writers could fold a vault cwd onto the archive's path
-            // ID. A stale ID must never grant the archive's appointments.
+            // ID. A stale ID must never grant the archive identity.
             #[cfg(target_os = "macos")]
             if let Some(cwd) = row.get::<_, Option<String>>(1)? {
                 let registered = row.get::<_, String>(2)?;
@@ -111,24 +111,6 @@ pub(crate) fn list_public_agents(
         .collect())
 }
 
-pub(crate) fn list_team_agents(db: &Db, home: &NoEndingHome) -> Result<Vec<TeamAgent>> {
-    let rows = repo::registered_agents(&db.read(), true)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| TeamAgent {
-            agent: Agent {
-                id: row.id,
-                name: row.name,
-            },
-            project_id: row.project_id,
-            archived: row.archived,
-            specialty: validated_archive_root(home, Path::new(&row.path))
-                .map(|root| card::inspect(&root).1)
-                .unwrap_or_default(),
-        })
-        .collect())
-}
-
 pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProfile>> {
     let rows = repo::registered_agents(&db.read(), true)?;
     Ok(rows
@@ -155,7 +137,7 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
         .collect())
 }
 
-/// Only operational hints for an active team member. No paths, personal
+/// Only operational hints for an the caller. No paths, personal
 /// content, hidden session identifiers or schedule details leave the host.
 pub(crate) fn health(
     db: &Db,
@@ -166,13 +148,7 @@ pub(crate) fn health(
     use crate::cli::access::denied;
     use serde_json::json;
     let id = uuid::Uuid::parse_str(raw).map_err(|_| denied())?;
-    if access.agent_id != Some(id)
-        && !(access.is_chief()
-            && super::list_teams(db, home)?
-                .teams
-                .iter()
-                .any(|t| t.member_ids.contains(&id)))
-    {
+    if !access.active_agent || access.agent_id != Some(id) {
         return Err(denied());
     }
     let (_, path) = project_archive_by_id(db, home, id)?
@@ -385,6 +361,7 @@ pub fn create_profile_with_roots(
         .map(|(_, project)| project)
 }
 
+#[cfg(test)]
 pub(crate) fn create_user_profile(
     db: &Db,
     home: &NoEndingHome,
@@ -393,38 +370,71 @@ pub(crate) fn create_user_profile(
     input: AgentProfileInput,
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
-    let _lock = lock(home)?;
-    let mut documents = AgentTemplateDocuments::default();
-    if let Some(template) = input.template {
-        let selected = uuid::Uuid::parse_str(&template.id)
-            .ok()
-            .and_then(|id| {
-                templates::load_current(
-                    home,
-                    &AgentTemplateVersion {
-                        id,
-                        revision: template.revision,
-                    },
-                )
-                .ok()
-            })
-            .filter(|t| t.input.allow_team_create)
-            .ok_or_else(|| other("模板未开放、已变更或不可用，请重新查询可用模板。"))?;
-        let approved = selected.input.documents;
-        documents.soul = approved.soul;
-        documents.specialty = approved.specialty;
-    }
-    if input.soul_md.is_some() {
-        documents.soul = input.soul_md;
-    }
-    if input.specialty.is_some() {
-        documents.specialty = input.specialty;
-    }
-    create_profile_locked(db, home, layer, roots, &input.name, documents, None)
+    let _guard = lock(home)?;
+    let mut docs = match input.template {
+        Some(version) => templates::load_current(home, &version)?.input.documents,
+        None => AgentTemplateDocuments::default(),
+    };
+    docs.specialty = input.specialty.or(docs.specialty);
+    docs.soul = input.soul_md.or(docs.soul);
+    create_profile_locked(db, home, layer, roots, &input.name, docs, None)
 }
 
-/// Install each starter once. Saved IDs survive name changes, removal from
-/// the team, archiving and deletion. A new workspace only appoints Mora.
+pub(crate) fn own_launch_target(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    target: uuid::Uuid,
+) -> Result<Option<(uuid::Uuid, String)>> {
+    let _guard = lock(home)?;
+    let actor = target;
+    {
+        let conn = db.read();
+        let tx = conn.unchecked_transaction()?;
+        if session_agent_id_conn(&tx, session)? != Some(actor)
+            || !valid_contact_directory(&tx, home, session)?
+        {
+            return Ok(None);
+        }
+        tx.commit()?;
+    }
+    let Some((project, path)) = project_archive_by_id(db, home, target)? else {
+        return Ok(None);
+    };
+    if project.visibility != "normal"
+        || path.project_id != project.id
+        || crate::workspace::path_identity_of(&path.canonical_path).as_deref()
+            != Some(path.id.as_str())
+    {
+        return Ok(None);
+    }
+    let Ok(root) = super::profiles::validate_directory(home, &path) else {
+        return Ok(None);
+    };
+    // canonicalize returns a verbatim path on Windows. cmd.exe treats that
+    // spelling as UNC and silently starts npm shims in the Windows directory.
+    #[cfg(windows)]
+    let root = {
+        let cwd = crate::platform::paths::normalize_external_path(&root);
+        if cwd.canonicalize()? != root {
+            return Ok(None);
+        }
+        cwd
+    };
+    Ok(root.to_str().map(|cwd| (actor, cwd.to_owned())))
+}
+
+pub(crate) fn active_agent(conn: &rusqlite::Connection, agent_id: uuid::Uuid) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
+          WHERE a.agent_id=?1 AND p.visibility='normal')",
+        [agent_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+/// One receipt covers both a new installation and a workspace that
+/// already had profiles. An empty receipt means deliberately skipped.
 pub fn prepare_preset_profiles(
     db: &Db,
     home: &NoEndingHome,
@@ -433,110 +443,28 @@ pub fn prepare_preset_profiles(
 ) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    migrate_mom(db, home)?;
-    let mut members = Vec::new();
-    let mut chief = None;
-    for member in preset::MEMBERS {
-        let key = member.setting();
-        let id = match db.get_setting(&key)? {
-            Some(receipt) if receipt.is_empty() => continue,
-            Some(receipt) => parse_preset_id(&receipt)?,
-            None => {
-                let Some(id) = install_member(db, home, layer, roots, member, &key)? else {
-                    continue;
-                };
-                id
-            }
-        };
-        let Some((project, _)) = project_archive_by_id(db, home, id)? else {
-            continue;
-        };
-        if member.key == preset::MORA.key {
-            chief = Some(id);
-        }
-        members.push(id);
-        let archive = registered_archive(&db.read(), home, &project.id)?;
-        if let Some((_, root)) = archive {
-            files::retire_soul(db, id, &root, true)?;
-            card::refresh_specialty(db, id, &root, member.specialty)?;
-        }
-    }
-    super::teams::prepare_workspace_team_locked(db, home, chief)?;
-    super::teams::seed_team_members_locked(db, home, &members)
-}
-
-fn parse_preset_id(value: &str) -> Result<uuid::Uuid> {
-    uuid::Uuid::parse_str(value).map_err(|_| other("预置智能体 ID 无效"))
-}
-
-fn install_member(
-    db: &Db,
-    home: &NoEndingHome,
-    layer: &WorkspaceLayer,
-    roots: &crate::skills::Roots,
-    member: &preset::Member,
-    key: &str,
-) -> Result<Option<uuid::Uuid>> {
-    // Mora has always been identified by its own installation receipt.
-    // The other four starters could previously have been set up manually.
-    if member.key != preset::MORA.key {
-        let agents = repo::registered_agents(&db.read(), true)?;
-        let mut matches = agents
-            .iter()
-            .filter(|a| a.name.eq_ignore_ascii_case(member.name));
-        if let Some(agent) = matches.next() {
-            let original = !agent.archived
-                && matches.next().is_none()
-                && registered_archive(&db.read(), home, &agent.project_id)?.is_some_and(
-                    |(id, root)| {
-                        id == agent.id && card::matches_old_starter(&root, member.previous_intro)
-                    },
-                );
-            // An empty receipt reserves a conflicting name without adopting
-            // that identity or resurrecting a starter after a later rename.
-            let id = original.then_some(agent.id);
-            db.set_setting(key, &id.map(|id| id.to_string()).unwrap_or_default())?;
-            return Ok(id);
-        }
-    }
-    create_profile_locked(
-        db,
-        home,
-        layer,
-        roots,
-        member.name,
-        AgentTemplateDocuments {
-            heartbeat: Some(member.heartbeat()),
-            specialty: Some(member.specialty.into()),
-            ..Default::default()
-        },
-        Some(key),
-    )
-    .map(|(id, _)| Some(id))
-}
-
-fn migrate_mom(db: &Db, home: &NoEndingHome) -> Result<()> {
-    if db.get_setting(MORA_PRESET_ID)?.is_some() {
-        return Ok(());
-    }
-    if let Some(previous_id) = db.get_setting(PREVIOUS_MORA_PRESET_ID)? {
-        let id = parse_preset_id(&previous_id)?;
-        if let Some((project, _)) = project_archive_by_id(db, home, id)? {
-            if project.name.eq_ignore_ascii_case("Mom") {
-                project::rename_project_locked(db, home, &project.id, "Mora")?;
-            }
-        }
-        db.tx(|tx| {
-            tx.execute(
-                "INSERT INTO settings(key,value) VALUES(?1,?2)",
-                [MORA_PRESET_ID, &previous_id],
+    let member = &preset::MORA;
+    if db.get_setting(MORA_PRESET_ID)?.is_none() {
+        if db.get_setting(PREVIOUS_MORA_PRESET_ID)?.is_some()
+            || !repo::registered_agents(&db.read(), true)?.is_empty()
+        {
+            db.set_setting(MORA_PRESET_ID, "")?;
+        } else {
+            // The registration and receipt commit together.
+            create_profile_locked(
+                db,
+                home,
+                layer,
+                roots,
+                member.name,
+                AgentTemplateDocuments {
+                    heartbeat: Some(member.heartbeat()),
+                    specialty: Some(member.specialty.into()),
+                    ..Default::default()
+                },
+                Some(MORA_PRESET_ID),
             )?;
-            tx.execute(
-                "DELETE FROM settings WHERE key=?1",
-                [PREVIOUS_MORA_PRESET_ID],
-            )?;
-            Ok(())
-        })?;
+        }
     }
     Ok(())
 }
@@ -622,7 +550,7 @@ pub(crate) fn project_agent(
                 .ok_or_else(|| other("智能体档案目录未登记"))?;
             let root = Path::new(&path.canonical_path);
             Ok(ProjectAgentDetail {
-                files: card::inspect_project(db, home, root, agent_id, &project.name)?,
+                files: card::inspect_project(root, agent_id, &project.name)?,
                 id: agent_id,
                 workspace_path_id: id,
             })
@@ -648,7 +576,7 @@ pub fn update_profile(
         AgentPatch::Card { specialty } => edit(specialty)?,
         patch => files::save(&root, revision, patch)?,
     }
-    card::inspect_project(db, home, &root, id, &project.name)
+    card::inspect_project(&root, id, &project.name)
 }
 
 pub fn prepare_profile_files(
@@ -690,7 +618,7 @@ pub fn prepare_profile_files(
             path.git_kind.as_deref(),
         )?;
     }
-    card::inspect_project(db, home, &root, id, &project.name)
+    card::inspect_project(&root, id, &project.name)
 }
 
 /// Track publication separately from the recovery copy and SQLite commit.

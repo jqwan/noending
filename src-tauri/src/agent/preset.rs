@@ -5,18 +5,13 @@ use super::files::document_hash;
 use crate::{error::Result, storage::Db};
 use uuid::Uuid;
 
-/// Templates and first-run profiles share a catalogue. Only the saved agent
-/// ID links a profile to subsequent releases. Neither the title nor the text
-/// of a card confers any appointment.
+/// Receipts, never names, identify the originally installed profile.
 pub(super) struct Member {
     pub key: &'static str,
     pub name: &'static str,
     pub template_id: Uuid,
     pub specialty: &'static str,
     pub focus: &'static str,
-    // Exact public introduction of the original, manually provisioned starter.
-    // A matching name alone must never enroll or rewrite an existing agent.
-    pub previous_intro: &'static str,
 }
 
 impl Member {
@@ -35,44 +30,8 @@ pub(super) const MORA: Member = Member {
     template_id: uuid::uuid!("d1d885db-10e2-43f8-9763-755353ba767f"),
     specialty: "组织协作、需求分析、智能体设计",
     focus: "看一眼手上几件事的交接处。有没有人等着一个决定，或者两边都以为对方会接手？有的话，找当事人把下一步说清。",
-    previous_intro: "9de46507f642d1f1dbb5b0b3f2af8a1fbdec95cab0d0c39ab404fd5ecaa1987c",
 };
-
-pub(super) const MEMBERS: &[Member] = &[
-    MORA,
-    Member {
-        key: "ned",
-        name: "Ned",
-        template_id: uuid::uuid!("18de9ee1-e356-4d36-9599-98f39445d5ea"),
-        specialty: "软件工程、功能开发、工程交付",
-        focus: "回看手头还没交付的改动。有没有做了一半的修复，或者已经改完却还没走过一遍的使用步骤？优先补上影响交付的那一步。",
-        previous_intro: "18f7580452513e7cc48f032453109c06806df3622be8619b2d1d47ec7573a10e",
-    },
-    Member {
-        key: "tet",
-        name: "Tet",
-        template_id: uuid::uuid!("94f7938e-970b-488b-91c5-286579e1e9c0"),
-        specialty: "系统架构、技术选型、疑难问题分析",
-        focus: "留意已有方案里最影响结果的假设。新证据有没有推翻它？若有，说明会影响哪个决定，以及怎样用一次小实验验证。",
-        previous_intro: "e38228711d654f65c4c51e3e7a62d09c810a14c93c51411bfbd54a6ccc6264af",
-    },
-    Member {
-        key: "iris",
-        name: "Iris",
-        template_id: uuid::uuid!("155ad358-dfdf-45c4-8d35-26edfea9f284"),
-        specialty: "产品设计、交互设计、视觉与可用性",
-        focus: "从最近的反馈里找一个让人停顿的瞬间。若同一步又让人找不到入口或反复确认，记下当时的目标和具体卡点。",
-        previous_intro: "fafa51c9dd9be794e06bdca7ff849b6de5a94a51855abe540d2f7e3f01945323",
-    },
-    Member {
-        key: "quinn",
-        name: "Quinn",
-        template_id: uuid::uuid!("84552003-3414-4167-be13-93b8f803fab3"),
-        specialty: "测试设计、缺陷复现、质量验收",
-        focus: "对照约定的验收条件和已有证据。哪一项只在模拟环境通过，哪一个原故障还没复测？先指出最可能影响结论的缺口。",
-        previous_intro: "c0e38040f4ef83fa02f5acce4939eb5ec5168f557e0850335903e7ea2b34f67c",
-    },
-];
+pub(super) const MEMBERS: &[Member] = &[MORA];
 
 /// Compare text across LF and CRLF checkouts. Writers still verify the exact
 /// revision of the whole file, including line endings and user-owned sections.

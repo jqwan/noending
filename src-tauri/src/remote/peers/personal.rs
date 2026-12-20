@@ -138,6 +138,7 @@ pub(super) fn enqueue(
     to: &str,
     message: &str,
     user: bool,
+    reply_to: Option<&str>,
 ) -> CliResult<Option<Value>> {
     if !exists(home) {
         return Ok(None);
@@ -149,7 +150,7 @@ pub(super) fn enqueue(
         if !c.link.online() {
             return Err(denied());
         }
-        queue(db, &mut c.link, session, to, message, user).map(Some)
+        queue(db, &mut c.link, session, to, message, user, reply_to).map(Some)
     })
 }
 
@@ -173,13 +174,16 @@ pub(in crate::remote) fn label_inbox(home: &NoEndingHome, page: &mut Value) {
     };
     if !items
         .iter()
-        .any(|m| m["id"].as_str().is_some_and(|s| s.starts_with("peer:")))
+        .any(|m| matches!(m["origin"].as_str(), Some("remote_user" | "remote_session")))
         || !exists(home)
     {
         return;
     }
     let _ = channels(home, false, |all| {
         for m in items {
+            if !matches!(m["origin"].as_str(), Some("remote_user" | "remote_session")) {
+                continue;
+            }
             if let Some(c) = m["sender_session_id"]
                 .as_str()
                 .and_then(|s| resolve(all, s))
@@ -631,7 +635,7 @@ mod tests {
         assert_eq!(b.db.mailbox_unread(&b.session).unwrap(), 1);
         let msg = b.read();
         assert_eq!(msg["sender_authority"]["kind"], "remote_session");
-        assert_eq!(msg["sender_authority"]["current_positions"], json!([]));
+        assert!(msg["sender_authority"].get("current_positions").is_none());
         assert_eq!(msg["sender_authority"]["remote_session_id"], a.session);
         assert_eq!(msg["remote_contact"]["title"], "alpha");
         assert_eq!(
@@ -663,6 +667,8 @@ mod tests {
         assert!(!a.pull(&b));
         assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
         assert_eq!(a.read()["body"], "reply");
+        assert_eq!(a.read()["reply_to"], sent["message_id"]);
+        assert_ne!(a.read()["id"], sent["message_id"]);
         assert_eq!(a.read()["sender_session_id"], address);
         assert_eq!(a.routes()["sent"][0]["message_id"], sent["message_id"]);
         assert_eq!(a.routes()["sent"][0]["status"], "read");

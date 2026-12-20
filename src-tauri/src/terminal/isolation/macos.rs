@@ -54,9 +54,26 @@ const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const PROFILE: &str = r##"
 (version 1)
 (allow default)
+(deny file-read* file-write* file-map-executable)
+(allow file-read* file-map-executable
+ (subpath "/System") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/usr/libexec")
+ (subpath "/usr/share") (subpath "/usr/sbin") (subpath "/bin") (subpath "/sbin")
+ (subpath "/private/etc") (literal "/private/var/select/sh") (subpath "/private/var/db/timezone")
+ (subpath "/Library/Developer") (subpath "/Library/Apple") (subpath "/Library/Preferences")
+ (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt")
+ (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read* (literal "/") (literal "/etc") (literal "/dev"))
+(allow file-read-metadata (literal "/dev") (literal "/usr")
+  (literal "/private") (literal "/private/tmp") (literal "/tmp") (literal "/var"))
+(allow file-read* file-write* (literal "/dev/null") (literal "/dev/tty")
+  (literal "/dev/zero") (subpath "/dev/fd") (regex #"^/dev/ttys[0-9]+$"))
+"##;
+// Keep the host's control rules last, even when a project is a parent of TEMP.
+const CONTROL_RULES: &str = r##"
 ; Private staging must remain inaccessible even to a process started before the move.
 (deny file-read* file-write* file-map-executable (regex #"/\.access/noending-move-[0-9a-f-]+(/|$)"))
 ; The host owns the identity broker and transcript admission records.
+(deny file-read* file-write* file-map-executable (regex #"/noending-identity-[0-9a-f-]+(/|$)"))
 (deny file-write* (regex #"^/private/tmp/ne-terminal-[0-9a-f-]+(/|$)"))
 "##;
 
@@ -322,7 +339,10 @@ impl NativeState {
                     .map(|s| &s.root)
                     .unwrap_or(&self.tool_home),
             ),
-            AgentTool::ClaudeCode => command.env("CLAUDE_CONFIG_DIR", &self.tool_home),
+            AgentTool::ClaudeCode => {
+                command.env("CLAUDE_CONFIG_DIR", &self.tool_home);
+                command.env("CLAUDE_CODE_TMPDIR", self.base.join("tmp"));
+            }
             _ => (),
         };
     }
@@ -1108,11 +1128,151 @@ fn rule(output: &mut String, operation: &str, filter: &str, path: &Path) -> Resu
     Ok(())
 }
 
+const READ: &str = "allow file-read* file-map-executable";
+const WRITE: &str = "allow file-read* file-write* file-map-executable";
+
+fn grant(profile: &mut String, root: &Path, access: &str) -> Result<()> {
+    for p in root.ancestors().skip(1) {
+        rule(profile, "allow file-read-metadata", "literal", p)?;
+    }
+    rule(
+        profile,
+        access,
+        if root.is_dir() { "subpath" } else { "literal" },
+        root,
+    )
+}
+
+fn runtime_access(
+    profile: &mut String,
+    state: &NativeState,
+    program: &Path,
+    paths: &[PathBuf],
+) -> Result<()> {
+    grant(profile, program, READ)?;
+    // npm wrappers load their package and platform binary relative to the
+    // entry point. Never grant arbitrary PATH entries or the entire profile.
+    if let Some(modules) = program.ancestors().find(|p| p.ends_with("node_modules")) {
+        if let Some(package) = program
+            .strip_prefix(modules)
+            .ok()
+            .and_then(|x| x.iter().next())
+        {
+            grant(profile, &modules.join(package), READ)?;
+        }
+    }
+    for name in ["node", "git", "npm", "npx", "rg"] {
+        if let Some(tool) = paths
+            .iter()
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(name))
+            .find(|p| p.is_file())
+        {
+            grant(profile, &tool, READ)?;
+            let real = tool.canonicalize()?;
+            grant(profile, &real, READ)?;
+            if matches!(name, "npm" | "npx") && real.ends_with(format!("npm/bin/{name}-cli.js")) {
+                if let Some(npm) = real.parent().and_then(Path::parent) {
+                    grant(profile, npm, READ)?;
+                }
+            }
+        }
+    }
+    if let Some(store) = &state.store {
+        let root = match state.agent {
+            AgentTool::ClaudeCode => store.root.join("projects"),
+            _ => store.root.clone(),
+        };
+        if root.parent().is_none() || state.host_home.starts_with(&root) {
+            return Err(other("运行工具的数据目录范围过大。"));
+        }
+        grant(profile, &root, WRITE)?;
+        // Pi permits an explicit JSONL path outside its default sessions
+        // directory. Grant only the native record verified by Store::select.
+        if state.agent == AgentTool::Pi {
+            if let Some(selected) = store.selected().filter(|p| !p.starts_with(&root)) {
+                if !selected.symlink_metadata()?.is_file() || selected.canonicalize()? != selected {
+                    return Err(other("Pi 续接记录已变化。"));
+                }
+                rule(profile, WRITE, "literal", selected)?;
+            }
+        }
+    }
+    for name in [
+        "skills",
+        "plugins",
+        "prompts",
+        "agents",
+        "commands",
+        "themes",
+        "extensions",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "thread-writer-locks",
+    ] {
+        let link = state.tool_home.join(name);
+        if let Ok(raw) = link.read_link() {
+            if raw.is_absolute() && raw.canonicalize().ok().as_ref() == Some(&raw) {
+                grant(
+                    profile,
+                    &raw,
+                    if name == "thread-writer-locks" {
+                        WRITE
+                    } else {
+                        READ
+                    },
+                )?;
+            }
+        }
+    }
+    if state.agent == AgentTool::Pi {
+        if program.ends_with("bin/pi") {
+            let install = program
+                .parent()
+                .and_then(Path::parent)
+                .unwrap()
+                .join("install");
+            if install.join("current-version").is_file() && install.canonicalize()? == install {
+                grant(profile, &install, READ)?;
+            }
+        }
+        if let Ok(file) = state.tool_home.join("auth.json").read_link() {
+            grant(profile, &file, WRITE)?;
+            rule(profile, WRITE, "subpath", &file.with_extension("json.lock"))?;
+        }
+    }
+    if state.agent == AgentTool::Antigravity {
+        for path in [
+            "Library/Keychains",
+            ".agents/skills",
+            ".gemini/config/skills",
+            ".gemini/config/mcp_config.json",
+        ] {
+            if let Ok(source) = state.user_home.join(path).read_link() {
+                if source.is_absolute() && source.canonicalize().ok().as_ref() == Some(&source) {
+                    grant(profile, &source, READ)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Prepared {
+    #[cfg(test)]
     pub(in crate::terminal) fn prepare(
         cmd: &AgentToolCommand,
         scope: &FileScope,
         state: &NativeState,
+    ) -> Result<Self> {
+        Self::with_resources(cmd, scope, state, None, &[])
+    }
+    pub(in crate::terminal) fn with_resources(
+        cmd: &AgentToolCommand,
+        scope: &FileScope,
+        state: &NativeState,
+        hook: Option<&Path>,
+        files: &[PathBuf],
     ) -> Result<Self> {
         let executable = Path::new(&cmd.program).canonicalize()?;
         if !executable.is_file() {
@@ -1149,6 +1309,26 @@ impl Prepared {
             }
         }
         path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+        runtime_access(&mut profile, state, &executable, &path)?;
+        if let Ok(ne) = crate::cli::executable() {
+            grant(&mut profile, &ne, READ)?;
+        }
+        grant(&mut profile, &std::env::current_exe()?, READ)?;
+        #[cfg(test)]
+        if let Some(ne) = std::env::var_os("NE_TEST_NE") {
+            grant(&mut profile, Path::new(&ne), READ)?;
+        }
+        let mut metadata = BTreeSet::new();
+        for root in scope.grants.keys() {
+            // Common ancestors only need one rule, even for hundreds of projects.
+            for parent in root.ancestors().skip(1) {
+                if !metadata.insert(parent) {
+                    break;
+                }
+                rule(&mut profile, "allow file-read-metadata", "literal", parent)?;
+            }
+            rule(&mut profile, WRITE, "subpath", root)?;
+        }
         for root in &scope.excluded {
             rule(
                 &mut profile,
@@ -1167,6 +1347,14 @@ impl Prepared {
             // Node checks the ancestors of its entry with lstat. Neither
             // listing all archives nor writing their parent is needed for it.
             rule(&mut profile, "allow file-read-metadata", "literal", root)?;
+        }
+        // Only this launch's staging area and the verified archive may
+        // be writable inside Home.
+        grant(&mut profile, &state.user_home, WRITE)?;
+        grant(&mut profile, &state.base.join("tmp"), WRITE)?;
+        for file in files {
+            rule(&mut profile, READ, "literal", file)?;
+            rule(&mut profile, "deny file-write*", "literal", file)?;
         }
         for root in &scope.own_archives {
             rule(
@@ -1204,7 +1392,12 @@ impl Prepared {
                     .map(Path::to_owned),
             );
         }
-        for root in scope.excluded.iter().chain(scope.archive_root.iter()) {
+        for root in scope
+            .excluded
+            .iter()
+            .chain(scope.archive_root.iter())
+            .chain(scope.grants.keys())
+        {
             parents.extend(
                 root.ancestors()
                     .skip(1)
@@ -1215,7 +1408,7 @@ impl Prepared {
         for parent in parents {
             rule(&mut profile, "deny file-write-unlink", "literal", &parent)?;
         }
-        // Keep grant records and team membership under desktop control,
+        // Keep control files under desktop control,
         // including during atomic replacement of a grant.
         let launch_parent = state
             .base
@@ -1395,6 +1588,12 @@ impl Prepared {
                 serde_json::to_string(value)?
             ));
         }
+        profile.push_str(CONTROL_RULES);
+        if let Some(hook) = hook {
+            let hook = hook.canonicalize()?;
+            grant(&mut profile, &hook, READ)?;
+            rule(&mut profile, "deny file-write*", "subpath", &hook)?;
+        }
         // sandbox-exec reports profile/OS failures before the CLI can execute.
         let capability = Command::new(SANDBOX)
             .args(["-p", &profile, "/usr/bin/true"])
@@ -1462,6 +1661,7 @@ impl Prepared {
             command.args(&cmd.args);
         }
         command.env("PATH", path);
+        command.env("TMPDIR", state.base.join("tmp"));
         if command.get_env("LANG").is_none() {
             command.env("LANG", "en_US.UTF-8");
         }
@@ -1699,6 +1899,8 @@ pub(super) mod tests {
                 .join(crate::storage::new_id()),
             AgentTool::Codex,
         );
+        let mut state = state;
+        state.host_home = home.root.join("mock-user");
         let login = state
             .host_home
             .join("Library/LaunchAgents/app.noending.desktop.background.plist");
@@ -1738,7 +1940,7 @@ pub(super) mod tests {
                 own=$PWD
                 cd "$1/agents" || exit 11
                 if /bin/ls -1 >/dev/null 2>&1; then [ "$3" = yes ] || exit 12; else [ "$3" = no ] || exit 34; fi
-                printf ok > "$1/data-sibling" || exit 13
+                if (printf ok > "$1/data-sibling") 2>/dev/null; then exit 13; fi
                 if /bin/ls "$1/data" >/dev/null 2>&1; then [ "$3" = yes ] || exit 21; else [ "$3" = no ] || exit 22; fi
                 if ( printf ok > "$1/data/backups/new-$$" ) 2>/dev/null; then [ "$3" = yes ] || exit 23; else [ "$3" = no ] || exit 24; fi
                 probe() {
@@ -1775,8 +1977,8 @@ pub(super) mod tests {
                 for path in "$6" "$7" "${7%/*}/.home.json.writing" "$1/runtime/stop-on-window-close" "$1/.access/background.lock"; do
                     if ( : 3<>"$path" ) 2>/dev/null; then exit 27; fi
                 done
-                printf ok > "${6%/*}/other.plist" || exit 28
-                printf ok > "${7%/*}/other.json" || exit 29
+                if (printf ok > "${6%/*}/other.plist") 2>/dev/null; then exit 28; fi
+                if (printf ok > "${7%/*}/other.json") 2>/dev/null; then exit 29; fi
                 exit 0
             "#.into(), "fixture".into(),home.root_str(),peer.to_string_lossy().into_owned(),
             (if database {"yes"} else {"no"}).into(), (if archives {"yes"} else {"no"}).into(), (if scope.agent.is_some() {"yes"} else {"no"}).into(),
@@ -1836,7 +2038,10 @@ pub(super) mod tests {
         }
     }
 
-    fn execute(prepared: Prepared, cwd: &Path) -> std::process::Output {
+    pub(in crate::terminal::isolation) fn execute(
+        prepared: Prepared,
+        cwd: &Path,
+    ) -> std::process::Output {
         let argv = prepared.command.get_argv();
         let mut process = Command::new(&argv[0]);
         process.args(&argv[1..]).current_dir(cwd).env_clear();
@@ -1864,6 +2069,7 @@ pub(super) mod tests {
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::new(),
             archive_root: None,
             own_archives: BTreeSet::new(),
@@ -2077,6 +2283,7 @@ pub(super) mod tests {
                 project: "probe".into(),
                 agent: None,
                 cwd: root.join("project"),
+                grants: std::collections::BTreeMap::from([(root.join("project"), (0, 0))]),
                 excluded: BTreeSet::new(),
                 archive_root: None,
                 own_archives: BTreeSet::new(),
@@ -2544,6 +2751,7 @@ trust_level = "trusted"
             project: "one".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::from([home.root.join("vault")]),
             archive_root: None,
             own_archives: BTreeSet::new(),
@@ -2634,6 +2842,7 @@ send('initialize', {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{nam
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::from([root.join("private")]),
             archive_root: None,
             own_archives: BTreeSet::new(),
@@ -2734,6 +2943,7 @@ setInterval(()=>{},1000);
             project: "p".into(),
             agent: None,
             cwd: cwd.clone(),
+            grants: std::collections::BTreeMap::from([(cwd.clone(), (0, 0))]),
             excluded: BTreeSet::new(),
             archive_root: None,
             own_archives: BTreeSet::new(),
@@ -2850,6 +3060,7 @@ setInterval(()=>{},1000);
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::new(),
             archive_root: None,
             own_archives: BTreeSet::new(),
@@ -2952,6 +3163,10 @@ setInterval(()=>{},1000);
             cwd: archive.clone(),
             archive_root: Some(home.join("agents")),
             own_archives: BTreeSet::from([archive.clone()]),
+            grants: std::collections::BTreeMap::from([
+                (parent.clone(), (0, 0)),
+                (second.clone(), (0, 0)),
+            ]),
             excluded: BTreeSet::from([other_agent.clone(), database.clone(), other_link.clone()]),
         };
         let mut open = vec![
@@ -2961,11 +3176,11 @@ setInterval(()=>{},1000);
             parent.clone(),
             second,
             home.clone(),
+        ];
+        let mut blocked = vec![
             outside,
             native,
             parent.join("escape"),
-        ];
-        let mut blocked = vec![
             sibling,
             remote,
             database.clone(),
@@ -3007,6 +3222,7 @@ setInterval(()=>{},1000);
             project: "network".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::from([root.join("data")]),
             archive_root: Some(root.join("agents")),
             own_archives: BTreeSet::new(),
@@ -3048,6 +3264,7 @@ setInterval(()=>{},1000);
             project: "proxy-test".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::new(),
             archive_root: None,
             own_archives: BTreeSet::new(),
@@ -3117,6 +3334,7 @@ setInterval(()=>{},1000);
             project: "one".into(),
             agent: None,
             cwd: project.clone(),
+            grants: std::collections::BTreeMap::from([(project.clone(), (0, 0))]),
             excluded: BTreeSet::new(),
             archive_root: None,
             own_archives: BTreeSet::new(),

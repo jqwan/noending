@@ -106,6 +106,8 @@ pub(super) fn join(code: &str, name: String) -> CliResult<Link> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Letter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<String>,
     id: String,
     seq: u64,
     from: String,
@@ -117,6 +119,7 @@ pub(super) struct Letter {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Receipt {
+    id: String,
     seq: u64,
     status: Status,
 }
@@ -142,11 +145,6 @@ struct Request {
     round: u64,
     bootstrap: Option<String>,
     content: String,
-}
-
-fn incoming_id(l: &Link, m: &Letter) -> String {
-    let prefix = if m.user { "peer:user" } else { "peer" };
-    format!("{prefix}:{}:{}:{}", l.id, m.seq, m.id)
 }
 
 impl Link {
@@ -179,6 +177,7 @@ impl Link {
             .iter()
             .find(|m| m.status == Status::Queued)
             .map(|m| Letter {
+                reply_to: m.reply_to.clone(),
                 id: m.id.clone(),
                 seq: m.seq,
                 from: m.from.clone(),
@@ -190,7 +189,7 @@ impl Link {
         let mut receipts = vec![];
         let read = db.read();
         let mut marked = read.prepare(
-            "SELECT read_at IS NOT NULL FROM mailbox_messages WHERE id=? AND recipient_session_id=?"
+            "SELECT read_at IS NOT NULL FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND peer_id=? AND remote_id=? AND remote_seq=?"
         )?;
         for r in &mut self.received {
             if r.status == Status::Delivered
@@ -199,16 +198,22 @@ impl Link {
                     .get(&r.to)
                     .is_some_and(|g| g.generation == r.generation)
                 && marked
-                    .query_row([&r.id, &r.to], |row| row.get::<_, bool>(0))
+                    .query_row(
+                        rusqlite::params![r.id, r.to, self.id, r.remote_id, r.seq],
+                        |row| row.get::<_, bool>(0),
+                    )
                     .optional()?
                     .unwrap_or(false)
             {
                 r.status = Status::Read;
             }
-            receipts.push(Receipt {
-                seq: r.seq,
-                status: r.status,
-            });
+            if let Some(id) = &r.remote_id {
+                receipts.push(Receipt {
+                    id: id.clone(),
+                    seq: r.seq,
+                    status: r.status,
+                });
+            }
         }
         Ok(Frame::Sync {
             cards,
@@ -260,7 +265,17 @@ impl Link {
                 self.linked = true;
                 self.contacts = contacts;
                 for r in receipts {
-                    if let Some(m) = self.sent.iter_mut().find(|s| s.seq == r.seq) {
+                    if !uuid(&r.id) || r.seq == 0 || r.status == Status::Queued {
+                        return Err(invalid());
+                    }
+                    if let Some(m) = self
+                        .sent
+                        .iter_mut()
+                        .find(|s| s.seq == r.seq || s.id == r.id)
+                    {
+                        if m.id != r.id || m.seq != r.seq {
+                            return Err(CliError::new("request_conflict", "互联回执与原信不一致"));
+                        }
                         if (m.status == Status::Queued && r.status != Status::Queued)
                             || (m.status == Status::Delivered && r.status == Status::Read)
                         {
@@ -286,13 +301,28 @@ impl Link {
                         || !uuid(&m.generation)
                         || !body_ok(&m.body)
                         || m.seq == 0
+                        || m.seq > i64::MAX as u64
+                        || m.reply_to.as_deref().is_some_and(|id| !uuid(id))
                     {
                         return Err(invalid());
                     }
-                    if m.seq > self.through {
-                        let id = incoming_id(self, &m);
+                    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&m)?));
+                    if let Some(old) = self
+                        .received
+                        .iter()
+                        .find(|r| r.seq == m.seq || r.remote_id.as_ref() == Some(&m.id))
+                    {
+                        if old.fingerprint.as_ref() != Some(&digest) {
+                            return Err(CliError::new(
+                                "request_conflict",
+                                "互联投递标识与原信不一致",
+                            ));
+                        }
+                    } else if m.seq > self.through {
                         let mut receipt = Received {
-                            id: id.clone(),
+                            id: None,
+                            remote_id: Some(m.id.clone()),
+                            fingerprint: Some(digest),
                             seq: m.seq,
                             to: m.to.clone(),
                             status: Status::Rejected,
@@ -307,12 +337,29 @@ impl Link {
                             .as_ref()
                             .or_else(|| self.shared.get(&m.to))
                             .filter(|g| {
-                                g.generation == m.generation && self.contacts.contains_key(&m.from)
+                                g.generation == m.generation
+                                    && self.contacts.contains_key(&m.from)
+                                    && m.reply_to.as_ref().is_none_or(|id| {
+                                        self.sent.iter().any(|sent| {
+                                            sent.id == *id
+                                                && sent.from == m.to
+                                                && sent.to == m.from
+                                                && sent.status != Status::Rejected
+                                        })
+                                    })
                             })
                         {
-                            if let Some(fresh) =
-                                db.accept_peer_mail(&id, &m.to, &self.address(&m.from), &m.body)?
-                            {
+                            if let Some((id, fresh)) = db.accept_peer_mail(
+                                &self.id,
+                                &m.id,
+                                m.seq,
+                                &m.to,
+                                &self.address(&m.from),
+                                &m.body,
+                                m.user,
+                                m.reply_to.as_deref(),
+                            )? {
+                                receipt.id = Some(id);
                                 inserted = fresh;
                                 receipt.status = Status::Delivered;
                                 receipt.wake = grant.wake;
@@ -326,6 +373,9 @@ impl Link {
                         if self.received.len() > HISTORY {
                             self.received.remove(0);
                         }
+                    } else {
+                        // Outside the receipt window we can no longer authenticate a retry.
+                        return Err(invalid());
                     }
                 }
             }

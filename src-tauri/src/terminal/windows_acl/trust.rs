@@ -147,7 +147,7 @@ fn read_decision(roots: &Roots, cwd: &Path, target: AgentTool) -> Option<Option<
 // Keep per-launch files alive for the same lifetime as the Windows binding.
 pub(super) struct Projection {
     _cwd: fs::File,
-    temp: Option<tempfile::TempDir>,
+    pub(super) temp: Option<tempfile::TempDir>,
 }
 
 impl Projection {

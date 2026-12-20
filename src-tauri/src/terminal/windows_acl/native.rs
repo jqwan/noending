@@ -34,7 +34,7 @@ struct Announced {
 /// The real app and the disposable Windows integration harness both use
 /// this path. No production launch accepts an externally supplied registry.
 pub(super) struct Admission {
-    bridge: IdentityBridge,
+    pub(super) bridge: IdentityBridge,
     selection: Selection,
     _root: File,
     proof: OnceLock<Proof>,

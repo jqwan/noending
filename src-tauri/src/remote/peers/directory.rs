@@ -1,13 +1,7 @@
 //! Extra contact information is available only on the same-account mail pull.
 //! It is descriptive, never an authority, sender, receiver or local task key.
 use super::*;
-use crate::{
-    agent::{self, TeamPositionKind},
-    domain::AgentTool,
-    terminal::TerminalSummary,
-    workspace::task_space,
-};
-use rusqlite::Connection;
+use crate::{agent, domain::AgentTool, terminal::TerminalSummary};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -18,19 +12,9 @@ pub(super) type Details = BTreeMap<String, Detail>;
 pub(super) struct Detail {
     agent_id: Uuid,
     specialty: String,
-    roles: Option<BTreeSet<Role>>,
     tool: AgentTool,
     state: State,
     last_activity_at: Option<String>,
-    work: Work,
-}
-
-#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum Role {
-    Chief,
-    ProjectLead,
-    TaskLead,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -44,28 +28,12 @@ enum State {
     Unknown,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Work {
-    lead_count: Option<u32>,
-    task_count: u32,
-    item_count: u32,
-    active_count: u32,
-    blocked_count: u32,
-    review_count: u32,
-}
-
 impl Detail {
     pub(super) fn valid(&self) -> bool {
         !self.agent_id.is_nil()
             && self.specialty.chars().count() <= 80
             && !self.specialty.chars().any(char::is_control)
             && self.last_activity_at.as_deref().is_none_or(valid_date)
-            && self.work.task_count <= self.work.item_count
-            && self.work.active_count as u64
-                + self.work.blocked_count as u64
-                + self.work.review_count as u64
-                == self.work.item_count as u64
     }
 }
 
@@ -73,63 +41,7 @@ fn valid_date(s: &str) -> bool {
     s.len() <= 64 && DateTime::parse_from_rfc3339(s).is_ok()
 }
 
-// No remote session has a local task_details scope. Aggregate only current
-// assignments, without selecting task names, item text or task identifiers.
-fn assignments(tx: &Connection) -> CliResult<BTreeMap<String, Work>> {
-    let mut stmt = tx.prepare(
-        "SELECT f.executor_id,count(DISTINCT i.task_id),count(*),
-                sum(f.status='active'),sum(f.status='blocked'),sum(f.status='review')
-         FROM task_item_flow f JOIN task_items i ON i.id=f.item_id
-         JOIN workstreams w ON w.id=i.task_id LEFT JOIN task_flow t ON t.task_id=w.id
-         WHERE w.visibility='normal' AND coalesce(t.status,'pending') NOT IN ('completed','cancelled')
-           AND f.executor_id IS NOT NULL AND f.status IN ('active','blocked','review')
-         GROUP BY f.executor_id",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get(0)?,
-            Work {
-                lead_count: None,
-                task_count: r.get(1)?,
-                item_count: r.get(2)?,
-                active_count: r.get(3)?,
-                blocked_count: r.get(4)?,
-                review_count: r.get(5)?,
-            },
-        ))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-fn roles(tx: &Connection, team: &agent::Team, id: Uuid) -> CliResult<BTreeSet<Role>> {
-    let mut roles = BTreeSet::new();
-    for seat in team.positions.iter().filter(|s| s.members.contains(&id)) {
-        let (role, sql) = match seat.kind {
-            TeamPositionKind::Chief => {
-                roles.insert(Role::Chief);
-                continue;
-            }
-            TeamPositionKind::ProjectLead => (
-                Role::ProjectLead,
-                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND visibility='normal')",
-            ),
-            TeamPositionKind::TaskLead => (
-                Role::TaskLead,
-                "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=? AND visibility='normal')",
-            ),
-            _ => continue,
-        };
-        if !roles.contains(&role)
-            && tx.query_row(sql, [&seat.target_id], |r| r.get::<_, bool>(0))?
-        {
-            roles.insert(role);
-        }
-    }
-    Ok(roles)
-}
-
-// A held native writer is evidence of presence only. Look up one exact
-// UUID in the host's configured Codex root, never a path from the sender.
+// Remote workspaces have no local task grants, even on the same account.
 fn external_state(tool: AgentTool, root: Option<&Path>, native: &str) -> State {
     if tool == AgentTool::Codex
         && uuid(native)
@@ -190,7 +102,6 @@ pub(super) fn read(
     let mut rows = stmt.query([])?;
     let mut profiles = BTreeMap::new();
     let states = live_states(terminals.unwrap_or_default());
-    let mut work = None;
     let codex = std::cell::OnceCell::new();
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
@@ -220,9 +131,6 @@ pub(super) fn read(
         let Some(tool) = AgentTool::parse(&row.get::<_, String>(4)?) else {
             continue;
         };
-        if work.is_none() {
-            work = Some(assignments(&tx)?);
-        }
         let state = match states.get(session.as_str()) {
             Some(state) => *state,
             None if tool == AgentTool::Codex => {
@@ -238,38 +146,11 @@ pub(super) fn read(
             Detail {
                 agent_id: id,
                 specialty: profile.specialty.clone(),
-                roles: None,
                 tool,
                 state,
                 last_activity_at: row.get::<_, Option<String>>(5)?.filter(|v| valid_date(v)),
-                work: work
-                    .as_mut()
-                    .and_then(|w| w.remove(&session))
-                    .unwrap_or_default(),
             },
         );
-    }
-    if !details.is_empty() {
-        // Broken or absent appointments cannot block the underlying mail service.
-        if let Ok(Some(team)) = agent::contact_team_snapshot(&tx, home) {
-            let mut duties = BTreeMap::new();
-            for (session, detail) in &mut details {
-                let id = detail.agent_id;
-                if let std::collections::btree_map::Entry::Vacant(e) = duties.entry(id) {
-                    let mut leads = BTreeMap::<String, u32>::new();
-                    let seats = roles(&tx, &team, id)?;
-                    if !seats.is_empty() {
-                        for (_, owner) in task_space::lead_sessions(&tx, &team, id, home)? {
-                            *leads.entry(owner).or_default() += 1;
-                        }
-                    }
-                    e.insert((seats, leads));
-                }
-                let (roles, leads) = &duties[&id];
-                detail.roles = Some(roles.clone());
-                detail.work.lead_count = Some(leads.get(session).copied().unwrap_or_default());
-            }
-        }
     }
     Ok((cards, agents, details))
 }

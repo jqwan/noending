@@ -613,11 +613,8 @@ fn registered_agent_directories_wake_after_reopening_without_native_trust() {
     drop(db);
     for _ in 0..2 {
         let db = Db::open(&home.db_path).unwrap();
-        for member in ["ned", "iris", "quinn", "tet"] {
-            let id = db
-                .get_setting(&format!("agent.preset.{member}.id"))
-                .unwrap()
-                .unwrap();
+        {
+            let id = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
             let cwd = agent::directory(&home).join(&id);
             let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), id);
@@ -744,7 +741,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
 
 #[test]
 #[ignore = "requires installed NE_TEST_CODEX and a loopback-only test provider"]
-fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
+fn installed_codex_starts_a_fresh_sibling_session() {
     use crate::{
         adapters::{adapter_for, ExecOptions},
         agent,
@@ -759,12 +756,12 @@ fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
     agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &host).unwrap();
-    let chief = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
-    let path = agent::directory(&home).join(&chief);
+    let owner = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let path = agent::directory(&home).join(&owner);
     let caller = db
         .upsert_logical_session_unchecked(
             AgentTool::Codex,
-            "synthetic-chief",
+            "synthetic-owner",
             None,
             path.to_str(),
             Some(&crate::workspace::path_identity(path.to_str().unwrap())),
@@ -774,12 +771,10 @@ fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
         )
         .unwrap()
         .0;
-    for key in ["iris", "quinn"] {
-        let target = db
-            .get_setting(&format!("agent.preset.{key}.id"))
-            .unwrap()
-            .unwrap();
-        let assignment = format!("请核对 {key} 的团队分工");
+    {
+        let target = owner.clone();
+        let key = "sibling";
+        let assignment = String::from("请核对本次交付");
         let command = ControlCommand::StartAgent(StartAgentSession {
             agent_id: target.clone(),
             tool: "codex".into(),
@@ -792,11 +787,7 @@ fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
             let cwd = Path::new(&start.cwd);
             assert_eq!(cwd, agent::directory(&home).join(&target));
             let prompt = start.message.unwrap();
-            assert!(
-                prompt.contains(&caller)
-                    && prompt.contains(&chief)
-                    && prompt.ends_with(&assignment)
-            );
+            assert_eq!(prompt, assignment);
             let scope = FileScope::resolve(&db, &home, cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), target);
             assert!(crate::terminal::directory_confirmation::approved(
@@ -859,9 +850,15 @@ fn check_codex_prompt(
     )
     .unwrap()
     .unwrap();
-    let mut command = Prepared::prepare(&launch.command, scope, state)
-        .unwrap()
-        .command;
+    let mut command = Prepared::with_resources(
+        &launch.command,
+        scope,
+        state,
+        Some(launch.bridge.resource_dir()),
+        &[],
+    )
+    .unwrap()
+    .command;
     assert_eq!(command.get_env("CODEX_HOME"), Some(host.codex.as_os_str()));
     for name in [
         "OPENAI_API_KEY",
@@ -1094,6 +1091,7 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
         project: "main".into(),
         agent: None,
         cwd: cwd.clone(),
+        grants: std::collections::BTreeMap::from([(cwd.clone(), (0, 0))]),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),
@@ -1195,6 +1193,7 @@ fn native_launch_removes_only_temporary_configuration() {
         project: "main".into(),
         agent: None,
         cwd: root.clone(),
+        grants: std::collections::BTreeMap::from([(root.clone(), (0, 0))]),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),
@@ -1249,6 +1248,7 @@ fn embedded_login_survives_relaunch_without_sharing_launch_settings() {
         project: "main".into(),
         agent: None,
         cwd: root.clone(),
+        grants: std::collections::BTreeMap::from([(root.clone(), (0, 0))]),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),

@@ -218,7 +218,6 @@ pub fn inspect(root: &Path) -> ProjectAgent {
         peers: inspect_document(root, PEERS),
         card,
         specialty,
-        positions: Vec::new(),
         identity: String::new(),
     }
 }

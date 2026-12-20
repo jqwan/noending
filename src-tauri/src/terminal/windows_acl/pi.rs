@@ -20,7 +20,7 @@ enum State {
 }
 
 pub(super) struct Admission {
-    _bridge: IdentityBridge,
+    pub(super) bridge: IdentityBridge,
     state: Arc<Mutex<State>>,
     new_file: std::sync::OnceLock<File>,
 }
@@ -195,7 +195,7 @@ impl Admission {
             }));
         Ok((
             Self {
-                _bridge: prepared.bridge,
+                bridge: prepared.bridge,
                 state,
                 new_file: std::sync::OnceLock::new(),
             },
@@ -256,7 +256,7 @@ fn pi_waits_for_project_trust_without_granting_session_access() {
         .iter()
         .any(|arg| matches!(arg.as_str(), "--approve" | "--no-approve" | "-a" | "-na")));
     let admission = Admission {
-        _bridge: prepared.bridge,
+        bridge: prepared.bridge,
         state: Arc::new(Mutex::new(State::Pending)),
         new_file: std::sync::OnceLock::new(),
     };

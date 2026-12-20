@@ -9,15 +9,9 @@ pub(crate) use files::document_hash;
 mod models;
 mod preset;
 mod profiles;
-mod rename;
-mod roles;
-mod teams;
 mod templates;
 pub use models::*;
 pub use profiles::*;
-pub(crate) use rename::*;
-pub use roles::*;
-pub use teams::*;
 pub use templates::*;
 
 use crate::workspace::home::NoEndingHome;

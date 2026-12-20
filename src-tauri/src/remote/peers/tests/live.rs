@@ -191,12 +191,7 @@ impl Pi {
         ));
         assert_eq!(list["unread"], 1);
         let mid = list["items"][0]["id"].as_str().unwrap();
-        assert!(
-            mid.starts_with("peer:")
-                && mid
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b':' || c == b'-')
-        );
+        assert!(uuid(mid));
         assert_eq!(can_wake(&site.home, &site.id, mid), wake);
         let mail = self.cli(&format!(
             "mailbox read --session {} --message-id {mid}",
@@ -204,7 +199,7 @@ impl Pi {
         ));
         assert_eq!(mail["body"], expected);
         assert_eq!(mail["sender_authority"]["kind"], "remote_session");
-        assert_eq!(mail["sender_authority"]["current_positions"], json!([]));
+        assert!(mail["sender_authority"].get("current_positions").is_none());
         self.cli(&format!(
             "mailbox mark --session {} --message-id {mid} --state read --revision 1",
             site.id
