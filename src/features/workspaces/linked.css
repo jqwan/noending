@@ -21,8 +21,8 @@
 .linked-mark[data-tone="3"] { color: light-dark(#ab5411, #ffaf5b); }
 .linked-mark[data-tone="4"] { color: light-dark(#b53269, #ff8fc2); }
 .linked-mark[data-tone="5"] { color: light-dark(#355bcc, #80acff); }
-.linked-mark[data-offline] { color: var(--text-muted); }
-.linked-mark > svg { display: block; flex: none; }
+.linked-mark:not([data-tone]), .linked-mark[data-offline] { color: var(--text-muted); }
+.linked-mark > svg { display: block; flex: none; width: 13px; height: 13px; }
 .device-focus-hint {
   position: fixed;
   z-index: 9999;

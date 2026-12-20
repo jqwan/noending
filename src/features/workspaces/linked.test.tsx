@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { viewState } from "../../hooks/useViewState";
 import { api } from "../../api";
 import CommandPalette from "../../components/CommandPalette";
 import { createMobileApi } from "../../mobile/api";
@@ -8,7 +9,7 @@ import { DeviceMark, LinkedProvider, useLinked } from "./linked";
 
 vi.mock("../../api", () => ({ api: { lookupNavigation: vi.fn(async () => ({ items: [], has_more: false })),
   searchHistoryMessages: vi.fn(async () => ({ items: [{ session_id: "same", id: "m", title: "本机结果", snippet: "关键词" }], has_more: false })) } }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); viewState.clear(); localStorage.clear(); vi.clearAllMocks(); vi.useRealTimers(); });
 
 function fixture(name = "office") {
   const origin = "https://" + name + ".test.ts.net";
@@ -79,4 +80,56 @@ it("skips unchanged pages, retains the directory on transient disconnect and cle
   await act(async () => { window.dispatchEvent(new Event("online")); });
   expect(screen.getByText("unauthorized")).toBeTruthy();
   expect(screen.queryByText("已读取")).toBeNull();
+});
+
+it("retains first-assigned device tones on removal, insertion, reorder and a cold reload", async () => {
+  const a = fixture().source, b = fixture("dev").source, c = fixture("lab").source;
+  const list = (sources: typeof a[]) => <LinkedProvider sources={sources}><Directory /></LinkedProvider>;
+  const page = render(list([a, b]));
+  const tone = (name: string) => screen.getByLabelText("来自 " + name).dataset.tone;
+  await screen.findAllByText("online");
+  const first = tone("dev");
+  expect(first).toBe("1");
+  page.rerender(list([b]));
+  expect(tone("dev")).toBe(first);
+  page.rerender(list([b, c]));
+  expect(tone("dev")).toBe(first);
+  const next = tone("lab");
+  expect(next).not.toBe(first);
+  page.rerender(list([c, b]));
+  expect(tone("lab")).toBe(next);
+  page.unmount();
+  viewState.clear();
+  render(list([b, c]));
+  await screen.findAllByText("online");
+  expect(tone("dev")).toBe(first);
+  expect(tone("lab")).toBe(next);
+});
+
+it("uses the same 13px mark in personal mail and rows, greys offline and never guesses ambiguous names", async () => {
+  const a = fixture().source, b = fixture("dev").source;
+  const mail = (sources: typeof a[]) => <LinkedProvider sources={sources}>
+    <Directory /><div className="mailbox-message-item"><DeviceMark name="dev" /><button>查看来信</button></div>
+    <DeviceMark name="未知设备" />
+  </LinkedProvider>;
+  const page = render(mail([a, b]));
+  await screen.findAllByText("online");
+  const [row, sender] = screen.getAllByLabelText("来自 dev");
+  expect(sender.dataset.tone).toBe(row.dataset.tone);
+  expect(sender.querySelector("svg")?.getAttribute("width")).toBe("13");
+  expect(row.querySelector("svg")?.getAttribute("height")).toBe("13");
+  expect(screen.getByLabelText("来自 未知设备").dataset.tone).toBeUndefined();
+  act(() => window.dispatchEvent(new Event("offline")));
+  expect(sender.dataset.offline).toBe("true");
+  expect(sender.title).toContain("暂时离线");
+  act(() => screen.getByRole("button", { name: "查看来信" }).focus());
+  expect(screen.getByText(sender.title)).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(sender.dataset.offline).toBeUndefined();
+  expect(sender.dataset.tone).toBe("1");
+  page.rerender(mail([b, { ...a, origin: "https://dev.other.ts.net", name: "dev.other.ts.net" }]));
+  expect(sender.dataset.tone).toBeUndefined();
+  expect(sender.title).toBe("来自 dev");
+  expect(row.dataset.tone).toBe("1");
+  await screen.findAllByText("online");
 });

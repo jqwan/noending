@@ -4,11 +4,12 @@ import { MobileError } from "../../mobile/contracts";
 import { resetMemory, type WorkspaceMemory } from "../../mobile/MobileApp";
 import { createPortal } from "react-dom";
 import type { Connection } from "./clients";
+import { useDeviceTones } from "./deviceTones";
 import "./linked.css";
 
 export type Source = { origin: string; name: string; api: MobileApi; memory: WorkspaceMemory };
 type Directory = { sessions: Session[]; projects: Project[]; agents: Agent[]; tasks: Task[] };
-export type LinkedSource = Source & Directory & { state: Connection; grant?: string; access?: Status; onGrantChange?: (expectedGrant?: string) => void; refresh?: () => void };
+export type LinkedSource = Source & Directory & { state: Connection; tone?: number; grant?: string; access?: Status; onGrantChange?: (expectedGrant?: string) => void; refresh?: () => void };
 const empty: Directory = { sessions: [], projects: [], agents: [], tasks: [] };
 const RequestResume = createContext<((enabled: boolean) => void) | null>(null);
 export function useLinkedResumeFilter(enabled: boolean) {
@@ -26,12 +27,20 @@ export const linkedKey = (origin: string, id: string) => JSON.stringify([origin,
 // The same mark is used for group headers, flat rows and board results.
 export function DeviceMark({ name, origin }: { name: string; origin?: string; compact?: boolean }) {
   const sources = useLinked();
-  const index = sources.findIndex(source => origin ? source.origin === origin : source.name === name);
-  const offline = sources[index]?.state === "offline";
+  // Personal mail can carry just a display name. Never pick the first of several matches.
+  const matches = sources.filter(source => {
+    if (origin) return source.origin === origin;
+    const host = source.origin.slice("https://".length);
+    return source.name === name || host === name || host.split(".")[0] === name;
+  });
+  const source = matches.length === 1 ? matches[0] : undefined;
+  const offline = source?.state === "offline";
   const label = "来自 " + name;
-  return <span className="linked-mark" role="img" data-tone={Math.max(index, 0) % 6} data-offline={offline || undefined}
-    data-device={label + (offline ? " · 暂时离线" : "")} title={origin ? label + " · " + origin : label} aria-label={label}>
-    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+  const address = source?.origin ?? origin;
+  const hint = [label, address, offline ? "暂时离线" : undefined].filter(Boolean).join(" · ");
+  return <span className="linked-mark" role="img" data-tone={source?.tone} data-offline={offline || undefined}
+    data-device={hint} title={hint} aria-label={label}>
+    <svg viewBox="0 0 20 20" width="13" height="13" fill="none" aria-hidden="true">
       <g stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
         <path d="M3.6 10V4.2c0-1 .7-1.7 1.7-1.7h9.4c1 0 1.7.7 1.7 1.7V10"/>
         <path d="M1.5 10h17v.9a2.1 2.1 0 0 1-2.1 2.1H3.6a2.1 2.1 0 0 1-2.1-2.1Z"/>
@@ -51,7 +60,7 @@ function DeviceFocusHint() {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.matches(":focus-visible")) return;
       const icon = target.querySelector<HTMLElement>(".linked-mark") ??
-        target.closest(".sidebar-recent-item")?.querySelector<HTMLElement>(".linked-mark");
+        target.closest(".sidebar-recent-item, .mailbox-message-item")?.querySelector<HTMLElement>(".linked-mark");
       if (!icon?.dataset.device) return;
       const rect = icon.getBoundingClientRect();
       setHint({ text: icon.dataset.device, top: rect.bottom + 32 > innerHeight ? rect.top - 32 : rect.bottom + 5,
@@ -138,6 +147,12 @@ function Reader({ source, publish, resume }: { source: Source; publish: Publish;
         const bound = api.forDevice(status.device_id);
         memory.grant = status.device_id;
         memory.intentKey = bound.workspaceKey;
+        // Revoke access before waiting for a potentially slow directory refresh.
+        if (cached?.access?.allow_project_files && !status.allow_project_files && cached.grant === status.device_id) {
+          version = undefined;
+          cached = { ...cached, access: status };
+          publish(origin, cached);
+        }
         const revision = status.history_search && bound.directoryVersion ? await bound.directoryVersion() : undefined;
         if (cancelled()) return;
         // A periodic full check also picks up changes outside SQLite (CLI availability, files).
@@ -215,10 +230,11 @@ export function LinkedProvider({ sources, children }: { sources: Source[]; child
       refresh();
     } };
   }), [sources]);
+  const tones = useDeviceTones(sources);
   const links = useMemo(() => readers.map(source => {
     const snapshot = snapshots.get(source.origin);
-    return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, access: snapshot?.access, state: snapshot?.state ?? "checking" as const };
-  }), [readers, snapshots]);
+    return { ...source, ...(snapshot?.data ?? empty), tone: tones[source.origin], grant: snapshot?.grant, access: snapshot?.access, state: snapshot?.state ?? "checking" as const };
+  }), [readers, snapshots, tones]);
   return <Linked.Provider value={links}>
     {!!sources.length && <DeviceFocusHint />}
     {sources.map(source => <Reader key={linkedKey(source.origin, String(generations.get(source.origin) ?? 0))} source={source} publish={publish} resume={resume} />)}
