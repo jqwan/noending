@@ -115,7 +115,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             if options.0.contains_key(key) {
                 return Err(invalid(format!("重复 --{key}")));
             }
-            if matches!(key, "mine" | "watch" | "json") {
+            if matches!(key, "mine" | "pending-changes" | "watch" | "json") {
                 options.0.insert(key.into(), Vec::new());
                 i += 1;
                 continue;
@@ -530,6 +530,9 @@ fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
             if options.0.remove("mine").is_some() {
                 args["mine"] = json!(true);
             }
+            if options.0.remove("pending-changes").is_some() {
+                args["pending_changes"] = json!(true);
+            }
             if let Some(project) = options.take("project") {
                 args["project_id"] = json!(project);
             }
@@ -660,7 +663,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
         ],
         Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec![
-            "ne task list [--project ID] [--mine] [--status STATUS] [--visibility normal|archived] [--dispatch-id ID] [--after CURSOR] [--limit N]",
+            "ne task list [--project ID] [--mine] [--pending-changes] [--status STATUS] [--visibility normal|archived] [--dispatch-id ID] [--after CURSOR] [--limit N]",
             "ne task show TASK_ID [--before CURSOR] [--limit N]",
             "ne task summary TASK_ID [--item-id ID | --item NUMBER] [--revision REVISION]",
             "ne task create (--input JSON | --file FILE) [--request-id ID]  title, description, project_ids",

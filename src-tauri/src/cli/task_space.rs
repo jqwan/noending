@@ -40,8 +40,8 @@ macro_rules! operations {
 }
 
 operations! {
-    "task_list", "List shared tasks visible to this session. Continue with next_cursor as after.",false,false,TaskList {
-        project_id:Option<String>, mine:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
+    "task_list", "List shared tasks visible to this session. Set pending_changes for unreviewed changes or pending reply reconciliation. Continue with next_cursor as after.",false,false,TaskList {
+        project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
     "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};

@@ -100,7 +100,12 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let mut stmt=c.prepare("SELECT w.id FROM workstreams w WHERE (?1 IS NULL OR status=?1)
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
  AND (?3=0 OR owner_agent_id=?4) AND (?5 IS NULL OR visibility=?5)
- AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) ORDER BY w.updated_at DESC,w.id")?;
+ AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
+  coalesce((SELECT max(id) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed'),0)
+  > coalesce((SELECT max(json_extract(data,'$.reviewed_through')) FROM task_activities
+    WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed'),0)
+  OR EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d ON r.original_id=d.message_id WHERE d.task_id=w.id))
+ ORDER BY w.updated_at DESC,w.id")?;
     let ids = stmt.query_map(
         params![
             args["status"].as_str(),
@@ -108,7 +113,8 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             args["mine"] == true,
             agent,
             args["visibility"].as_str(),
-            args["dispatch_id"].as_str()
+            args["dispatch_id"].as_str(),
+            args["pending_changes"] == true
         ],
         |r| r.get::<_, String>(0),
     )?;

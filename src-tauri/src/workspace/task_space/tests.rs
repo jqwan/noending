@@ -431,6 +431,19 @@ fn heartbeat_acknowledges_only_the_current_leads_exact_snapshot() {
     let f = Space::new();
     let (first, second, id, _) = start(&f);
     let read_task = || read(&f.db, Some(&first), "task_get", &json!({"task_id":id})).unwrap();
+    let pending = || {
+        read(
+            &f.db,
+            Some(&first),
+            "task_list",
+            &json!({"mine":true,"pending_changes":true}),
+        )
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(pending(), 1);
     let cursor = read_task()["activity_cursor"].clone();
     let ack = |s: &str| {
         write(
@@ -446,6 +459,7 @@ fn heartbeat_acknowledges_only_the_current_leads_exact_snapshot() {
     assert_eq!(first_record, ack(&first).unwrap());
     assert_eq!(read_task()["activity_cursor"], cursor);
     assert_eq!(read_task()["reviewed_through"], cursor);
+    assert_eq!(pending(), 0);
     write(
         &f.db,
         Some("technical"),
@@ -456,6 +470,7 @@ fn heartbeat_acknowledges_only_the_current_leads_exact_snapshot() {
     .unwrap();
     assert!(ack(&first).is_err());
     assert_ne!(read_task()["activity_cursor"], cursor);
+    assert_eq!(pending(), 1);
 }
 
 #[test]
@@ -575,4 +590,56 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
             .unwrap(),
         2
     );
+}
+
+#[test]
+fn racing_takeovers_choose_one_session_and_retire_the_old_writer() {
+    let f = Space::new();
+    let (first, second, id, _) = start(&f);
+    let origin = f.db.get_session(&first).unwrap().unwrap();
+    let third =
+        f.db.upsert_logical_session_unchecked(
+            origin.agent,
+            "third",
+            None,
+            origin.cwd.as_deref(),
+            origin.workspace_path_id.as_deref(),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let barrier = std::sync::Barrier::new(2);
+    let takeover = |s: &str| {
+        barrier.wait();
+        write(
+            &f.db,
+            Some(s),
+            "task_transfer",
+            &json!({"task_id":id,"action":"takeover","version":1,"text":"接管并核实原轮次"}),
+            &new_id(),
+        )
+        .is_ok()
+    };
+    let (b, c) = std::thread::scope(|scope| {
+        let b = scope.spawn(|| takeover(&second));
+        let c = scope.spawn(|| takeover(&third));
+        (b.join().unwrap(), c.join().unwrap())
+    });
+    assert_ne!(b, c);
+    let winner = if b { &second } else { &third };
+    for who in [&first, &second, &third] {
+        assert_eq!(
+            write(
+                &f.db,
+                Some(who),
+                "item_create",
+                &json!({"task_id":id,"title":"新工作"}),
+                &new_id()
+            )
+            .is_ok(),
+            who == winner
+        );
+    }
 }

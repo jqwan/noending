@@ -116,6 +116,7 @@ impl Task {
             if self.status!="active" || !c.query_row("SELECT
     EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status='completed') AND
     NOT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status NOT IN ('completed','cancelled')) AND
+    NOT EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d ON r.original_id=d.message_id WHERE d.task_id=?1) AND
     NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
             c.execute(
                 "UPDATE workstreams SET status='completed',conclusion=? WHERE id=?",

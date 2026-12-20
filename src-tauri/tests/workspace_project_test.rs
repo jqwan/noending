@@ -735,7 +735,9 @@ fn merge_deletes_the_zero_path_project() {
     for (id, delivery, active) in [
         ("queued-item", "revoked", false),
         ("sending-item", "uncertain", false),
-        ("done-item", "delivered", true),
+        // The delivery remains a fact, but feedback may no longer advance
+        // the merged project. A replacement still requires a verified stop.
+        ("done-item", "delivered", false),
     ] {
         let actual = db
             .read()
@@ -753,6 +755,9 @@ fn merge_deletes_the_zero_path_project() {
             .unwrap();
         assert_eq!(actual, (delivery.into(), active, merged_away.clone()));
     }
+    assert_eq!(count_rows(&db,
+        "SELECT count(*) FROM dispatches WHERE item_id=?1 AND feedback='superseded' AND verified_stop=''",
+        "done-item"),1);
     for s in [&s1, &s2] {
         assert_eq!(
             db.get_session(&s.id)

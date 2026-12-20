@@ -1524,7 +1524,7 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     );
     assert_eq!(created["ok"], true, "{created}");
     assert_eq!(created["data"]["status"], "active");
-    let listed = run(&["task", "list"], "manager");
+    let listed = run(&["task", "list", "--mine", "--pending-changes"], "manager");
     assert_eq!(listed["data"]["items"][0]["id"], created["data"]["task_id"]);
     assert_eq!(
         run(&["session", "identity"], "manager")["data"]["session_id"],

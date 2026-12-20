@@ -4,7 +4,7 @@
 
 ## 查任务
 
-- `task_list {project_id?,mine?,status?,after?,limit?}` 取 `items`，保留筛选用 `next_cursor` 作为 `after` 续页。智能体用 `mine:true` 查本人负责的任务。
+- `task_list {project_id?,mine?,pending_changes?,status?,after?,limit?}` 取 `items`，保留筛选用 `next_cursor` 作为 `after` 续页。智能体用 `mine:true` 查本人负责的任务。加 `pending_changes:true` 筛选有未核对变化或待关联回信的任务。
 - `task_get {task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。核对目标、范围、验收标准、关联项目、事项、活动和调度。`owner_agent_id` 与 `lead_session_id` 确定负责人和负责会话。按 `can_manage`、`can_edit_documents`、`needs_takeover` 判断当前操作范围。
 
 心跳只跟进本人担任负责会话的进行中任务。比较 `activity_cursor` 和 `reviewed_through`，有新活动时结合待核实、未反馈、受阻、待验收与期限检查。完成本次核对后单独提交 `task_update {task_id,version,reviewed_through}`，传本次已核实的活动游标。发现新变化先重读。没有变化也要留意期限和仍未反馈的工作，不重复派工。

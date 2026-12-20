@@ -310,6 +310,7 @@ ne task document restore TASK_ID --file restore.json --request-id restore-1
 
 ```sh
 ne task list --mine --status active --visibility normal
+ne task list --mine --pending-changes
 ne task list --dispatch-id DISPATCH_ID
 ne task create --input '{"title":"断线重连","description":"重连后仍打开同一会话","project_ids":["PROJECT_ID"]}' --request-id create-1
 ne task update TASK_ID --file scope.json --request-id scope-1
