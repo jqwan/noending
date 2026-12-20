@@ -26,15 +26,52 @@ pub struct MailboxMessage {
     pub revision: i64,
 }
 #[derive(Debug, Clone, Serialize)]
-pub struct MailboxPage {
-    pub items: Vec<MailboxMessage>,
+pub struct MailboxPage<T = MailboxMessage> {
+    pub items: Vec<T>,
     pub total: i64,
     pub unread: i64,
     pub next_cursor: Option<i64>,
 }
+#[derive(Serialize)]
+pub(crate) struct MailboxHeader {
+    id: String,
+    sender_session_id: Option<String>,
+    created_at: String,
+    read_at: Option<String>,
+    revision: i64,
+}
+
 // Format 1 retains the retired notification column with its default. All
 // deliveries use the terminal’s management state, so mailbox reads omit it.
-const SELECT: &str = "SELECT id,recipient_session_id,sender_session_id,body,created_at,read_at,revision FROM mailbox_messages";
+const MESSAGE_COLUMNS: &str =
+    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision";
+
+struct Projection<T> {
+    columns: &'static str,
+    decode: fn(&Row<'_>) -> rusqlite::Result<T>,
+    enrich: fn(&Connection, &mut [T]) -> Result<()>,
+}
+
+const MESSAGES: Projection<MailboxMessage> = Projection {
+    columns: MESSAGE_COLUMNS,
+    decode: |r| row_at(r, 1),
+    enrich: |_, _| Ok(()),
+};
+
+const HEADERS: Projection<MailboxHeader> = Projection {
+    columns: "id,sender_session_id,created_at,read_at,revision",
+    decode: |r| {
+        Ok(MailboxHeader {
+            id: r.get(1)?,
+            sender_session_id: r.get(2)?,
+            created_at: r.get(3)?,
+            read_at: r.get(4)?,
+            revision: r.get(5)?,
+        })
+    },
+    enrich: |_, _| Ok(()),
+};
+
 // Desktop invites are kept in the mailbox without notifying an embedded terminal.
 pub(crate) const DESKTOP_COLLABORATION_INVITE_PREFIX: &str = "collaboration-invite:desktop:";
 fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
@@ -64,7 +101,7 @@ fn require_session(c: &Connection, id: &str) -> Result<()> {
 }
 fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     c.query_row(
-        &format!("{SELECT} WHERE recipient_session_id=?1 AND id=?2"),
+        &format!("SELECT {MESSAGE_COLUMNS} FROM mailbox_messages WHERE recipient_session_id=?1 AND id=?2"),
         params![session, id],
         row,
     )
@@ -230,7 +267,18 @@ impl Db {
         cursor: Option<i64>,
         limit: usize,
     ) -> Result<MailboxPage> {
-        self.mailbox_list_ordered(session, state, cursor, limit, false)
+        self.mailbox_list_ordered(session, state, cursor, limit, false, MESSAGES)
+    }
+
+    /// A list page must not load bodies before the caller chooses a letter.
+    pub(crate) fn mailbox_headers(
+        &self,
+        session: &str,
+        state: &str,
+        cursor: Option<i64>,
+        limit: usize,
+    ) -> Result<MailboxPage<MailboxHeader>> {
+        self.mailbox_list_ordered(session, state, cursor, limit, false, HEADERS)
     }
     /// Desktop cards start with the latest arrivals; agent tool readers keep FIFO order.
     pub fn mailbox_list_latest(
@@ -240,16 +288,27 @@ impl Db {
         cursor: Option<i64>,
         limit: usize,
     ) -> Result<MailboxPage> {
-        self.mailbox_list_ordered(session, state, cursor, limit, true)
+        self.mailbox_list_ordered(
+            session,
+            state,
+            cursor,
+            limit,
+            true,
+            Projection {
+                enrich: attach_senders,
+                ..MESSAGES
+            },
+        )
     }
-    fn mailbox_list_ordered(
+    fn mailbox_list_ordered<T>(
         &self,
         session: &str,
         state: &str,
         cursor: Option<i64>,
         limit: usize,
         latest_first: bool,
-    ) -> Result<MailboxPage> {
+        projection: Projection<T>,
+    ) -> Result<MailboxPage<T>> {
         if !matches!(state, "all" | "unread" | "read")
             || !(1..=100).contains(&limit)
             || cursor.is_some_and(|v| v < 0)
@@ -269,19 +328,23 @@ impl Db {
         } else {
             (">", "ASC", 0)
         };
-        let mut stmt=tx.prepare(&format!("SELECT seq,{} WHERE recipient_session_id=?1 AND seq{comparison}?2 AND (?3='all' OR (?3='unread' AND read_at IS NULL) OR (?3='read' AND read_at IS NOT NULL)) ORDER BY seq {order} LIMIT ?4",SELECT.strip_prefix("SELECT ").unwrap()))?;
+        let columns = projection.columns;
+        let mut stmt=tx.prepare(&format!(
+            "SELECT seq,{columns} FROM mailbox_messages
+             WHERE recipient_session_id=?1 AND seq{comparison}?2
+             AND (?3='all' OR (?3='unread' AND read_at IS NULL) OR (?3='read' AND read_at IS NOT NULL))
+             ORDER BY seq {order} LIMIT ?4"
+        ))?;
         let rows = stmt
             .query_map(
                 params![session, cursor.unwrap_or(start), state, limit + 1],
-                |r| Ok((r.get::<_, i64>(0)?, row_at(r, 1)?)),
+                |r| Ok((r.get::<_, i64>(0)?, (projection.decode)(r)?)),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let next_cursor = (rows.len() > limit).then(|| rows[limit - 1].0);
         let mut items: Vec<_> = rows.into_iter().take(limit).map(|(_, m)| m).collect();
         drop(stmt);
-        if latest_first {
-            attach_senders(&tx, &mut items)?;
-        }
+        (projection.enrich)(&tx, &mut items)?;
         tx.commit()?;
         Ok(MailboxPage {
             items,

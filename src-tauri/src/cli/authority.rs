@@ -220,13 +220,7 @@ impl Service {
                 &access,
                 std::slice::from_ref(id),
             )?),
-            Archive { .. }
-            | RegisterPath { .. }
-            | ConfigureExtraction { .. }
-            | Sync { .. }
-            | Sources
-            | ExtractionSettings
-            | DeleteTaskItem { .. } => require(false),
+            Archive { .. } => require(false),
             SessionControl {
                 command: ControlCommand::Schedule { .. },
             } => require(access.active_session),

@@ -1,6 +1,5 @@
 //! MCP contracts translate typed arguments into the shared business commands.
 use crate::cli::{
-    extraction_settings::Patch,
     messages,
     service::{Command, Kind, ObjectFilters},
     CliError, CliResult,
@@ -25,32 +24,27 @@ impl Spec {
         open_world: bool,
         convert: impl Fn(T) -> Command + Send + Sync + 'static,
     ) -> Self {
+        Self::try_new(name, description, write, open_world, move |input| {
+            Ok(convert(input))
+        })
+    }
+
+    fn try_new<T: DeserializeOwned + JsonSchema>(
+        name: &'static str,
+        description: &'static str,
+        write: bool,
+        open_world: bool,
+        convert: impl Fn(T) -> CliResult<Command> + Send + Sync + 'static,
+    ) -> Self {
         let mut schema = schemars::schema_for!(T).to_value();
         if write {
             schema["properties"]["request_id"] = json!({
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
-                "description":"Optional durable write ID. Reuse the same ID and arguments when retrying; changing the ID can repeat the operation. Generated if omitted."
+                "description":"Generated if omitted. Reuse with identical arguments on retry."
             });
         }
         let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
-        tool.output_schema = Some(std::sync::Arc::new(
-            json!({
-                "type":"object", "required":["schema_version","ok"],
-                "properties":{
-                    "schema_version":{"type":"integer","const":1},
-                    "ok":{"type":"boolean"},
-                    "data":{},
-                    "error":{"type":"object","required":["code","message"],"properties":{
-                        "code":{"type":"string"},"message":{"type":"string"},"details":{}
-                    }},
-                    "request_id":{"type":"string"}
-                }
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        ));
         tool.annotations = Some(
             ToolAnnotations::new()
                 .read_only(!write)
@@ -61,9 +55,9 @@ impl Spec {
             tool,
             write,
             decode: Box::new(move |value| {
-                serde_json::from_value(value)
-                    .map(&convert)
-                    .map_err(|error| CliError::new("invalid_arguments", error))
+                let input = serde_json::from_value(value)
+                    .map_err(|error| CliError::new("invalid_arguments", error))?;
+                convert(input)
             }),
         }
     }
@@ -160,7 +154,32 @@ fn list_limit() -> usize {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AgentLookup {
+    /// Omit for your own agent ID and name.
+    id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum MemberAction {
+    Add,
+    Remove,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MemberChange {
+    action: MemberAction,
+    agent_id: String,
+    revision: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct List {
+    /// Return counts instead of a page. Omit cursor and limit.
+    #[serde(default)]
+    count_only: bool,
     /// Set to true to include only tasks the verified agent leads or that belong to a project it leads.
     #[serde(default)]
     assigned: bool,
@@ -175,28 +194,48 @@ struct List {
     /// Exact absolute workspace path filter.
     path: Option<String>,
     cursor: Option<String>,
-    /// Page size, 1 to 50. Reuse filters with next_cursor.
-    #[serde(default = "list_limit")]
+    /// Page size, 1 to 50, default 20. Reuse filters with next_cursor.
     #[schemars(range(min = 1, max = 50))]
-    limit: usize,
+    limit: Option<usize>,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Count {
-    /// Set to true to include only tasks the verified agent leads or that belong to a project it leads.
-    #[serde(default)]
-    assigned: bool,
-    kind: Kind,
-    /// Project ID. Supported for sessions and tasks only.
-    project: Option<String>,
-    /// Agent tool identifier. Supported for sessions only.
-    tool: Option<String>,
-    #[serde(default)]
-    scope: Scope,
-    title: Option<String>,
-    /// Exact absolute workspace path filter.
-    path: Option<String>,
+impl List {
+    fn command(self) -> CliResult<Command> {
+        let filters = ObjectFilters {
+            kind: self.kind,
+            assigned: self.assigned,
+            project: self.project,
+            scope: self.scope.name(),
+            tool: self.tool,
+            title: self.title,
+            path: self.path,
+        };
+        if self.count_only {
+            if self.limit.is_some() || self.cursor.is_some() {
+                return Err(CliError::new("invalid_arguments", "仅统计时不接受分页参数"));
+            }
+            Ok(Command::Count { filters })
+        } else {
+            Ok(Command::List {
+                filters,
+                cursor: self.cursor,
+                limit: self.limit.unwrap_or_else(list_limit),
+            })
+        }
+    }
+}
+
+impl MemberChange {
+    fn command(self) -> Command {
+        let member = crate::cli::team::Membership {
+            agent_id: self.agent_id,
+            revision: self.revision,
+        };
+        match self.action {
+            MemberAction::Add => Command::TeamAddMember(member),
+            MemberAction::Remove => Command::TeamRemoveMember(member),
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -312,14 +351,6 @@ struct TaskItemUpdate {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TaskItemDelete {
-    task: String,
-    item_id: String,
-    revision: i64,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct TaskItemNote {
     task: String,
     item_id: String,
@@ -390,8 +421,15 @@ struct TaskProjects {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+enum ArchiveKind {
+    #[serde(rename = "task")]
+    Task,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Archive {
-    kind: Kind,
+    #[serde(rename = "kind")]
+    _kind: ArchiveKind,
     id: String,
     archived: bool,
 }
@@ -401,25 +439,6 @@ struct Rename {
     id: String,
     name: String,
 }
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SyncArgs {
-    /// Sync a single source. Mutually exclusive with session; omit both for all sources.
-    source: Option<String>,
-    /// Refresh a single ingested session.
-    session: Option<String>,
-}
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    /// codex, claude_code, pi, or none. Changing agent tool clears previous overrides.
-    tool: Option<String>,
-    /// Empty string clears the override and uses the agent tool default.
-    model: Option<String>,
-    provider: Option<String>,
-    effort: Option<String>,
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SessionTerminals {
@@ -468,9 +487,9 @@ pub(super) fn service_tools(read_only: bool) -> Vec<Spec> {
     }).collect()
 }
 
-// Shared by the verified desktop catalog and the fallback for newer workspace
-// operations. Process management, connector metadata and internal tools stay out.
-pub(super) fn workspace_tool(spec: &Spec) -> bool {
+// The same split drives tools/list and server-side dispatch. A caller cannot
+// opt a direct tool into the generic write path.
+pub(super) fn on_demand(spec: &Spec) -> bool {
     matches!(
         spec.tool.name.as_ref(),
         "schedule_list"
@@ -482,28 +501,16 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
             | "session_start"
             | "agent_session_start"
             | "session_terminals"
-            | "agent_list"
-            | "agent_get"
             | "agent_publish"
             | "agent_rename"
             | "agent_create"
             | "freshness"
-            | "project_resolve"
             | "session_resolve"
-            | "object_list"
-            | "object_count"
-            | "session_search"
-            | "object_get"
-            | "session_messages"
-            | "summary_get"
-            | "summary_search"
-            | "task_items"
             | "task_create"
             | "task_update"
             | "object_archive"
             | "task_item_create"
             | "task_item_update"
-            | "task_item_note"
             | "task_projects_set"
             | "project_rename"
             | "summary_context"
@@ -514,9 +521,6 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
             | "room_messages"
             | "room_send"
             | "room_stop"
-            | "agent_self"
-            | "team_self"
-            | "team_show"
             | "team_dismiss"
             | "team_transfer"
             | "team_update"
@@ -524,17 +528,36 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
             | "agent_templates"
             | "agent_health"
             | "agent_session_status"
-            | "session_permissions"
-            | "team_add_member"
-            | "team_remove_member"
+            | "team_member"
             | "team_appoint"
             | "mailbox_peers"
-            | "mailbox_list"
-            | "mailbox_read"
-            | "mailbox_send"
-            | "mailbox_mark"
-            | "request_get"
     )
+}
+
+pub(super) fn workspace_tool(spec: &Spec) -> bool {
+    on_demand(spec)
+        || matches!(
+            spec.tool.name.as_ref(),
+            "team_self"
+                | "team_show"
+                | "mailbox_list"
+                | "mailbox_read"
+                | "mailbox_mark"
+                | "mailbox_send"
+                | "task_items"
+                | "task_item_note"
+                | "object_list"
+                | "object_get"
+                | "session_permissions"
+                | "project_resolve"
+                | "session_search"
+                | "session_messages"
+                | "summary_get"
+                | "summary_search"
+                | "request_get"
+                | "agent_list"
+                | "agent_get"
+        )
 }
 
 pub(super) fn catalog() -> Vec<Spec> {
@@ -545,8 +568,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("runtime_list", "Query local agent tool CLI availability and extraction capabilities. Does not verify login or model access.", false, false, |_: Empty| Command::RuntimeList),
         Spec::new("project_resolve", "Resolve an existing absolute directory to a registered project, without registration or synchronization. Always pass the target path explicitly.", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
         Spec::new("session_resolve", "Resolve an exact agent tool and native session/thread ID to an ingested NoEnding Session, including archived sessions. Returns id (NoEnding ID), native_id and session metadata including project_id. Independent of the desktop app; does not scan, sync or launch. Returns not_found when absent from this Home. Use caller-provided native identity, never the MCP server's own session/environment or a rollout version ID. Only use the resolved id for NoEnding operations and from_session.", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
-        Spec::new("object_list", "List sessions, tasks or projects with filters and pagination. Task rows contain id, title and updated_at. Use object_get for details. Use scope=all to include archived objects. Read summaries separately.", false, false, |p: List| Command::List {filters:ObjectFilters {kind:p.kind,assigned:p.assigned,project:p.project,scope:p.scope.name(),tool:p.tool,title:p.title,path:p.path},cursor:p.cursor,limit:p.limit}),
-        Spec::new("object_count", "Count sessions, tasks or projects in this Home, with the same filters as object_list and without pagination. Returns count and scope. Project counts include agent projects and report their subtotal as agent_count.", false, false, |p: Count| Command::Count {filters:ObjectFilters {kind:p.kind,assigned:p.assigned,project:p.project,scope:p.scope.name(),tool:p.tool,title:p.title,path:p.path}}),
+        Spec::try_new("object_list", "List sessions, tasks or projects. Task rows contain id, title and updated_at. Use object_get for details or count_only for totals.", false, false, List::command),
         Spec::new("object_get", "Read one session, task or project by NoEnding ID. Full project and task details include responsible_agent ({id, name} or null) and paths or linked projects. For a task outside your normal scope, only id, title and description are returned.", false, false, |p: Target| Command::Show {kind:p.kind,id:p.id}),
         Spec::new("schedule_list","List ordinary prompts for this verified session only, without prompt bodies. Times are Unix seconds.",false,false,|_:Empty| Schedule::List.command()),
         Spec::new("schedule_get","Read one of your own prompt definitions and its current revision. Excludes heartbeats.",false,false,|p:Id| Schedule::Get{id:p.id}.command()),
@@ -561,7 +583,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_publish", "Publish your own verified agent's introduction and complete contact list using the revision from agent_get. Omit specialty to keep it, or send an empty string to clear it. Only active sessions in your archive may be made public. Empty contacts hides all. Do not include private details.", true, false, Command::AgentPublish),
         Spec::new("agent_rename", "With user authorization, rename your own active agent by ID, even outside the team. Only the current workspace chief may also rename any other active agent in this Home, regardless of membership. Supply name and the public card revision from agent_get. Keeps IDs, appointments, contacts and history. Reuse request_id and arguments on retries.", true, false, Command::AgentRename),
         Spec::new("agent_list", "Find unarchived agents in this NoEnding Home, optionally by name. Returns their public IDs and names. Use an ID to read the introduction or address a letter.", false, false, |p: AgentList| Command::AgentList { name:p.name }),
-        Spec::new("agent_get", "Read a public agent card with name, ID, visible positions, specialty, intro and published contacts. Send mail to contacts[].session_id, not the agent ID. No private history or titles.", false, false, |p: Id| Command::AgentGet { id:p.id }),
+        Spec::new("agent_get", "Omit id for your own agent ID and name. Supply id for the public card. Send mail to contacts[].session_id.", false,false, |p:AgentLookup| match p.id {None=>Command::AgentSelf,Some(id)=>Command::AgentGet{id}}),
         Spec::new("team_update", "With user authorization, the chief can edit the team name, display labels, introduction (description) or guidelines. Supply the team_show revision and only fields to change.", true,false,Command::TeamUpdate),
         Spec::new("team_update_position", "With user authorization, the chief can edit a position description or prompt. Supply the team_show revision. Does not change appointments.",true,false,Command::TeamUpdatePosition),
         Spec::new("agent_health", "Check initialization, skill, heartbeat and public contact readiness. Self or chief for active members. No private contents or session IDs.",false,false,|p:Id|Command::AgentHealth{id:p.id}),
@@ -570,14 +592,12 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("session_permissions", "Check current verified session capabilities, optionally for one project or task ID. No grants.",false,false,Command::SessionPermissions),
         Spec::new("team_self", "Read your verified agent ID, membership, own appointments and team guidelines. For the roster or edit revision use team_show.", false, false, |_: Empty| Command::TeamSelf),
         Spec::new("team_show", "Read the workspace team, member_ids, revision, collaboration rules, positions, target project/task IDs and appointed agent IDs.", false, false, |_: Empty| Command::TeamShow),
-        Spec::new("team_add_member", "With user authorization, the current chief can add an existing agent as a team member without appointing a position. Pass the revision from team_show.", true, false, Command::TeamAddMember),
-        Spec::new("team_remove_member", "With user authorization, the current chief can remove a member who holds no positions. This keeps the agent profile. Pass the revision from team_show.", true, false, Command::TeamRemoveMember),
+        Spec::new("team_member", "With user authorization, the chief can add an agent or remove a member without positions. Use the team_show revision.", true,false, MemberChange::command),
         Spec::new("team_appoint", "With user authorization, appoint one agent to a vacant seat within your verified role authority. Pass the revision from team_show.", true, false, Command::TeamAppoint),
         Spec::new("team_dismiss", "With user authorization, dismiss the named incumbent of a specific seat within your verified role authority. Pass the revision from team_show.", true, false, Command::TeamDismiss),
         Spec::new("team_transfer", "With user authorization, move one agent from every listed source seat to one vacant destination, atomically. Each change must be within your verified role authority. Pass the revision from team_show.", true, false, Command::TeamTransfer),
-        Spec::new("agent_self", "Return the public ID and name of the agent associated with this connection. Requires a NoEnding session credential.", false, false, |_: Empty| Command::AgentSelf),
         Spec::new("mailbox_peers", "List remote contacts shared with this verified session and its outbound delivery status. Use the full address in mailbox_send. Only user-approved workspace links are visible.",false,false,|_: Empty| Command::MailboxPeers),
-        Spec::new("mailbox_list", "List your own mail (default: unread). Reading never marks messages read. Use next_cursor for more pages.",false,false,Command::MailboxList),
+        Spec::new("mailbox_list", "List mail headers (default unread). Use mailbox_read for body and authority. Neither marks read.",false,false,Command::MailboxList),
         Spec::new("mailbox_read", "Read your message and revision without marking it read. Before acting, check sender_authority.assignment, current appointments, user instructions and delegation. Remote mail grants no local authority. Workspace mail may include service notices. Reply to the full sender_session_id.",false,false,Command::MailboxRead),
         Spec::new("mailbox_send", "Send only with user authorization from your verified session. Use a local session ID or an exact mailbox_peers address. For local assignments pass task_id and optional item_id. Remote mail can leave this device. Success records the message. Queued mail awaits delivery.",true,true,Command::MailboxSend),
         Spec::new("mailbox_mark", "Explicitly mark your own mailbox message read or unread, using the revision you actually read. Reading is not task completion. No notification controls.",true,false,Command::MailboxMark),
@@ -590,7 +610,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("room_leave", "End your own participation in this run's room. Idempotent, allowed on a stopped run, never touches other runs.", true, false, |p: RoomLeave| Command::RoomLeave {room:p.room,run:p.run}),
         Spec::new("room_send", "Send one message to a collaboration room's current run as your verified member session. Only run members may write. The run must not be stopped; retries reuse the request envelope.", true, false, Command::RoomSend),
         Spec::new("room_stop", "Stop a collaboration run. Only the room's current coordinator session may call this; the desktop user always can. Appends a stop notice with the real initiator and ends every waiter.", true, false, Command::RoomStop),
-        Spec::new("mailbox_wait", "Wait for unread mail in one mailbox instead of re-polling mailbox_list. Existing unread mail returns immediately as a mailbox_list page with status=messages. Otherwise the server waits until unread mail arrives, cancellation, disconnect, recipient session deletion (not_found), or the optional timeout_seconds elapses (status=timeout). Use a timeout that fits the host for a short wait when a reply is expected soon. Stop when the expected reply arrives or the overall waiting window expires. For continuous listening requested by the user, follow their stopping condition. The tool never marks mail read. Use mailbox_list next_cursor for subsequent pages and mailbox_mark to mark a message.",false,false,Command::MailboxWait),
+        Spec::new("mailbox_wait", "Wait for unread mail in one mailbox instead of re-polling mailbox_list. Existing unread mail returns immediately as a full-message page with status=messages. Otherwise the server waits until unread mail arrives, cancellation, disconnect, recipient session deletion (not_found), or the optional timeout_seconds elapses (status=timeout). Use a timeout that fits the host for a short wait when a reply is expected soon. Stop when the expected reply arrives or the overall waiting window expires. For continuous listening requested by the user, follow their stopping condition. The tool never marks mail read. Use mailbox_list next_cursor for subsequent pages and mailbox_mark to mark a message.",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
         Spec::new("session_messages", "Read the newest page of stored session messages, ordered oldest to newest within the page. Pass only id and cursor for the next page. Use from/to for an inclusive ordinal range, query for matching snippets, or content_cursor to continue one long message. Does not synchronize source files.", false, false, |p: messages::Request| Command::Messages(p)),
         Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind,id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),
@@ -599,20 +619,14 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("task_item_create", "Create a work item with title and optional goal/acceptance description. Progress starts empty. Independent of summaries; does not start or notify an AgentTool.", true, false, |p: TaskItemCreate| Command::CreateTaskItem {task:p.task,content:p.content}),
         Spec::new("task_item_update", "Edit one work item at its current revision. Omitted fields stay unchanged; details replace the entire progress list and must retain valid existing facts. For one new note prefer task_item_note. Details record progress, results and blockers, not child tasks. Never changes summaries or extraction progress.", true, false, |p: TaskItemUpdate| Command::UpdateTaskItem {task:p.task,item_id:p.item_id,revision:p.revision,patch:p.patch}),
         Spec::new("task_item_note", "As an active verified session, append one progress note to a known active task item. The server adds your session ID. Supply plain text without a signature. No revision needed. Reuse request_id on retries. Rewriting details requires management rights and task_item_update.", true, false, |p: TaskItemNote| Command::AppendTaskItemNote {task:p.task,item_id:p.item_id,text:p.text}),
-        Spec::new("task_item_delete", "Permanently remove a work item at its current revision. Used for explicitly abandoned work or duplicates whose useful content has been merged. A blocker alone does not authorize deletion.", true, false, |p: TaskItemDelete| Command::DeleteTaskItem {task:p.task,item_id:p.item_id,revision:p.revision}),
         Spec::new("summary_context", "Query extraction scope for the current session to perform itself. mode update reads retained summaries and pending history; regenerate exposes full history. Returns context_id, requirements and scoped input names. No AgentTool or worker starts.", false, false, |p: ExtractionContext| Command::ExtractionContext {kind:p.kind,id:p.id,mode:p.mode}),
         Spec::new("summary_input", "Read scoped extraction input pages. Start at cursor 0 and follow next_cursor to end. Optional query searches messages and does not count as complete reading. Never mix contexts.", false, false, |p: ExtractionRead| Command::ReadExtraction {context_id:p.context_id,input:p.input,cursor:p.cursor,limit:p.limit,query:p.query}),
         Spec::new("summary_submit", "Submit extraction produced by the calling session. Read all required scoped input first. results maps session-ID/task-ID/project-ID keys to {summary:{items:[...]}}. reply follows the extraction status protocol. For a project, pass session_id to submit one pending session immediately; omit it to submit the project after all pending sessions are saved. Backend validates versions and reading coverage.", true, false, |p: ExtractionSubmit| Command::SubmitExtraction {context_id:p.context_id,delegation:p.delegation,from_session:p.from_session,submission:crate::context::summary::Submission {session_id:p.session_id,reply:Value::Object(p.reply),results:p.results}}),
         Spec::new("task_create", "Create a task with optional description and project associations. Does not launch a session.", true, false, |p: TaskCreate| Command::CreateTask {title:p.title,description:p.description,projects:p.projects}),
         Spec::new("task_update", "Edit a task title or description. Supply at least one field; omitted fields are preserved.", true, false, |p: TaskUpdate| Command::UpdateTask {id:p.id,title:p.title,description:p.description}),
         Spec::new("task_projects_set", "Replace all project associations of a task. An empty projects list clears only the project links.", true, false, |p: TaskProjects| Command::SetTaskProjects {id:p.id,projects:p.projects}),
-        Spec::new("object_archive", "Archive or restore a task (kind=task) within your task management scope. Archiving stops active collaboration. Session and project archival require the desktop user.", true, false, |p: Archive| Command::Archive {kind:p.kind,id:p.id,archived:p.archived}),
+        Spec::new("object_archive", "Archive or restore a task (kind=task) within your task management scope. Archiving stops active collaboration. Session and project archival require the desktop user.", true, false, |p: Archive| Command::Archive {kind:Kind::Task,id:p.id,archived:p.archived}),
         Spec::new("project_rename", "Rename a registered project without moving its directories.", true, false, |p: Rename| Command::RenameProject {id:p.id,name:p.name}),
-        Spec::new("path_register", "Register an existing absolute workspace directory and resolve/create its project using NoEnding's workspace rules.", true, false, |p: Directory| Command::RegisterPath {path:p.path}),
-        Spec::new("source_list", "List configured session ingestion sources. Does not scan their contents.", false, false, |_: Empty| Command::Sources),
-        Spec::new("sync", "Explicitly synchronize all sources, one source, or one session. Waits for ingestion; does not invoke a model. Partial failures retain successful updates.", true, false, |p: SyncArgs| Command::Sync {source:p.source,session:p.session}),
-        Spec::new("summary_config_get", "Read extraction AgentTool, model, provider and reasoning overrides.", false, false, |_: Empty| Command::ExtractionSettings),
-        Spec::new("summary_config_set", "Patch extraction configuration without invoking a model. At least one field is required. Empty runtime fields clear overrides; tool none disables extraction. Check runtime_list for local availability.", true, false, |p: Config| Command::ConfigureExtraction {patch:Patch {tool:p.tool,model:p.model,provider:p.provider,effort:p.effort}}),
         Spec::new("request_get", "Inspect a durable write receipt by its request ID after a timeout or disconnect. Running/interrupted requests must not be blindly repeated with a new ID.", false, false, |p: Id| Command::Receipt {id:p.id}),
     ]
 }

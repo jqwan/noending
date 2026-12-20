@@ -8,17 +8,34 @@ pub(crate) use installation::{
     refresh_installed_desktop, remember_service_desktop, service_desktop,
 };
 
-// Bump for a new MCP catalog, wire format or security policy. Compatible
-// builds share a signed file, including when switching debug/release.
-pub(crate) const CONNECTOR_REVISION: u32 = super::TOOL_REVISION;
+pub(crate) fn connector_path(base: &Path) -> PathBuf {
+    base.join(format!("api-v{}/ne", super::TOOL_REVISION))
+}
 
-// Recognize only our exact paths. This is for config migration, never a
-// substitute for checking the live process, manifest and signature.
-pub(crate) fn connector_revision(base: &Path, executable: &Path) -> Option<u32> {
-    if executable == base.join("ne") {
-        return Some(2); // historical unversioned v2/v3
+// Recognize obsolete paths only when rewriting a managed configuration.
+// The running transport must always match the current signed image.
+pub(super) fn managed_path(base: &Path, executable: &Path) -> bool {
+    if executable == base.join("ne") || executable == connector_path(base) {
+        return true;
     }
-    (3..=CONNECTOR_REVISION).find(|v| executable == base.join(format!("v{v}/ne")))
+    let Some(folder) = executable.parent() else {
+        return false;
+    };
+    let Some(name) = folder.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    // The former directory layout ended at v17. Never downgrade a newer API.
+    let (prefix, versions) = if name.starts_with("api-v") {
+        ("api-v", 1..super::TOOL_REVISION)
+    } else {
+        ("v", 3..18)
+    };
+    folder.parent() == Some(base)
+        && executable.file_name().is_some_and(|f| f == "ne")
+        && name
+            .strip_prefix(prefix)
+            .and_then(|s| s.parse::<u32>().ok())
+            .is_some_and(|n| versions.contains(&n) && name == format!("{prefix}{n}"))
 }
 
 use super::{trusted_launch, ExternalHost};
@@ -338,7 +355,7 @@ struct Listener {
 
 impl Listener {
     fn verify_origin(&mut self, host: ExternalHost, connector: &ProcessIdentity) -> bool {
-        if !self.connector.matches(connector, false) {
+        if !self.connector.matches(connector) {
             return false;
         }
         let Some(gui) = gui_for_connector(host, connector) else {
@@ -389,7 +406,7 @@ impl Desktop {
         if !cli_enabled && !available(host) {
             return Err(host.access_required());
         }
-        let connector = installation::install(home, host)?;
+        let connector = installation::install(home)?;
         // Keep existing trusted application commands stable across the vault
         // move. Verification above still compares the physical executable.
         let command =
@@ -408,7 +425,7 @@ impl Desktop {
         {
             return Ok(());
         }
-        if let Some(connector) = installation::installed(home, host) {
+        if let Some(connector) = installation::installed(home) {
             self.publish(home, host, connector)?;
         }
         Ok(())
@@ -495,7 +512,7 @@ impl Desktop {
                 .and_then(|p| process_path(&p))
                 .is_some_and(|p| external_cli::standalone(host, &p))
             {
-                if !listener.connector.matches(&identity, true) {
+                if !listener.connector.matches(&identity) {
                     return Err(denied());
                 }
                 Some(external_cli::verify(

@@ -83,6 +83,17 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 
 /// Resolve appointments at read time so recipients can evaluate a request against
 /// the current division of work. Local mail includes user letters and room invites.
+/// Only the single-message read supplies the body and current sender authority.
+/// Desktop inboxes and blocking waits retain their full-message contract.
+pub(crate) fn list_headers(db: &Db, session: &str, input: List) -> CliResult<serde_json::Value> {
+    Ok(serde_json::to_value(db.mailbox_headers(
+        session,
+        &input.state,
+        input.cursor,
+        input.limit,
+    )?)?)
+}
+
 pub(crate) fn read_with_context(
     db: &Db,
     home: &NoEndingHome,

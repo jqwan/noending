@@ -18,7 +18,7 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
     let _host = support::session_desktop(&f.home, &["chief", "reviewer"]);
     let mut chief = f.start_as("chief");
     let mut reviewer = f.start_as("reviewer");
-    let who = chief.ok("agent_self", json!({}))["id"].clone();
+    let who = chief.ok("agent_get", json!({}))["id"].clone();
     let powers = chief.ok("session_permissions", json!({}));
     assert_eq!(powers["agent_rename_all"], true);
     assert!(powers["requires_user_authorization"]
@@ -93,7 +93,7 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
         assert_eq!(renamed[key], before[key]);
     }
     assert_eq!(renamed["contacts"][0]["session_id"], "reviewer");
-    assert_eq!(reviewer.ok("agent_self", json!({}))["name"], "晓雨");
+    assert_eq!(reviewer.ok("agent_get", json!({}))["name"], "晓雨");
     let document = std::fs::read_to_string(root.join("IDENTITY.md")).unwrap();
     assert!(document.starts_with("# 晓雨\n"));
     assert_eq!(
@@ -107,8 +107,8 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
         .unwrap()
     );
     chief.ok(
-        "team_remove_member",
-        json!({"agent_id":member,"revision":team["revision"]}),
+        "team_member",
+        json!({"action":"remove","agent_id":member,"revision":team["revision"]}),
     );
     let powers = reviewer.ok("session_permissions", json!({}));
     assert_eq!(powers["agent_rename"], true);
@@ -166,7 +166,7 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
         chief.call("agent_rename", change)["error"]["code"],
         "permission_denied"
     );
-    assert_eq!(reviewer.ok("agent_self", json!({}))["name"], "离队代改");
+    assert_eq!(reviewer.ok("agent_get", json!({}))["name"], "离队代改");
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn rename_preserves_the_old_card_when_the_recovery_copy_cannot_be_saved() {
     let f = Fixture::new();
     let _host = f.manager();
     let mut chief = f.start_as("chief");
-    let who = chief.ok("agent_self", json!({}));
+    let who = chief.ok("agent_get", json!({}));
     let id = who["id"].as_str().unwrap();
     let original = chief.ok("agent_get", json!({"id":id}));
     let file = f.home.root.join("agents").join(id).join("IDENTITY.md");
@@ -193,7 +193,7 @@ fn rename_preserves_the_old_card_when_the_recovery_copy_cannot_be_saved() {
     assert_eq!(chief.call("agent_rename", rename("失败写入"))["ok"], false);
     assert_eq!(std::fs::read(file).unwrap(), before);
     assert_eq!(chief.ok("agent_get", json!({"id":id})), original);
-    assert_eq!(chief.ok("agent_self", json!({})), who);
+    assert_eq!(chief.ok("agent_get", json!({})), who);
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn project_and_task_leads_to_invited_member() {
     let mut review = f.start_as("reviewer");
     let mut inside = f.start_as("in-project");
     let is_member = |client: &mut Client| {
-        let id = client.ok("agent_self", json!({}))["id"].clone();
+        let id = client.ok("agent_get", json!({}))["id"].clone();
         assert_eq!(id, member);
         let team = client.ok("team_show", json!({}));
         assert!(team["positions"]
@@ -410,8 +410,8 @@ fn project_and_task_leads_to_invited_member() {
     );
     let team = chief.ok("team_show", json!({}));
     chief.ok(
-        "team_remove_member",
-        json!({"agent_id":member,"revision":team["revision"]}),
+        "team_member",
+        json!({"action":"remove","agent_id":member,"revision":team["revision"]}),
     );
     assert!(!is_member(&mut review));
     assert_eq!(read(&mut review)["scope"], "request");
@@ -590,8 +590,8 @@ fn labels_team_text_and_template_are_scoped_and_revisioned() {
         "permission_denied"
     );
     client.ok(
-        "team_add_member",
-        json!({"revision":after["revision"],"agent_id":id}),
+        "team_member",
+        json!({"action":"add","revision":after["revision"],"agent_id":id}),
     );
     let health = client.ok("agent_health", json!({"id":id}));
     assert_eq!(

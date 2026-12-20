@@ -857,7 +857,7 @@ fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
         "--request-id",
         "session-archive",
     ];
-    assert_eq!(f.call(&archive).unwrap_err().code, "permission_denied");
+    assert_eq!(f.call(&archive).unwrap_err().code, "invalid_arguments");
     let archived = crate::lifecycle::archive_session(f.db(), &sid).unwrap();
     assert!(archived.archived_at.is_some());
     assert!(f.call(&["session", "list"]).unwrap()["items"]
@@ -1076,76 +1076,28 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
 }
 
 #[test]
-fn extraction_configuration_edits_preserve_fields_reset_on_agent_change_and_reject_invalid_values()
-{
-    let f = Fixture::managed();
+fn desktop_only_commands_are_not_cli_operations() {
     for args in [
-        vec!["summary", "config", "show"],
-        vec!["summary", "config", "set", "--tool", "none"],
+        "path register --path /tmp",
+        "sync",
+        "source list",
+        "summary config set --tool none",
+        "summary config show",
+        "task item delete id --item-id item --revision 1",
+        "session archive id",
+        "project unarchive id",
     ] {
-        assert_eq!(f.call(&args).unwrap_err().code, "permission_denied");
+        assert!(
+            arguments::parse(
+                &args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            )
+            .is_err(),
+            "{args}"
+        );
     }
-    let show = || {
-        serde_json::to_value(
-            crate::sync::extractor::ExtractionSettings::from_settings(f.db()).unwrap(),
-        )
-        .unwrap()
-    };
-    let update = |patch: Value| -> CliResult<Value> {
-        Ok(serde_json::to_value(extraction_settings::update(
-            f.db(),
-            serde_json::from_value(patch)?,
-        )?)?)
-    };
-    assert_eq!(
-        show(),
-        json!({"tool":"codex","runtime":{"model":null,"provider":null,"effort":null}})
-    );
-    let selected =
-        update(json!({"tool":"pi","model":"local-model","provider":"lmstudio","effort":"low"}))
-            .unwrap();
-    assert_eq!(
-        selected["runtime"],
-        json!({"model":"local-model","provider":"lmstudio","effort":"low"})
-    );
-    update(json!({"model": "new-model"})).unwrap();
-    assert_eq!(
-        show()["runtime"],
-        json!({"model":"new-model","provider":"lmstudio","effort":"low"})
-    );
-    update(json!({"model": ""})).unwrap();
-    assert_eq!(show()["runtime"]["model"], Value::Null);
-    update(json!({"tool": "claude", "model": "selected-model", "effort": "high"})).unwrap();
-    assert_eq!(show()["tool"], "claude_code");
-    assert_eq!(
-        show()["runtime"],
-        json!({"model":"selected-model","provider":null,"effort":"high"})
-    );
-    update(json!({"tool": "claude_code", "model": "same-agent-model"})).unwrap();
-    assert_eq!(show()["runtime"]["effort"], "high");
-    for patch in [
-        json!({}),
-        json!({"provider":"unsupported-provider"}),
-        json!({"tool":"qoder"}),
-        json!({"tool":"unknown-agent"}),
-        json!({"tool":"none","model":"unusable"}),
-    ] {
-        assert_eq!(update(patch).unwrap_err().code, "invalid_arguments");
-    }
-    assert_eq!(
-        show()["runtime"],
-        json!({"model":"same-agent-model","provider":null,"effort":"high"})
-    );
-    update(json!({"tool": "antigravity", "model": "gemini-test"})).unwrap();
-    assert_eq!(
-        show(),
-        json!({"tool":"antigravity","runtime":{"model":"gemini-test","provider":null,"effort":null}})
-    );
-    update(json!({"tool": "none"})).unwrap();
-    assert_eq!(
-        show(),
-        json!({"tool":"none","runtime":{"model":null,"provider":null,"effort":null}})
-    );
 }
 
 #[test]
@@ -1357,7 +1309,7 @@ fn cli_work_items_use_independent_revisions_and_receipts_without_rewriting_summa
         "--request-id",
         "delete-work",
     ];
-    assert_eq!(f.call(&delete).unwrap_err().code, "permission_denied");
+    assert_eq!(f.call(&delete).unwrap_err().code, "invalid_arguments");
     crate::workspace::task_items::delete(f.db(), &task, id, 3).unwrap();
     assert_eq!(
         f.call(&["task", "item", "list", &task]).unwrap()["items"],

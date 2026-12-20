@@ -821,10 +821,10 @@ exit 1
         "high",
     ]);
     assert!(!success, "{configured}");
-    assert_eq!(configured["error"]["code"], "permission_denied");
+    assert_eq!(configured["error"]["code"], "invalid_arguments");
     let (success, configuration) = run(&["summary", "config", "show"]);
     assert!(!success, "{configuration}");
-    assert_eq!(configuration["error"]["code"], "permission_denied");
+    assert_eq!(configuration["error"]["code"], "invalid_arguments");
     assert!(f
         .db
         .as_ref()
@@ -1975,9 +1975,20 @@ fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
         Some("coord"),
     );
     assert!(ok, "{inbox}");
-    let prompt = inbox["data"]["items"][0]["body"]
-        .as_str()
-        .unwrap_or_default();
+    let header = &inbox["data"]["items"][0];
+    assert!(header.get("body").is_none());
+    let (ok, letter) = f.run_as(
+        exe,
+        &[
+            "mailbox",
+            "read",
+            "--message-id",
+            header["id"].as_str().unwrap(),
+        ],
+        Some("coord"),
+    );
+    assert!(ok, "{letter}");
+    let prompt = letter["data"]["body"].as_str().unwrap();
     assert!(
         prompt.contains(&run) && prompt.contains("NoEnding Skill 的协作指南"),
         "the invitation can be read in the member's mailbox: {inbox}"

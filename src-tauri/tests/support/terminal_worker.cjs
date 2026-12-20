@@ -41,7 +41,7 @@ async function verifyMcp() {
   assert.equal((await call(3, "mailbox_list", {session:"target"})).error.code, "identity_mismatch")
   const { tools } = await rpc(4, "tools/list", {})
   assert.deepEqual(tools.map(tool => tool.name).filter(name => name.startsWith("service_")), ["service_status"])
-  assert.deepEqual((await call(5, "workspace_tools", {})).data.tools, [])
+  assert.ok((await call(5, "workspace_tools", {})).data.tools.some(t => t.name === "schedule_list" && t.via === "workspace_read"))
   assert.equal((await call(6, "workspace_read", {name: "team_show"})).error.code, "direct_tool_required")
   assert.equal((await call(7, "workspace_write", {name: "service_stop"})).error.code, "tool_unavailable")
   child.stdin.end()

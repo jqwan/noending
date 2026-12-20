@@ -43,7 +43,7 @@ pub(crate) struct ObjectFilters {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
-    // Only the host may resolve a connection's forward-compatible MCP request.
+    // Only the verified host resolves on-demand MCP requests.
     Mcp {
         request: crate::mcp::BridgeRequest,
     },
@@ -160,15 +160,6 @@ pub(crate) enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_session: Option<String>,
     },
-    ExtractionSettings,
-    ConfigureExtraction {
-        patch: super::extraction_settings::Patch,
-    },
-    Sources,
-    Sync {
-        source: Option<String>,
-        session: Option<String>,
-    },
     List {
         filters: ObjectFilters,
         cursor: Option<String>,
@@ -223,11 +214,6 @@ pub(crate) enum Command {
         item_id: String,
         text: String,
     },
-    DeleteTaskItem {
-        task: String,
-        item_id: String,
-        revision: i64,
-    },
     CreateTask {
         title: String,
         description: String,
@@ -246,9 +232,6 @@ pub(crate) enum Command {
     RenameProject {
         id: String,
         name: String,
-    },
-    RegisterPath {
-        path: String,
     },
     TaskProjects {
         id: String,
@@ -337,18 +320,14 @@ impl Command {
                 | Self::RoomJoin { .. }
                 | Self::RoomAck { .. }
                 | Self::RoomLeave { .. }
-                | Self::ConfigureExtraction { .. }
-                | Self::Sync { .. }
                 | Self::CreateTaskItem { .. }
                 | Self::UpdateTaskItem { .. }
                 | Self::AppendTaskItemNote { .. }
-                | Self::DeleteTaskItem { .. }
                 | Self::SubmitExtraction { .. }
                 | Self::CreateTask { .. }
                 | Self::UpdateTask { .. }
                 | Self::Archive { .. }
                 | Self::RenameProject { .. }
-                | Self::RegisterPath { .. }
                 | Self::SetTaskProjects { .. }
         )
     }
@@ -555,10 +534,7 @@ impl Service {
             }
             Command::MailboxList(p) => {
                 let session = self.verified_session(p.session.as_deref())?;
-                Ok(serde_json::to_value(
-                    self.db
-                        .mailbox_list(&session, &p.state, p.cursor, p.limit)?,
-                )?)
+                crate::mailbox::list_headers(&self.db, &session, p)
             }
             Command::MailboxRead(p) => {
                 let session = self.verified_session(p.session.as_deref())?;
@@ -808,7 +784,7 @@ impl Service {
                 Ok(json!({"listening":false,"exit":code}))
             }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","room","schedule"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","team","runtime","agent","request","session_control","mailbox","room","schedule"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -903,12 +879,6 @@ impl Service {
                     "委托编号和收件会话须一起提供",
                 )),
             },
-            Command::ExtractionSettings => Ok(serde_json::to_value(
-                crate::sync::extractor::ExtractionSettings::from_settings(&self.db)?,
-            )?),
-            Command::ConfigureExtraction { patch } => Ok(serde_json::to_value(
-                super::extraction_settings::update(&self.db, patch)?,
-            )?),
             Command::ResolveProject { path } => {
                 existing_directory(&path)?;
                 let projection = self.layer.projection();
@@ -935,27 +905,6 @@ impl Service {
                     }
                 }
                 Ok(result)
-            }
-            Command::Sources => Ok(json!({"items":self.db.list_ingest_sources()?})),
-            Command::Sync { source, session } => {
-                if source.is_some() && session.is_some() {
-                    return Err(CliError::new(
-                        "invalid_arguments",
-                        "source 与 session 不能同时指定",
-                    ));
-                }
-                self.sync(source.as_deref(), session.as_deref())
-                    .map_err(|error| {
-                        if crate::platform::cancellation::requested() {
-                            CliError {
-                                code: "cancelled".into(),
-                                message: "同步已取消，已提交的会话数据保留".into(),
-                                details: error.details,
-                            }
-                        } else {
-                            error
-                        }
-                    })
             }
             Command::List {
                 filters,
@@ -1104,14 +1053,6 @@ impl Service {
                     &self.verified_session(None)?,
                 )?,
             )?),
-            Command::DeleteTaskItem {
-                task,
-                item_id,
-                revision,
-            } => {
-                crate::workspace::task_items::delete(&self.db, &task, &item_id, revision)?;
-                Ok(json!({"task_id":task,"item_id":item_id,"deleted":true}))
-            }
             Command::CreateTask {
                 title,
                 description,
@@ -1156,17 +1097,7 @@ impl Service {
                         };
                         json!({"task":task})
                     }
-                    Kind::Session => {
-                        let session = if archived {
-                            crate::lifecycle::archive_session(&self.db, &id)?
-                        } else {
-                            crate::lifecycle::restore_session(&self.db, &id)?
-                        };
-                        session_value(&session)
-                    }
-                    Kind::Project => self.update_ordinary_project(&id, |tx| {
-                        crate::workspace::project::set_project_archived_conn(tx, &id, archived)
-                    })?,
+                    Kind::Session | Kind::Project => return Err(super::access::denied()),
                 };
                 Ok(value)
             }
@@ -1175,11 +1106,6 @@ impl Service {
                 self.update_ordinary_project(&id, |tx| {
                     crate::storage::workspace::rename_project_conn(tx, &id, &name)
                 })
-            }
-            Command::RegisterPath { path } => {
-                let path = self.register_path(&path)?;
-                let project = self.db.get_project(&path.project_id)?;
-                Ok(json!({"path":path,"project":project}))
             }
             Command::TaskProjects { id } => {
                 self.require(Kind::Task, &id)?;
@@ -1240,16 +1166,6 @@ impl Service {
         Ok(projects.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    fn register_path(&self, path: &str) -> CliResult<crate::domain::WorkspacePath> {
-        let projection = self.layer.projection();
-        let observation = projection.observer().observe(existing_directory(path)?);
-        Ok(crate::workspace::project::ensure_workspace_path_outcome(
-            &self.db,
-            &observation,
-            projection.policy(),
-        )?
-        .path)
-    }
     fn verify_delegated_sender(&self, mail: &str, claimed: &str) -> CliResult<()> {
         let actor = self.verified_session(Some(claimed))?;
         context::delegation::verify_recipient(&self.db, mail, &actor)
@@ -1298,32 +1214,6 @@ impl Service {
         super::receipts::execute_for(&self.home, id, Some(&session), &payload, || {
             self.execute(command)
         })
-    }
-    fn sync(&self, source: Option<&str>, session: Option<&str>) -> CliResult<Value> {
-        // Production CLI owns one Home per process, like the desktop startup.
-        let _ = crate::workspace::session::register_workspace_attacher(self.layer.clone());
-        if let Some(id) = session {
-            self.require(Kind::Session, id)?;
-            let messages = crate::ingestion::refresh_session(&self.db, id)?;
-            return Ok(json!({"discovered":0,"messages":messages,"failures":[]}));
-        }
-        if let Some(id) = source {
-            let source = self
-                .db
-                .get_ingest_source(id)?
-                .ok_or_else(|| CliError::new("not_found", "同步来源不存在"))?;
-            let (discovered, messages) =
-                crate::ingestion::reconcile_source(&self.db, &source, &|_| {})?;
-            return Ok(json!({"discovered":discovered,"messages":messages,"failures":[]}));
-        }
-        let report = crate::ingestion::reconcile_all_report(&self.db, &|_| {})?;
-        let value = json!({"discovered":report.discovered,"messages":report.messages,"failures":report.failures});
-        if !report.failures.is_empty() {
-            let mut error = CliError::new("sync_partial_failure", "部分会话来源同步失败");
-            error.details = Some(value);
-            return Err(error);
-        }
-        Ok(value)
     }
     fn summary(&self, kind: Kind, id: &str) -> CliResult<Value> {
         self.require(kind, id)?;

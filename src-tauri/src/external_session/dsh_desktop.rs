@@ -44,16 +44,15 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
             let root = Path::new(home);
             let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
             let relative = Path::new("data/desktop-connector");
-            use super::native_desktop::{connector_revision, CONNECTOR_REVISION};
+            use super::native_desktop::{connector_path, managed_path};
             let dirs = [
                 canonical.join(relative),
                 root.join(relative),
                 crate::workspace::vault::physical(&canonical, relative),
             ];
-            let revision = |path: &Path| dirs.iter().find_map(|dir| connector_revision(dir, path));
-            if revision(executable) == Some(CONNECTOR_REVISION)
+            if dirs.iter().any(|base| connector_path(base) == executable)
                 && entry["executable"].as_str().is_some_and(|old| {
-                    revision(Path::new(old)).is_some_and(|v| v < CONNECTOR_REVISION)
+                    dirs.iter().any(|base| managed_path(base, Path::new(old)))
                         && *entry == serde_json::json!({"home":home,"executable":old})
                 })
             {
@@ -261,7 +260,7 @@ mod tests {
             original
         );
         let path_name = format!(
-            "/qa/data/desktop-connector/v{}/ne",
+            "/qa/data/desktop-connector/api-v{}/ne",
             crate::external_session::TOOL_REVISION
         );
         let next = if cfg!(windows) {
@@ -290,11 +289,11 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         std::os::unix::fs::symlink("vault/data", root.join("data")).unwrap();
         let rev = crate::external_session::TOOL_REVISION;
-        let new = data.join(format!("desktop-connector/v{rev}/ne"));
-        let future = data.join(format!("desktop-connector/v{}/ne", rev + 1));
+        let new = data.join(format!("desktop-connector/api-v{rev}/ne"));
+        let future = data.join(format!("desktop-connector/api-v{}/ne", rev + 1));
         for base in [root.join("data"), data.clone()] {
             let profile = tempfile::tempdir().unwrap();
-            let old = base.join(format!("desktop-connector/v{}/ne", rev - 1));
+            let old = base.join("desktop-connector/v17/ne");
             ensure_endpoint(profile.path(), &old, home).unwrap();
             assert!(ensure_endpoint(profile.path(), &future, home).is_err());
             ensure_endpoint(profile.path(), &new, home).unwrap();

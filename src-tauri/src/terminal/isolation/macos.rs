@@ -2792,6 +2792,9 @@ setInterval(()=>{},1000);
         assert!(live_config.exists());
         assert!(!stale_config.exists());
         assert!(stale_history.exists());
+        // A concurrently spawning test can briefly inherit the open file
+        // before exec. Release the lock explicitly for this second scan.
+        live_lock.unlock().unwrap();
         drop(live_lock);
         clean_stale_credentials(&home);
         assert!(!live_config.exists());

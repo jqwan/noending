@@ -6,16 +6,16 @@
 
 使用受信会话查询权限范围内的提取材料，保存时需同时具有目标的摘要写权限。启动消息提供 `--connection … extraction` 专用前缀时，先阅读指定的 `requirements.md`，然后只通过该前缀下的 `inputs/read/search/submit` 操作。两种入口共用[提交协议](extraction-protocol.md)。
 
-| 操作 | CLI | MCP |
-| --- | --- | --- |
-| 查询材料范围 | `ne summary context KIND ID --mode update` | `summary_context {kind,id,mode:"update"}` |
-| 完整分页阅读 | `ne summary read CONTEXT_ID --input NAME --cursor 0 --limit 8` | `summary_input {context_id,input,cursor:0,limit:8}` |
-| 辅助搜索 | `ne summary search-input CONTEXT_ID --input NAME --query TEXT` | `summary_input {context_id,input,query:TEXT}` |
-| 提交结果 | `ne summary submit CONTEXT_ID --file FILE` | `summary_submit {context_id,session_id?,reply,results}` |
+| 操作 | MCP |
+| --- | --- |
+| 查询材料范围 | `summary_context {kind,id,mode:"update"}` |
+| 完整分页阅读 | `summary_input {context_id,input,cursor:0,limit:8}` |
+| 辅助搜索 | `summary_input {context_id,input,query:TEXT}` |
+| 提交结果 | `summary_submit {context_id,session_id?,reply,results}` |
 
 KIND 为 `session`、`task` 或 `project`。默认增量更新。用户要求重新生成时使用 `regenerate`。单会话及协作摘要重读完整历史。项目重新生成时仍先补齐待更新的会话摘要，再从会话摘要重新汇总项目，项目旧摘要只供核对事项 ID。
 
-桌面委托来信带有委托编号。`SELF` 是本次会话的 NoEnding ID，未知时用 `session_identity {}` 查询。最终提交时，CLI 使用信中给出的 `--delegation LETTER --from-session SELF`，MCP 在 `summary_submit` 中同时传入 `delegation` 和 `from_session`。项目中间的子会话提交省略这两个参数。确实无法完成时，在有效上下文中带上委托编号提交 `reply: {"status":"failed","error":"具体原因"}` 和空的 `results`，原摘要卡会显示原因。
+桌面委托来信带有委托编号。`SELF` 是本次会话的 NoEnding ID，未知时用 `session_identity {}` 查询。最终提交时，在 `summary_submit` 中同时传入 `delegation` 和 `from_session`。项目中间的子会话提交省略这两个参数。确实无法完成时，在有效上下文中带上委托编号提交 `reply: {"status":"failed","error":"具体原因"}` 和空的 `results`，原摘要卡会显示原因。
 
 ## 阅读、提取和保存
 
@@ -25,4 +25,4 @@ KIND 为 `session`、`task` 或 `project`。默认增量更新。用户要求重
 - **协作摘要**读取任务协作室截至本次截止位置的消息。任务描述与任务事项仅供背景。摘要跨多次协作运行延续，提交只更新协作摘要的覆盖位置。
 - **项目摘要**按返回的 `pending_sessions` 逐个读取对应 `input`，每完成一个就携带 `session_id` 提交并核对回执。有会话确实无法完成时提交失败原因，继续处理其他会话。随后重新查询或使用本次上下文继续未完成部分。待处理清单为空时，读取项目汇总输入 `project-ID.jsonl` 的全部页面，综合已保存的会话摘要、目录和关联任务背景，再提交项目摘要。项目摘要供用户回顾。
 
-自主提取上下文绑定实际调用会话，有效期为 24 小时。历史改写、摘要版本或关联范围变化时，重新查询范围并阅读相应材料。提取开始后追加的消息仍待下次更新。遇到提交超时，核对相同请求的回执或当前摘要。自主 CLI/MCP 使用 request ID 重试时保持参数一致。确实无法继续时，报告已收到保存回执的会话数及剩余范围。项目汇总在单独提交成功后更新，之前保存的会话摘要可用于恢复。
+自主提取上下文绑定实际调用会话，有效期为 24 小时。历史改写、摘要版本或关联范围变化时，重新查询范围并阅读相应材料。提取开始后追加的消息仍待下次更新。遇到提交超时，核对相同请求的回执或当前摘要。自主 MCP 使用 request ID 重试时保持参数一致。确实无法继续时，报告已收到保存回执的会话数及剩余范围。项目汇总在单独提交成功后更新，之前保存的会话摘要可用于恢复。

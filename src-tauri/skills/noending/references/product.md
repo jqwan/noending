@@ -25,7 +25,7 @@
 
 ## 回答工作区问题
 
-- **统计** 用 `ne project count`、`ne task count` 或 `ne session count`，MCP 用 `object_count {kind:"project"|"task"|"session"}`。默认统计当前身份可见的未归档对象。用户要包含归档时用 `scope:"all"` 或 `--scope all`。项目的 `count` 含智能体项目，`agent_count` 给出其中的智能体项目数。按项目统计任务或会话时，先确认项目 ID，再传 `project` 或 `--project ID`。用户问还剩多少工作时，核对任务事项和已确认进展。
+- **统计** 用 `object_list {count_only:true,kind:"project"}`。任务和会话分别传 `task`、`session`，计数不带分页参数。默认统计当前身份可见的未归档对象。用户要包含归档时用 `scope:"all"`。项目的 `count` 含智能体项目，`agent_count` 给出其中的智能体项目数。按项目统计任务或会话时，先确认项目 ID，再传 `project`。用户问还剩多少工作时，核对任务事项和已确认进展。
 - **项目现状** 先按名称或目录找项目。名称有多个匹配时用目录等已有线索缩小范围。用项目摘要和覆盖状态检查最近的已确认进展，用项目关联任务和 `task_items` 核对剩余工作。有未覆盖消息或需要核对原话时，按[找回记忆](memory.md)查相关会话。说明确认到的时间和还待核实的内容。
 - **提取摘要** 用户要求保存或更新 NoEnding 摘要时，走[整理摘要](extraction.md)的增量入口，核对保存回执。项目只完成部分会话时，说明已保存的数量、剩余范围和项目汇总是否已经保存。要在当前回复中概括信息时，直接回答即可。
 
@@ -39,26 +39,25 @@
 
 只管理当前核验会话的普通指令，无需传会话 ID。其他会话、心跳和全局模板不在范围内。业务调用逐次验权，写入和立即触发均须用户授权。`session_permissions {}` 的 `own_schedules` 表示会话能力，不能代替授权。
 
-- 优先使用已提供的专用工具。旧连接器缺工具且提供发现入口时，在原会话用 `workspace_tools {}` 查新增名称，再用 `workspace_tools {name}` 查参数，按返回的 `via` 走[读写入口](access.md#新增工具)。写请求号只放最外层。
-- 内嵌 CLI 用绑定入口的 `ne schedule --help` 核对支持情况。旧版可能没有子命令或能力字段。若无发现入口或目录未列出目标，核对同一 Home 的后台版本和宿主连接。新版已运行时可刷新原连接并复核身份。仍不支持则明确告知未执行，可在 NoEnding 会话详情的「指令」区管理。遇到权限拒绝或宿主禁用立即停止，不换入口。
+通过[按需调用](access.md#按需调用)执行下表操作。例如查本会话指令用 `workspace_read {name:"schedule_list",arguments:{}}`。
 
 ### 读取与操作
 
 先查列表定位目标，同名时核对 ID。列表、创建和更新响应省略提示词正文，改动前用详情核对完整定义和最新字符串 `revision`。以下 ID 均为指令 ID。
 
-| 操作 | MCP | CLI |
-| --- | --- | --- |
-| 列表 | `schedule_list {}` | `ne schedule list` |
-| 详情 | `schedule_get {id}` | `ne schedule get ID` |
-| 创建 | `schedule_create {name,description,frequency?}` | `ne schedule create --name NAME --message TEXT` 加可选频率 |
-| 完整替换 | `schedule_update {id,revision,definition:{name,description,frequency?}}` | `ne schedule update ID --revision REV --name NAME --message TEXT` 加可选频率 |
-| 暂停、恢复、立即触发、删除 | `schedule_control {id,revision,action}` | `ne schedule ACTION ID --revision REV` |
+| 操作 | MCP |
+| --- | --- |
+| 列表 | `schedule_list {}` |
+| 详情 | `schedule_get {id}` |
+| 创建 | `schedule_create {name,description,frequency?}` |
+| 完整替换 | `schedule_update {id,revision,definition:{name,description,frequency?}}` |
+| 暂停、恢复、立即触发、删除 | `schedule_control {id,revision,action}` |
 
-`description` 是实际投递的提示词。名称和提示词都不能为空。CLI 创建或更新也可用 `--file FILE` 替代名称、正文和频率参数，文件为 UTF-8 JSON，只含定义字段。仅改文案时保留原频率，**省略频率会改为手动**。
+`description` 是实际投递的提示词。名称和提示词都不能为空。仅改文案时保留原频率，**省略频率会改为手动**。
 
 ### 时间
 
-MCP 的 `frequency` 和 CLI 的 `--frequency` 使用同一 JSON 对象。单次也可改用 CLI `--at` 加带时区的 RFC 3339 时间。启用时须有未来触发时间。
+`frequency` 使用下表的 JSON 对象，启用时须有未来触发时间。
 
 | 频率 | 定义示例 |
 | --- | --- |
@@ -72,4 +71,4 @@ MCP 的 `frequency` 和 CLI 的 `--frequency` 使用同一 JSON 对象。单次�
 
 `action` 取 `pause`、`resume`、`trigger` 或 `delete`。创建、恢复、触发及修改手动或启用中的指令要求会话可在内嵌终端续接。手动指令不能暂停或恢复。暂停中的定时指令修改频率后仍需恢复，已结束的先改为有未来时间的规则。按返回的 `state` 和 `next_at`（Unix 秒）确认。立即触发不改原计划，要看 `result` 判断是否投递成功，执行结果另行核对。
 
-写入超时先[核对回执](access.md#业务查询与回执)，同一请求用相同参数和 `request_id`（CLI `--request-id`）重试。触发也可能改变版本。遇到 `revision_conflict` 重新读取详情、核对意图并合并变更，用最新版本和新请求号提交。
+写入超时先[核对回执](access.md#业务查询与回执)，同一请求用相同参数和 `request_id`重试。触发也可能改变版本。遇到 `revision_conflict` 重新读取详情、核对意图并合并变更，用最新版本和新请求号提交。

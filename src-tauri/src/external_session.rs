@@ -34,8 +34,8 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-// Revision 12 shipped distinct catalogs on Windows and macOS.
-pub(crate) const TOOL_REVISION: u32 = 16;
+// One catalog and wire contract across CLI, MCP and both desktops.
+pub(crate) const TOOL_REVISION: u32 = 1;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -796,7 +796,7 @@ impl ExternalSessions {
         }
     }
 
-    fn authorize(&self, call: &Call, command: &Command) -> CliResult<Session> {
+    fn authorize(&self, call: &Call) -> CliResult<Session> {
         use std::collections::hash_map::Entry;
 
         #[cfg(windows)]
@@ -822,12 +822,7 @@ impl ExternalSessions {
                     .ok_or_else(access_required)?,
             ),
         };
-        // Older trusted launches recorded only the connector's signing key and
-        // lifetime lock. Preserve their send access without granting mailbox reads.
-        if !saved.allows_proof(
-            proof,
-            host.is_codex() && matches!(command, Command::MailboxSend(_)),
-        ) {
+        if !saved.allows_proof(proof) {
             return Err(access_required());
         }
         proof.verify_proof(call, Some(id), chrono::Utc::now().timestamp())?;
@@ -863,7 +858,7 @@ impl ExternalSessions {
             ));
         }
         let command: Command = serde_json::from_value(call.payload.command.clone())?;
-        let session = self.authorize(&call, &command)?.id;
+        let session = self.authorize(&call)?.id;
         self.dispatch_with_notice(
             home,
             session,
@@ -1133,12 +1128,7 @@ impl ExternalSessions {
                 if let Some(claim) = input.session.as_deref() {
                     mailbox::require_session(&session, claim)?;
                 }
-                Ok(serde_json::to_value(db.mailbox_list(
-                    &session,
-                    &input.state,
-                    input.cursor,
-                    input.limit,
-                )?)?)
+                mailbox::list_headers(db, &session, input)
             }
             Command::MailboxRead(input) => {
                 if let Some(claim) = input.session.as_deref() {
@@ -1184,8 +1174,7 @@ impl ExternalSessions {
         if notify && result.is_ok() && !crate::platform::cancellation::requested() {
             if let Ok(ids) = crate::terminal::notifications::hint_candidates(db, &session) {
                 let mut notified = self.hinted.lock().unwrap();
-                // Peers speaking an older protocol ignore the sideband. They
-                // must not consume a later connector's first opportunity.
+                // A fresh connection has not received the previous process's hint.
                 let key = (session, connection);
                 if ids.is_empty() {
                     notified.remove(&key);
@@ -1348,27 +1337,19 @@ mod tests {
                 revision: before.version.revision.clone(),
             })
         };
-        // Keep the v10 JSON contract fixed while the host catalog evolves.
-        // This connection predates the membership and permissions operations.
-        let legacy = |operation: Value| -> Command {
+        let bridge = |operation: Value| -> Command {
             serde_json::from_value(json!({"action":"mcp","request":{
-                "connector_revision":10, "direct":["team_show","mailbox_list"], "operation":operation
+                "connector_revision":super::TOOL_REVISION,"operation":operation
             }}))
             .unwrap()
         };
         let permissions =
-            || legacy(json!({"kind":"read","name":"session_permissions","arguments":{}}));
-        let mine = call(
-            "chief",
-            legacy(json!({"kind":"read","name":"team_self"})),
-            None,
-        )
-        .unwrap();
-        assert_eq!(mine, call("chief", Command::TeamSelf, None).unwrap());
-        assert_eq!(mine["member"], true);
-        let list = |arguments: Value| {
-            legacy(json!({"kind":"read","name":"mailbox_list","arguments":arguments}))
-        };
+            || Command::SessionPermissions(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            call("chief", Command::TeamSelf, None).unwrap()["member"],
+            true
+        );
+        let list = |args| Command::MailboxList(serde_json::from_value(args).unwrap());
         assert!(call("chief", list(json!({})), None).unwrap()["items"].is_array());
         assert_eq!(
             call("chief", list(json!({"session":"other"})), None)
@@ -1376,14 +1357,14 @@ mod tests {
                 .code,
             "identity_mismatch"
         );
-        let discover = legacy(json!({"kind":"discover","name":"team_remove_member"}));
+        let discover = bridge(json!({"kind":"discover","name":"team_member"}));
         let info = call("chief", discover, None).unwrap();
         assert_eq!(info["tool"]["via"], "workspace_write");
         let fields = &info["tool"]["arguments_schema"]["properties"];
         assert!(fields["agent_id"].is_object() && fields.get("request_id").is_none());
         let via_bridge = || {
-            legacy(json!({"kind":"write","name":"team_remove_member",
-            "arguments":{"agent_id":member,"revision":before.version.revision}}))
+            bridge(json!({"kind":"write","name":"team_member",
+            "arguments":{"action":"remove","agent_id":member,"revision":before.version.revision}}))
         };
         assert_eq!(
             call("chief", permissions(), None).unwrap()["manage_members"],

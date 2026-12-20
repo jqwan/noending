@@ -1715,6 +1715,7 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     for relative in [
         "SKILL.md",
         "references/access.md",
+        "references/cli.md",
         "references/agent.md",
         "references/identity.md",
         "references/product.md",

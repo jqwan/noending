@@ -934,16 +934,15 @@ fn check_codex_prompt(
 #[test]
 fn managed_mcp_uses_private_terminal_transport_without_changing_external_config() {
     let rev = crate::external_session::TOOL_REVISION;
-    let future = format!("v{}/ne", rev + 1);
-    for variant in std::iter::once("ne".to_string())
-        .chain((3..=rev).map(|v| format!("v{v}/ne")))
-        .chain([
-            format!("vault/v{}/ne", rev - 1),
-            format!("vault/v{rev}/ne"),
-            future.clone(),
-            "unmanaged/ne".into(),
-        ])
-    {
+    let current = format!("api-v{rev}/ne");
+    for variant in [
+        "ne".to_string(),
+        "v17/ne".into(),
+        current.clone(),
+        format!("vault/{current}"),
+        format!("api-v{}/ne", rev + 1),
+        "unmanaged/ne".into(),
+    ] {
         let variant = variant.as_str();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
@@ -973,7 +972,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending_mailbox"];
-        let managed = !variant.starts_with("unmanaged") && variant != future;
+        let managed = variant.strip_prefix("vault/").unwrap_or(variant) == current;
         let flags = workspace_trust::codex_flags(Some(&home), &host, &root).unwrap();
         assert_eq!(
             flags

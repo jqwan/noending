@@ -53,17 +53,17 @@ test("DSH renders the separate mail hint only on the query that received it", as
   expect(calls.map(c => c._meta.sessionId)).toEqual(["fixture", "fixture"]);
 });
 
-test.each([true, false])("DSH fetches identity only for legacy mail schema (legacy=%s)", async legacy => {
+test("DSH uses the host identity without an extra mailbox lookup", async () => {
   const calls = mockConnector([{
     name: "mailbox_list",
-    inputSchema: { properties: { session: { type: "string" } }, required: legacy ? ["session"] : [] },
+    inputSchema: { properties: { session: { type: "string" } }, required: [] },
   }], { session_id: "verified" });
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[tool]] = register.mock.calls;
   expect(tool.parameters.properties).not.toHaveProperty("session");
   await tool.execute({}, { agent: { session: { id: "host" } } });
-  expect(calls.map(c => c.name)).toEqual(legacy ? ["session_identity", "mailbox_list"] : ["mailbox_list"]);
-  expect(calls.at(-1).arguments).toEqual(legacy ? { session: "verified" } : {});
+  expect(calls.map(c => c.name)).toEqual(["mailbox_list"]);
+  expect(calls.at(-1).arguments).toEqual({});
   expect(calls.at(-1)._meta.sessionId).toBe("host");
 });

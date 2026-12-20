@@ -25,6 +25,10 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ),
     ("SKILL.md", include_str!("../../skills/noending/SKILL.md")),
     (
+        "references/cli.md",
+        include_str!("../../skills/noending/references/cli.md"),
+    ),
+    (
         "references/access.md",
         include_str!("../../skills/noending/references/access.md"),
     ),

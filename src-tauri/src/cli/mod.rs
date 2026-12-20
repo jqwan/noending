@@ -2,7 +2,6 @@
 pub(crate) mod access;
 mod arguments;
 pub(crate) mod authority;
-pub(crate) mod extraction_settings;
 mod installation;
 pub(crate) mod messages;
 pub(crate) mod receipts;

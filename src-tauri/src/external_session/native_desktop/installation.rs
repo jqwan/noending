@@ -4,11 +4,7 @@ use super::*;
 use crate::external_session::mcp_config::config_conflict;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-use super::CONNECTOR_REVISION as REVISION;
-
-fn current_dir_name() -> String {
-    format!("v{REVISION}")
-}
+use crate::external_session::TOOL_REVISION as REVISION;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,15 +13,9 @@ struct Manifest {
     hash: CodeHash,
 }
 
-struct Image {
+pub(super) struct Connector {
     executable: PathBuf,
     hash: CodeHash,
-    revision: u32,
-}
-
-pub(super) struct Connector {
-    active: Image,
-    previous: Vec<Image>,
 }
 
 pub(super) fn directory(home: &NoEndingHome) -> PathBuf {
@@ -68,73 +58,50 @@ fn store(home: &NoEndingHome, create: bool) -> CliResult<PathBuf> {
 
 impl Connector {
     pub fn executable(&self) -> &Path {
-        &self.active.executable
+        &self.executable
     }
 
-    pub fn matches(&self, identity: &ProcessIdentity, cli: bool) -> bool {
+    pub fn matches(&self, identity: &ProcessIdentity) -> bool {
         let Some(path) = process_path(identity) else {
             return false;
         };
         let Some(hash) = hardened_process(identity) else {
             return false;
         };
-        self.accepts(&path, hash, cli)
+        self.accepts(&path, hash)
     }
 
-    fn accepts(&self, path: &Path, hash: CodeHash, cli: bool) -> bool {
-        std::iter::once(&self.active)
-            .chain(&self.previous)
-            .any(|image| {
-                path == image.executable && hash == image.hash && (!cli || image.revision >= 3)
-            })
+    fn accepts(&self, path: &Path, hash: CodeHash) -> bool {
+        path == self.executable && hash == self.hash
     }
 }
 
-fn read(dir: &Path, revisions: &[u32]) -> Option<Image> {
-    let executable = dir.join("ne");
+fn read(base: &Path) -> Option<Connector> {
+    let executable = connector_path(base);
+    let dir = executable.parent()?;
     let manifest = dir.join("manifest.json");
     if !owned(dir, true) || !owned(&executable, false) || !owned(&manifest, false) {
         return None;
     }
     let saved: Manifest = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
-    if !revisions.contains(&saved.revision) || hardened_file(&executable) != Some(saved.hash) {
+    if saved.revision != REVISION || hardened_file(&executable) != Some(saved.hash) {
         return None;
     }
-    Some(Image {
+    Some(Connector {
         executable,
         hash: saved.hash,
-        revision: saved.revision,
     })
 }
 
-// The base path previously held v2 or v3 for every host. v3/ne was the
-// side-by-side upgrade specifically for the two native CLI-capable hosts.
-pub(super) fn installed(home: &NoEndingHome, host: ExternalHost) -> Option<Connector> {
-    let base = store(home, false).ok()?;
-    let mut images = Vec::new();
-    if let Some(old) = read(&base, &[2, 3]) {
-        images.push(old);
-    }
-    if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
-        if let Some(old) = read(&base.join("v3"), &[3]) {
-            images.push(old);
-        }
-    }
-    for revision in 4..=REVISION {
-        if let Some(image) = read(&base.join(format!("v{revision}")), &[revision]) {
-            images.push(image);
-        }
-    }
-    Some(Connector {
-        active: images.pop()?,
-        previous: images,
-    })
+pub(super) fn installed(home: &NoEndingHome) -> Option<Connector> {
+    read(&store(home, false).ok()?)
 }
 
-pub(super) fn install(home: &NoEndingHome, host: ExternalHost) -> CliResult<Connector> {
+pub(super) fn install(home: &NoEndingHome) -> CliResult<Connector> {
     let base = store(home, true)?;
-    let dir = base.join(current_dir_name());
-    if let Some(current) = installed(home, host).filter(|c| c.active.revision == REVISION) {
+    let path = connector_path(&base);
+    let dir = path.parent().ok_or_else(config_conflict)?;
+    if let Some(current) = read(&base) {
         return Ok(current);
     }
     if dir.is_symlink() || dir.try_exists()? {
@@ -174,10 +141,8 @@ pub(super) fn install(home: &NoEndingHome, host: ExternalHost) -> CliResult<Conn
         })?,
     )?;
     // Publish the pair in one rename. Never replace an older running binary.
-    fs::rename(staged.path(), &dir)?;
-    installed(home, host)
-        .filter(|c| c.active.revision == REVISION)
-        .ok_or_else(signing_error)
+    fs::rename(staged.path(), dir)?;
+    read(&base).ok_or_else(signing_error)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -323,7 +288,7 @@ pub(crate) fn remember_service_desktop(home: &NoEndingHome) -> CliResult<()> {
 /// A managed ne never searches its sibling directory, PATH, or another Home.
 pub(crate) fn service_desktop(home: &NoEndingHome) -> CliResult<PathBuf> {
     let base = store(home, false).map_err(|_| unavailable())?;
-    let current = read(&base.join(current_dir_name()), &[REVISION]).ok_or_else(unavailable)?;
+    let current = read(&base).ok_or_else(unavailable)?;
     let identity = ProcessIdentity::for_pid(std::process::id()).ok_or_else(unavailable)?;
     if process_path(&identity).as_ref() != Some(&current.executable)
         || hardened_process(&identity) != Some(current.hash)
@@ -413,104 +378,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upgrade_preserves_each_wire_and_never_combines_another_path_and_signature() {
-        let image = |name: &str, revision: u32| Image {
-            executable: Path::new("/test/data/desktop-connector").join(name),
-            hash: [revision as u8; 20],
-            revision,
-        };
-        let connector = Connector {
-            active: image(&format!("v{REVISION}/ne"), REVISION),
-            previous: std::iter::once(image("ne", 2))
-                .chain((3..REVISION).map(|v| image(&format!("v{v}/ne"), v)))
-                .collect(),
-        };
-        for candidate in std::iter::once(&connector.active).chain(&connector.previous) {
-            for cli in [false, true] {
-                assert_eq!(
-                    connector.accepts(&candidate.executable, candidate.hash, cli),
-                    !cli || candidate.revision >= 3
-                );
-                for hash in (2..=REVISION).map(|n| [n as u8; 20]) {
-                    if hash != candidate.hash {
-                        assert!(!connector.accepts(&candidate.executable, hash, cli));
-                    }
-                }
-                assert!(!connector.accepts(Path::new("/other/ne"), candidate.hash, cli));
-            }
-        }
-    }
-
-    #[test]
-    fn current_install_is_shared_by_all_hosts_and_preserves_live_legacy_files() {
+    fn only_the_current_image_can_authenticate_even_with_an_identical_old_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let base = store(&home, true).unwrap();
-        let current = install(&home, ExternalHost::Codex).unwrap();
-        let executable = base.join(current_dir_name()).join("ne");
-        assert_eq!(current.executable(), executable);
+        let current = install(&home).unwrap();
+        let executable = connector_path(&base);
         let inode = executable.metadata().unwrap().ino();
-        let hash = current.active.hash;
-        let seed = |dir: &Path, revision| {
-            fs::create_dir_all(dir).unwrap();
-            let path = dir.join("ne");
-            fs::copy(&executable, &path).unwrap();
-            trusted_launch::write_private_atomic(
-                &dir.join("manifest.json"),
-                &serde_json::to_string(&Manifest { revision, hash }).unwrap(),
-            )
-            .unwrap();
-            File::open(path).unwrap()
-        };
-        let old = seed(&base, 2);
-        let newer = seed(&base.join("v3"), 3);
-        let legacy: Vec<_> = (4..REVISION)
-            .map(|v| {
-                let name = format!("v{v}/ne");
-                (seed(&base.join(format!("v{v}")), v), name)
+        assert!(current.accepts(&executable, current.hash));
+        assert!(!current.accepts(&executable, [0; 20]));
+        for old in [base.join("ne"), base.join("v17/ne"), base.join("v1/ne")] {
+            assert!(!current.accepts(&old, current.hash));
+        }
+        let old = base.join("v17");
+        fs::create_dir(&old).unwrap();
+        fs::copy(&executable, old.join("ne")).unwrap();
+        let manifest = executable.with_file_name("manifest.json");
+        fs::copy(&manifest, old.join("manifest.json")).unwrap();
+        assert_eq!(
+            install(&home)
+                .unwrap()
+                .executable()
+                .metadata()
+                .unwrap()
+                .ino(),
+            inode
+        );
+        fs::write(
+            &manifest,
+            serde_json::to_vec(&Manifest {
+                revision: REVISION + 1,
+                hash: current.hash,
             })
-            .collect();
-        for host in ExternalHost::NATIVE {
-            let upgraded = install(&home, host).unwrap();
-            assert_eq!(upgraded.executable().metadata().unwrap().ino(), inode);
-            assert!(upgraded.accepts(&base.join("ne"), hash, false));
-            for (_, name) in &legacy {
-                assert!(upgraded.accepts(&base.join(name), hash, true));
-            }
-            assert!(!upgraded.accepts(&base.join("ne"), hash, true));
-            if matches!(host, ExternalHost::Codex | ExternalHost::Antigravity) {
-                assert!(upgraded.accepts(&base.join("v3/ne"), hash, true));
-            }
-        }
-        for (file, name) in legacy
-            .into_iter()
-            .chain([(old, "ne".into()), (newer, "v3/ne".into())])
-        {
-            assert_eq!(
-                file.metadata().unwrap().ino(),
-                base.join(name).metadata().unwrap().ino()
-            );
-        }
-        // The other historical deployment has a v3 base, without a v2 file.
-        trusted_launch::write_private_atomic(
-            &base.join("manifest.json"),
-            &serde_json::to_string(&Manifest { revision: 3, hash }).unwrap(),
+            .unwrap(),
         )
         .unwrap();
-        assert!(installed(&home, ExternalHost::Codex).unwrap().accepts(
-            &base.join("ne"),
-            hash,
-            true
-        ));
-        fs::write(base.join(current_dir_name()).join("manifest.json"), "{}").unwrap();
-        assert!(install(&home, ExternalHost::WorkBuddy).is_err());
+        assert!(installed(&home).is_none());
+        assert!(install(&home).is_err());
         assert_eq!(executable.metadata().unwrap().ino(), inode);
-        assert!(installed(&home, ExternalHost::Codex).unwrap().accepts(
-            &base.join("ne"),
-            hash,
-            true
-        ));
     }
 
     #[test]

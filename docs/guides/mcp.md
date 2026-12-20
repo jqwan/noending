@@ -28,42 +28,36 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 ### 在 ChatGPT 中检查连接
 
 - 输入 `/mcp` 查看 `noending_mailbox`。本地 [stdio 连接](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)可能显示「不支持身份验证」，这里指宿主管理的登录方式。请在当前会话调用 `session_identity` 核实 NoEnding 会话 ID，用 `session_permissions` 查看可用权限。
-- 升级后，缺少的工作区工具先通过[原连接查询](#在原连接使用新增工具)。需要刷新原生列表时，可在 [ChatGPT 的 MCP 设置](https://learn.chatgpt.com/docs/extend/mcp)中保存服务器配置并选择重启。保留 NoEnding 管理的命令及参数，避免手动重写路径。刷新后复查工具列表和会话 ID。
+- NoEnding 工具接口现为 v1。升级后先打开 NoEnding，再彻底退出并重开 ChatGPT，使其加载当前连接器。需要刷新原生列表时，可在 [ChatGPT 的 MCP 设置](https://learn.chatgpt.com/docs/extend/mcp)中保存服务器配置并选择重启。保留 NoEnding 管理的命令及参数，避免手动重写路径。刷新后复查工具列表和会话 ID。
 - 自行托管 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的客户端可向原实例发送 `config/mcpServer/reload`，再用带 `threadId` 的 `mcpServerStatus/list` 确认该会话的工具。省略 `threadId` 时，即使查询返回了新工具，已打开的会话也可能还在用旧列表。重启 NoEnding 后台、另起一个 App Server 或直接结束连接器均不能代替原宿主刷新。
 
-### 在原连接使用新增工具
+### 按需调用
 
-从 NoEnding 连接器 v10 起，已核验的桌面、外部终端和内嵌终端 MCP 会话可向同一工作区的新版后台查询新增工具。第一次从 v9 或更早版本升级需要宿主加载一次新版连接器。此后，宿主即使保留旧工具列表，也能通过以下入口调用新增的工作区功能。
+受管桌面与外部终端的 MCP 默认列出 29 个工具。内嵌终端另可等待来信和参加协作室，后台管理仅支持查状态。业务操作由同一后台核验身份、职位和对象范围。独立启动的本地 stdio 服务直接列出业务工具，仍需要有效身份。
 
-1. 用 `workspace_tools {}` 获取当前连接器缺少的工具名和读写入口。响应中的 `connector_revision` 是连接器版本，`api_revision` 是后台接口版本。空列表表示没有可追加的工具。
-2. 用 `workspace_tools {name}` 查看指定工具的说明、`arguments_schema` 和 `via`。发现工具不会授予操作权限。
-3. 按 `via` 调用 `workspace_read {name, arguments}` 或 `workspace_write {name, arguments, request_id}`。业务参数放在 `arguments` 中。写入的 `request_id` 放在最外层，省略时自动生成。重试使用原编号和原参数，切换到专用工具后仍可复用回执。
+- 常用读取、查信、发信、标读、追加进展等直接调用。返回值保留 `structuredContent` 和文本中的同一 JSON，不在每个工具上重复声明返回结构。
+- 知道操作名时用 `workspace_tools {name}` 查看说明、`arguments_schema` 和 `via`。只在需要浏览时用 `workspace_tools {}` 列出按需工具。参数已知可直接调用，不必先发现。
+- 只读示例为 `workspace_read {name:"schedule_list",arguments:{}}`。写入示例为 `workspace_write {name:"team_member",arguments:{action:"add",agent_id,revision},request_id}`。使用下表中的业务参数时，`request_id` 只放最外层，省略会自动生成。重试沿用原参数和编号。
 
-后台按原会话、当前职位和目标范围逐次校验，拒绝跨身份访问、读写混用和嵌套调用。已有专用工具返回 `direct_tool_required`，请沿用专用入口。若宿主已禁用该工具，请尊重设置。后台进程控制、内部命令和未开放的操作不在补充目录里。v16 后台会给旧连接器补充可省略本人 ID 的 `mailbox_list`、`mailbox_read` 和 `mailbox_mark`。其他同名工具的新参数仍须刷新宿主的工具列表。
+专用工具不能改走通用入口，误用返回 `direct_tool_required`。不支持调用后台管理、内部命令或嵌套工作区工具。禁用工具或权限不足时停止。宿主可以分别控制工作区读、写两个入口。多个管理操作共享写入口，具体操作和参数由后台再次核验。
 
 ## 工具
 
-客户端通过协议获取各工具的参数结构、说明和读写提示。
-
-`runtime_list` 查询 Codex 等运行工具及其能力。会话和摘要相关工具用 `tool` 指定运行工具。`agent_list` 查询同一 Home 内有长期身份的智能体。
-
-| 范围 | 工具 |
+| 调用方式 | 操作 |
 | --- | --- |
-| 原连接查询和调用新增工具 | `workspace_tools`、`workspace_read`、`workspace_write` |
-| 本机后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
-| 状态与定位 | `status`、`freshness`、`project_resolve`、`session_resolve` |
-| 对象查询 | `object_list`、`object_count`、`object_get` |
-| 工具可用性 | `runtime_list` |
-| 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish`、`agent_rename` |
-| 团队调度和任免 | `team_self`、`team_show`、`team_add_member`、`team_remove_member`、`agent_session_start`、`team_appoint`、`team_dismiss`、`team_transfer` |
-| 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
-| 本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
-| 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
-| 历史与证据 | `session_search`、`session_messages` |
-| 事项摘要 | `summary_search`、`summary_get`、`summary_context`、`summary_input`、`summary_submit` |
-| 任务 | `task_create`、`task_update`、`task_projects_set`、`task_items`、`task_item_create`、`task_item_update`、`task_item_note` |
-| 项目 | `project_rename` |
-| 写请求状态 | `request_get` |
+| 直接查询 | `status`、`runtime_list`、`session_identity`、`session_permissions`、`request_get` |
+| 直接查阅团队 | `agent_list`、`agent_get`、`team_self`、`team_show` |
+| 直接收发信 | `mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark` |
+| 直接查询或追加进展 | `project_resolve`、`object_list`、`object_get`、`task_items`、`task_item_note`、`session_search`、`session_messages`、`summary_search`、`summary_get` |
+| 直接管理后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
+| 按需入口 | `workspace_tools`、`workspace_read`、`workspace_write` |
+| 按需管理团队 | `team_member`、`team_appoint`、`team_dismiss`、`team_transfer`、`team_update`、`team_update_position` |
+| 按需管理智能体 | `agent_create`、`agent_publish`、`agent_rename`、`agent_templates`、`agent_health`、`agent_session_start`、`agent_session_status` |
+| 按需管理项目与任务 | `project_rename`、`task_create`、`task_update`、`task_projects_set`、`task_item_create`、`task_item_update`、`object_archive` |
+| 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
+| 按需操作会话与摘要 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`freshness`、`summary_context`、`summary_input`、`summary_submit` |
+| 按需协作 | `mailbox_peers`、`room_resolve`、`room_show`、`room_messages`、`room_send`、`room_stop` |
+| 仅内嵌等本地入口 | `mailbox_wait`、`room_join`、`room_wait`、`room_ack`、`room_leave` |
 
 四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。停止或重启前，确认没有正在进行的工作和未提交的草稿。停止和重启会结束空闲的内嵌终端。无法确认全部空闲时返回 `service_busy`。受管外部会话发起需要身份的请求时可立即唤醒后台。MCP 协议的 `tools/list` 和查状态不会唤醒后台。`workspace_tools` 查询实时目录时要核验身份，可能唤醒后台。详见[后台运行](background.md)。
 
@@ -76,7 +70,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
 - `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `assigned:true` 按本人现任项目和任务负责人分工筛选。任务列表每项只含 `id`、`title` 和 `updated_at`。用 `object_get {kind:"task",id}` 查看任务说明。有权查阅完整任务详情时，`responsible_agent` 返回唯一现任负责人。
-- `object_count` 沿用 `object_list` 的对象类型和筛选条件，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
+- `object_list` 传 `count_only:true` 时使用相同筛选条件，不带分页参数，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
 - 优先通过 `summary_search`、`summary_get` 获取事项；需要核对原始依据时，使用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 读取完整内容和前后讨论。
 - `session_messages` 使用当前 Home 中的 NoEnding 会话 ID，默认返回最近 8 条已同步消息，`limit` 按消息计数。每页从旧到新排列。提供 `from` 或 `to` 可从旧到新读取包含端点的编号范围，提供 `query` 可查找本会话中的命中片段。后续页只传 `id` 和 `cursor`（取上一页的 `next_cursor`）。消息的 `truncated` 为 true 时，用 `id` 和 `content_cursor`（取该条的 `next_content_cursor`）继续读正文。
 - 分页读取沿用原查询条件并传入 `next_cursor`，直到 `end=true`；每页 `limit` 为 1～50。历史变化返回 `stale_cursor` 时从第一页重新查询。
@@ -139,7 +133,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `schedule_update {id,revision,definition}` | 用完整定义替换，定义字段与创建相同 |
 | `schedule_control {id,revision,action}` | 用 `pause`、`resume`、`trigger` 或 `delete` 暂停、恢复、立即触发或删除 |
 
-[频率与触发规则](cli.md#本会话指令)与桌面端一致。更新和控制传入实际读到的版本，遇到 `revision_conflict` 先重读。写请求重试复用 `request_id`。旧连接器可[查询新增工具](#在原连接使用新增工具)。
+[频率与触发规则](cli.md#本会话指令)与桌面端一致。更新和控制传入实际读到的版本，遇到 `revision_conflict` 先重读。写请求重试复用 `request_id`。通过[按需调用](#按需调用)执行。
 
 ## 会话控制与信箱
 
@@ -151,11 +145,11 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 普通会话和智能体档案会话使用相同的信箱校验。查信时需要同一 Home 的后台，受管外部连接器可自动唤醒，窗口可以关闭。查阅、标记和等待默认使用已验证会话自己的信箱。若传入 `session`，必须与已验证身份一致。受管外部连接器可查信、读信、标记和发信，未提供 `mailbox_wait`。
 
-从 v11 起，受管外部 MCP 连接器可以在查询团队、项目、任务等操作成功时，附上一条固定的查信提示。提示单独放在文本内容中，原来的结构化结果保持不变。提示不含信件正文，也不会标记已读。宿主只读取结构化结果、会话没有调用这些工具，或仍使用 v10 连接器时，可能看不到这条提示。仍可使用原有信箱工具查信。
+受管外部 MCP 连接器可以在查询团队、项目、任务等操作成功时，附上一条固定的查信提示。提示单独放在文本内容中，原来的结构化结果保持不变。提示不含信件正文，也不会标记已读。宿主只读取结构化结果或会话没有调用这些工具时，可能看不到这条提示。仍可使用原有信箱工具查信。
 
 | 工具 | 参数与语义 |
 | --- | --- |
-| `mailbox_list` | `{session?,state?:"unread"|"read"|"all",cursor?,limit?}`，分页读取，不自动标记 |
+| `mailbox_list` | `{session?,state?:"unread"|"read"|"all",cursor?,limit?}`，只列 ID、发件会话、收件和已读时间、版本，不取正文，不自动标记 |
 | `mailbox_read` | `{session?,message_id}`，返回正文、发件会话、sender_authority、服务端时间、read_at 和 revision |
 | `mailbox_peers` | `{}`，查询当前会话的[工作区互联](workspace-links.md)地址和投递记录 |
 | `mailbox_send` | `{session,message}`，收件人可用本地会话 ID 或 `mailbox_peers` 返回的完整地址。NoEnding 按验证结果填写发件人。远程发送成功时先进入本地队列 |
@@ -177,12 +171,12 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 - macOS 已验证 Codex CLI 0.177.3 和 agy 1.5.30 的根会话。Codex 要求当前轮次、调用及参数能在原生记录末尾 8 MiB 内核对，agy 要求根会话与当前会话一致。分支、缺少记录、工作目录不一致、已撤权或元数据不足时拒绝访问。无交互的命令可能被工具本身取消写操作。
 - Windows 通过系统管道核对与 `ne` 直连的签名程序，再核对该进程正在写入的原生记录、当前调用与项目路径。Codex 核对当前活动卷，agy 核对根会话、产物目录和会话数据库。多个进程同时占用同一份记录、无法确定当前记录或原生目录不在已登记的数据源中时会拒绝授权。外部终端连接不会点亮桌面应用的「已连接」状态。
 - Claude Code 2.1.304 和 Pi 1.7.0 的实测 MCP 调用缺少可核验的原生会话 ID。需要会话权限时请使用 NoEnding 内嵌终端。直接从外部 shell 执行 `ne` 也不会获得宿主身份。
-- macOS 升级受管连接器时保留已经运行的旧连接。v2 仅接受桌面核验，v3 起可核验受支持的外部 CLI。缺少工作区工具时，先查 `workspace_tools`。若要更新宿主的原生列表，先让 NoEnding 后台完成启动，再在工具中重新加载受管 MCP 服务，或退出对应 CLI 后用原命令恢复原会话。Codex 的服务名是 `noending_mailbox`，agy 的服务名是 `noending_session_mailbox`。若工具自带常驻服务仍缓存旧配置，请在保存工作后通过工具自己的管理入口重启该服务。无需删除会话、重建 Home 或关闭其他桌面应用。
+- 升级受管连接器后，先打开新版 NoEnding，再重启宿主，确认连接器与工作区版本一致。
 - 自定义同名配置冲突时后台会保留用户配置。请先核对该服务的命令、Home 和是否启用。不要把其他会话 ID、环境变量或钩子输出当作调用凭证。
 
 #### Codex CLI 报会话核验失败
 
-同一版 Codex CLI 0.177.3 可能直接记录 MCP 调用，也可能只记录 `functions.exec` 脚本。先在原生主会话中直接调用 `session_identity {}`。若返回 `session_access_required`，可按响应中的 `error.details.reason` 排查。旧连接器可能只显示通用错误。
+同一版 Codex CLI 0.177.3 可能直接记录 MCP 调用，也可能只记录 `functions.exec` 脚本。先在原生主会话中直接调用 `session_identity {}`。若返回 `session_access_required`，可按响应中的 `error.details.reason` 排查。
 
 | 原因 | 核验结果和下一步 |
 | --- | --- |
@@ -206,11 +200,11 @@ Windows 首次接入 ZCode、DeepSeek Harness、Qoder CN、Antigravity 桌面或
 
 ZCode、DeepSeek Harness、Antigravity 和 WorkBuddy 需要与实际安装内容匹配的厂商签名安装包。NoEnding 会查找本机更新缓存，只读取安装包，逐项核对程序与会话相关资源。缓存缺失时也可将同版官方安装包放入 `%LOCALAPPDATA%\NoEnding\installers`，文件名分别为 `zcode.exe`、`dsh.exe`、`antigravity.exe`、`workbuddy.exe`。不会自动下载或执行安装包。若无法验证签名、资源或进程归属，连接器拒绝调用。
 
-macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接缺少进程管理工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
+macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。后台停止后，使用当前连接器查信或核验身份会静默启动同一工作区。写入结果不确定时先查回执，重试时复用原请求编号。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID。查自己的信箱可直接调用 `mailbox_list {}`。
 - `mailbox_send {session,message,task_id?,item_id?,request_id?}` 里的 `session` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
-- `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
+- `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_get {}` 核对公开身份。
 
 | 应用 | 宿主提供的会话标识 | 打开后 |
 | --- | --- | --- |
@@ -225,32 +219,31 @@ macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。�
 
 NoEnding 在同一应用进程首次调用时核对厂商签名和会话组件的签名资源。每次请求都检查当前桌面服务、连接器、应用进程链和双向通信管道，并根据运行工具及其提供的原生会话标识查找本工作区的未归档会话。权限取决于当前项目和现任职位。单独提交会话 ID、在命令行运行连接器或使用旧启动凭证都无法获得授权。应用更新后如果无法核验，仍可打开会话，工作区工具会拒绝请求。
 
-Windows 正式版把受管连接器存放在 `%LOCALAPPDATA%\NoEndingConnectors\<安装位置标识>\v<版本>\ne.exe`。同一安装位置的宿主共用连接器文件，每项配置仍绑定自己的 Home。调试构建使用自身程序。受管配置迁移会保留原有参数和用户的其他服务器，遇到冲突时会停止写入。请勿手动复制连接器或修改登记文件。
+Windows 正式版把受管连接器存放在 `%LOCALAPPDATA%\NoEndingConnectors\<安装位置标识>\api-v<版本>\ne.exe`。同一安装位置的宿主共用连接器文件，每项配置仍绑定自己的 Home。调试构建使用自身程序。受管配置迁移会保留原有参数和用户的其他服务器，遇到冲突时会停止写入。请勿手动复制连接器或修改登记文件。
 
-更新后先启动一次正常安装的桌面程序。相同协议版本沿用原文件，升级协议时并存新旧版本。兼容版本可继续使用原连接，原生工具列表由宿主刷新。停用旧协议时，后台会拒绝低于支持下限的连接和历史登记，只会在旧文件哈希匹配且不再被占用时清理已停用的程序。更换连接器实现时，发布者需提升版本号。仅在需要撤销旧版本时提高支持下限。
+只接受当前接口版本。`workspace_tools` 返回的 `api_revision` 和 `connector_revision` 应相同。更新后先启动正式版 NoEnding，再重启使用它的宿主。Windows 上仍被占用的旧文件会等宿主退出后，在下次登记时重试清理。待清理记录不授予任何权限。
 
 后台会核对运行路径、版本、文件哈希及登记信息。连接器静默唤醒前也会核对正式程序路径和构建哈希。手动覆盖桌面程序后如未完成登记，先打开新版 NoEnding。不要将独立连接器目录设为其他用户可写。
 
-macOS 连接器唤醒后台前会核对主程序的文件身份和签名。本机升级请使用 [安装脚本](../../README.md)，它会在替换应用后刷新当前工作区的登记，已加载的连接器也能使用。手动覆盖应用、换安装位置或切换到未刷新的工作区时，先打开一次对应版本的 NoEnding。
+macOS 连接器唤醒后台前会核对主程序的文件身份和签名。本机升级请使用 [安装脚本](../../README.md)，它会在替换应用后刷新当前工作区的登记，同一接口版本的连接器可继续使用。手动覆盖应用、换安装位置或切换到未刷新的工作区时，先打开一次对应版本的 NoEnding。
 
 macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，每次请求重新查找桌面服务。稳定路径只承载通信，工作区数据库由桌面端访问。不同 Home 的同名配置冲突时，需要先处理原有配置。运行工具、它加载的插件、NoEnding 安装与数据目录都应由可信用户维护。宿主若被篡改，NoEnding 无法独立证明该宿主提供的会话标识真实。
 
 #### ChatGPT 中看不到新增工具
 
-先在原会话调用 `session_identity`。核验通过后，按[新增工具查询流程](#在原连接使用新增工具)检查 `workspace_tools`。若连接里还没有这一入口，请确认新版 NoEnding 已在同一 Home 启动，再由宿主重新加载 `noending_mailbox`。若宿主需要重启，请先保存工作并恢复原会话。刷新后复核工具列表和身份。仅重启 NoEnding 后台不会更新 ChatGPT 的原生工具列表。
+确认同一 Home 的新版 NoEnding 已运行，重启 ChatGPT 并查看 `/mcp`，用 `session_identity` 核实身份。管理工具请按[按需调用](#按需调用)查找。
 
 ### 智能体身份
 
 总负责人使用 `agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md`、单行职业专长 `specialty`（最多 80 字）和最多 200 字的公开介绍 `intro`。返回公开 ID 和名称。
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、职业专长 `specialty`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，本人任命用 `team_self` 查询。见[智能体档案、团队与职位](agent-roles.md)。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、职业专长 `specialty`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_get {}` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，本人任命用 `team_self` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 | 工具 | 参数 |
 | --- | --- |
 | `agent_create` | `{name,template?:{id,revision},soul_md?,specialty?,intro?,request_id?}` |
 | `agent_list` | `{name?}` |
-| `agent_get` | `{id}` |
-| `agent_self` | `{}` |
+| `agent_get` | `{}` 查本人 ID 和名称，`{id}` 查公开名片 |
 | `agent_publish` | `{revision,intro,contacts,specialty?,request_id?}` |
 | `agent_rename` | `{id,name,revision,request_id?}` |
 
@@ -260,7 +253,7 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 受信宿主从 NoEnding 内嵌终端启动 stdio MCP。macOS 上的 `ne mcp serve` 需继承 `NOENDING_TERMINAL_ID`、`NOENDING_SESSION_ACCESS` 和 `NOENDING_TERMINAL_RPC_SOCKET`，通过桌面端代理访问工作区。不要把这些变量的值写入配置或转发给其他服务。凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
 
-`agent_self` 和智能体档案会话的信箱在每次请求时重新验证凭证。收发信使用[会话信箱](#会话控制与信箱)。历史、摘要、搜索及计数也按调用会话可见范围返回。原生运行工具的文件访问由操作系统和启动权限决定。
+`agent_get {}` 和智能体档案会话的信箱在每次请求时重新验证凭证。收发信使用[会话信箱](#会话控制与信箱)。历史、摘要、搜索及计数也按调用会话可见范围返回。原生运行工具的文件访问由操作系统和启动权限决定。
 
 ### 工作区团队与任免
 
@@ -274,8 +267,7 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 | `agent_templates` | 总负责人查询用户开放的模板名称、ID 和版本。创建时仅套用性格、简介和专长。 |
 | `agent_session_status` | 总负责人传 `id`（本人原启动请求号）查绑定状态。不会列出收件人的其他会话。 |
 | `session_permissions` | 不带参数查当前会话的能力。可选 `task` 或 `project` 核对单个对象。 |
-| `team_add_member` | `{agent_id,revision,request_id?}`，总负责人添加有效智能体为成员。 |
-| `team_remove_member` | `{agent_id,revision,request_id?}`，总负责人移出已卸任成员，保留档案。 |
+| `team_member` | `{action,agent_id,revision}`，总负责人用 `add` 添加智能体，用 `remove` 移出已卸任成员并保留档案。 |
 | `agent_session_start` | `{agent_id,tool,message,request_id?}`，本人可新建自己的会话，总负责人也可为其他在册、未归档成员新开独立会话。使用目标档案的目录和运行配置。 |
 | `team_appoint` | `{position_id,agent_id,revision,request_id?}`，经用户授权给空缺职位任命一人。 |
 | `team_dismiss` | `{position_id,agent_id,revision,request_id?}`，解除指定人在此席位上的任命。 |

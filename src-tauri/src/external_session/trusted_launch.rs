@@ -18,7 +18,6 @@ pub(crate) const LAUNCH_KEY_ENV: &str = "NOENDING_CODEX_LAUNCH_KEY";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
-    #[serde(default, skip_serializing_if = "ExternalHost::is_codex")]
     pub(super) host: ExternalHost,
     pub epoch: String,
     pub connector_id: Uuid,
@@ -31,7 +30,6 @@ impl Registration {
     pub(super) fn signed_bytes(&self) -> CliResult<Vec<u8>> {
         Ok(serde_json::to_vec(&(
             match self.host {
-                // Keep the installed Codex connector's v1 signing domain.
                 ExternalHost::Codex => "noending.codex-launch/v1",
                 #[cfg(windows)]
                 ExternalHost::QoderWindows => "noending.qoder-windows-connector/v1",
@@ -48,8 +46,7 @@ impl Registration {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Approval {
-    #[cfg(windows)]
-    #[serde(default = "crate::platform::windows_desktop::connector::legacy_revision")]
+    #[serde(default)]
     revision: u32,
     connector_id: Uuid,
     public_key: [u8; 32],
@@ -72,8 +69,9 @@ pub(super) struct LaunchAuthorization {
     #[cfg(windows)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) windows_gui: Option<ProcessIdentity>,
-    /// Older desktop versions only recorded the approved connector.
-    active: Option<Approval>,
+    // Discard obsolete key-only grants while retaining individual revocations.
+    #[serde(default, rename = "active", skip_serializing)]
+    _discarded: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     backends: Vec<BackendApproval>,
     // Honor per-session revocations saved by earlier desktop versions.
@@ -122,6 +120,18 @@ impl LaunchAuthorization {
                 ..Self::default()
             };
         }
+        for backend in &mut saved.backends {
+            backend.connectors.retain(|approval| {
+                #[cfg(windows)]
+                {
+                    crate::platform::windows_desktop::connector::supported(approval.revision)
+                }
+                #[cfg(not(windows))]
+                {
+                    approval.revision == super::TOOL_REVISION
+                }
+            });
+        }
         saved.host = host;
         saved.enabled = enabled;
         Ok(saved)
@@ -167,7 +177,6 @@ impl LaunchAuthorization {
             _ => return Err(self.host.access_required()),
         });
         self.backends.clear();
-        self.active = None;
         self.save(home)
     }
 
@@ -189,12 +198,6 @@ impl LaunchAuthorization {
         };
         if !self.enabled || request.host != self.host || request.epoch != epoch {
             return Err(denied());
-        }
-        if self.active.as_ref().is_some_and(|active| {
-            active.connector_id == request.connector_id
-                && active.public_key == request.connector_key
-        }) {
-            return Ok(None);
         }
         let launch_key = VerifyingKey::from_bytes(&request.launch_key).map_err(|_| denied())?;
         let signature = Signature::from_slice(&request.signature).map_err(|_| denied())?;
@@ -234,7 +237,6 @@ impl LaunchAuthorization {
                 }
                 self.tickets.clear();
                 self.backends.clear();
-                self.active = None;
                 self.windows_gui = Some(gui);
             }
             Some(backend)
@@ -259,6 +261,8 @@ impl LaunchAuthorization {
         let approval = Approval {
             #[cfg(windows)]
             revision: peer.revision,
+            #[cfg(not(windows))]
+            revision: super::TOOL_REVISION,
             connector_id: request.connector_id,
             public_key: request.connector_key,
         };
@@ -308,22 +312,13 @@ impl LaunchAuthorization {
         Ok(Some(proof))
     }
 
-    fn approvals(&self) -> impl Iterator<Item = (&Approval, Option<&ProcessIdentity>)> {
-        let all =
-            self.active
+    fn approvals(&self) -> impl Iterator<Item = (&Approval, &ProcessIdentity)> {
+        self.backends.iter().flat_map(|backend| {
+            backend
+                .connectors
                 .iter()
-                .map(|legacy| (legacy, None))
-                .chain(self.backends.iter().flat_map(|backend| {
-                    backend
-                        .connectors
-                        .iter()
-                        .map(|connector| (connector, Some(&backend.process)))
-                }));
-        #[cfg(windows)]
-        let all = all.filter(|(approval, _)| {
-            crate::platform::windows_desktop::connector::supported(approval.revision)
-        });
-        all
+                .map(|connector| (connector, &backend.process))
+        })
     }
 
     pub(super) fn connected(&self, home: &NoEndingHome) -> bool {
@@ -356,31 +351,30 @@ impl LaunchAuthorization {
         self.matches_backend(backend, &proof).then_some(proof)
     }
 
-    pub(super) fn allows_proof(&self, proof: &ConnectorProof, allow_legacy: bool) -> bool {
+    pub(super) fn allows_proof(&self, proof: &ConnectorProof) -> bool {
         self.enabled
             && self.approvals().any(|(approval, backend)| {
-                (backend.is_some() || allow_legacy)
-                    && approval.connector_id == proof.connector_id
+                approval.connector_id == proof.connector_id
                     && approval.public_key == proof.key.to_bytes()
                     && proof.presence.is_live()
                     && self.matches_backend(backend, proof)
             })
     }
 
-    fn matches_backend(&self, backend: Option<&ProcessIdentity>, proof: &ConnectorProof) -> bool {
+    fn matches_backend(&self, backend: &ProcessIdentity, proof: &ConnectorProof) -> bool {
         #[cfg(windows)]
         {
             let _ = proof;
-            backend.is_some_and(ProcessIdentity::is_live)
+            backend.is_live()
                 && self
                     .windows_gui
                     .as_ref()
                     .is_some_and(ProcessIdentity::is_live)
         }
         #[cfg(not(windows))]
-        backend.is_none_or(|backend| {
+        {
             connector_process::connector_parent(&proof.presence.file).as_ref() == Some(backend)
-        })
+        }
     }
 
     fn open_proof(
@@ -403,14 +397,6 @@ impl LaunchAuthorization {
     pub(super) fn clear_disconnected(&mut self, home: &NoEndingHome) -> CliResult<()> {
         let host = self.host;
         let mut changed = false;
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|active| Self::open_proof(home, host, active).is_none())
-        {
-            self.active = None;
-            changed = true;
-        }
         let previous_backends = self.backends.len();
         self.backends.retain_mut(|backend| {
             let live = backend.process.is_live();
@@ -500,12 +486,16 @@ pub(super) fn relocated_command(
     next: &std::path::Path,
 ) -> bool {
     #[cfg(target_os = "macos")]
-    if let Some(base) = (3..=super::native_desktop::CONNECTOR_REVISION)
-        .find_map(|v| command.strip_suffix(&format!("/desktop-connector/v{v}/ne")))
-        .map(std::path::Path::new)
+    if let Some(base) = std::path::Path::new(command)
+        .ancestors()
+        .nth(2)
+        .filter(|dir| {
+            dir.ends_with("desktop-connector")
+                && super::native_desktop::managed_path(dir, std::path::Path::new(command))
+        })
     {
         return base
-            .join("desktop-connector/ne")
+            .join("ne")
             .to_str()
             .is_some_and(|old| origin.command_matches(old, next));
     }
@@ -726,17 +716,17 @@ mod tests {
         let mut legacy = LaunchAuthorization {
             host: ExternalHost::Codex,
             enabled: false,
-            active: Some(Approval {
-                #[cfg(windows)]
-                revision: crate::external_session::TOOL_REVISION,
-                connector_id: Uuid::new_v4(),
-                public_key: [1; 32],
-            }),
             excluded_sessions: HashSet::from(["blocked".to_string()]),
             ..Default::default()
         };
         legacy.new_ticket();
-        legacy.save(&home).unwrap();
+        let mut record = serde_json::to_value(&legacy).unwrap();
+        record["active"] = serde_json::json!({"connector_id":Uuid::new_v4(),"public_key": [1,2]});
+        fs::write(
+            LaunchAuthorization::path(&home, legacy.host),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
         #[cfg(windows)]
         crate::workspace::vault::windows::prepare(&home).unwrap();
 
@@ -749,6 +739,53 @@ mod tests {
         // Never treat an unreadable exclusion list as an empty one.
         fs::write(LaunchAuthorization::path(&home, legacy.host), b"{").unwrap();
         assert!(LaunchAuthorization::load(&home, legacy.host).is_err());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", windows))]
+    fn current_profile_discards_key_only_and_obsolete_grants_but_keeps_exclusions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        #[cfg(windows)]
+        crate::workspace::vault::windows::prepare(&home).unwrap();
+        let host = ExternalHost::Codex;
+        let current = Approval {
+            revision: crate::external_session::TOOL_REVISION,
+            connector_id: Uuid::new_v4(),
+            public_key: [1; 32],
+        };
+        let mut old = current.clone();
+        old.revision += 1;
+        old.connector_id = Uuid::new_v4();
+        let profile = LaunchAuthorization {
+            host,
+            enabled: true,
+            excluded_sessions: HashSet::from(["blocked".to_string()]),
+            backends: vec![BackendApproval {
+                launch_key: [2; 32],
+                process: ProcessIdentity::for_pid(std::process::id()).unwrap(),
+                connectors: vec![old.clone(), current.clone()],
+            }],
+            ..Default::default()
+        };
+        let mut record = serde_json::to_value(profile).unwrap();
+        record["active"] = serde_json::to_value(old).unwrap();
+        fs::write(
+            LaunchAuthorization::path(&home, host),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let saved = LaunchAuthorization::load(&home, host).unwrap();
+        assert_eq!(
+            saved
+                .approvals()
+                .map(|(a, _)| a.connector_id)
+                .collect::<Vec<_>>(),
+            [current.connector_id]
+        );
+        assert!(saved.excluded_sessions.contains("blocked"));
+        assert!(serde_json::to_value(saved).unwrap().get("active").is_none());
     }
 
     #[test]
@@ -787,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_codex_registration_keeps_its_wire_shape_and_signature_domain() {
+    fn registration_requires_an_explicit_host_with_its_own_signature_domain() {
         let mut registration = Registration {
             host: ExternalHost::Codex,
             epoch: "fixture-epoch".into(),
@@ -796,9 +833,10 @@ mod tests {
             launch_key: [2; 32],
             signature: Vec::new(),
         };
-        let legacy_request = serde_json::to_value(&registration).unwrap();
-        assert!(legacy_request.get("host").is_none());
-        let decoded: Registration = serde_json::from_value(legacy_request).unwrap();
+        let mut request = serde_json::to_value(&registration).unwrap();
+        let decoded: Registration = serde_json::from_value(request.clone()).unwrap();
+        request.as_object_mut().unwrap().remove("host");
+        assert!(serde_json::from_value::<Registration>(request).is_err());
         assert_eq!(decoded.host, ExternalHost::Codex);
         let codex_signature_payload = serde_json::to_vec(&(
             "noending.codex-launch/v1",
@@ -819,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_config_preserves_unrelated_settings_and_limits_launch_variables_to_legacy_hosts() {
+    fn codex_config_preserves_unrelated_settings_and_limits_launch_variables_to_ticketed_hosts() {
         let root = std::env::temp_dir().join(format!("noending-codex-config-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let _cleanup = Cleanup(root.clone());
@@ -887,7 +925,7 @@ mod tests {
         drop(crate::storage::Db::open(&from.db_path).unwrap());
         crate::workspace::vault::mac::migrate(&from).unwrap();
         let old = from.root.join("vault/data/desktop-connector/v4/ne");
-        let next = to.data_dir.join("desktop-connector/v4/ne");
+        let next = native_desktop::connector_path(&to.data_dir.join("desktop-connector"));
         let mut previous = LaunchAuthorization {
             enabled: true,
             tickets: vec![[12; 32]],
@@ -930,10 +968,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&config).unwrap(), saved);
         migrate_data_root(&pending).unwrap();
         let origins = crate::workspace::home::relocation::connectors::origins(&to.root_str());
-        for version in std::iter::once("ne".to_string())
-            .chain((3..=native_desktop::CONNECTOR_REVISION).map(|v| format!("v{v}/ne")))
-        {
-            let path = from.data_dir.join("desktop-connector").join(version);
+        let base = from.data_dir.join("desktop-connector");
+        for path in [
+            base.join("ne"),
+            base.join("v17/ne"),
+            native_desktop::connector_path(&base),
+        ] {
             assert!(origins.iter().any(|origin| relocated_command(
                 origin,
                 path.to_str().unwrap(),

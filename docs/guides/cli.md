@@ -65,6 +65,8 @@ macOS 上，Antigravity CLI 的新会话使用原生数据库及其索引。已�
 
 ## 查询
 
+`ne --help` 列出命令组，`ne task --help` 查一组，`ne task item note --help` 只看指定操作。目录登记、来源同步、摘要配置、会话与项目归档恢复、永久删除事项由用户在桌面操作。CLI 保留独立的计数、团队成员增减、等待和后台提取命令。
+
 ```sh
 ne --help
 ne status
@@ -225,7 +227,7 @@ ne mailbox wait [--timeout SECONDS] [--limit 50]
 
 在[工作区互联](workspace-links.md)中共享本会话后，`ne mailbox peers` 返回可用地址 `contacts` 和投递记录 `sent`。将 `contacts[].address` 原样传给 `--session`。跨工作区发信返回 `queued`，可凭消息 ID 在 `sent` 中查看投递状态。对方职位不在本地生效。
 
-查、读、标记和等待默认使用已核验会话，显式传入的 `--session` 必须与之相符。发信必须指定收件人。
+`ne mailbox list` 仅返回信头和分页信息，`ne mailbox read` 返回完整正文和当前交办权限，等待返回完整信件。查、读、标记和等待默认使用已核验会话，显式传入的 `--session` 必须与之相符。发信必须指定收件人。
 
 `list` 默认查未读，可用 `--state unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 
