@@ -158,10 +158,10 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       : <article className="mobile-document">{data.description || "暂无说明"}
           {data.criteria && <p>验收标准 · {data.criteria}</p>}
         </article>}
-    <h3>任务事项 · {data.items.length}</h3>
-    {data.counts && <div className="mobile-task-filters" role="group" aria-label="筛选事项">
+    {!data.counts && <h3>任务事项 · {data.items.length}</h3>}
+    {data.counts && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选事项">
       {([["", "全部", data.counts.total], ["blocked", "受阻", data.counts.blocked], ["review", "待验收", data.counts.review]] as const)
-        .map(([key, name, count]) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
+        .map(([key, name, count]) => <button className="btn ghost small" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
     </div>}
     {shown.map(item => <article className="mobile-document" key={item.id}>
       {item.status && <div className="mobile-task-meta">{[item.pinned && "置顶", item.status === "pending" ? "待接手" : stages[item.status], item.executor_name].filter(Boolean).join(" · ")}</div>}
@@ -180,7 +180,7 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
     {api.taskDocument && !!data.documents?.length && <>
       <h3>共享文档 · {data.documents.length}</h3>
       {data.documents.map(doc => <div className="mobile-task-doc" key={doc.id}>
-        <button aria-expanded={doc.id === opened} onClick={() => setOpened(doc.id === opened ? "" : doc.id)}>
+        <button className="btn small" aria-expanded={doc.id === opened} onClick={() => setOpened(doc.id === opened ? "" : doc.id)}>
           <span>{doc.title}</span><span className="muted">第 {doc.version} 版</span>
           <Icon name={doc.id === opened ? "chevronDown" : "chevronRight"} />
         </button>
@@ -503,7 +503,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     {online && connectionSlot && createPortal(connection, connectionSlot)}
     {route.id ? <header className="mobile-header">
       <button className="btn ghost mobile-icon-button" aria-label="返回" onClick={() => position.current ? history.back() : select(route.kind)}><Icon name="arrowLeft" /></button>
-      <h1 className="mobile-header-title">{pageTitle}</h1>
+      <h1 className="mobile-header-title">{route.kind === "task" ? "任务详情" : pageTitle}</h1>
       <button className="btn ghost mobile-icon-button" aria-label="刷新" onClick={onRefresh}><Icon name="refresh" /></button>
     </header> : !connectionSlot && <header className="mobile-header"><BrandLockup cap={17} />{connection}</header>}
     {intents.notice && <div className="mobile-operation" role="status">

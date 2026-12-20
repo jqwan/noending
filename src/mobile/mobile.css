@@ -399,24 +399,25 @@
 .mobile-task-meta {
   margin-bottom: var(--space-xs);
   color: var(--text-secondary);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-base);
 }
-.mobile-task-filters, .mobile-task-doc > button {
+.mobile-task-filters {
+  margin: var(--space-lg) 0 var(--space-sm);
+  flex-wrap: wrap;
+}
+.mobile-task-filters .btn.small { padding-inline: var(--space-xs); }
+.mobile-task-doc > button.btn {
   display: flex;
-  align-items: center;
+  justify-content: space-between;
   gap: var(--space-sm);
+  width: 100%;
+  text-align: left;
   margin-bottom: var(--space-sm);
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
 }
-.mobile-task-filters { flex-wrap: wrap; }
-.mobile-task-filters button, .mobile-task-doc > button {
-  min-height: 44px;
-  border-radius: var(--radius-md);
-  padding-inline: var(--space-md);
-  color: var(--text-secondary);
+.mobile-task-doc > button > span:first-child {
+  flex: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.mobile-task-filters button[aria-pressed="true"] {
-  background: var(--accent-wash);
-  color: var(--accent);
-}
-.mobile-task-doc > button { width: 100%; text-align: left; }
-.mobile-task-doc > button > span:first-child { flex: 1; overflow-wrap: anywhere; color: var(--text-primary); }
