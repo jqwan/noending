@@ -421,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn three_verified_entries_share_the_project_scope_and_see_dismissals() {
+    fn three_verified_entries_share_project_scope_and_task_receipts() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(base.join("ne").to_str().unwrap(), None).unwrap();
@@ -445,13 +445,12 @@ mod tests {
             .unwrap()
             .path
             .project_id;
-        let team = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        let chief = team
-            .positions
-            .iter()
-            .find(|p| p.kind == agent::TeamPositionKind::Chief)
+        let owner: Uuid = db
+            .get_setting("agent.preset.mora.id")
+            .unwrap()
+            .unwrap()
+            .parse()
             .unwrap();
-        let owner = chief.members[0];
         let cwd = agent::directory(&home).join(owner.to_string());
         let path = crate::workspace::path_identity(cwd.to_str().unwrap());
         let id = Uuid::new_v4().to_string();
@@ -475,13 +474,9 @@ mod tests {
             agent_id: Some(owner),
             launch_agent_id: Some(owner),
         };
-        let embedded = Service::from_terminal_rpc(
-            &home,
-            db.clone(),
-            "fixture".into(),
-            Arc::new(move || Ok(identity.clone())),
-        )
-        .unwrap();
+        let embedded =
+            Service::from_terminal_rpc(&home, db.clone(), Arc::new(move || Ok(identity.clone())))
+                .unwrap();
         let verify = |can_manage: bool| {
             let show = || {
                 Command::SessionPermissions(crate::cli::authority::Permissions {
@@ -511,73 +506,40 @@ mod tests {
                 ));
             }
         };
-        verify(true);
-        let team = agent::change_team(
-            &db,
-            &home,
-            team.version,
-            agent::TeamEdit::Dismiss {
-                agent_id: owner,
-                position_id: chief.role.version.id.parse().unwrap(),
-            },
-        )
-        .unwrap();
-        // Dismissal removes management but preserves ordinary project history.
-        assert!(team.member_ids.contains(&owner));
         verify(false);
-        // Execution by task ID remains available on all three transports.
-        // Replaying the same request on another entry must not duplicate it.
-        use crate::workspace::{task_items, workstream};
-        let task =
-            workstream::create_workstream(&db, "known task", "", std::slice::from_ref(&project))
-                .unwrap();
-        let item = task_items::create(
-            &db,
-            &task.id,
-            task_items::CreateItem {
-                title: "review".into(),
-                description: None,
-            },
-        )
-        .unwrap();
-        let note = |text: &str| Command::AppendTaskItemNote {
-            task: task.id.clone(),
-            item_id: item.id.clone(),
-            text: text.into(),
+        let create = || Command::TaskSpaceWrite {
+            name: "task_create".into(),
+            args: json!({"title":"review","description":"verify","project_ids":[project]}),
         };
-        embedded
+        let saved = embedded
             .dispatch(Command::ExecuteOnce {
-                request_id: "embedded".into(),
-                command: Box::new(note("embedded")),
+                request_id: "shared".into(),
+                command: Box::new(create()),
             })
             .unwrap();
-        for (cli, entry) in [(false, "embedded"), (false, "desktop"), (true, "external")] {
-            let s = external
+        for cli in [true, false] {
+            let actor = external
                 .resolve_native_session(ExternalHost::Codex, id.clone(), cli)
                 .unwrap();
-            external
+            let replay = external
                 .dispatch(
                     &home,
-                    s.id,
-                    note(entry),
-                    Some(entry),
+                    actor.id,
+                    create(),
+                    Some("shared"),
                     &mut false,
                     || {},
                     &|_| unreachable!(),
                 )
                 .unwrap();
+            assert_eq!(replay, saved);
         }
-        let saved = task_items::list(&db, &task.id).unwrap().pop().unwrap();
-        assert_eq!(saved.details.len(), 3);
-        for (entry, detail) in ["embedded", "desktop", "external"]
-            .iter()
-            .zip(saved.details)
-        {
-            assert!(detail.contains(&sid) && detail.ends_with(entry), "{detail}");
-        }
-        verify(false);
-        assert!(external
-            .resolve_native_session(ExternalHost::Antigravity, id, true)
-            .is_err());
+        assert_eq!(
+            db.read()
+                .query_row("SELECT count(*) FROM workstreams", [], |r| r
+                    .get::<_, usize>(0))
+                .unwrap(),
+            1
+        );
     }
 }

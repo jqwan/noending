@@ -48,7 +48,7 @@ type Instances = Mutex<HashMap<(String, Uuid), Arc<AtomicBool>>>;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Credentials {
-    version: u8,
+    version: u32,
     terminal: String,
     access: String,
     home: Option<PathBuf>,
@@ -89,7 +89,7 @@ impl Client {
         Ok(Some(Arc::new(Self {
             socket,
             credentials: Credentials {
-                version: 1,
+                version: crate::external_session::TOOL_REVISION,
                 terminal: required(super::CALLER_TERMINAL_ENV)?,
                 access: required(super::SESSION_ACCESS_ENV)?,
                 home: home.map(Path::to_path_buf),
@@ -255,8 +255,11 @@ impl Backend {
         if self.stop.load(Ordering::Acquire) {
             return Err(unavailable());
         }
-        if credentials.version != 1 {
-            return Err(CliError::new("protocol_mismatch", "终端工具协议版本不匹配"));
+        if credentials.version != crate::external_session::TOOL_REVISION {
+            return Err(CliError::new(
+                "protocol_mismatch",
+                "终端工具协议版本不匹配，请升级并重新打开运行工具",
+            ));
         }
         let id = (self.dispatch)(
             ControlCommand::VerifyTerminalIdentity {
@@ -285,10 +288,6 @@ impl Backend {
         instance: Option<Arc<AtomicBool>>,
     ) -> CliResult<Value> {
         let backend = self.clone();
-        let instance_id = credentials
-            .instance
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "cli-resident".into());
         let holder = if credentials.instance.is_some() {
             "mcp"
         } else {
@@ -322,23 +321,20 @@ impl Backend {
                 if holder != "mcp" {
                     return Err(crate::cli::access::denied());
                 }
-                identity
+                let session = identity
                     .session_id
                     .as_ref()
                     .ok_or_else(super::sender_unbound)?;
-                match request.resolve(request_id.as_deref())? {
+                match request.resolve(
+                    request_id.as_deref(),
+                    &crate::cli::access::Access::load(&self.db, &self.home, session)?,
+                )? {
                     crate::mcp::Resolution::Catalog(data) => return Ok(data),
                     crate::mcp::Resolution::Operation(command) => command,
                 }
             }
             other => other,
         };
-        if matches!(&command, Command::RoomJoin { holder: requested, .. } if requested != holder) {
-            return Err(CliError::new(
-                "invalid_arguments",
-                "协作参与连接类型与当前工具不一致",
-            ));
-        }
         match command {
             Command::SessionControl {
                 command:
@@ -373,13 +369,10 @@ impl Backend {
                     },
                     None => command,
                 };
-                Service::from_terminal_rpc(
-                    &self.home,
-                    self.db.clone(),
-                    instance_id,
-                    Arc::new(verify),
-                )?
-                .dispatch_with_control(command, |control| (self.dispatch)(control, Some(terminal)))
+                Service::from_terminal_rpc(&self.home, self.db.clone(), Arc::new(verify))?
+                    .dispatch_with_control(command, |control| {
+                        (self.dispatch)(control, Some(terminal))
+                    })
             }
         }
     }

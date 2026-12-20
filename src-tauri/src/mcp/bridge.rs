@@ -1,5 +1,6 @@
 //! Resolve on-demand tools against the verified host catalog, never raw CLI commands.
 use super::tools::{self, Spec};
+use crate::cli::task_space::Scope;
 use crate::{
     cli::{service::Command, CliError, CliResult},
     external_session::TOOL_REVISION,
@@ -51,7 +52,7 @@ pub(super) fn entries() -> Vec<Spec> {
         }
     }
     vec![
-        Spec::new("workspace_tools","List on-demand tools, or pass name for its schema and read/write route. Includes schedules, team management, session control and collaboration.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
+        Spec::new("workspace_tools","List on-demand tools, or pass name for its schema and read/write route. Available actions follow current session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
         Spec::new("workspace_read","Run a read-only operation from workspace_tools.",false,true, |p:Invocation| wrap(Operation::Read(p))),
         Spec::new("workspace_write","Run an authorized change from workspace_tools. Keep request_id outside arguments.",true,true, |p:Invocation| wrap(Operation::Write(p))),
     ]
@@ -94,7 +95,15 @@ impl BridgeRequest {
     }
 
     /// Called only after the desktop or terminal has verified this request.
-    pub(crate) fn resolve(self, request_id: Option<&str>) -> CliResult<Resolution> {
+    pub(crate) fn resolve(
+        self,
+        request_id: Option<&str>,
+        access: &crate::cli::access::Access,
+    ) -> CliResult<Resolution> {
+        self.resolve_scoped(request_id, Scope::verified(access)?)
+    }
+
+    fn resolve_scoped(self, request_id: Option<&str>, scope: Scope) -> CliResult<Resolution> {
         if self.connector_revision != TOOL_REVISION {
             return Err(CliError::new(
                 "connector_version_mismatch",
@@ -110,6 +119,9 @@ impl BridgeRequest {
                 .iter()
                 .find(|s| s.tool.name == name)
                 .ok_or_else(|| CliError::new("tool_unavailable", "当前后台未提供此工作区工具"))?;
+            if !scope.allows(name) {
+                return Err(crate::cli::access::denied());
+            }
             if !tools::on_demand(spec) {
                 return Err(CliError::new("direct_tool_required", "此工具请直接调用"));
             }
@@ -124,7 +136,7 @@ impl BridgeRequest {
                     data["tools"] = Value::Array(
                         catalog()
                             .iter()
-                            .filter(|s| tools::on_demand(s))
+                            .filter(|s| tools::on_demand(s) && scope.allows(s.tool.name.as_ref()))
                             .map(|s| descriptor(s, false))
                             .collect(),
                     );
@@ -169,12 +181,15 @@ mod tests {
             json!({"kind":"write","name":"team_member"}),
         ] {
             let call: BridgeRequest = serde_json::from_value(
-                json!({"connector_revision":TOOL_REVISION + 1, "operation":operation}),
+                json!({"connector_revision":TOOL_REVISION - 1, "operation":operation}),
             )
             .unwrap();
             let id = call.is_write().then_some("test");
             assert_eq!(
-                call.resolve(id).err().unwrap().code,
+                call.resolve_scoped(id, Scope::default())
+                    .err()
+                    .unwrap()
+                    .code,
                 "connector_version_mismatch"
             );
         }
@@ -219,7 +234,10 @@ mod tests {
             let Command::Mcp { request } = call else {
                 panic!()
             };
-            let Resolution::Operation(decoded) = request.resolve(id.as_deref()).unwrap() else {
+            let Resolution::Operation(decoded) = request
+                .resolve_scoped(id.as_deref(), Scope::default())
+                .unwrap()
+            else {
                 panic!()
             };
             let wire = serde_json::to_value(decoded).unwrap();
@@ -237,86 +255,113 @@ mod tests {
     }
 
     #[test]
-    fn on_demand_catalog_preserves_write_contracts() {
-        let bridge = entries();
-        let resolve = |name: &str, args| -> CliResult<Resolution> {
-            let spec = bridge.iter().find(|s| s.tool.name == name).unwrap();
-            let (command, id) = spec.command(args)?;
-            // Exercise the same serialization boundary as the signed transport.
-            let Command::Mcp { request } = serde_json::from_slice(&serde_json::to_vec(&command)?)?
+    fn scope_filters_catalog_schema_and_invocation_on_each_call() {
+        let resolve = |name: &str, args: Value, scope| -> CliResult<Resolution> {
+            let specs = entries();
+            let (cmd, id) = specs
+                .iter()
+                .find(|s| s.tool.name == name)
+                .unwrap()
+                .command(args)?;
+            let Command::Mcp { request } = serde_json::from_slice(&serde_json::to_vec(&cmd)?)?
             else {
                 panic!()
             };
-            request.resolve(id.as_deref())
+            request.resolve_scoped(id.as_deref(), scope)
         };
-        let Resolution::Catalog(index) = resolve("workspace_tools", json!({})).unwrap() else {
-            panic!()
+        let ordinary = Scope {
+            tasks: true,
+            documents: true,
+            ..Default::default()
         };
-        let list = index["tools"].as_array().unwrap();
-        assert_eq!(
-            list.len(),
-            catalog().iter().filter(|s| tools::on_demand(s)).count()
-        );
-        assert!(list.contains(&json!({"name":"object_archive","via":"workspace_write"})));
-        let archive = json!({"name":"object_archive","arguments":{"kind":"task","id":"task-id","archived":true}});
-        let Resolution::Operation(command) = resolve("workspace_write", archive).unwrap() else {
-            panic!()
+        let manager = Scope {
+            agent: true,
+            manages: true,
+            ..ordinary
         };
-        assert!(matches!(command, Command::Archive { archived: true, .. }));
-        assert!(command.available_to_external_session());
-        assert!(list.contains(&json!({"name":"agent_rename","via":"workspace_write"})));
-        assert!(matches!(
-            resolve(
-                "workspace_write",
-                json!({"name":"agent_rename","arguments":{
-                    "id":crate::storage::new_id(),"name":"复核员","revision":"card-rev"
-                }})
-            )
-            .unwrap(),
-            Resolution::Operation(Command::AgentRename(_))
-        ));
-        assert!(list.contains(&json!({"name":"schedule_list","via":"workspace_read"})));
-        assert!(list.contains(&json!({"name":"team_member","via":"workspace_write"})));
-        let args = json!({"name":"team_member","arguments":{"action":"add","agent_id":crate::storage::new_id(),"revision":"team-rev"}});
-        assert!(matches!(
-            resolve("workspace_write", args.clone()).unwrap(),
-            Resolution::Operation(Command::TeamAddMember(_))
-        ));
-        assert!(matches!(
-            resolve("workspace_read", json!({"name":"schedule_list"})).unwrap(),
-            Resolution::Operation(Command::SessionControl { .. })
-        ));
-        for (via, call) in [
-            ("workspace_read", args.clone()),
-            ("workspace_write", json!({"name":"schedule_list"})),
-            (
-                "workspace_write",
-                json!({"name":"team_member","arguments":{"request_id":"override"}}),
-            ),
-            (
-                "workspace_read",
-                json!({"name":"schedule_list","arguments":{"session_id":"other"}}),
-            ),
-            (
-                "workspace_read",
-                json!({"name":"schedule_list","direct":[]}),
-            ),
-            (
-                "workspace_write",
-                json!({"name":"team_member","request_id":"bad id"}),
-            ),
-        ] {
-            assert_eq!(resolve(via, call).err().unwrap().code, "invalid_arguments");
+        for scope in [Scope::default(), ordinary, manager] {
+            let Resolution::Catalog(index) = resolve("workspace_tools", json!({}), scope).unwrap()
+            else {
+                panic!()
+            };
+            for (name, allowed) in [
+                ("task_get", scope.tasks),
+                ("document_save", scope.documents),
+                ("dispatch_create", scope.agent),
+                ("agent_publish", scope.agent),
+                ("session_start", scope.agent),
+                ("mailbox_reply", true),
+            ] {
+                assert_eq!(
+                    index["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == name),
+                    allowed,
+                    "{name}"
+                );
+                assert_eq!(
+                    resolve("workspace_tools", json!({"name":name}), scope).is_ok(),
+                    allowed,
+                    "{name}"
+                );
+            }
         }
+        let request = json!({"name":"dispatch_create","arguments":{"task_id":"t","item_id":"i","revision":1,"version":1,"workspace_id":"w","target_session_id":"s","instruction":"go"},"request_id":"issue"});
         assert_eq!(
-            resolve("workspace_write", json!({"name":"sync"}))
+            resolve("workspace_write", request.clone(), ordinary)
                 .err()
                 .unwrap()
                 .code,
-            "tool_unavailable"
+            "permission_denied"
+        );
+        assert!(matches!(
+            resolve("workspace_write", request.clone(), manager).unwrap(),
+            Resolution::Operation(Command::TaskSpaceWrite { .. })
+        ));
+        let mut forged = request.clone();
+        forged["arguments"]["sender_session_id"] = json!("other");
+        assert_eq!(
+            resolve("workspace_write", forged, manager)
+                .err()
+                .unwrap()
+                .code,
+            "invalid_arguments"
+        );
+        for legacy in [
+            "team_show",
+            "room_join",
+            "task_item_note",
+            "task_space_write",
+            "object_archive",
+        ] {
+            assert_eq!(
+                resolve("workspace_tools", json!({"name":legacy}), manager)
+                    .err()
+                    .unwrap()
+                    .code,
+                "tool_unavailable"
+            );
+        }
+        let mut nested = request;
+        nested["arguments"]["request_id"] = json!("override");
+        assert_eq!(
+            resolve("workspace_write", nested, manager)
+                .err()
+                .unwrap()
+                .code,
+            "invalid_arguments"
         );
         assert_eq!(
-            resolve("workspace_tools", json!({"name":"team_show"}))
+            resolve("workspace_write", json!({"name":"task_get"}), manager)
+                .err()
+                .unwrap()
+                .code,
+            "invalid_arguments"
+        );
+        assert_eq!(
+            resolve("workspace_read", json!({"name":"mailbox_list"}), manager)
                 .err()
                 .unwrap()
                 .code,

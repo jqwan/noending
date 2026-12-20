@@ -1,4 +1,4 @@
-//! Desktop refresh after a database commit or a workspace-team file change.
+//! Desktop refresh after a database commit or a public agent card change.
 use crate::{storage::Db, workspace::home::NoEndingHome};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -37,17 +37,9 @@ pub(crate) fn watch_with_tick(
     changed: impl Fn() + Send + 'static,
     mut tick: impl FnMut() + Send + 'static,
 ) -> ChangeWatcher {
-    // Team edits and appointments are saved via atomic file replacement.
-    let team_file = crate::agent::workspace_team_path(home);
-    let card_marker = home.runtime_dir.join("agent-card-changed");
-    let team_stamp = move || {
-        let stamp = |p: &std::path::Path| {
-            let metadata = std::fs::metadata(p).ok()?;
-            Some((metadata.modified().ok()?, metadata.len()))
-        };
-        (stamp(&team_file), stamp(&card_marker))
-    };
-    let mut previous_team = team_stamp();
+    let marker = home.runtime_dir.join("agent-card-changed");
+    let card_stamp = move || std::fs::read_to_string(&marker).ok();
+    let mut previous_card = card_stamp();
     // Compare on the writer connection, so this process's own commits don't
     // cause duplicate UI notifications. No scan or connection file is needed.
     let version = || {
@@ -67,9 +59,9 @@ pub(crate) fn watch_with_tick(
             let current = db
                 .write()
                 .pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));
-            let team = team_stamp();
-            let mut refresh = team != previous_team;
-            previous_team = team;
+            let card = card_stamp();
+            let mut refresh = card != previous_card;
+            previous_card = card;
             if let Ok(current) = current {
                 refresh |= previous.is_some_and(|previous| previous != current);
                 previous = Some(current);

@@ -107,7 +107,7 @@ ne project summary <id>
 
 各命令支持 `--help`。项目和会话列表支持 `--cursor` 和 `--limit`，默认每页 20 项、最多 50 项，按 ID 排序；项目和会话默认查询未归档项，也可选择 `archived` 或 `all`。
 
-`count` 使用对应列表的筛选条件，一次返回完整的 `count` 和统计范围 `scope`。项目总数包含智能体项目，`agent_count` 单列同一范围内的智能体项目数。
+`count` 使用对应列表的筛选条件，一次返回完整的 `count` 和统计范围 `scope`。项目列表和统计只包含可见的未归档普通项目。
 
 项目和会话列表的 `--title` 按标题或项目名称作不区分 ASCII 大小写的子串匹配，`%` 和 `_` 按原文匹配。--path 为绝对工作路径，匹配会话工作目录或项目任一目录；不递归包含子目录。
 
@@ -302,10 +302,15 @@ ne task document save TASK_ID --file document.json --request-id edit-1
 ne task document restore TASK_ID --file restore.json --request-id restore-1
 ```
 
+任务列表可用 `--visibility normal` 或 `--visibility archived` 筛选，也可用 `--dispatch-id` 查找对应的任务。当前负责会话核对执行中任务的最新变化后，可单独调用 `ne task update TASK_ID --input '{"version":2,"reviewed_through":17}' --request-id checked-1`。把示例中的数字换成已核对的任务版本和 `activity_cursor`。若核对期间有新变化，请重新查看再确认。
+
+核对未关联原信时，从 `ne task show TASK_ID` 返回的 `reconcile_pending[].message_id` 取完整 UUID。当前负责会话单独提交 `ne task update TASK_ID --input '{"version":2,"reconcile_message_id":"MESSAGE_ID"}' --request-id reconcile-1`，替换示例版本和信件 ID。
+
 以下命令在负责会话执行。用 `--input JSON` 或 `--file FILE` 提供一个 UTF-8 JSON 对象，字段与 [MCP 任务参数](mcp.md#任务与调度)相同，已在命令行传入的 `task_id` 从对象中省略。Windows 可用文件避免引号和换行转义。每次写入预先指定独立的 `--request-id`，同一次重试沿用原号原参。
 
 ```sh
-ne task list --mine --status active
+ne task list --mine --status active --visibility normal
+ne task list --dispatch-id DISPATCH_ID
 ne task create --input '{"title":"断线重连","description":"重连后仍打开同一会话","project_ids":["PROJECT_ID"]}' --request-id create-1
 ne task update TASK_ID --file scope.json --request-id scope-1
 ne task item create TASK_ID --input '{"title":"恢复阅读位置","criteria":"重新连接后停留在原消息"}' --request-id item-1

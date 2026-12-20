@@ -1,292 +1,240 @@
-//! The CLI, MCP and verified external hosts all reach this policy. Actor and
-//! manager status come from the verified caller, never from the JSON payload.
-use super::{access, authority::manages_task, service::Service, CliError, CliResult};
-use rusqlite::params;
+//! One public contract for CLI arguments, the live MCP catalog and raw RPC.
+//! Authorization and optimistic concurrency are rechecked by the domain service.
+use super::{service::Command, CliError, CliResult};
+use crate::{
+    storage::Db,
+    workspace::{home::NoEndingHome, task_space},
+};
+use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-fn invalid(reason: impl ToString) -> CliError {
-    CliError::new("invalid_arguments", reason)
+pub(crate) struct Operation {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub write: bool,
+    pub manager_only: bool,
+    pub schema: fn() -> Value,
+    validate: fn(&Value) -> CliResult<()>,
 }
 
-pub(super) fn check_operation(
-    operation: &Value,
-    manager: impl FnOnce() -> CliResult<bool>,
-) -> CliResult<()> {
-    if [
-        "session_id",
-        "session",
-        "actor",
-        "manager",
-        "author",
-        "request_id",
-    ]
-    .iter()
-    .any(|key| operation.get(*key).is_some())
-    {
-        return Err(invalid(
-            "操作人和权限由已验证会话确定，请求编号须由外层传入",
-        ));
-    }
-    match operation["kind"].as_str() {
-        Some(
-            "configure" | "decision" | "pin" | "criteria" | "assign" | "invite" | "review"
-            | "cancel" | "reopen",
-        ) => {
-            if !manager()? {
-                return Err(access::denied());
-            }
-        }
-        Some(kind) if !kind.is_empty() && kind.trim() == kind => {} // Additional rights depend on the selected row.
-        _ => return Err(invalid("操作 kind 无效")),
-    }
-    Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
-enum ChangeQuery {
-    Changes {
-        after: Option<i64>,
-        view: Option<View>,
-        limit: Option<usize>,
-    },
-}
-
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum View {
-    All,
-    Assigned,
-    Executing,
-    Review,
-}
-
-impl Service {
-    pub(super) fn task_space_read(&self, task: Option<&str>, query: &Value) -> CliResult<Value> {
-        if query["kind"] == "changes" {
-            if task.is_some() {
-                return Err(invalid("跨任务增量查询请省略 task"));
-            }
-            let ChangeQuery::Changes { after, view, limit } =
-                serde_json::from_value(query.clone()).map_err(invalid)?;
-            // Scope and appointment reads may use separate SQLite snapshots.
-            // Do not advance past a change that raced their calculation.
-            let through: i64 = self.db.read().query_row(
-                "SELECT coalesce(max(id),0) FROM task_activities",
-                [],
-                |r| r.get(0),
-            )?;
-            let access = self.access()?;
-            access.require(access.active_session)?;
-            return self.changes(
-                &access,
-                through,
-                after.unwrap_or(0),
-                view.unwrap_or(View::All),
-                limit.unwrap_or(20),
-            );
-        }
-        let access = self.access()?;
-        access.require(access.active_session)?;
-        let task = task
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| invalid("需要任务 ID"))?;
-        let manager = manages_task(&self.db, &access, task)?;
-        let mut result = crate::workspace::task_space::read(
-            &self.db,
-            &self.home,
-            task,
-            query,
-            Some(&access.session),
-            manager,
-        )?;
-        protect_references(&self.db, &access, &mut result)?;
-        if query["item_id"].is_null() && (query["kind"] == "overview" || query["kind"].is_null()) {
-            compact_items(&mut result);
-        }
-        Ok(result)
-    }
-
-    // One result per task in activity order. A final page advances through
-    // nonmatching changes as well, so an idle heartbeat need not rescan them.
-    fn changes(
-        &self,
-        access: &access::Access,
-        through: i64,
-        after: i64,
-        view: View,
-        limit: usize,
-    ) -> CliResult<Value> {
-        if !(1..=50).contains(&limit) || after < 0 {
-            return Err(invalid("after 须为非负整数，limit 须在 1～50 之间"));
-        }
-        let ids = match view {
-            View::Assigned => Some(self.assigned_tasks(access)?),
-            View::Review => {
-                let candidates = self
-                    .db
-                    .read()
-                    .prepare(
-                        "SELECT DISTINCT i.task_id FROM task_items i JOIN task_item_flow s
-                     ON s.item_id=i.id WHERE s.status='review'",
-                    )?
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                let mut managed = Vec::new();
-                for id in candidates {
-                    if manages_task(&self.db, access, &id)? {
-                        managed.push(id);
-                    }
-                }
-                Some(managed)
-            }
-            _ => None,
-        };
-        let conn = self.db.read();
-        let mut stmt = conn.prepare(
-            "WITH latest AS (
-                SELECT task_id, MAX(id) AS seq FROM task_activities
-                WHERE id>?1 GROUP BY task_id HAVING max(id)<=?6
-            )
-            SELECT w.id,w.title,w.updated_at,w.visibility,
-                   coalesce(f.status,'pending'),coalesce(f.priority,'normal'),latest.seq
-            FROM latest JOIN workstreams w ON w.id=latest.task_id
-            LEFT JOIN task_flow f ON f.task_id=w.id
-            WHERE (?2 IS NULL OR w.id IN (SELECT value FROM json_each(?2)))
-              AND (?3 IS NULL OR EXISTS(
-                SELECT 1 FROM task_items i JOIN task_item_flow s ON s.item_id=i.id
-                WHERE i.task_id=w.id AND s.status NOT IN ('completed','cancelled')
-                  AND (s.executor_id=?3 OR s.invitee_id=?3)))
-              AND (NOT ?4 OR EXISTS(
-                SELECT 1 FROM task_items i JOIN task_item_flow s ON s.item_id=i.id
-                WHERE i.task_id=w.id AND s.status='review'))
-            ORDER BY latest.seq LIMIT ?5",
-        )?;
-        let mut items = stmt
-            .query_map(
-                params![
-                    after,
-                    ids.map(|i| json!(i).to_string()),
-                    (view == View::Executing).then_some(&access.session),
-                    view == View::Review,
-                    limit + 1,
-                    through
-                ],
-                |row| {
-                    Ok(json!({
-                        "id":row.get::<_,String>(0)?,
-                        "title":row.get::<_,String>(1)?,
-                        "updated_at":row.get::<_,String>(2)?,
-                        "visibility":row.get::<_,String>(3)?,
-                        "status":row.get::<_,String>(4)?,
-                        "priority":row.get::<_,String>(5)?,
-                        "last_activity_id":row.get::<_,i64>(6)?
-                    }))
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = items.len() > limit;
-        items.truncate(limit);
-        let cursor = if more {
-            items
-                .last()
-                .and_then(|v| v["last_activity_id"].as_i64())
-                .unwrap_or(after)
-        } else {
-            through.max(after)
-        };
-        Ok(json!({"items":items,"cursor":cursor,"has_more":more}))
-    }
-}
-
-// A session title can come from its first message. Participation in one
-// task exposes the recorded actor ID, not the right to read their session.
-fn protect_references(
-    db: &crate::storage::Db,
-    access: &access::Access,
-    result: &mut Value,
-) -> CliResult<()> {
-    fn mask(access: &access::Access, row: &mut Value, id: &str, title: &str) {
-        if row.get(title).is_some() && !row[id].as_str().is_some_and(|s| access.session_read(s)) {
-            row[title] = Value::Null;
-        }
-    }
-    if let Some(rows) = result.get_mut("activities").and_then(Value::as_array_mut) {
-        for event in rows {
-            mask(access, event, "session_id", "session_name");
-            if event["kind"] == "decision" && !access.can_cite_room(db, &event["data"])? {
-                if let Some(data) = event["data"].as_object_mut() {
-                    data.remove("room_id");
-                    data.remove("message_seq");
-                }
-            }
-        }
-    }
-    if let Some(items) = result.get_mut("items").and_then(Value::as_array_mut) {
-        for item in items {
-            mask(access, item, "executor_id", "executor_name");
-            mask(access, item, "invitee_id", "invitee_name");
-            for field in ["submission", "review"] {
-                if let Some(event) = item.get_mut(field) {
-                    mask(access, event, "session_id", "session_name")
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-// Single-item queries carry full evidence. Multi-item summaries keep the fields
-// needed to act (including an explicit vacant executor) and omit long prose.
-fn compact_items(result: &mut Value) {
-    let Some(items) = result["items"].as_array_mut() else {
-        return;
+// Keep the original JSON when validating so an absent field remains distinct
+// from explicitly clearing it. The same bytes also identify request retries.
+macro_rules! operations {
+    ($( $name:literal, $description:literal, $write:literal, $manager:literal, $args:ident { $($field:ident:$ty:ty),* $(,)? } );* $(;)?) => {
+        $(
+            #[derive(Deserialize,JsonSchema)]
+            #[serde(deny_unknown_fields)]
+            #[allow(dead_code)]
+            struct $args { $($field:$ty),* }
+        )*
+        pub(crate) static OPERATIONS: &[Operation] = &[
+            $(Operation {
+                name:$name, description:$description,write:$write,manager_only:$manager,
+                schema:|| schemars::schema_for!($args).to_value(),
+                validate:|value| $args::deserialize(value).map(|_|()).map_err(|e|CliError::new("invalid_arguments",e)),
+            }),*
+        ];
     };
-    for item in items {
-        let Some(fields) = item.as_object_mut() else {
-            continue;
-        };
-        fields.retain(|k, v| {
-            k == "executor_id"
-                || (!matches!(k.as_str(), "description" | "criteria" | "updated_at")
-                    && !v.is_null()
-                    && v.as_str() != Some("")
-                    && v.as_bool() != Some(false))
-        });
-        for key in ["submission", "review"] {
-            if let Some(record) = fields.get_mut(key) {
-                let mut value = json!({"id":record["id"],"version":record["data"]["version"]});
-                if key == "review" {
-                    for k in ["submission_id", "approved", "remaining", "text"] {
-                        if let Some(field) = record["data"].get(k) {
-                            value[k] = field.clone();
-                        }
-                    }
-                }
-                *record = value;
+}
+
+operations! {
+    "task_list", "List shared tasks visible to this session. Continue with next_cursor as after.",false,false,TaskList {
+        project_id:Option<String>, mine:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
+        dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
+    };
+    "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
+    "task_create","Create a task led by your own agent. Include the original request and linked ordinary project IDs.",true,true,TaskCreate {
+        title:String,description:String,project_ids:Vec<String>,scope:Option<String>,goal:Option<String>,criteria:Option<String>,
+        owner_agent_id:Option<String>,lead_session_id:Option<String>
+    };
+    "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. To reconcile one original letter, send only task_id, version and reconcile_message_id (full UUID from task_get.reconcile_pending). Use task_close for delivery.",true,true,TaskUpdate {
+        task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
+        scope:Option<String>,goal:Option<String>,criteria:Option<String>,priority:Option<String>,
+        status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,reconcile_message_id:Option<String>
+    };
+    "task_transfer","Request or accept a handoff, or take over from another session of your own agent. Include context and pending work.",true,true,TaskTransfer {
+        task_id:String,version:i64,action:Transfer,owner_agent_id:Option<String>,lead_session_id:Option<String>,text:String
+    };
+    "task_close","Record a verified delivery conclusion after review and resolution of outstanding dispatches.",true,true,TaskClose {
+        task_id:String,version:i64,conclusion:String
+    };
+    "item_create","Create a separately reviewable item on a task you lead.",true,true,ItemCreate {
+        task_id:String,title:String,description:Option<String>,criteria:Option<String>
+    };
+    "item_update","Update progress or submit for review at the current revision. Include result_version and evidence for review.",true,true,ItemUpdate {
+        task_id:String,item_id:String,revision:i64,title:Option<String>,description:Option<String>,criteria:Option<String>,
+        progress:Option<String>,blocker:Option<String>,next_step:Option<String>,status:Option<String>,
+        result_version:Option<String>,evidence:Option<String>,text:Option<String>
+    };
+    "item_review","Accept or return only the exact submitted result version. Explain the decision.",true,true,ItemReview {
+        task_id:String,item_id:String,revision:i64,result_version:String,approved:bool,text:String
+    };
+    "document_list","List shared task documents. Continue with the same snapshot and next offset.",false,false,DocumentList {
+        task_id:String,search:Option<String>,item_id:Option<String>,limit:Option<u32>,offset:Option<u32>,snapshot:Option<u64>
+    };
+    "document_get","Read a shared task document, optionally at a specific version or section.",false,false,DocumentGet {
+        task_id:String,id:String,version:Option<i64>,section:Option<String>
+    };
+    "document_save","Create a shared document, or supply id and base_version to edit. Keep the draft and compare on conflict.",true,false,DocumentSave {
+        task_id:String,id:Option<String>,base_version:Option<i64>,title:String,body:String,summary:Option<String>,item_ids:Option<Vec<String>>
+    };
+    "document_restore","Restore a historical document version as a new version using the current base_version.",true,false,DocumentRestore {
+        task_id:String,id:String,base_version:i64,version:i64
+    };
+    "dispatch_create","Queue one instruction for a specific local session. Use current task version and item revision. Queued does not confirm delivery.",true,true,DispatchCreate {
+        task_id:String,item_id:String,version:i64,revision:i64,workspace_id:String,target_session_id:String,instruction:String
+    };
+    "dispatch_get","Check a dispatch's delivery and feedback separately. Read correspondence in your own mailbox.",false,false,DispatchGet {
+        task_id:String,dispatch_id:String
+    };
+    "dispatch_cancel","Resolve or cancel an active round, recording the reason. Already delivered instructions cannot be recalled.",true,true,DispatchCancel {
+        task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
+    };
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    Normal,
+    Archived,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Transfer {
+    Request,
+    Accept,
+    Takeover,
+}
+
+pub(crate) fn operation(name: &str) -> Option<&'static Operation> {
+    OPERATIONS.iter().find(|op| op.name == name)
+}
+pub(super) fn retired() -> CliError {
+    CliError::new("invalid_arguments", "请使用 task_list 或 task_get 读取任务")
+}
+fn validate(name: &str, args: &Value, write: bool) -> CliResult<()> {
+    let op = operation(name)
+        .filter(|op| op.write == write && args.is_object())
+        .ok_or_else(|| CliError::new("invalid_arguments", "任务操作、参数或读写入口错误"))?;
+    (op.validate)(args)?;
+    if name == "task_update" {
+        if let Some(letter) = args.get("reconcile_message_id") {
+            if args.as_object().is_none_or(|obj| obj.len() != 3) {
+                return Err(CliError::new(
+                    "invalid_arguments",
+                    "核对原信只需 task_id、version 和 reconcile_message_id",
+                ));
             }
+            super::service::require_letter_id(letter.as_str().unwrap_or_default())?;
         }
-        for key in ["next_step", "progress", "blocker"] {
-            if let Some(text) = fields.get_mut(key) {
-                shorten(text);
-            }
+    }
+    Ok(())
+}
+pub(crate) fn command(name: &str, args: Value) -> CliResult<Command> {
+    let op = operation(name).ok_or_else(|| CliError::new("invalid_arguments", "未知任务操作"))?;
+    validate(name, &args, op.write)?;
+    Ok(if op.write {
+        Command::TaskSpaceWrite {
+            name: name.into(),
+            args,
         }
-        if let Some(review) = fields.get_mut("review") {
-            for key in ["remaining", "text"] {
-                if let Some(text) = review.get_mut(key) {
-                    shorten(text)
-                }
+    } else {
+        Command::TaskSpaceRead {
+            name: name.into(),
+            args,
+        }
+    })
+}
+
+fn error(err: crate::error::AppError) -> CliError {
+    if let crate::error::AppError::Other(message) = &err {
+        if let Some((code, description)) = message.split_once(':') {
+            if matches!(
+                code,
+                "permission_denied"
+                    | "version_conflict"
+                    | "invalid_state"
+                    | "unsupported_target"
+                    | "request_conflict"
+                    | "invalid_arguments"
+                    | "not_found"
+            ) {
+                return CliError::new(code, description.trim());
             }
         }
     }
+    err.into()
 }
 
-fn shorten(value: &mut Value) {
-    if let Value::String(text) = value {
-        if let Some((end, _)) = text.char_indices().nth(160) {
-            text.truncate(end);
-            text.push('…');
+pub(super) fn read(db: &Db, session: &str, name: &str, args: &Value) -> CliResult<Value> {
+    validate(name, args, false)?;
+    task_space::read(db, Some(session), name, args).map_err(error)
+}
+
+pub(super) fn write(
+    home: &NoEndingHome,
+    db: &Db,
+    session: &str,
+    id: &str,
+    payload: &[u8],
+    name: &str,
+    args: &Value,
+) -> CliResult<Value> {
+    validate(name, args, true)?;
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&(name, args))?));
+    super::receipts::execute_task(
+        super::receipts::Request {
+            home,
+            db,
+            session,
+            id,
+        },
+        payload,
+        digest,
+        args["task_id"].as_str(),
+        || task_space::write(db, Some(session), name, args, id).map_err(error),
+    )
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Scope {
+    pub agent: bool,
+    pub tasks: bool,
+    pub documents: bool,
+    pub manages: bool,
+}
+
+impl Scope {
+    pub(crate) fn verified(access: &super::access::Access) -> CliResult<Self> {
+        access.require(access.active_session)?;
+        let tasks = access.scoped_ids(super::service::Kind::Task);
+        Ok(Self {
+            agent: access.active_agent,
+            tasks: access.active_agent || !tasks.is_empty(),
+            documents: tasks.iter().any(|id| access.can_edit_documents(id)),
+            manages: tasks.iter().any(|id| access.manages_task(id)),
+        })
+    }
+    pub(crate) fn allows(self, name: &str) -> bool {
+        if let Some(op) = operation(name) {
+            if op.manager_only {
+                return self.agent
+                    && (matches!(name, "task_create" | "task_transfer") || self.manages);
+            }
+            return if op.write { self.documents } else { self.tasks };
         }
+        self.agent
+            || !matches!(
+                name,
+                "agent_publish"
+                    | "agent_health"
+                    | "agent_session_start"
+                    | "agent_session_status"
+                    | "session_resume"
+                    | "session_start"
+            )
     }
 }

@@ -31,8 +31,6 @@ impl Kind {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObjectFilters {
     pub kind: Kind,
-    #[serde(default)]
-    pub assigned: bool,
     pub project: Option<String>,
     pub scope: String,
     pub tool: Option<String>,
@@ -61,9 +59,7 @@ pub(crate) enum Command {
     MailboxReply(crate::mailbox::Reply),
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
-    AgentCreate(crate::agent::AgentProfileInput),
     AgentPublish(crate::agent::PublishCard),
-    AgentRename(crate::agent::RenameAgent),
     AgentList {
         name: Option<String>,
     },
@@ -74,57 +70,7 @@ pub(crate) enum Command {
     AgentHealth {
         id: String,
     },
-    AgentTemplates,
     SessionPermissions(super::authority::Permissions),
-    TeamUpdate(super::team::TeamUpdate),
-    TeamUpdatePosition(super::team::PositionUpdate),
-    TeamSelf,
-    TeamShow,
-    TeamAddMember(super::team::Membership),
-    TeamRemoveMember(super::team::Membership),
-    TeamAppoint(super::team::Appointment),
-    TeamDismiss(super::team::Appointment),
-    TeamTransfer(super::team::Transfer),
-    RoomResolve {
-        task: String,
-    },
-    RoomShow {
-        room: String,
-    },
-    RoomMessages {
-        room: String,
-        run: Option<String>,
-        cursor: Option<String>,
-        limit: usize,
-    },
-    RoomSend(crate::collaboration::RoomSend),
-    RoomStop(crate::collaboration::RoomStop),
-    RoomJoin {
-        room: String,
-        run: String,
-        holder: String,
-    },
-    RoomWait {
-        room: String,
-        run: String,
-        timeout_seconds: Option<u64>,
-        limit: usize,
-    },
-    RoomAck {
-        room: String,
-        run: String,
-        through_seq: i64,
-    },
-    RoomLeave {
-        room: String,
-        run: String,
-    },
-    /// Internal: the resident participation listener spawned by `room join`.
-    RoomListen {
-        room: String,
-        run: String,
-        connection: String,
-    },
     Status,
     SessionControl {
         command: crate::session_control::ControlCommand,
@@ -198,60 +144,37 @@ pub(crate) enum Command {
         limit: usize,
     },
     TaskSpaceRead {
-        task: Option<String>,
-        query: Value,
+        name: String,
+        args: Value,
     },
     TaskSpaceWrite {
-        task: String,
-        // The wire enum already uses "action" as its discriminator.
-        operation: Value,
-    },
-    TaskItems {
-        task: String,
-    },
-    CreateTaskItem {
-        task: String,
-        content: crate::workspace::task_items::CreateItem,
-    },
-    UpdateTaskItem {
-        task: String,
-        item_id: String,
-        revision: i64,
-        patch: crate::workspace::task_items::ItemPatch,
-    },
-    AppendTaskItemNote {
-        task: String,
-        item_id: String,
-        text: String,
-    },
-    CreateTask {
-        title: String,
-        description: String,
-        projects: Vec<String>,
-    },
-    UpdateTask {
-        id: String,
-        title: Option<String>,
-        description: Option<String>,
-    },
-    Archive {
-        kind: Kind,
-        id: String,
-        archived: bool,
-    },
-    RenameProject {
-        id: String,
         name: String,
-    },
-    TaskProjects {
-        id: String,
-    },
-    SetTaskProjects {
-        id: String,
-        projects: Vec<String>,
+        args: Value,
     },
 }
+pub(super) fn require_letter_id(id: &str) -> CliResult<()> {
+    crate::storage::mailbox::require_id(id).map_err(|_| {
+        CliError::new(
+            "invalid_arguments",
+            "请提供完整的 36 位信件 UUID，不能使用显示短码",
+        )
+    })
+}
 impl Command {
+    pub(crate) fn check_letter_id(&self) -> CliResult<()> {
+        let id = match self {
+            Self::MailboxRead(input) => &input.message_id,
+            Self::MailboxReply(input) => &input.message_id,
+            Self::MailboxMark(input) => &input.message_id,
+            Self::SubmitExtraction {
+                delegation: Some(id),
+                ..
+            } => id,
+            _ => return Ok(()),
+        };
+        require_letter_id(id)
+    }
+
     pub(crate) fn available_to_external_session(&self) -> bool {
         use Command::*;
         matches!(
@@ -261,15 +184,8 @@ impl Command {
                 | AgentList { .. }
                 | AgentGet { .. }
                 | AgentHealth { .. }
-                | AgentTemplates
                 | SessionPermissions(_)
-                | TeamUpdate(_)
-                | TeamUpdatePosition(_)
-                | AgentCreate(_)
                 | AgentPublish(_)
-                | AgentRename(_)
-                | TeamAddMember(_)
-                | TeamRemoveMember(_)
                 | Freshness { .. }
                 | ResolveProject { .. }
                 | ResolveSession { .. }
@@ -282,27 +198,9 @@ impl Command {
                 | SearchSummaries { .. }
                 | TaskSpaceRead { .. }
                 | TaskSpaceWrite { .. }
-                | TaskItems { .. }
-                | TaskProjects { .. }
-                | CreateTask { .. }
-                | UpdateTask { .. }
-                | Archive {
-                    kind: Kind::Task,
-                    ..
-                }
-                | CreateTaskItem { .. }
-                | UpdateTaskItem { .. }
-                | AppendTaskItemNote { .. }
-                | SetTaskProjects { .. }
-                | RenameProject { .. }
                 | ExtractionContext { .. }
                 | ReadExtraction { .. }
                 | SubmitExtraction { .. }
-                | RoomResolve { .. }
-                | RoomShow { .. }
-                | RoomMessages { .. }
-                | RoomSend(_)
-                | RoomStop(_)
         )
     }
 
@@ -318,31 +216,9 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxReply(_)
                 | Self::MailboxMark(_)
-                | Self::AgentCreate(_)
                 | Self::AgentPublish(_)
-                | Self::AgentRename(_)
-                | Self::TeamUpdate(_)
-                | Self::TeamUpdatePosition(_)
-                | Self::TeamAddMember(_)
-                | Self::TeamRemoveMember(_)
-                | Self::TeamAppoint(_)
-                | Self::TeamDismiss(_)
-                | Self::TeamTransfer(_)
-                | Self::RoomSend(_)
-                | Self::RoomStop(_)
-                | Self::RoomJoin { .. }
-                | Self::RoomAck { .. }
-                | Self::RoomLeave { .. }
                 | Self::TaskSpaceWrite { .. }
-                | Self::CreateTaskItem { .. }
-                | Self::UpdateTaskItem { .. }
-                | Self::AppendTaskItemNote { .. }
                 | Self::SubmitExtraction { .. }
-                | Self::CreateTask { .. }
-                | Self::UpdateTask { .. }
-                | Self::Archive { .. }
-                | Self::RenameProject { .. }
-                | Self::SetTaskProjects { .. }
         )
     }
 }
@@ -362,10 +238,6 @@ pub(crate) struct Service {
     pub db: Arc<Db>,
     pub home: NoEndingHome,
     pub layer: Arc<WorkspaceLayer>,
-    /// The concrete holder of participation leases started through this
-    /// service: one id per MCP server connection; CLI joins share the
-    /// resident-listener kind.
-    pub instance_id: String,
     agent_caller: crate::session_control::AgentCaller,
     host_session: Option<String>,
     terminal_identity:
@@ -374,12 +246,6 @@ pub(crate) struct Service {
 }
 impl Service {
     pub(crate) fn open(home: NoEndingHome) -> CliResult<Arc<Self>> {
-        Self::open_with_instance(home, "cli-resident".to_string())
-    }
-    pub(crate) fn open_with_instance(
-        home: NoEndingHome,
-        instance_id: String,
-    ) -> CliResult<Arc<Self>> {
         let access = home.acquire_access()?;
         let db = Arc::new(Db::open(&home.db_path)?);
         let layer = Arc::new(WorkspaceLayer::new(&home));
@@ -387,7 +253,6 @@ impl Service {
             db,
             home,
             layer,
-            instance_id,
             agent_caller: crate::session_control::AgentCaller::from_environment(),
             host_session: None,
             terminal_identity: None,
@@ -406,7 +271,6 @@ impl Service {
             db,
             home: home.clone(),
             layer: Arc::new(WorkspaceLayer::new(home)),
-            instance_id: crate::storage::new_id(),
             agent_caller: crate::session_control::AgentCaller::from_environment(),
             host_session: Some(session),
             terminal_identity: None,
@@ -417,7 +281,6 @@ impl Service {
     pub(crate) fn from_terminal_rpc(
         home: &NoEndingHome,
         db: Arc<Db>,
-        instance_id: String,
         terminal_identity: Arc<
             dyn Fn() -> CliResult<crate::session_control::TerminalIdentity> + Send + Sync,
         >,
@@ -426,7 +289,6 @@ impl Service {
             db,
             home: home.clone(),
             layer: Arc::new(WorkspaceLayer::new(home)),
-            instance_id,
             agent_caller: crate::session_control::AgentCaller::from_environment(),
             host_session: None,
             terminal_identity: Some(terminal_identity),
@@ -434,7 +296,7 @@ impl Service {
         }))
     }
 
-    pub(super) fn access(&self) -> CliResult<super::access::Access> {
+    pub(crate) fn access(&self) -> CliResult<super::access::Access> {
         super::access::Access::load(&self.db, &self.home, &self.verified_session(None)?)
     }
 
@@ -479,25 +341,6 @@ impl Service {
         Ok(session)
     }
 
-    fn update_ordinary_project(
-        &self,
-        id: &str,
-        update: impl FnOnce(&rusqlite::Connection) -> crate::error::Result<crate::domain::Project>,
-    ) -> CliResult<Value> {
-        let project = self
-            .db
-            .tx(|tx| {
-                if crate::storage::agent_profiles::path_for_project(tx, id)?.is_some() {
-                    return Ok(None);
-                }
-                update(tx).map(Some)
-            })?
-            .ok_or_else(|| {
-                CliError::new("permission_denied", "智能体项目的管理操作由桌面用户执行")
-            })?;
-        Ok(json!({"project":project}))
-    }
-
     fn require(&self, kind: Kind, id: &str) -> CliResult<()> {
         let exists = match kind {
             Kind::Session => self.db.get_session(id)?.is_some(),
@@ -531,12 +374,31 @@ impl Service {
             other => other,
         };
         self.authorize(actual)?;
+        actual.check_letter_id()?;
         let snapshot = if matches!(command, Command::AgentGet { .. }) {
             control(crate::session_control::ControlCommand::List { session: None }).ok()
         } else {
             None
         };
-        self.execute(command, snapshot.as_ref())
+        // A task may have been detached while its summary was being built.
+        let check_task = match &command {
+            Command::Summary {
+                kind: Kind::Task,
+                id,
+                ..
+            }
+            | Command::Freshness {
+                kind: Some(Kind::Task),
+                id: Some(id),
+            } => Some(id.clone()),
+            _ => None,
+        };
+        let result = self.execute(command, snapshot.as_ref())?;
+        if let Some(id) = check_task {
+            let access = self.access()?;
+            access.require(access.task_details(&id))?;
+        }
+        Ok(result)
     }
 
     fn execute(self: &Arc<Self>, command: Command, terminals: Option<&Value>) -> CliResult<Value> {
@@ -589,19 +451,6 @@ impl Service {
                     self.verified_session(Some(&session)).map(|_| ())
                 })
             }
-            Command::AgentCreate(input) => {
-                let (id, project) = crate::agent::create_user_profile(
-                    &self.db,
-                    &self.home,
-                    &self.layer,
-                    &crate::skills::Roots::current()?,
-                    input,
-                )?;
-                Ok(serde_json::to_value(crate::agent::Agent {
-                    id,
-                    name: project.name,
-                })?)
-            }
             Command::AgentPublish(input) => {
                 let session = self.verified_session(None)?;
                 let id = self.verified_profile()?;
@@ -623,35 +472,12 @@ impl Service {
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }
-            Command::AgentTemplates => {
-                let items=crate::agent::list_agent_templates(&self.home)?.templates.into_iter()
-                  .filter(|t|t.input.allow_team_create)
-                  .map(|t| json!({"id":t.version.id,"revision":t.version.revision,"name":t.input.name})).collect::<Vec<_>>();
-                Ok(json!({"items":items}))
-            }
             Command::AgentHealth { id } => {
                 crate::agent::health(&self.db, &self.home, &self.access()?, &id)
             }
             Command::SessionPermissions(p) => {
                 super::authority::permissions(&self.db, &self.access()?, p)
             }
-            Command::TeamSelf => {
-                super::team::personal(&self.db, &self.home, &self.verified_session(None)?)
-            }
-            Command::TeamShow => {
-                super::team::show(&self.db, &self.home, &self.verified_session(None)?)
-            }
-            Command::AgentRename(_)
-            | Command::TeamUpdate(_)
-            | Command::TeamUpdatePosition(_)
-            | Command::TeamAddMember(_)
-            | Command::TeamRemoveMember(_)
-            | Command::TeamAppoint(_)
-            | Command::TeamDismiss(_)
-            | Command::TeamTransfer(_) => Err(CliError::new(
-                "invalid_arguments",
-                "成员管理和任免操作需要请求编号",
-            )),
             Command::AgentSelf => {
                 let agent_id = self.verified_profile()?;
                 let identity = crate::agent::agent_identity(&self.db, &self.home, agent_id)?
@@ -660,167 +486,8 @@ impl Service {
                     })?;
                 Ok(serde_json::to_value(identity)?)
             }
-            Command::RoomResolve { task } => crate::collaboration::room_view(&self.db, &task),
-            Command::RoomShow { room } => crate::collaboration::room_view_by_room(&self.db, &room),
-            Command::RoomMessages {
-                room,
-                run,
-                cursor,
-                limit,
-            } => crate::collaboration::messages(&self.db, &room, run.as_deref(), cursor, limit),
-            Command::RoomSend(p) => crate::collaboration::send(
-                &self.db,
-                &p.room,
-                &p.run,
-                &p.message,
-                &self.verified_session(None)?,
-                // CLI retries with the same --request-id replay the receipt
-                // before reaching this point; the column dedupes desktop calls.
-                &crate::storage::new_id(),
-            ),
-            Command::RoomStop(p) => {
-                let initiator = self.verified_session(None)?;
-                crate::collaboration::stop(
-                    &self.db,
-                    crate::collaboration::StopParams {
-                        room_id: p.room,
-                        run_id: p.run,
-                        expected_revision: None,
-                        initiator_session_id: Some(initiator),
-                        request_id: crate::storage::new_id(),
-                    },
-                )
-            }
-            Command::RoomJoin {
-                room,
-                run,
-                holder: p_holder,
-            } => {
-                let session = self.verified_session(None)?;
-                let joined = crate::collaboration::join(
-                    &self.db,
-                    &session,
-                    crate::collaboration::RoomJoin {
-                        room: room.clone(),
-                        run: run.clone(),
-                        holder: p_holder.clone(),
-                        holder_instance: self.instance_id.clone(),
-                    },
-                )?;
-                let connection = joined["connection_id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                // Only a NEW owner starts the resident resource; a reuser of a
-                // fresh lease never spawns a second one. A failed spawn rolls
-                // the participation back so no fake "connected" remains.
-                let spawned = if joined["reused"] == json!(true) {
-                    true
-                } else if p_holder == "cli" && self.terminal_identity.is_some() {
-                    let service = self.clone();
-                    let connection = connection.clone();
-                    std::thread::Builder::new()
-                        .name("terminal-room-listener".into())
-                        .spawn(move || {
-                            crate::collaboration::listen(
-                                &service.db,
-                                &room,
-                                &run,
-                                &connection,
-                                || service.verified_session(Some(&session)).is_ok(),
-                            );
-                        })
-                        .is_ok()
-                } else if p_holder == "cli" {
-                    spawn_room_listener(&self.db, &self.home.root, &room, &run, &connection)
-                } else {
-                    let service = self.clone();
-                    crate::collaboration::spawn_mcp_heartbeat(
-                        self.db.clone(),
-                        room.clone(),
-                        run.clone(),
-                        connection.clone(),
-                        move || service.verified_session(Some(&session)).is_ok(),
-                    )
-                };
-                if !spawned {
-                    let _ = self.db.collaboration_abandon_connection(&connection);
-                    return Err(CliError::new(
-                        "listener_spawn_failed",
-                        "驻留监听启动失败，请重试加入",
-                    ));
-                }
-                Ok(joined)
-            }
-            Command::RoomWait {
-                room,
-                run,
-                timeout_seconds,
-                limit,
-            } => {
-                let session = self.verified_session(None)?;
-                crate::collaboration::room_wait(
-                    &self.db,
-                    &session,
-                    crate::collaboration::RoomWait {
-                        room,
-                        run,
-                        timeout_seconds,
-                        limit,
-                    },
-                    || self.verified_session(Some(&session)).map(|_| ()),
-                )
-            }
-            Command::RoomAck {
-                room,
-                run,
-                through_seq,
-            } => crate::collaboration::ack(
-                &self.db,
-                &self.verified_session(None)?,
-                crate::collaboration::RoomAck {
-                    room,
-                    run,
-                    through_seq,
-                },
-            ),
-            Command::RoomLeave { room, run } => crate::collaboration::leave(
-                &self.db,
-                &self.verified_session(None)?,
-                crate::collaboration::RoomLeave { room, run },
-            ),
-            Command::RoomListen {
-                room,
-                run,
-                connection,
-            } => {
-                let session = self.verified_session(None)?;
-                let owns_lease = self
-                    .db
-                    .collaboration_participations_for_run(&run)?
-                    .iter()
-                    .any(|part| {
-                        part.id == connection
-                            && part.room_id == room
-                            && part.session_id == session
-                            && part.holder == "cli"
-                            && part.left_at.is_none()
-                    });
-                if !owns_lease {
-                    return Err(CliError::new(
-                        "identity_mismatch",
-                        "参与连接不属于当前已验证会话",
-                    ));
-                }
-                // The resident listener is internal; its exit code never
-                // reaches a caller, so keep the JSON contract trivial.
-                let code = crate::collaboration::listen(&self.db, &room, &run, &connection, || {
-                    self.verified_session(Some(&session)).is_ok()
-                });
-                Ok(json!({"listening":false,"exit":code}))
-            }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","team","runtime","agent","request","session_control","mailbox","room","schedule"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","dispatch","runtime","agent","request","session_control","mailbox","schedule"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -978,13 +645,12 @@ impl Service {
                 )
             }
             Command::Show { kind, id } => {
-                use crate::agent::{target_lead, TeamPositionKind};
                 let missing = || CliError::new("not_found", format!("{} {id} 不存在", kind.name()));
                 match kind {
                     Kind::Session => Ok(session_value(
                         &self.db.get_session(&id)?.ok_or_else(missing)?,
                     )),
-                    Kind::Task => self.read_task(&id, false),
+                    Kind::Task => Err(super::task_space::retired()),
                     Kind::Project => {
                         let project = self.db.get_project(&id)?.ok_or_else(missing)?;
                         let paths = self.db.list_workspace_paths_for_project(&id)?;
@@ -997,7 +663,7 @@ impl Service {
                             self.layer.projection().policy(),
                         );
                         Ok(
-                            json!({"project":project,"kind":kind,"paths":paths,"responsible_agent":target_lead(&self.db,&self.home,TeamPositionKind::ProjectLead,&id)?,"tasks_command":format!("ne task list --project {id} --scope all"),"sessions_command":format!("ne session list --project {id} --scope all")}),
+                            json!({"project":project,"kind":kind,"paths":paths,"tasks_command":format!("ne task list --project {id}"),"sessions_command":format!("ne session list --project {id} --scope all")}),
                         )
                     }
                 }
@@ -1051,7 +717,8 @@ impl Service {
                 }
                 super::summaries::page(
                     &self.db,
-                    &access,
+                    &self.home,
+                    &access.session,
                     &query,
                     context::items::SummaryFilter {
                         kind,
@@ -1062,176 +729,15 @@ impl Service {
                     limit,
                 )
             }
-            Command::TaskSpaceRead { task, query } => self.task_space_read(task.as_deref(), &query),
-            Command::TaskSpaceWrite { .. } => Err(CliError::new(
-                "invalid_arguments",
-                "任务空间写入需要请求编号",
-            )),
-            Command::TaskItems { task } => self.read_task(&task, true),
-            Command::CreateTaskItem { task, content } => Ok(serde_json::to_value(
-                crate::workspace::task_items::create_from_session(
-                    &self.db,
-                    &task,
-                    content,
-                    &self.verified_session(None)?,
-                )?,
-            )?),
-            Command::UpdateTaskItem {
-                task,
-                item_id,
-                revision,
-                patch,
-            } => Ok(serde_json::to_value(
-                crate::workspace::task_items::update_from_session(
-                    &self.db,
-                    &task,
-                    &item_id,
-                    revision,
-                    patch,
-                    &self.verified_session(None)?,
-                )?,
-            )?),
-            Command::AppendTaskItemNote {
-                task,
-                item_id,
-                text,
-            } => Ok(serde_json::to_value(
-                crate::workspace::task_items::append_from_session(
-                    &self.db,
-                    &task,
-                    &item_id,
-                    &text,
-                    &self.verified_session(None)?,
-                )?,
-            )?),
-            Command::CreateTask {
-                title,
-                description,
-                projects,
-            } => {
-                let task = crate::workspace::workstream::create_workstream_from_session(
-                    &self.db,
-                    &title,
-                    &description,
-                    &projects,
-                    &self.verified_session(None)?,
-                )?;
-                Ok(json!({"task":task}))
+            Command::TaskSpaceRead { name, args } => {
+                let session = self.verified_session(None)?;
+                super::task_space::read(&self.db, &session, &name, &args)
             }
-            Command::UpdateTask {
-                id,
-                title,
-                description,
-            } => {
-                if title.is_none() && description.is_none() {
-                    return Err(CliError::new(
-                        "invalid_arguments",
-                        "需要提供 title 或 description",
-                    ));
-                }
-                self.require(Kind::Task, &id)?;
-                let task = crate::workspace::workstream::update_workstream_fields_from_session(
-                    &self.db,
-                    &id,
-                    title.as_deref(),
-                    description.as_deref(),
-                    &self.verified_session(None)?,
-                )?;
-                Ok(json!({"task":task}))
-            }
-            Command::Archive { kind, id, archived } => {
-                self.require(kind, &id)?;
-                let value = match kind {
-                    Kind::Task => {
-                        let task = if archived {
-                            crate::workspace::workstream::archive_workstream_from_session(
-                                &self.db,
-                                &id,
-                                &self.verified_session(None)?,
-                            )?
-                        } else {
-                            crate::workspace::workstream::restore_workstream_from_session(
-                                &self.db,
-                                &id,
-                                &self.verified_session(None)?,
-                            )?
-                        };
-                        json!({"task":task})
-                    }
-                    Kind::Session | Kind::Project => return Err(super::access::denied()),
-                };
-                Ok(value)
-            }
-            Command::RenameProject { id, name } => {
-                self.require(Kind::Project, &id)?;
-                self.update_ordinary_project(&id, |tx| {
-                    crate::storage::workspace::rename_project_conn(tx, &id, &name)
-                })
-            }
-            Command::TaskProjects { id } => {
-                self.require(Kind::Task, &id)?;
-                Ok(json!({"items":self.visible_task_projects(&id)?}))
-            }
-            Command::SetTaskProjects { id, projects } => {
-                crate::workspace::workstream::set_workstream_projects_from_session(
-                    &self.db,
-                    &id,
-                    &projects,
-                    &self.verified_session(None)?,
-                )?;
-                Ok(json!({"items":self.visible_task_projects(&id)?}))
+            Command::TaskSpaceWrite { .. } => {
+                Err(CliError::new("invalid_arguments", "任务写入需要请求编号"))
             }
         }
     }
-    fn read_task(&self, id: &str, items: bool) -> CliResult<Value> {
-        use crate::{
-            agent::{target_lead, TeamPositionKind},
-            workspace::task_items,
-        };
-        let access = self.access()?;
-        let scoped = access.task_details(id);
-        access.require(scoped || access.active_session)?;
-        let task = {
-            let conn = self.db.read();
-            let tx = conn.unchecked_transaction()?;
-            if items {
-                return Ok(json!({"items":task_items::list_conn(&tx, id)?}));
-            }
-            crate::storage::get_workstream_conn(&tx, id)?
-                .ok_or_else(|| CliError::new("not_found", format!("task {id} 不存在")))?
-        };
-        if !scoped {
-            // Listing and summary access do not expose project links or appointments.
-            return Ok(
-                json!({"task":{"id":task.id,"title":task.title,"description":task.description}}),
-            );
-        }
-        Ok(
-            json!({"task":task,"responsible_agent":target_lead(&self.db,&self.home,TeamPositionKind::TaskLead,id)?,"projects":self.visible_task_projects(id)?}),
-        )
-    }
-
-    fn visible_task_projects(
-        &self,
-        id: &str,
-    ) -> CliResult<Vec<crate::workspace::workstream::WorkstreamProject>> {
-        let own_agent = self.access()?.agent_id.map(|id| id.to_string());
-        let conn = self.db.read();
-        let mut query = conn.prepare(
-            "SELECT p.id, p.name FROM workstream_projects t
-            JOIN projects p ON p.id=t.project_id LEFT JOIN project_agents a ON a.project_id=p.id
-            WHERE t.workstream_id=?1 AND (a.project_id IS NULL OR a.agent_id=?2)
-            ORDER BY p.updated_at DESC, p.id",
-        )?;
-        let projects = query.query_map(params![id, own_agent], |row| {
-            Ok(crate::workspace::workstream::WorkstreamProject {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        })?;
-        Ok(projects.collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
     fn verify_delegated_sender(&self, mail: &str, claimed: &str) -> CliResult<()> {
         let actor = self.verified_session(Some(claimed))?;
         context::delegation::verify_recipient(&self.db, mail, &actor)
@@ -1241,17 +747,6 @@ impl Service {
             return Err(CliError::new("invalid_arguments", "请求编号只支持写操作"));
         }
         let command = match command {
-            Command::AgentRename(ref input) => {
-                let session = self.verified_session(None)?;
-                return crate::agent::rename_as_session(
-                    &self.db,
-                    &self.home,
-                    &session,
-                    id,
-                    input,
-                    &serde_json::to_vec(&command)?,
-                );
-            }
             Command::SessionControl { command } => {
                 return crate::session_control::request(&self.home, command, Some(id.to_string()));
             }
@@ -1274,47 +769,13 @@ impl Service {
                 let session = self.verified_session(None)?;
                 return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
             }
-            command @ (Command::TeamUpdate(_)
-            | Command::TeamUpdatePosition(_)
-            | Command::TeamAddMember(_)
-            | Command::TeamRemoveMember(_)
-            | Command::TeamAppoint(_)
-            | Command::TeamDismiss(_)
-            | Command::TeamTransfer(_)) => {
-                let session = self.verified_session(None)?;
-                return super::team::change(&self.db, &self.home, &session, id, command);
-            }
             other => other,
         };
         let session = self.verified_session(None)?;
         let payload = serde_json::to_vec(&command)?;
-        if let Command::TaskSpaceWrite { task, operation } = command {
-            use sha2::{Digest, Sha256};
-            let digest = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&(&task, &operation))?)
-            );
-            return super::receipts::execute_task(
-                &self.home,
-                &self.db,
-                &session,
-                id,
-                &payload,
-                digest,
-                || {
-                    let access = self.access()?;
-                    access.require(access.session == session && access.active_session)?;
-                    let manager = super::authority::manages_task(&self.db, &access, &task)?;
-                    Ok(crate::workspace::task_space::write(
-                        &self.db,
-                        &task,
-                        &operation,
-                        Some(&session),
-                        manager,
-                        id,
-                        &self.home,
-                    )?)
-                },
+        if let Command::TaskSpaceWrite { name, args } = command {
+            return super::task_space::write(
+                &self.home, &self.db, &session, id, &payload, &name, &args,
             );
         }
         super::receipts::execute_for(&self.home, id, Some(&session), &payload, || {
@@ -1338,24 +799,16 @@ impl Service {
             }
         })
     }
-    pub(super) fn assigned_tasks(&self, access: &super::access::Access) -> CliResult<Vec<String>> {
-        let mut assigned = match access.responsible_agent_id() {
-            Some(id) => crate::agent::responsibility_task_ids(&self.db, &self.home, id)?,
-            None => Vec::new(),
-        };
-        assigned.retain(|id| access.task_details(id));
-        Ok(assigned)
-    }
     fn object_query(
         &self,
         mut filters: ObjectFilters,
         access: &super::access::Access,
     ) -> CliResult<(String, ObjectFilters, String)> {
-        if filters.assigned && filters.kind != Kind::Task {
-            return Err(CliError::new("invalid_arguments", "职责筛选仅适用于任务"));
-        }
         if !matches!(filters.scope.as_str(), "unarchived" | "archived" | "all") {
             return Err(CliError::new("invalid_arguments", "无效的归档范围"));
+        }
+        if filters.kind == Kind::Project && filters.path.is_some() && !access.active_agent {
+            return Err(super::access::denied());
         }
         if filters.kind == Kind::Project && (filters.project.is_some() || filters.tool.is_some())
             || filters.kind == Kind::Task && filters.tool.is_some()
@@ -1380,17 +833,11 @@ impl Service {
             })
             .transpose()?;
         filters.tool = parse_tool(filters.tool.take())?;
-        let visible = access.scoped_ids(filters.kind);
-        let all_tasks = filters.kind == Kind::Task && access.active_session && !filters.assigned;
-        let objects = if filters.assigned {
-            json!(self.assigned_tasks(access)?)
-        } else if all_tasks {
-            Value::Null
-        } else {
-            json!(visible)
+        let allowed = match filters.kind {
+            Kind::Session => serde_json::to_string(access.raw_sessions())?,
+            Kind::Project => serde_json::to_string(access.ordinary_projects())?,
+            Kind::Task => return Err(super::task_space::retired()),
         };
-        let allowed =
-            json!({"objects":objects,"project":access.responsibility_projects()}).to_string();
         let sql = match filters.kind {
             Kind::Session => "SELECT s.id FROM sessions s
                 LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id
@@ -1401,16 +848,7 @@ impl Service {
                     OR (?3='unarchived' AND s.archived_at IS NULL))
                 AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
                 AND (?5 IS NULL OR COALESCE(wp.canonical_path,s.cwd)=?5 COLLATE NOCASE)",
-            Kind::Task => "SELECT s.id, s.title, s.updated_at FROM workstreams s
-                WHERE (?1 IS NULL OR EXISTS(
-                    SELECT 1 FROM workstream_projects p WHERE p.workstream_id=s.id AND p.project_id=?1))
-                AND (?3='all' OR (?3='archived' AND s.visibility='archived')
-                    OR (?3='unarchived' AND s.visibility='normal'))
-                AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
-                AND (?5 IS NULL OR EXISTS(
-                    SELECT 1 FROM workstream_projects p JOIN workspace_paths wp ON wp.project_id=p.project_id
-                    WHERE p.workstream_id=s.id AND wp.project_id IN (SELECT value FROM json_each(?6,'$.project'))
-                    AND wp.canonical_path=?5 COLLATE NOCASE))",
+            Kind::Task => return Err(super::task_space::retired()),
             Kind::Project => "SELECT s.id FROM projects s
                 WHERE ?1 IS NULL AND ?2 IS NULL
                 AND (?3='all' OR (?3='archived' AND s.visibility='archived')
@@ -1427,11 +865,7 @@ impl Service {
                 "COLLATE BINARY"
             },
         );
-        let sql = if all_tasks {
-            sql
-        } else {
-            format!("{sql} AND s.id IN (SELECT value FROM json_each(?6,'$.objects'))")
-        };
+        let sql = format!("{sql} AND s.id IN (SELECT value FROM json_each(?6))");
         Ok((sql, filters, allowed))
     }
 
@@ -1447,25 +881,11 @@ impl Service {
             allowed
         ];
         let conn = self.db.read();
-        if filters.kind == Kind::Project {
-            let (count, agent_count): (i64, i64) = conn.query_row(
-                &format!(
-                    "SELECT COUNT(*), COUNT(a.project_id) FROM ({sql}) p
-                          LEFT JOIN project_agents a ON a.project_id=p.id"
-                ),
-                params,
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            Ok(
-                json!({"kind":filters.kind,"scope":filters.scope,"count":count,"agent_count":agent_count}),
-            )
-        } else {
-            let count: i64 =
-                conn.query_row(&format!("SELECT COUNT(*) FROM ({sql})"), params, |row| {
-                    row.get(0)
-                })?;
-            Ok(json!({"kind":filters.kind,"scope":filters.scope,"count":count}))
-        }
+        let count: i64 =
+            conn.query_row(&format!("SELECT COUNT(*) FROM ({sql})"), params, |row| {
+                row.get(0)
+            })?;
+        Ok(json!({"kind":filters.kind,"scope":filters.scope,"count":count}))
     }
 
     fn list(
@@ -1495,21 +915,6 @@ impl Service {
                 cursor.as_deref().unwrap_or(""),
                 (limit + 1) as i64
             ];
-            if filters.kind == Kind::Task {
-                let mut tasks = st
-                    .query_map(params, |row| {
-                        Ok(json!({
-                            "id": row.get::<_, String>(0)?,
-                            "title": row.get::<_, String>(1)?,
-                            "updated_at": row.get::<_, String>(2)?,
-                        }))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                let more = tasks.len() > limit;
-                tasks.truncate(limit);
-                let next = more.then(|| &tasks[limit - 1]["id"]);
-                return Ok(json!({"items":tasks, "next_cursor":next, "end":!more}));
-            }
             let rows = st.query_map(params, |r| r.get::<_, String>(0))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
@@ -1522,10 +927,10 @@ impl Service {
                         items.push(session_value(&session));
                     }
                 }
-                Kind::Task => unreachable!("task rows are already projected"),
+                Kind::Task => return Err(super::task_space::retired()),
                 Kind::Project => {
                     if let Some(project) = self.db.get_project(id)? {
-                        items.push(json!(project));
+                        items.push(json!({"id":project.id, "name":project.name, "visibility":project.visibility}));
                     }
                 }
             }
@@ -1533,102 +938,6 @@ impl Service {
         Ok(json!({"items":items,"next_cursor":if more {ids.get(limit-1)} else {None},"end":!more}))
     }
 }
-/// Spawn the detached resident listener for a fresh participation. The child
-/// re-claims its connection id at startup, so a lost race (another join won)
-/// exits on its first beat without touching the winner's lease. No shell is
-/// involved; on Windows the child hides its own console window.
-fn spawn_room_listener(
-    db: &Db,
-    home: &std::path::Path,
-    room: &str,
-    run: &str,
-    connection: &str,
-) -> bool {
-    if connection.is_empty() {
-        return false;
-    }
-    let Ok(exe) = crate::cli::executable() else {
-        return false;
-    };
-    let initial = match db.collaboration_participations_for_run(run) {
-        Ok(parts) => match parts
-            .into_iter()
-            .find(|p| p.id == connection && p.left_at.is_none())
-        {
-            Some(part) => part.last_heartbeat_at,
-            None => return false,
-        },
-        Err(_) => return false,
-    };
-    let mut command = std::process::Command::new(exe);
-    command
-        .args([
-            "room",
-            "listen",
-            room,
-            "--run",
-            run,
-            "--lease-id",
-            connection,
-        ])
-        .env("NOENDING_HOME", home)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if apply_detached_flags(&mut command).is_err() {
-        return false;
-    }
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let ready = loop {
-        if !matches!(child.try_wait(), Ok(None)) || crate::platform::cancellation::requested() {
-            break false;
-        }
-        let part = db
-            .collaboration_participations_for_run(run)
-            .ok()
-            .and_then(|parts| {
-                parts
-                    .into_iter()
-                    .find(|p| p.id == connection && p.left_at.is_none())
-            });
-        match part {
-            Some(part) if part.last_heartbeat_at != initial => break true,
-            None => break false,
-            _ => {}
-        }
-        if std::time::Instant::now() >= deadline {
-            break false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    if !ready {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    ready
-}
-
-fn apply_detached_flags(command: &mut std::process::Command) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        crate::platform::exec_runner::prevent_stdio_pipe_inheritance()?;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(not(any(windows, unix)))]
-    let _ = command;
-    Ok(())
-}
-
 fn parse_tool(tool: Option<String>) -> CliResult<Option<String>> {
     tool.map(|name| {
         crate::domain::AgentTool::parse(&name)

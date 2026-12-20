@@ -2,7 +2,7 @@
 mod support;
 use noending::{cli, storage::Db, workspace::home::NoEndingHome};
 use noending_lib as noending;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -18,7 +18,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "noending-cli-process-{}",
             noending::storage::new_id()
         ));
@@ -35,9 +35,9 @@ impl Fixture {
     }
     fn managed() -> Self {
         let mut fixture = Self::new();
-        support::workspace_manager(fixture.db.as_ref().unwrap(), &fixture.home, "chief");
-        fixture.host = Some(support::session_desktop(&fixture.home, &["chief"]));
-        fixture.actor = Some("chief".into());
+        support::workspace_manager(fixture.db.as_ref().unwrap(), &fixture.home, "manager");
+        fixture.host = Some(support::session_desktop(&fixture.home, &["manager"]));
+        fixture.actor = Some("manager".into());
         fixture
     }
     fn run(&self, exe: &Path, args: &[&str]) -> (bool, Value) {
@@ -95,10 +95,10 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
             .as_array()
             .unwrap()
             .iter()
-            .any(|capability| capability == "room"));
+            .any(|capability| capability == "dispatch"));
         let (success, freshness) = f.run(Path::new(exe), &["freshness"]);
         assert!(success, "{freshness}");
-        assert_eq!(freshness["data"]["id"], "chief");
+        assert_eq!(freshness["data"]["id"], "manager");
         let (success, error) = f.run(Path::new(exe), &["session", "delete", "unknown"]);
         assert!(!success);
         assert_eq!(error["ok"], false);
@@ -129,34 +129,42 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         &[
             "task",
             "create",
-            "--title",
-            content,
+            "--input",
+            &json!({"title":content,"description":"","project_ids":[]}).to_string(),
             "--request-id",
             "task-process",
         ],
     );
-    assert_eq!(added["data"]["task"]["title"], content);
+    assert_eq!(
+        f.db.as_ref()
+            .unwrap()
+            .get_workstream(added["data"]["task_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap()
+            .title,
+        content
+    );
     let (success, repeated) = f.run(
         Path::new(env!("CARGO_BIN_EXE_noending")),
         &[
             "task",
             "create",
-            "--title",
-            content,
+            "--input",
+            &json!({"title":content,"description":"","project_ids":[]}).to_string(),
             "--request-id",
             "task-process",
         ],
     );
     assert!(success);
-    assert_eq!(repeated["data"]["task"]["id"], added["data"]["task"]["id"]);
+    assert_eq!(repeated["data"]["task_id"], added["data"]["task_id"]);
     let (success, receipt) = f.run(
         Path::new(env!("CARGO_BIN_EXE_ne")),
         &["request", "show", "task-process"],
     );
     assert!(success);
     assert_eq!(
-        receipt["data"]["response"]["data"]["task"]["id"],
-        added["data"]["task"]["id"]
+        receipt["data"]["response"]["data"]["task_id"],
+        added["data"]["task_id"]
     );
     assert_eq!(
         f.db.as_ref().unwrap().list_workstreams(None).unwrap().len(),
@@ -167,22 +175,20 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         &[
             "task",
             "create",
-            "--title",
-            "ProcessTask",
-            "--description",
-            "Clear me",
+            "--input",
+            r#"{"title":"ProcessTask","description":"Clear me","project_ids":[]}"#,
         ],
     );
     assert!(success);
-    let tid = created["data"]["task"]["id"].as_str().unwrap();
+    let tid = created["data"]["task_id"].as_str().unwrap();
     let (success, updated) = f.run(
         Path::new(env!("CARGO_BIN_EXE_noending")),
         &[
             "task",
             "update",
             tid,
-            "--description",
-            "",
+            "--input",
+            r#"{"description":"","version":1}"#,
             "--request-id",
             "process-clear",
         ],
@@ -209,52 +215,43 @@ fn task_project_options_preserve_multiple_projects_and_reject_ambiguous_filters(
         &[
             "task",
             "create",
-            "--title",
-            "Cross-project collaboration",
-            "--project",
-            &projects[0],
-            "--project",
-            &projects[1],
+            "--input",
+            &json!({"title":"Cross-project review","description":"verify","project_ids":projects})
+                .to_string(),
         ],
     );
     assert!(ok, "{created}");
-    let task = created["data"]["task"]["id"].as_str().unwrap();
-    let assert_projects = |expected: &[String]| {
-        let (ok, view) = f.run(exe, &["task", "project", "list", task]);
+    let task = created["data"]["task_id"].as_str().unwrap();
+    for (version, linked) in [(1, &projects[..1]), (2, &projects[..])] {
+        let (ok, result) = f.run(
+            exe,
+            &[
+                "task",
+                "update",
+                task,
+                "--input",
+                &json!({"version":version,"project_ids":linked}).to_string(),
+            ],
+        );
+        assert!(ok, "{result}");
+        let (ok, view) = f.run(exe, &["task", "show", task]);
         assert!(ok, "{view}");
-        let mut actual: Vec<_> = view["data"]["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["id"].as_str().unwrap().to_string())
-            .collect();
-        actual.sort();
-        let mut expected = expected.to_vec();
+        let mut expected = linked.to_vec();
         expected.sort();
-        assert_eq!(actual, expected);
-    };
-    assert_projects(&projects);
-    let (ok, removed) = f.run(
-        exe,
-        &["task", "project", "set", task, "--project", &projects[0]],
-    );
-    assert!(ok, "{removed}");
-    assert_projects(&projects[..1]);
-    let (ok, restored) = f.run(
+        assert_eq!(view["data"]["project_ids"], json!(expected));
+    }
+    let (ok, stale) = f.run(
         exe,
         &[
             "task",
-            "project",
-            "set",
+            "update",
             task,
-            "--project",
-            &projects[0],
-            "--project",
-            &projects[1],
+            "--input",
+            r#"{"version":1,"project_ids":[]}"#,
         ],
     );
-    assert!(ok, "{restored}");
-    assert_projects(&projects);
+    assert!(!ok);
+    assert_eq!(stale["error"]["code"], "version_conflict");
     let (ok, ambiguous) = f.run(
         exe,
         &[
@@ -471,13 +468,13 @@ fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
     for directory in directories {
         for name in ["ne", "noending"] {
             let mut command = installed_command(&directory, name);
-            support::session_credentials(&mut command, "chief");
+            support::session_credentials(&mut command, "manager");
             let output = command
                 .args([
                     "task",
                     "create",
-                    "--title",
-                    content,
+                    "--input",
+                    &json!({"title":content,"description":"","project_ids":[]}).to_string(),
                     "--request-id",
                     "assistant-launcher",
                 ])
@@ -490,7 +487,15 @@ fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(result["data"]["task"]["title"], content);
+            assert_eq!(
+                f.db.as_ref()
+                    .unwrap()
+                    .get_workstream(result["data"]["task_id"].as_str().unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .title,
+                content
+            );
         }
     }
     assert_eq!(
@@ -557,20 +562,20 @@ fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes
     }
     let isolated = NoEndingHome::new(home.to_str().unwrap(), None).unwrap();
     isolated.ensure_dirs().unwrap();
-    support::workspace_manager(&Db::open(&isolated.db_path).unwrap(), &isolated, "chief");
-    let _host = support::session_desktop(&isolated, &["chief"]);
+    support::workspace_manager(&Db::open(&isolated.db_path).unwrap(), &isolated, "manager");
+    let _host = support::session_desktop(&isolated, &["manager"]);
     let mut f = f;
-    f.actor = Some("chief".into());
+    f.actor = Some("manager".into());
     let children: Vec<_> = (0..6)
         .map(|_| {
-            support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
+            support::command_as(env!("CARGO_BIN_EXE_ne"), "manager")
                 .arg("--home")
                 .arg(&home)
                 .args([
                     "task",
                     "create",
-                    "--title",
-                    "One durable task",
+                    "--input",
+                    r#"{"title":"One durable task","description":"","project_ids":[]}"#,
                     "--request-id",
                     "parallel-task",
                 ])
@@ -586,7 +591,7 @@ fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes
         let output = child.wait_with_output().unwrap();
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
         if output.status.success() {
-            completed.push(value["data"]["task"]["id"].as_str().unwrap().to_owned());
+            completed.push(value["data"]["task_id"].as_str().unwrap().to_owned());
         } else {
             assert_eq!(value["error"]["code"], "request_running", "{value}");
         }
@@ -599,15 +604,15 @@ fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes
             home.to_str().unwrap(),
             "task",
             "create",
-            "--title",
-            "One durable task",
+            "--input",
+            r#"{"title":"One durable task","description":"","project_ids":[]}"#,
             "--request-id",
             "parallel-task",
         ],
     );
     assert!(success, "{replay}");
     for id in completed {
-        assert_eq!(replay["data"]["task"]["id"], id);
+        assert_eq!(replay["data"]["task_id"], id);
     }
     let (success, listed) = f.run(
         Path::new(env!("CARGO_BIN_EXE_ne")),
@@ -690,7 +695,6 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
     let f = Fixture::managed();
     let (send, receive) = std::sync::mpsc::channel();
     let db = f.db.as_ref().unwrap().clone();
-    let catalog = serde_json::to_value(noending::agent::list_teams(&db, &f.home).unwrap()).unwrap();
     let watcher = cli::watch_changes(db.clone(), &f.home, move || {
         send.send(()).unwrap();
     });
@@ -698,7 +702,12 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
     assert!(receive.recv_timeout(Duration::from_millis(650)).is_err());
     let (success, added) = f.run(
         Path::new(env!("CARGO_BIN_EXE_ne")),
-        &["task", "create", "--title", "Visible outside the CLI"],
+        &[
+            "task",
+            "create",
+            "--input",
+            r#"{"title":"Visible outside the CLI","description":"","project_ids":[]}"#,
+        ],
     );
     assert!(success, "{added}");
     receive
@@ -708,23 +717,10 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
         db.list_workstreams(None).unwrap()[0].title,
         "Visible outside the CLI"
     );
-    noending::agent::change_team(
-        &db,
-        &f.home,
-        serde_json::from_value(catalog["teams"][0].clone()).unwrap(),
-        noending::agent::TeamEdit::Update {
-            input: noending::agent::TeamInput {
-                labels: Default::default(),
-                name: "Renamed workspace team".into(),
-                description: String::new(),
-                guidelines: String::new(),
-            },
-        },
-    )
-    .unwrap();
+    std::fs::write(f.home.runtime_dir.join("agent-card-changed"), "changed").unwrap();
     receive
         .recv_timeout(Duration::from_secs(5))
-        .expect("desktop refresh after a file-only team update");
+        .expect("desktop refresh after profile update");
     watcher.shutdown();
     let other = f.root.join("unsupported-home");
     std::fs::create_dir_all(other.join("data")).unwrap();
@@ -785,7 +781,7 @@ exit 1
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(paths).unwrap();
     let run = |args: &[&str]| {
-        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "chief")
+        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "manager")
             .args(args)
             .env("NOENDING_HOME", &f.home.root)
             .env("PATH", &path)
@@ -855,7 +851,7 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     assert!(success, "{exact}");
     assert_eq!(exact["data"]["project"]["id"], pid);
     assert_eq!(exact["data"]["matched_by"], "exact_path");
-    let output = support::command_as(exe, "chief")
+    let output = support::command_as(exe, "manager")
         .args(["project", "resolve"])
         .current_dir(&nested)
         .env("NOENDING_HOME", &f.home.root)
@@ -881,7 +877,12 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
         exe,
         &["project", "resolve", "--path", nested.to_str().unwrap()],
     );
-    assert_eq!(archived["data"]["project"]["visibility"], "archived");
+    assert_eq!(archived["error"]["code"], "permission_denied");
+    assert_eq!(
+        f.run(exe, &["project", "show", pid]).1["error"]["code"],
+        "permission_denied"
+    );
+    noending::workspace::project::set_project_archived(db, pid, false).unwrap();
     let (_, unchanged) = f.run(exe, &["project", "show", pid]);
     assert_eq!(unchanged["data"]["paths"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -1310,7 +1311,11 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
         ],
         Some("sender"),
     );
-    assert_eq!(self_mail["error"]["message"], "不能给自己发送信箱消息");
+    assert_eq!(self_mail["error"]["code"], "operation_rejected");
+    assert!(self_mail["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("不能给自己"));
     assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 0);
 
     let (ok, sent) = f.run_as(&exe, &send, Some("sender"));
@@ -1458,14 +1463,14 @@ fn child_stdout(child: &mut std::process::Child) -> String {
 fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     let f = Fixture::new();
     let db = f.db.as_ref().unwrap();
-    support::workspace_manager(db, &f.home, "chief");
+    support::workspace_manager(db, &f.home, "manager");
     db.write()
         .execute_batch(
             "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
         VALUES('target','codex','target-native','jsonl','/target')",
         )
         .unwrap();
-    let host = support::session_desktop(&f.home, &["chief", "target"]);
+    let host = support::session_desktop(&f.home, &["manager", "target"]);
     let exe = env!("CARGO_BIN_EXE_ne");
 
     #[cfg(target_os = "macos")]
@@ -1497,36 +1502,40 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     };
     let home = f.home.root.to_str().unwrap();
     assert_eq!(
-        run(&["service", "status"], "chief")["data"]["state"],
+        run(&["service", "status"], "manager")["data"]["state"],
         "running"
     );
     for action in ["start", "stop", "restart"] {
         assert_eq!(
-            run(&["service", action], "chief")["error"]["code"],
+            run(&["service", action], "manager")["error"]["code"],
             "permission_denied"
         );
     }
     let created = run(
-        &["--home", home, "task", "create", "--title", "受限终端任务"],
-        "chief",
+        &[
+            "--home",
+            home,
+            "task",
+            "create",
+            "--input",
+            r#"{"title":"受限终端任务","description":"","project_ids":[]}"#,
+        ],
+        "manager",
     );
     assert_eq!(created["ok"], true, "{created}");
-    assert_eq!(created["data"]["task"]["title"], "受限终端任务");
-    let listed = run(&["task", "list"], "chief");
+    assert_eq!(created["data"]["status"], "active");
+    let listed = run(&["task", "list"], "manager");
+    assert_eq!(listed["data"]["items"][0]["id"], created["data"]["task_id"]);
     assert_eq!(
-        listed["data"]["items"][0]["id"],
-        created["data"]["task"]["id"]
+        run(&["session", "identity"], "manager")["data"]["session_id"],
+        "manager"
     );
     assert_eq!(
-        run(&["session", "identity"], "chief")["data"]["session_id"],
-        "chief"
-    );
-    assert_eq!(
-        run(&["mailbox", "list", "--session", "target"], "chief")["error"]["code"],
+        run(&["mailbox", "list", "--session", "target"], "manager")["error"]["code"],
         "identity_mismatch"
     );
     assert_eq!(
-        run(&["--home", "/wrong-home", "status"], "chief")["error"]["code"],
+        run(&["--home", "/wrong-home", "status"], "manager")["error"]["code"],
         "identity_mismatch"
     );
 
@@ -1551,18 +1560,18 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
         "--request-id",
         "terminal-rpc-send",
     ];
-    let sent = run(&args, "chief");
+    let sent = run(&args, "manager");
     assert_eq!(sent["ok"], true, "{sent}");
-    assert_eq!(run(&args, "chief")["data"], sent["data"]);
+    assert_eq!(run(&args, "manager")["data"], sent["data"]);
     assert!(wait_for_exit(&mut waiter, std::time::Duration::from_secs(5)).success());
     let received: Value = serde_json::from_str(&child_stdout(&mut waiter)).unwrap();
-    assert_eq!(received["data"]["items"][0]["sender_session_id"], "chief");
+    assert_eq!(received["data"]["items"][0]["sender_session_id"], "manager");
     assert_eq!(received["data"]["items"].as_array().unwrap().len(), 1);
     changed_event
         .recv_timeout(std::time::Duration::from_secs(3))
         .expect("desktop did not observe the proxied mail write");
 
-    let denied = support::restricted_session_command(&f.home, &host, exe, "chief")
+    let denied = support::restricted_session_command(&f.home, &host, exe, "manager")
         .env("NOENDING_SESSION_ACCESS", "wrong-proof")
         .arg("status")
         .output()
@@ -1572,7 +1581,7 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
         serde_json::from_slice::<Value>(&denied.stdout).unwrap()["error"]["code"],
         "session_access_denied"
     );
-    let mut stale = support::restricted_session_command(&f.home, &host, exe, "chief");
+    let mut stale = support::restricted_session_command(&f.home, &host, exe, "manager");
     drop(host);
     let stopped = stale.arg("status").output().unwrap();
     assert!(!stopped.status.success());
@@ -1765,579 +1774,17 @@ fn mailbox_wait_fails_clearly_when_the_recipient_session_is_deleted_mid_wait() {
 }
 
 #[test]
-fn cli_current_session_extracts_shared_collaboration_messages_without_a_model() {
-    let f = Fixture::managed();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (_, created) = f.run(
-        exe,
-        &["task", "create", "--title", "Scope of current session"],
-    );
-    let id = created["data"]["task"]["id"].as_str().unwrap();
-    let db = f.db.as_ref().unwrap();
-    let timestamp = noending::storage::now();
-    db.write().execute("INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at) VALUES(?1,?1,'[]',?2,?2)",rusqlite::params![id,timestamp]).unwrap();
-    db.write().execute("INSERT INTO collaboration_runs(id,room_id,status,started_at) VALUES(?1,?1,'stopped',?2)",rusqlite::params![id,timestamp]).unwrap();
-    db.write().execute("INSERT INTO collaboration_run_members(run_id,session_id,wake_method) VALUES(?1,'chief','desktop')",[id]).unwrap();
-    db.write().execute("INSERT INTO collaboration_messages(id,room_id,run_id,seq,kind,body,created_at) VALUES('message',?1,?1,1,'text','Members agreed on the protocol',?2)",rusqlite::params![id,timestamp]).unwrap();
-    db.set_setting("context.extraction", r#"{"tool":"none"}"#)
-        .unwrap();
-    let (ok, c) = f.run(
-        exe,
-        &["summary", "context", "task", id, "--mode", "regenerate"],
-    );
-    assert!(ok, "{c}");
-    let cid = c["data"]["context_id"].as_str().unwrap();
-    let (ok, page) = f.run(
-        exe,
-        &[
-            "summary",
-            "read",
-            cid,
-            "--input",
-            &format!("task-{id}.jsonl"),
-        ],
-    );
-    assert!(ok, "{page}");
-    assert_eq!(
-        page["data"]["records"][0]["record"]["title"],
-        "Scope of current session"
-    );
-    assert_eq!(page["data"]["end"], true);
-    assert_eq!(
-        page["data"]["records"][1]["record"]["content"],
-        "Members agreed on the protocol"
-    );
-    let file = f.root.join("submission.json");
-    std::fs::write(&file,serde_json::json!({"reply":{"status":"completed"},"results":{format!("task-{id}"):{"summary":{"items":[{"title":"Confirmed collaboration decision","description":"Read from shared messages","details":[]}]}}}}).to_string()).unwrap();
-    let args = [
-        "summary",
-        "submit",
-        cid,
-        "--file",
-        file.to_str().unwrap(),
-        "--request-id",
-        "self-extraction",
-    ];
-    let mut incomplete = args[..5].to_vec();
-    incomplete.extend(["--delegation", "missing-letter"]);
-    let (ok, rejected) = f.run(exe, &incomplete);
-    assert!(!ok);
-    assert_eq!(rejected["error"]["code"], "invalid_arguments");
-    incomplete.extend(["--from-session", "missing-session"]);
-    let (ok, rejected) = f.run(exe, &incomplete);
-    assert!(!ok);
-    assert_eq!(rejected["error"]["code"], "identity_mismatch");
-    let (ok, out) = f.run(exe, &args);
-    assert!(ok, "{out}");
-    assert_eq!(out["data"]["status"], "updated");
-    let (ok, retry) = f.run(exe, &args);
-    assert!(ok);
-    assert_eq!(retry, out);
-    let (ok, summary) = f.run(exe, &["task", "summary", id]);
-    assert!(ok);
-    assert_eq!(summary["data"]["processed_through_seq"], 1);
-    assert_eq!(summary["data"]["pending_messages"], 0);
-    assert_eq!(
-        summary["data"]["summary"]["items"][0]["title"],
-        "Confirmed collaboration decision"
-    );
-}
-
-#[test]
-fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existing_progress() {
-    let mut f = Fixture::new();
-    let db = f.db.as_ref().unwrap();
-    db.write()
-        .execute_batch(
-            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
-         VALUES ('worker','codex','worker','jsonl','/worker')",
-        )
-        .unwrap();
-    f.host = Some(support::session_desktop(&f.home, &["worker"]));
-    f.actor = Some("worker".into());
-    let task =
-        noending::workspace::workstream::create_workstream(db, "CLI notes", "goal", &[]).unwrap();
-    let item = noending::workspace::task_items::create(
-        db,
-        &task.id,
-        noending::workspace::task_items::CreateItem {
-            title: "保留成果".into(),
-            description: None,
-        },
-    )
-    .unwrap();
-    noending::workspace::task_items::append_note(db, &task.id, &item.id, "先前已核实的成果")
-        .unwrap();
-    let activity: String = db
-        .read()
-        .query_row(
-            "SELECT created_at FROM task_activities WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-            [&task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let text = "--literal \"引号\" $(保留文字)\n验证边界";
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (ok, brief) = f.run(exe, &["task", "show", &task.id]);
-    assert!(ok, "{brief}");
-    assert_eq!(
-        brief["data"],
-        serde_json::json!({"task":{"id":task.id,"title":"CLI notes","description":"goal"}})
-    );
-    let (ok, list) = f.run(exe, &["task", "list", "--scope", "all"]);
-    assert!(ok, "{list}");
-    assert_eq!(
-        list["data"]["items"][0],
-        serde_json::json!({"id":task.id,"title":task.title,"updated_at":activity})
-    );
-    let (ok, summary) = f.run(exe, &["task", "summary", &task.id]);
-    assert!(ok, "{summary}");
-    assert_eq!(summary["data"]["id"], task.id);
-    for args in [
-        vec!["task", "project", "list", &task.id],
-        vec!["task", "update", &task.id, "--title", "改目标"],
-    ] {
-        let (ok, response) = f.run(exe, &args);
-        assert!(!ok, "{response}");
-        assert_eq!(response["error"]["code"], "permission_denied");
-    }
-    let signed = format!("【会话 worker】 {text}");
-    let (ok, forged) = f.run(
-        exe,
-        &[
-            "task",
-            "item",
-            "note",
-            &task.id,
-            "--item-id",
-            &item.id,
-            "--text",
-            "代写",
-            "--author",
-            "chief",
-        ],
-    );
-    assert!(!ok);
-    assert_eq!(forged["error"]["code"], "invalid_arguments");
-    for exe in [env!("CARGO_BIN_EXE_ne"), env!("CARGO_BIN_EXE_noending")] {
-        let (ok, out) = f.run(
-            Path::new(exe),
-            &[
-                "task",
-                "item",
-                "note",
-                &task.id,
-                "--item-id",
-                &item.id,
-                "--text",
-                text,
-                "--request-id",
-                "append-literal",
-            ],
-        );
-        assert!(ok, "{out}");
-        assert_eq!(out["data"]["revision"], 3);
-        assert_eq!(
-            out["data"]["details"],
-            serde_json::json!(["先前已核实的成果", signed])
-        );
-    }
-    let (ok, items) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &["task", "item", "list", &task.id],
-    );
-    assert!(ok);
-    assert_eq!(
-        items["data"]["items"][0]["details"],
-        serde_json::json!(["先前已核实的成果", signed])
-    );
-}
-
-#[test]
-fn collaboration_room_cli_queries_send_and_enforces_coordinator_stop() {
-    let f = Fixture::new();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (ok, missing) = f.run(exe, &["room", "resolve", "--task", "missing"]);
-    assert!(!ok);
-    assert_eq!(missing["error"]["code"], "session_access_required");
-    let db = f.db.as_ref().unwrap();
-    db.write()
-        .execute_batch(
-            "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('task1','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
-               ('coord','codex','nc','jsonl','/nc'),('peer','codex','np','jsonl','/np'),('outsider','codex','no','jsonl','/no');
-             INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
-             INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');
-             UPDATE sessions SET workspace_path_id='room-path' WHERE id IN ('coord','peer');
-             INSERT INTO workstream_projects(workstream_id,project_id) VALUES ('task1','room-project');",
-        )
-        .unwrap();
-    use noending_lib::storage::collaboration::SelectedMember;
-    let started = db
-        .collaboration_start(
-            "task1",
-            &[
-                SelectedMember {
-                    session_id: "coord".into(),
-                    wake_method: "desktop".into(),
-                },
-                SelectedMember {
-                    session_id: "peer".into(),
-                    wake_method: "desktop".into(),
-                },
-            ],
-            Some("coord"),
-            None,
-            Some("开始吧"),
-            "start-1",
-        )
-        .unwrap();
-    let room = started.room.id.clone();
-    let run = started.run.id.clone();
-
-    let _host = support::session_desktop(&f.home, &["coord", "peer", "outsider"]);
-    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
-    assert!(ok, "{view}");
-    assert_eq!(view["data"]["run"]["status"], "starting");
-    assert_eq!(view["data"]["members"].as_array().unwrap().len(), 2);
-    assert_eq!(view["data"]["members"][0]["session_id"], "coord");
-    assert_eq!(view["data"]["members"][0]["wake_method"], "desktop");
-
-    let (ok, inbox) = f.run_as(
-        exe,
-        &["mailbox", "list", "--session", "coord", "--state", "unread"],
-        Some("coord"),
-    );
-    assert!(ok, "{inbox}");
-    let header = &inbox["data"]["items"][0];
-    assert!(header.get("body").is_none());
-    let (ok, letter) = f.run_as(
-        exe,
-        &[
-            "mailbox",
-            "read",
-            "--message-id",
-            header["id"].as_str().unwrap(),
-        ],
-        Some("coord"),
-    );
-    assert!(ok, "{letter}");
-    let prompt = letter["data"]["body"].as_str().unwrap();
-    assert!(
-        prompt.contains(&run) && prompt.contains("NoEnding Skill 的协作指南"),
-        "the invitation can be read in the member's mailbox: {inbox}"
-    );
-
-    let (ok, page) = f.run_as(
-        exe,
-        &["room", "messages", &room, "--run", &run],
-        Some("peer"),
-    );
-    assert!(ok, "{page}");
-    let items = page["data"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2, "start notice + first user message");
-    assert_eq!(items[0]["kind"], "start");
-
-    // Speaking requires a live participation: join first, then report.
-    let join = ["room", "join", &room, "--run", &run];
-    let (ok, denied) = f.run(exe, &join);
-    assert!(!ok);
-    assert_eq!(denied["error"]["code"], "session_access_required");
-    let mut old = join.to_vec();
-    old.extend(["--from-session", "coord"]);
-    let (ok, denied) = f.run_as(exe, &old, Some("peer"));
-    assert!(!ok);
-    assert_eq!(denied["error"]["code"], "invalid_arguments");
-    let (ok, joined) = f.run_as(exe, &["room", "join", &room, "--run", &run], Some("peer"));
-    assert!(ok, "{joined}");
-    assert!(
-        joined["data"]["notice"]
-            .as_str()
-            .is_some_and(|n| n.contains("room wait")),
-        "the join answer names the next action: {joined}"
-    );
-
-    let (ok, sent) = f.run_as(
-        exe,
-        &[
-            "room",
-            "send",
-            &room,
-            "--run",
-            &run,
-            "--message",
-            "成员汇报",
-        ],
-        Some("peer"),
-    );
-    assert!(ok, "{sent}");
-    assert_eq!(sent["data"]["sender_session_id"], "peer");
-
-    let (ok, rejected) = f.run_as(
-        exe,
-        &[
-            "room",
-            "send",
-            &room,
-            "--run",
-            &run,
-            "--message",
-            "外人发言",
-        ],
-        Some("outsider"),
-    );
-    assert!(!ok, "{rejected}");
-
-    let (ok, denied) = f.run_as(exe, &["room", "stop", &room, "--run", &run], Some("peer"));
-    assert!(!ok, "{denied}");
-    assert_eq!(denied["error"]["code"], "operation_rejected");
-
-    let (ok, stopped) = f.run_as(exe, &["room", "stop", &room, "--run", &run], Some("coord"));
-    assert!(ok, "{stopped}");
-    assert_eq!(stopped["data"]["run"]["status"], "stopped");
-    let (ok, page) = f.run_as(exe, &["room", "messages", &room], Some("peer"));
-    assert!(ok, "{page}");
-    let last = page["data"]["items"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["kind"], "stop");
-    assert_eq!(last["sender_session_id"], "coord");
-
-    let (ok, closed) = f.run_as(
-        exe,
-        &[
-            "room",
-            "send",
-            &room,
-            "--run",
-            &run,
-            "--message",
-            "停后发言",
-        ],
-        Some("peer"),
-    );
-    assert!(!ok, "{closed}");
-    assert_eq!(closed["error"]["code"], "run_inactive");
-}
-
-#[test]
-fn collaboration_participation_survives_across_real_cli_processes() {
-    let f = Fixture::new();
-    let db = f.db.as_ref().unwrap();
-    db.write()
-        .execute_batch(
-            "INSERT INTO workstreams(id,title,created_at,updated_at) VALUES('task1','协作任务','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-             INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
-               ('coord','codex','nc','jsonl','/nc'),('peer','codex','np','jsonl','/np');
-             INSERT INTO projects(id,name,created_at,updated_at) VALUES ('room-project','Room project','now','now');
-             INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('room-path','/room-fixture','room-project');
-             UPDATE sessions SET workspace_path_id='room-path' WHERE id IN ('coord','peer');
-             INSERT INTO workstream_projects(workstream_id,project_id) VALUES ('task1','room-project');",
-        )
-        .unwrap();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    use noending_lib::storage::collaboration::SelectedMember;
-    let started = db
-        .collaboration_start(
-            "task1",
-            &[
-                SelectedMember {
-                    session_id: "coord".into(),
-                    wake_method: "desktop".into(),
-                },
-                SelectedMember {
-                    session_id: "peer".into(),
-                    wake_method: "desktop".into(),
-                },
-            ],
-            None,
-            None,
-            None,
-            "start-1",
-        )
-        .unwrap();
-    let room = started.room.id.clone();
-    let run = started.run.id.clone();
-
-    let _host = support::session_desktop(&f.home, &["coord", "peer"]);
-
-    // Join in one process: the claim persists and the resident listener starts.
-    let (ok, joined) = f.run_as(exe, &["room", "join", &room, "--run", &run], Some("peer"));
-    assert!(ok, "{joined}");
-    let lease = joined["data"]["connection_id"].as_str().unwrap();
-    let listen = ["room", "listen", &room, "--run", &run, "--lease-id", lease];
-    let (ok, denied) = f.run(exe, &listen);
-    assert!(!ok);
-    assert_eq!(denied["error"]["code"], "session_access_required");
-    let (ok, denied) = f.run_as(exe, &listen, Some("coord"));
-    assert!(!ok);
-    assert_eq!(denied["error"]["code"], "identity_mismatch");
-
-    // A second join reuses the resident lease across processes.
-    let (ok, rejoined) = f.run_as(exe, &["room", "join", &room, "--run", &run], Some("peer"));
-    assert!(ok, "{rejoined}");
-    // A fresh lease is reused across processes: same connection id, and the
-    // reusing joiner reports it so no second resident listener spawns.
-    assert_eq!(rejoined["data"]["reused"], true);
-    assert_eq!(
-        joined["data"]["connection_id"], rejoined["data"]["connection_id"],
-        "re-joining reuses the live lease"
-    );
-
-    // The lease is live right after joining (heartbeat written at claim).
-    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
-    assert!(ok, "{view}");
-    let member = view["data"]["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["session_id"] == "peer")
-        .unwrap();
-    assert_eq!(member["connection_state"], "connected");
-    assert_eq!(member["phase"], Value::Null);
-
-    // Cross a real heartbeat period. A timestamp written only by join is
-    // insufficient proof that the spawned listener survived its parent.
-    let first_heartbeat = member["last_heartbeat_at"].clone();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let (ok, current) = f.run_as(exe, &["room", "show", &room], Some("peer"));
-        assert!(ok, "{current}");
-        let peer = current["data"]["members"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["session_id"] == "peer")
-            .unwrap();
-        if peer["last_heartbeat_at"] != first_heartbeat {
-            assert_eq!(peer["connection_state"], "connected");
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "resident listener never renewed after join: {current}"
-        );
-    }
-
-    // Controlled clock: a heartbeat older than the 30s window is disconnected.
-    db.write()
-        .execute(
-            "UPDATE collaboration_participations SET last_heartbeat_at=?1",
-            [chrono_now_minus(31)],
-        )
-        .unwrap();
-    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
-    assert!(ok, "{view}");
-    let member = view["data"]["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["session_id"] == "peer")
-        .unwrap();
-    assert_eq!(member["connection_state"], "disconnected");
-
-    // Ack the start notice so nothing is pending, then wait with nothing
-    // pending honours the server bound distinguishably.
-    let (ok, acked) = f.run_as(
-        exe,
-        &["room", "ack", &room, "--run", &run, "--through-seq", "1"],
-        Some("peer"),
-    );
-    assert!(ok, "{acked}");
-    let (ok, waited) = f.run_as(
-        exe,
-        &["room", "wait", &room, "--run", &run, "--timeout", "1"],
-        Some("peer"),
-    );
-    assert!(ok, "{waited}");
-    assert_eq!(waited["data"]["status"], "timeout");
-
-    // A delivery from another process wakes the waiter with the batch.
-    db.collaboration_join(
-        &room,
-        &run,
-        "coord",
-        "cli",
-        "cli-coord",
-        &noending_lib::storage::now(),
-    )
-    .unwrap();
-    let sent = db
-        .collaboration_send(&room, &run, Some("coord"), "来自负责人", "m1")
-        .unwrap();
-    let (ok, waited) = f.run_as(
-        exe,
-        &["room", "wait", &room, "--run", &run, "--timeout", "10"],
-        Some("peer"),
-    );
-    assert!(ok, "{waited}");
-    assert_eq!(waited["data"]["status"], "messages");
-    assert_eq!(waited["data"]["items"][0]["id"], sent.id);
-
-    // Ack the handled position, then leave; the lease reports left.
-    let (ok, acked) = f.run_as(
-        exe,
-        &[
-            "room",
-            "ack",
-            &room,
-            "--run",
-            &run,
-            "--through-seq",
-            &sent.seq.to_string(),
-        ],
-        Some("peer"),
-    );
-    assert!(ok, "{acked}");
-    let (ok, left) = f.run_as(exe, &["room", "leave", &room, "--run", &run], Some("peer"));
-    assert!(ok, "{left}");
-    let (ok, view) = f.run_as(exe, &["room", "show", &room], Some("peer"));
-    assert!(ok, "{view}");
-    let member = view["data"]["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["session_id"] == "peer")
-        .unwrap();
-    assert_eq!(member["connection_state"], "left");
-
-    // A stopped run ends waits gracefully instead of erroring. The
-    // coordinator joins first so its participation exists.
-    db.collaboration_join(
-        &room,
-        &run,
-        "coord",
-        "cli",
-        "cli-resident",
-        &(chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339(),
-    )
-    .unwrap();
-    db.collaboration_stop(&room, &run, None, "stop-1").unwrap();
-    let (ok, waited) = f.run_as(
-        exe,
-        &["room", "wait", &room, "--run", &run, "--timeout", "5"],
-        Some("coord"),
-    );
-    assert!(ok, "{waited}");
-    assert_eq!(waited["data"]["status"], "stopped");
-    //coord never joined; participation missing → join_required comes first
-}
-
-fn chrono_now_minus(seconds: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339()
-}
-
-#[test]
 fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
     use noending::session_control::{ControlCommand, DesktopHost};
 
     let mut f = Fixture::new();
-    support::workspace_manager(f.db.as_ref().unwrap(), &f.home, "chief");
+    support::workspace_manager(f.db.as_ref().unwrap(), &f.home, "manager");
     support::register_directory(
         f.db.as_ref().unwrap(),
         &f.home,
         &f.root.canonicalize().unwrap(),
     );
-    f.actor = Some("chief".into());
+    f.actor = Some("manager".into());
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let cwd = f.root.to_str().unwrap();
     let (success, missing) = f.run(exe, &["session", "new", "--tool", "pi"]);
@@ -2386,9 +1833,9 @@ fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
 
     let _host = DesktopHost::start(&f.home, |command, caller| match command {
         ControlCommand::VerifyAgentSession { access }
-            if caller.as_deref() == Some("chief") && access == "test-access-chief" =>
+            if caller.as_deref() == Some("manager") && access == "test-access-manager" =>
         {
-            Ok(serde_json::json!({"session_id":"chief","identity_revision":0,"agent_id":null}))
+            Ok(serde_json::json!({"session_id":"manager","identity_revision":0,"agent_id":null}))
         }
         ControlCommand::Start(options) => Ok(serde_json::to_value(options).unwrap()),
         _ => panic!("unexpected control request"),
@@ -2459,73 +1906,14 @@ fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
 }
 
 #[test]
-fn agent_session_start_requires_chief_for_others_and_no_caller_supplied_launch_context() {
-    use noending::{
-        agent::{self, TeamEdit},
-        workspace::workstream::create_workstream,
-    };
-    let f = Fixture::new();
-    let db = f.db.as_ref().unwrap();
-    support::workspace_manager(db, &f.home, "chief");
-    let preset = |name: &str| {
-        db.get_setting(&format!("agent.preset.{name}.id"))
+fn agent_session_start_rejects_other_agents_and_forged_launch_context() {
+    let f = Fixture::managed();
+    let member =
+        f.db.as_ref()
             .unwrap()
+            .get_setting("agent.preset.mora.id")
             .unwrap()
-    };
-    let member = preset("ned");
-    let ordinary = f.root.join("ordinary");
-    std::fs::create_dir(&ordinary).unwrap();
-    let project = support::register_directory(db, &f.home, &ordinary.canonicalize().unwrap());
-    let task = create_workstream(
-        db,
-        "调度边界",
-        "",
-        std::slice::from_ref(&project.project_id),
-    )
-    .unwrap();
-    let team = || {
-        serde_json::to_value(agent::list_teams(db, &f.home).unwrap()).unwrap()["teams"][0].clone()
-    };
-    for (name, kind, target) in [
-        ("tet", "project_lead", &project.project_id),
-        ("iris", "task_lead", &task.id),
-    ] {
-        let agent = preset(name);
-        let current = team();
-        let seat = current["positions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["kind"] == kind && p["target_id"] == target.as_str())
             .unwrap();
-        let edit = TeamEdit::Appoint {
-            position_id: serde_json::from_value(seat["id"].clone()).unwrap(),
-            agent_id: agent.parse().unwrap(),
-        };
-        agent::change_team(db, &f.home, serde_json::from_value(current).unwrap(), edit).unwrap();
-    }
-    for name in ["tet", "iris", "quinn"] {
-        let inserted = db.write().execute(
-            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
-             SELECT ?1,'codex',?1,'jsonl',?1,workspace_path_id FROM project_agents WHERE agent_id=?2",
-            [name, &preset(name)],
-        ).unwrap();
-        assert_eq!(inserted, 1);
-    }
-    let peer = db
-        .upsert_logical_session_unchecked(
-            noending::domain::AgentTool::Codex,
-            "peer",
-            None,
-            Some(&project.canonical_path),
-            Some(&project.id),
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .0;
-    let _host = support::session_desktop(&f.home, &["chief", "tet", "iris", "quinn", &peer]);
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let reject = |actor: &str, target: &str, args: &[&str], code: &str| {
         let mut command = vec!["agent", "start", target];
@@ -2537,47 +1925,31 @@ fn agent_session_start_requires_chief_for_others_and_no_caller_supplied_launch_c
             "{actor} {command:?}: {result}"
         );
     };
-    let valid = ["--tool", "codex", "--message", "验证团队调度"];
-    for actor in ["tet", "iris", "quinn", &peer] {
-        reject(actor, &member, &valid, "permission_denied");
-    }
+    let valid = ["--tool", "codex", "--message", "验证会话启动"];
     reject(
-        "chief",
+        "manager",
         &noending::storage::new_id(),
         &valid,
         "permission_denied",
     );
-    reject("chief", "not-an-id", &valid, "invalid_arguments");
+    reject("manager", "not-an-id", &valid, "invalid_arguments");
     for args in [
         &["--tool", "codex"][..],
         &["--message", "任务"],
         &["--tool", "codex", "--message", "  "],
         &["--tool", "unknown", "--message", "任务"],
     ] {
-        reject("chief", &member, args, "invalid_arguments");
+        reject("manager", &member, args, "invalid_arguments");
     }
     for extra in [
-        ["--cwd", project.canonical_path.as_str()],
+        ["--cwd", f.root.to_str().unwrap()],
         ["--runtime", "{}"],
-        ["--from-session-id", "chief"],
+        ["--from-session-id", "manager"],
         ["--sender-agent-id", &member],
         ["--file", "another.txt"],
     ] {
         let mut args = valid.to_vec();
         args.extend(extra);
-        reject("chief", &member, &args, "invalid_arguments");
+        reject("manager", &member, &args, "invalid_arguments");
     }
-    let current = team();
-    let chief = current["positions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["kind"] == "chief")
-        .unwrap();
-    let edit = TeamEdit::Dismiss {
-        position_id: serde_json::from_value(chief["id"].clone()).unwrap(),
-        agent_id: preset("mora").parse().unwrap(),
-    };
-    agent::change_team(db, &f.home, serde_json::from_value(current).unwrap(), edit).unwrap();
-    reject("chief", &member, &valid, "permission_denied");
 }

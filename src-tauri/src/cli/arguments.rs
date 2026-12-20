@@ -29,7 +29,6 @@ struct Options(HashMap<String, Vec<String>>);
 impl Options {
     fn object_filters(&mut self, kind: Kind) -> ObjectFilters {
         ObjectFilters {
-            assigned: self.0.remove("assigned").is_some(),
             kind,
             project: self.take("project"),
             scope: self.take("scope").unwrap_or_else(|| "unarchived".into()),
@@ -113,15 +112,10 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             ));
         }
         if let Some(key) = arg.strip_prefix("--") {
-            if options.0.contains_key(key)
-                && !matches!(
-                    key,
-                    "path" | "path-id" | "task" | "project" | "from-position"
-                )
-            {
+            if options.0.contains_key(key) {
                 return Err(invalid(format!("重复 --{key}")));
             }
-            if matches!(key, "assigned" | "watch" | "json") {
+            if matches!(key, "mine" | "watch" | "json") {
                 options.0.insert(key.into(), Vec::new());
                 i += 1;
                 continue;
@@ -181,28 +175,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         }
         options.finish()?;
         return Ok(Invocation::Mcp { home });
-    }
-    if options.0.get("path").is_some_and(|p| p.len() > 1)
-        && !(resource == "task" && action == "create")
-    {
-        return Err(invalid("此命令只接受一个 --path"));
-    }
-    if options.0.get("task").is_some_and(|v| v.len() > 1)
-        && !(resource == "session" && action == "new")
-    {
-        return Err(invalid("此命令只接受一个 --task"));
-    }
-    if options.0.get("project").is_some_and(|v| v.len() > 1)
-        && !(resource == "task"
-            && (action == "create"
-                || (action == "project" && words.get(2).is_some_and(|s| s == "set"))))
-    {
-        return Err(invalid("此命令只接受一个 --project"));
-    }
-    if options.0.get("path-id").is_some_and(|p| p.len() > 1)
-        && !(resource == "task" && action == "path" && words.get(2).is_some_and(|s| s == "reorder"))
-    {
-        return Err(invalid("此命令只接受一个 --path-id"));
     }
     if resource == "cli"
         && matches!(action, "install" | "status" | "update" | "uninstall")
@@ -331,27 +303,9 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     },
                 ),
             },
-            "agent" if action == "create" && words.len() == 2 => {
-                let input = if let Some(file) = options.take("file") {
-                    serde_json::from_slice(&std::fs::read(file)?)?
-                } else {
-                    crate::agent::AgentProfileInput {
-                        template: None,
-                        name: options.required("name")?,
-                        soul_md: None,
-                        specialty: None,
-                    }
-                };
-                Command::AgentCreate(input)
-            }
             "agent" if action == "publish" && words.len() == 2 => Command::AgentPublish(
                 serde_json::from_slice(&std::fs::read(options.required("file")?)?)?,
             ),
-            "agent" if action == "rename" => Command::AgentRename(crate::agent::RenameAgent {
-                id: id(&words)?,
-                name: options.required("name")?,
-                revision: options.required("revision")?,
-            }),
             "agent" if action == "list" && words.len() == 2 => Command::AgentList {
                 name: options.take("name"),
             },
@@ -362,71 +316,12 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 })
             }
             "agent" if action == "health" => Command::AgentHealth { id: id(&words)? },
-            "agent" if action == "templates" && words.len() == 2 => Command::AgentTemplates,
             "agent" if action == "session-status" => Command::SessionControl {
                 command: crate::session_control::ControlCommand::AgentSessionStatus {
                     id: id(&words)?,
                 },
             },
-            "team" if action == "update" && words.len() == 2 => {
-                Command::TeamUpdate(super::team::TeamUpdate {
-                    revision: options.required("revision")?,
-                    name: options.take("name"),
-                    description: options.take("description"),
-                    guidelines: options.take("guidelines"),
-                    user_label: options.take("user-label"),
-                    chief_label: options.take("chief-label"),
-                    member_label: options.take("member-label"),
-                    project_lead_label: options.take("project-lead-label"),
-                    task_lead_label: options.take("task-lead-label"),
-                })
-            }
-            "team" if action == "update-position" => {
-                Command::TeamUpdatePosition(super::team::PositionUpdate {
-                    position_id: id(&words)?,
-                    revision: options.required("revision")?,
-                    description: options.take("description"),
-                    prompt: options.take("prompt"),
-                })
-            }
             "agent" if action == "show" => Command::AgentGet { id: id(&words)? },
-            "team" if action == "self" && words.len() == 2 => Command::TeamSelf,
-            "team" if action == "show" && words.len() == 2 => Command::TeamShow,
-            "team" if matches!(action, "add-member" | "remove-member") => {
-                let input = super::team::Membership {
-                    agent_id: id(&words)?,
-                    revision: options.required("revision")?,
-                };
-                if action == "add-member" {
-                    Command::TeamAddMember(input)
-                } else {
-                    Command::TeamRemoveMember(input)
-                }
-            }
-            "team" if matches!(action, "appoint" | "dismiss") => {
-                let input = super::team::Appointment {
-                    position_id: id(&words)?,
-                    agent_id: options.required("agent")?,
-                    revision: options.required("revision")?,
-                };
-                if action == "appoint" {
-                    Command::TeamAppoint(input)
-                } else {
-                    Command::TeamDismiss(input)
-                }
-            }
-            "team" if action == "transfer" => {
-                let from_position_ids = options
-                    .0
-                    .remove("from-position")
-                    .ok_or_else(|| invalid("调任需要至少一个 --from-position 原职位 ID"))?;
-                Command::TeamTransfer(super::team::Transfer {
-                    to_position_id: id(&words)?,
-                    agent_id: options.required("agent")?,
-                    revision: options.required("revision")?,
-                    from_position_ids,
-                })
-            }
             "agent" if action == "self" && words.len() == 2 => Command::AgentSelf,
             "mailbox" if action == "peers" && words.len() == 2 => Command::MailboxPeers,
             "mailbox" if action == "list" && words.len() == 2 => {
@@ -448,8 +343,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             }
             "mailbox" if action == "send" && words.len() == 2 => {
                 Command::MailboxSend(crate::mailbox::Send {
-                    task_id: options.take("task"),
-                    item_id: options.take("item"),
                     session: options.required("session")?,
                     message: options
                         .message()?
@@ -472,64 +365,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     state: options.required("state")?,
                 })
             }
-            "room" if action == "resolve" && words.len() == 2 => Command::RoomResolve {
-                task: options.required("task")?,
-            },
-            "room" if action == "show" && words.len() == 3 => {
-                Command::RoomShow { room: id(&words)? }
-            }
-            "room" if action == "messages" && words.len() == 3 => Command::RoomMessages {
-                room: id(&words)?,
-                run: options.take("run"),
-                cursor: options
-                    .take("cursor")
-                    .map(|s| s.parse().map_err(|_| invalid("cursor 无效")))
-                    .transpose()?,
-                limit: options.number("limit", 50)?,
-            },
-            "room" if action == "send" && words.len() == 3 => {
-                Command::RoomSend(crate::collaboration::RoomSend {
-                    room: id(&words)?,
-                    run: options.required("run")?,
-                    message: options
-                        .message()?
-                        .ok_or_else(|| invalid("缺少 --message 或 --file"))?,
-                })
-            }
-            "room" if action == "stop" && words.len() == 3 => {
-                Command::RoomStop(crate::collaboration::RoomStop {
-                    room: id(&words)?,
-                    run: options.required("run")?,
-                })
-            }
-            "room" if action == "join" && words.len() == 3 => Command::RoomJoin {
-                room: id(&words)?,
-                run: options.required("run")?,
-                holder: "cli".to_string(),
-            },
-            "room" if action == "wait" && words.len() == 3 => Command::RoomWait {
-                room: id(&words)?,
-                run: options.required("run")?,
-                timeout_seconds: options
-                    .take("timeout")
-                    .map(|s| s.parse().map_err(|_| invalid("--timeout 无效")))
-                    .transpose()?,
-                limit: options.number("limit", 50)?,
-            },
-            "room" if action == "ack" && words.len() == 3 => Command::RoomAck {
-                room: id(&words)?,
-                run: options.required("run")?,
-                through_seq: options.number("through-seq", -1)?,
-            },
-            "room" if action == "leave" && words.len() == 3 => Command::RoomLeave {
-                room: id(&words)?,
-                run: options.required("run")?,
-            },
-            "room" if action == "listen" && words.len() == 3 => Command::RoomListen {
-                room: id(&words)?,
-                run: options.required("run")?,
-                connection: options.required("lease-id")?,
-            },
             "mailbox" if action == "wait" && words.len() == 2 => {
                 Command::MailboxWait(crate::mailbox::Wait {
                     session: options.take("session"),
@@ -540,56 +375,8 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     limit: options.number("limit", 50)?,
                 })
             }
-            "task" if action == "space" && (3..=4).contains(&words.len()) => {
-                let task = words.get(3).cloned();
-                let payload = match (options.take("input"), options.take("file")) {
-                    (Some(_), Some(_)) => return Err(invalid("--input 和 --file 只能使用一个")),
-                    (Some(text), None) => Some(serde_json::from_str(&text)?),
-                    (None, Some(path)) => {
-                        Some(serde_json::from_reader(std::fs::File::open(path)?)?)
-                    }
-                    (None, None) => None,
-                };
-                match words[2].as_str() {
-                    "read" => Command::TaskSpaceRead {
-                        query: payload.unwrap_or_else(
-                            || json!({"kind":if task.is_some() {"overview"} else {"changes"}}),
-                        ),
-                        task,
-                    },
-                    "write" => Command::TaskSpaceWrite {
-                        task: task.ok_or_else(|| invalid("需要任务 ID"))?,
-                        operation: payload
-                            .ok_or_else(|| invalid("请提供 --input JSON 或 --file FILE"))?,
-                    },
-                    _ => return Err(invalid("使用 task space read/write")),
-                }
-            }
-            "task" if action == "item" && words.len() == 4 => {
-                let task = words[3].clone();
-                match words[2].as_str() {
-                    "list" => Command::TaskItems { task },
-                    "create" => Command::CreateTaskItem {
-                        task,
-                        content: serde_json::from_str(&std::fs::read_to_string(
-                            options.required("file")?,
-                        )?)?,
-                    },
-                    "update" => Command::UpdateTaskItem {
-                        task,
-                        item_id: options.required("item-id")?,
-                        revision: options.number("revision", -1)?,
-                        patch: serde_json::from_str(&std::fs::read_to_string(
-                            options.required("file")?,
-                        )?)?,
-                    },
-                    "note" => Command::AppendTaskItemNote {
-                        task,
-                        item_id: options.required("item-id")?,
-                        text: options.required("text")?,
-                    },
-                    _ => return Err(invalid("使用 task item list/create/update/note TASK_ID")),
-                }
+            "task" | "dispatch" if resource == "dispatch" || action != "summary" => {
+                task(&words, &mut options)?
             }
             "session" | "task" | "project" => {
                 let kind = match resource {
@@ -605,39 +392,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                             })?,
                         }
                     }
-                    "project" if kind == Kind::Task && words.len() == 4 => {
-                        let id = words[3].clone();
-                        match words[2].as_str() {
-                            "list" => Command::TaskProjects { id },
-                            "set" => Command::SetTaskProjects {
-                                id,
-                                projects: options.0.remove("project").unwrap_or_default(),
-                            },
-                            _ => return Err(invalid("任务项目命令无效")),
-                        }
-                    }
-                    "update" if kind == Kind::Task => {
-                        let id = id(&words)?;
-                        let title = options.take("title");
-                        let description = options.take("description");
-                        if title.is_none() && description.is_none() {
-                            return Err(invalid("需要提供 --title 或 --description"));
-                        }
-                        Command::UpdateTask {
-                            id,
-                            title,
-                            description,
-                        }
-                    }
-                    "archive" | "unarchive" if kind == Kind::Task => Command::Archive {
-                        kind,
-                        id: id(&words)?,
-                        archived: action == "archive",
-                    },
-                    "rename" if kind == Kind::Project => Command::RenameProject {
-                        id: id(&words)?,
-                        name: options.required("name")?,
-                    },
                     "list" if words.len() == 2 => Command::List {
                         filters: options.object_filters(kind),
                         cursor: options.take("cursor"),
@@ -685,11 +439,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                             limit: options.optional_number("limit")?,
                         })
                     }
-                    "create" if kind == Kind::Task && words.len() == 2 => Command::CreateTask {
-                        title: options.required("title")?,
-                        description: options.take("description").unwrap_or_default(),
-                        projects: options.0.remove("project").unwrap_or_default(),
-                    },
                     _ => return Err(invalid("命令无效，使用 --help 查看用法")),
                 }
             }
@@ -773,6 +522,73 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         request_id,
     })
 }
+fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let (name, task_id) = match words.as_slice() {
+        ["task", "list"] => {
+            let mut args = json!({});
+            if options.0.remove("mine").is_some() {
+                args["mine"] = json!(true);
+            }
+            if let Some(project) = options.take("project") {
+                args["project_id"] = json!(project);
+            }
+            for (key, field) in [
+                ("status", "status"),
+                ("visibility", "visibility"),
+                ("dispatch-id", "dispatch_id"),
+            ] {
+                if let Some(value) = options.take(key) {
+                    args[field] = json!(value);
+                }
+            }
+            for key in ["after", "limit"] {
+                if let Some(number) = options.optional_number::<u64>(key)? {
+                    args[key] = json!(number);
+                }
+            }
+            return super::task_space::command("task_list", args);
+        }
+        ["task", "show", id] if !id.trim().is_empty() => {
+            return super::task_space::command(
+                "task_get",
+                json!({"task_id":id,"before":options.optional_number::<i64>("before")?,"limit":options.optional_number::<u32>("limit")?}),
+            )
+        }
+        ["task", "create"] => ("task_create".to_owned(), None),
+        ["task", action @ ("update" | "transfer" | "close"), id] => {
+            (format!("task_{action}"), Some(*id))
+        }
+        ["task", group @ ("item" | "document"), action, id] => {
+            (format!("{group}_{action}"), Some(*id))
+        }
+        ["dispatch", action, id] => (format!("dispatch_{action}"), Some(*id)),
+        _ => {
+            return Err(invalid(
+                "请使用 ne task --help 或 ne dispatch --help 查看用法",
+            ))
+        }
+    };
+    let mut args: Value = match (options.take("input"), options.take("file")) {
+        (Some(text), None) => serde_json::from_str(&text)?,
+        (None, Some(path)) => serde_json::from_slice(&std::fs::read(path)?)?,
+        (None, None) => json!({}),
+        _ => return Err(invalid("--input 和 --file 只能使用一个")),
+    };
+    if !args.is_object() || args.get("task_id").is_some() {
+        return Err(invalid(
+            "参数必须为 JSON 对象，任务 ID 仅通过命令行位置参数指定",
+        ));
+    }
+    if let Some(id) = task_id {
+        if id.trim().is_empty() {
+            return Err(invalid("任务 ID 不能为空"));
+        }
+        args["task_id"] = json!(id);
+    }
+    super::task_space::command(&name, args)
+}
+
 fn schedule(words: &[String], options: &mut Options) -> CliResult<Command> {
     use crate::schedules::{
         api::{Action, Control, ScheduleCommand as Op, Update},
@@ -830,12 +646,10 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(words: &[String]) -> CliResult<Value> {
     let mut usage = match words.first().map(String::as_str) {
-        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne team --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne room --help", "ne summary --help", "ne request --help", "ne cli --help"],
+        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne dispatch --help", "ne summary --help", "ne request --help", "ne cli --help"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
-        Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
-        Some("team") => vec!["ne team self", "ne team show", "ne team update --revision REV [--name NAME] [--description TEXT] [--guidelines TEXT] [--user-label TEXT] [--chief-label TEXT] [--member-label TEXT] [--project-lead-label TEXT] [--task-lead-label TEXT]", "ne team update-position ID --revision REV [--description TEXT] [--prompt TEXT]", "ne team add-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team remove-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
-        Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent rename AGENT_ID --name NAME --revision CARD_REV [--request-id ID]", "ne agent self", "ne agent templates", "ne agent health ID", "ne agent session-status REQUEST_ID", "ne agent publish --file CARD.json [--request-id ID]"],
-        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id ID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE) [--task ID [--item ID]]", "ne mailbox reply --message-id ID --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id ID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
+        Some("agent") => vec!["ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent health ID", "ne agent session-status REQUEST_ID", "ne agent publish --file CARD.json [--request-id ID]"],
+        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id FULL_UUID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox reply --message-id FULL_UUID --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id FULL_UUID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
         Some("schedule") => vec![
             "仅当前核验会话的普通指令。写入可带 --request-id，重试时保持不变。",
             "ne schedule list", "ne schedule get ID",
@@ -845,8 +659,29 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "ne schedule pause ID --revision REV","ne schedule resume ID --revision REV","ne schedule trigger ID --revision REV","ne schedule delete ID --revision REV",
         ],
         Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
-        Some("task") => vec!["ne task space read [ID] [--input JSON | --file FILE]", "ne task space write ID (--input JSON | --file FILE)", "ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task list [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],
-        Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project rename ID --name TEXT", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],
+        Some("task") => vec![
+            "ne task list [--project ID] [--mine] [--status STATUS] [--visibility normal|archived] [--dispatch-id ID] [--after CURSOR] [--limit N]",
+            "ne task show TASK_ID [--before CURSOR] [--limit N]",
+            "ne task summary TASK_ID [--item-id ID | --item NUMBER] [--revision REVISION]",
+            "ne task create (--input JSON | --file FILE) [--request-id ID]  title, description, project_ids",
+            "ne task update TASK_ID (--input JSON | --file FILE) [--request-id ID]  version 及变更字段",
+            "当前负责会话可单独提交 version 与 reviewed_through 核对变化，或 version 与 reconcile_message_id 核对原信。原信完整 UUID 取自 task show 返回的 reconcile_pending[].message_id。",
+            "ne task transfer TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, action, text",
+            "ne task close TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, conclusion",
+            "ne task item create TASK_ID (--input JSON | --file FILE) [--request-id ID]  title",
+            "ne task item update TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, revision 及变更字段",
+            "ne task item review TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, revision, result_version, approved, text",
+            "ne task document list TASK_ID [--input JSON | --file FILE]",
+            "ne task document get TASK_ID (--input JSON | --file FILE)  id, version?, section?",
+            "ne task document save TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, body，更新需 id, base_version",
+            "ne task document restore TASK_ID (--input JSON | --file FILE) [--request-id ID]  id, version, base_version",
+        ],
+        Some("dispatch") => vec![
+            "ne dispatch create TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, version, revision, workspace_id, target_session_id, instruction",
+            "ne dispatch get TASK_ID (--input JSON | --file FILE)  dispatch_id",
+            "ne dispatch cancel TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
+        ],
+        Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],
         Some("summary") => vec!["ne summary context session|task|project ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session|task|project] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
         Some("runtime") => vec!["ne runtime list"],
         Some("search")=>vec!["ne search --query TEXT [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
@@ -888,7 +723,8 @@ fn help_for(words: &[String]) -> CliResult<Value> {
 #[test]
 fn help_scopes_to_an_operation_and_omits_retired_commands() {
     for name in [
-        "task item note",
+        "task item review",
+        "dispatch create",
         "schedule trigger",
         "mailbox read",
         "extraction inputs",

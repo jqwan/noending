@@ -73,7 +73,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
 - `object_list` 的 `kind` 为 `session` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选。任务用 `task_list` 和 `task_get`。
-- `object_list` 传 `count_only:true` 时使用相同筛选条件，不带分页参数，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
+- `object_list` 传 `count_only:true` 时使用相同筛选条件，不带分页参数，一次返回 `kind`、`scope` 和 `count`。项目列表和统计只包含可见的未归档普通项目。
 - 优先通过 `summary_search`、`summary_get` 获取事项；需要核对原始依据时，使用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 读取完整内容和前后讨论。
 - `session_messages` 使用当前 Home 中的 NoEnding 会话 ID，默认返回最近 8 条已同步消息，`limit` 按消息计数。每页从旧到新排列。提供 `from` 或 `to` 可从旧到新读取包含端点的编号范围，提供 `query` 可查找本会话中的命中片段。后续页只传 `id` 和 `cursor`（取上一页的 `next_cursor`）。消息的 `truncated` 为 true 时，用 `id` 和 `content_cursor`（取该条的 `next_content_cursor`）继续读正文。
 - 分页读取沿用原查询条件并传入 `next_cursor`，直到 `end=true`；每页 `limit` 为 1～50。历史变化返回 `stale_cursor` 时从第一页重新查询。
@@ -121,7 +121,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 查询 | 参数及返回值 |
 | --- | --- |
-| `task_list` | `{project_id?,mine?,status?,after?,limit?}` 返回 `items,next_cursor`。智能体可用 `mine:true` 筛本人负责 |
+| `task_list` | `{project_id?,mine?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。智能体可用 `mine:true` 筛本人负责。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
 | `task_get` | `{task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。返回任务字段、调度所需的 `workspace_id` 及 `items,projects,activities,dispatches`。核对 `can_manage,can_edit_documents,needs_takeover` |
 | `document_list` | `{task_id,search?,item_id?,limit?,offset?,snapshot?}` 按任务查目录，翻页沿用快照 |
 | `document_get` | `{task_id,id,version?,section?}` 按版本或 Markdown 章节读取 |
@@ -132,7 +132,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `document_save` | `{task_id,title,body,item_ids?,summary?,id?,base_version?}` 新建时省略文档 ID，编辑带 ID 和当前版本。跨作者修改无需调度凭证 |
 | `document_restore` | `{task_id,id,base_version,version}` 恢复指定内容，保留历史并生成新版 |
 | `task_create` | `{title,description,project_ids,scope?,goal?,criteria?,owner_agent_id?,lead_session_id?}` 智能体为自己建任务 |
-| `task_update` | `{task_id,version,...}` 维护目标、范围、标准、关联项目和状态。草稿进入执行前需绑定一名智能体和本人的具体会话 |
+| `task_update` | `{task_id,version,...}` 维护目标、范围、标准、关联项目和状态。草稿进入执行前需绑定一名智能体和本人的具体会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。核对未关联原信时，单独提交 `{task_id,version,reconcile_message_id}`，完整 UUID 取自 `task_get` 返回的 `reconcile_pending[].message_id` |
 | `task_transfer` | `{task_id,version,action,owner_agent_id?,lead_session_id?,text}` 本人其他分身接续用 `takeover`，跨智能体移交用 `request` 和 `accept`，用户直接指定仅限受信界面 |
 | `item_create` | `{task_id,title,description?,criteria?}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,...}` 更新 `progress,blocker,next_step,status`，送验时传 `status:"review",result_version,evidence` |

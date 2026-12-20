@@ -18,7 +18,8 @@ struct Cursor {
 
 pub(super) fn page(
     db: &Db,
-    access: &super::access::Access,
+    home: &crate::workspace::home::NoEndingHome,
+    session: &str,
     query: &str,
     filter: SummaryFilter,
     cursor: Option<&str>,
@@ -36,10 +37,14 @@ pub(super) fn page(
     }
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
+    let access = super::access::Access::from_conn(&tx, home, session)?;
+    access.require(access.active_session)?;
+    if let Some(project) = &filter.project {
+        access.require(access.project_read(project))?;
+    }
     use super::service::Kind;
     let allowed = serde_json::to_string(&json!({
         "project": access.scoped_ids(Kind::Project),
-        "all_tasks": access.active_session,
         "task": access.scoped_ids(Kind::Task),
         "session": access.scoped_ids(Kind::Session)
     }))?;

@@ -119,8 +119,7 @@ pub fn restricted_session_command(
     command
 }
 
-/// Register the preset's actual archive and attach an ordinary verified terminal to it.
-/// Its chief appointment comes from the production initializer.
+/// Register the preset's actual archive and attach a verified agent session to it.
 pub fn workspace_manager(
     db: &noending::storage::Db,
     home: &noending::workspace::home::NoEndingHome,
@@ -152,9 +151,9 @@ pub fn workspace_manager(
         )
         .unwrap();
     db.write().execute(
-        "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
-         VALUES(?1,'codex',?1,'jsonl',?1,?2)
-         ON CONFLICT(id) DO UPDATE SET workspace_path_id=excluded.workspace_path_id",
+        "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+         VALUES(?1,'codex',?1,'jsonl',?1,?2,(SELECT canonical_path FROM workspace_paths WHERE id=?2))
+         ON CONFLICT(id) DO UPDATE SET workspace_path_id=excluded.workspace_path_id,cwd=excluded.cwd",
         rusqlite::params![session, path_id],
     ).unwrap();
 }

@@ -25,7 +25,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("noending-cli-{}", crate::storage::new_id()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("noending-cli-{}", crate::storage::new_id()));
         let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
@@ -51,13 +54,10 @@ impl Fixture {
             .tx(|tx| crate::workspace::project::create_profile_directory_conn(tx, &observation))
             .unwrap();
         crate::storage::agent_profiles::register(&f.db().write(), agent, &path).unwrap();
-        f.db()
-            .set_setting(crate::agent::MORA_PRESET_ID, &agent.to_string())
-            .unwrap();
         f.db().write().execute(
-            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
-             VALUES ('manager','codex','manager','jsonl','manager',?1)",
-            [path.id],
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+             VALUES ('manager','codex','manager','jsonl','manager',?1,?2)",
+            [path.id,path.canonical_path],
         ).unwrap();
         f.actor.set("manager".into()).unwrap();
         f
@@ -168,7 +168,7 @@ impl Drop for Fixture {
 }
 #[test]
 fn cli_resolves_exact_native_identity_across_agents_and_archive_states() {
-    let f = Fixture::new();
+    let f = Fixture::managed();
     let sid = f.session();
     let session = f.db().get_session(&sid).unwrap().unwrap();
     let native = &session.root_native_session_id;
@@ -367,124 +367,91 @@ fn cli_history_pages_messages_and_continues_long_content_across_appends() {
 }
 
 #[test]
-fn cli_write_retries_reuse_receipts_and_reject_a_different_operation() {
+fn task_writes_are_versioned_and_old_or_forged_routes_are_rejected() {
     let f = Fixture::managed();
-    let args = [
+    let create = [
         "task",
         "create",
-        "--title",
-        "Receipt task",
+        "--input",
+        r#"{"title":"Release","description":"test","project_ids":[]}"#,
         "--request-id",
-        "task-1",
+        "one",
     ];
-    let first = f.call(&args).unwrap();
-    let second = f.call(&args).unwrap();
-    assert_eq!(first["task"]["id"], second["task"]["id"]);
-    assert_eq!(first["request_id"], "task-1");
+    let task = f.call(&create).unwrap();
+    assert_eq!(task, f.call(&create).unwrap());
+    let id = task["task_id"].as_str().unwrap();
     assert_eq!(
-        f.call(&["task", "list"]).unwrap()["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        f.call(&["request", "show", "one"]).unwrap()["response"]["data"]["task_id"],
+        id
     );
-    let receipt = f.call(&["request", "show", "task-1"]).unwrap();
-    assert_eq!(receipt["status"], "completed");
-    assert_eq!(receipt["response"]["ok"], true);
-    assert_eq!(
-        receipt["response"]["data"]["task"]["id"],
-        first["task"]["id"]
-    );
-    assert_eq!(
-        f.call(&[
-            "task",
-            "create",
-            "--title",
-            "Other task",
-            "--request-id",
-            "task-1"
-        ])
-        .unwrap_err()
-        .code,
-        "request_conflict"
-    );
-    assert_eq!(
-        f.call(&["task", "list"]).unwrap()["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let task = first["task"]["id"].as_str().unwrap();
-    let item = crate::workspace::task_items::create(
-        f.db(),
-        task,
-        crate::workspace::task_items::CreateItem {
-            title: "Receipt progress".into(),
-            description: None,
-        },
-    )
-    .unwrap();
-    let patch = f.root.join("receipt-work.json");
-    std::fs::write(&patch, r#"{"description":"Verified scope"}"#).unwrap();
-    let patch = patch.to_str().unwrap();
-    let args = [
-        "task",
-        "item",
-        "update",
-        task,
-        "--item-id",
-        &item.id,
-        "--revision",
-        "99",
-        "--file",
-        patch,
-        "--request-id",
-        "future-revision",
-    ];
-    assert_eq!(f.call(&args).unwrap_err().code, "stale_result");
-    assert_eq!(
-        f.call(&["request", "show", "future-revision"]).unwrap()["response"]["error"]["code"],
-        "stale_result"
-    );
-    f.call(&[
-        "task",
-        "item",
-        "update",
-        task,
-        "--item-id",
-        &item.id,
-        "--revision",
-        "1",
-        "--file",
-        patch,
-    ])
-    .unwrap();
-    assert_eq!(f.call(&args).unwrap_err().code, "stale_result");
-    assert_eq!(
-        f.call(&[
+    let mut conflict = create;
+    conflict[3] = r#"{"title":"other","description":"test","project_ids":[]}"#;
+    assert_eq!(f.call(&conflict).unwrap_err().code, "request_conflict");
+    let item = f
+        .call(&[
             "task",
             "item",
-            "update",
-            task,
-            "--item-id",
-            &item.id,
-            "--revision",
-            "2",
-            "--file",
-            patch,
-            "--request-id",
-            "fresh-edit"
+            "create",
+            id,
+            "--input",
+            r#"{"title":"验收"}"#,
         ])
-        .unwrap()["revision"],
-        3
+        .unwrap();
+    let mut args = json!({"item_id":item["item_id"],"revision":item["revision"],"status":"review","result_version":"r1","evidence":"test"});
+    let submitted = f
+        .call(&["task", "item", "update", id, "--input", &args.to_string()])
+        .unwrap();
+    args = json!({"item_id":item["item_id"],"revision":submitted["revision"],"result_version":"stale","approved":true,"text":"passed"});
+    assert_eq!(
+        f.call(&["task", "item", "review", id, "--input", &args.to_string()])
+            .unwrap_err()
+            .code,
+        "version_conflict"
+    );
+    args["result_version"] = json!("r1");
+    let reviewed = f
+        .call(&["task", "item", "review", id, "--input", &args.to_string()])
+        .unwrap();
+    assert_eq!(reviewed["status"], "completed");
+    assert_eq!(
+        f.call(&["task", "show", id]).unwrap()["items"][0]["status"],
+        "completed"
+    );
+    assert_eq!(
+        f.call(&["task", "list", "--mine"]).unwrap()["items"][0]["id"],
+        id
+    );
+    for retired in [
+        "team show",
+        "room join x",
+        "task space read x",
+        "task item note x",
+        "task count",
+        "task project list x",
+        "mailbox send --session x --message y --task id",
+    ] {
+        assert_eq!(
+            f.call(&retired.split_whitespace().collect::<Vec<_>>())
+                .unwrap_err()
+                .code,
+            "invalid_arguments",
+            "{retired}"
+        );
+    }
+    let forged = r#"{"title":"bad","description":"x","project_ids":[],"actor":"user"}"#;
+    assert_eq!(
+        f.call(&["task", "create", "--input", forged])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
     );
 }
+
 #[test]
 fn cli_lists_paginate_without_losing_sessions() {
     let f = Fixture::new();
-    let sid = f.session();
     let other = f.session();
+    let sid = f.session();
     let first = f.call(&["session", "list", "--limit", "1"]).unwrap();
     let cursor = first["next_cursor"].as_str().unwrap();
     let second = f
@@ -571,131 +538,6 @@ fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
     ] {
         assert_eq!(f.call(&args).unwrap_err().code, "invalid_arguments");
     }
-}
-
-#[test]
-fn cli_project_reads_and_task_project_edits_keep_unconsumed_material_pending() {
-    let mut f = Fixture::managed();
-    let directory = f.root.join("project");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = f.register(&directory);
-    let task = f
-        .call(&[
-            "task",
-            "create",
-            "--title",
-            "项目任务",
-            "--project",
-            &path.project_id,
-        ])
-        .unwrap();
-    let tid = task["task"]["id"].as_str().unwrap();
-
-    let pid = &path.project_id;
-    let sid = f.session();
-    f.db()
-        .tx(|tx| {
-            crate::storage::session_paths::attach_session_workspace_path_conn(
-                tx,
-                &sid,
-                Some(&path.id),
-            )
-        })
-        .unwrap();
-    link_project(&f, tid, &sid);
-    assert!(f.call(&["project", "list"]).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["id"] == *pid));
-    assert_eq!(
-        f.call(&["task", "list", "--project", pid]).unwrap()["items"][0]["id"],
-        tid
-    );
-    assert_eq!(
-        f.call(&["session", "list", "--project", pid]).unwrap()["items"][0]["id"],
-        sid
-    );
-    assert_eq!(
-        f.call(&["project", "show", pid]).unwrap()["paths"][0]["canonical_path"],
-        directory.to_str().unwrap()
-    );
-    f.ingest(&sid, "projectquery unique", "m2", 100);
-    // Both an active agent and a session in the project may search its messages.
-    assert_eq!(
-        f.call(&["search", "--query", "projectquery", "--project", pid])
-            .unwrap()["items"][0]["session_id"],
-        sid
-    );
-    f.actor = sid.clone().into();
-    let hits = f
-        .call(&[
-            "search",
-            "--query",
-            "projectquery",
-            "--project",
-            pid,
-            "--tool",
-            "codex",
-        ])
-        .unwrap();
-    assert_eq!(hits["items"].as_array().unwrap().len(), 1);
-    assert_eq!(hits["items"][0]["session_id"], sid);
-    assert_eq!(hits["items"][0]["sequence"], 2);
-    assert_eq!(
-        f.call(&[
-            "search",
-            "--query",
-            "projectquery",
-            "--project",
-            pid,
-            "--tool",
-            "claude"
-        ])
-        .unwrap()["items"],
-        json!([])
-    );
-    for (kind, title, id) in [
-        ("session", "测试", sid.as_str()),
-        ("task", "项目任务", tid),
-        ("project", "project", pid.as_str()),
-    ] {
-        let found = f
-            .call(&[
-                kind,
-                "list",
-                "--title",
-                title,
-                "--path",
-                directory.to_str().unwrap(),
-            ])
-            .unwrap();
-        assert_eq!(found["items"].as_array().unwrap().len(), 1);
-        assert_eq!(found["items"][0]["id"], id);
-        assert_eq!(
-            f.call(&[kind, "list", "--title", "不存在的名称"]).unwrap()["items"],
-            json!([])
-        );
-    }
-    for (kind, id) in [("task", tid), ("project", pid.as_str())] {
-        seed_summary(
-            f.db(),
-            kind,
-            id,
-            1,
-            crate::domain::Summary::single("项目结论"),
-        )
-        .unwrap();
-        let view = f.call(&[kind, "summary", id]).unwrap();
-        assert_eq!(view["revision"], 1);
-        assert_eq!(view["pending"], kind == "project");
-    }
-
-    assert!(
-        crate::storage::project_context_repo::frontiers(&f.db().read(), pid)
-            .unwrap()
-            .is_empty()
-    );
 }
 
 #[test]
@@ -786,346 +628,6 @@ fn cli_global_search_filters_before_paging_and_excludes_retired_messages() {
 }
 
 #[test]
-fn task_decision_only_exposes_room_reference_to_its_run_members() {
-    let f = Fixture::managed();
-    let task = f.call(&["task", "create", "--title", "计划"]).unwrap()["task"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    f.db()
-        .write()
-        .execute(
-            "INSERT INTO collaboration_rooms(id,task_id,selected_members,created_at,updated_at)
-         VALUES('room',?1,'[]','now','now')",
-            [&task],
-        )
-        .unwrap();
-    f.db()
-        .write()
-        .execute_batch(
-            "INSERT INTO collaboration_runs(id,room_id,status,started_at)
-         VALUES('run','room','active','now');
-         INSERT INTO collaboration_messages(id,room_id,run_id,seq,kind,body,created_at)
-         VALUES('msg','room','run',7,'text','private conversation','now')",
-        )
-        .unwrap();
-    let decide = || {
-        f.call(&[
-            "task",
-            "space",
-            "write",
-            &task,
-            "--input",
-            r#"{"kind":"decision","text":"采用方案一","room_id":"room","message_seq":7}"#,
-        ])
-    };
-    let history = || {
-        f.call(&[
-            "task",
-            "space",
-            "read",
-            &task,
-            "--input",
-            r#"{"kind":"history"}"#,
-        ])
-        .unwrap()["activities"][0]["data"]
-            .clone()
-    };
-    assert_eq!(decide().unwrap_err().code, "permission_denied");
-    f.db()
-        .write()
-        .execute(
-            "INSERT INTO collaboration_run_members(run_id,session_id,wake_method)
-        VALUES('run','manager','terminal')",
-            [],
-        )
-        .unwrap();
-    decide().unwrap();
-    assert_eq!(history()["message_seq"], 7);
-    f.db()
-        .write()
-        .execute(
-            "DELETE FROM collaboration_run_members WHERE run_id='run'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(history(), json!({"text":"采用方案一"}));
-}
-
-#[test]
-fn cli_task_space_pages_the_latest_activity_and_recovers_committed_results() {
-    use sha2::{Digest, Sha256};
-    let f = Fixture::managed();
-    let create = |title| {
-        f.call(&["task", "create", "--title", title]).unwrap()["task"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let a = create("前端");
-    let b = create("服务");
-    let page = |after: i64| {
-        f.call(&[
-            "task",
-            "space",
-            "read",
-            "--input",
-            &json!({"kind":"changes","limit":1,"after":after}).to_string(),
-        ])
-        .unwrap()
-    };
-    let first = page(0);
-    assert_eq!(first["has_more"], true);
-    assert_eq!(first["items"][0]["id"], a);
-    let second = page(first["cursor"].as_i64().unwrap());
-    assert_eq!(second["has_more"], false);
-    assert_eq!(second["items"][0]["id"], b);
-    let cursor = second["cursor"].as_i64().unwrap();
-    assert_eq!(page(cursor)["items"], json!([]));
-    let idle = f
-        .call(&[
-            "task",
-            "space",
-            "read",
-            "--input",
-            r#"{"kind":"changes","view":"executing"}"#,
-        ])
-        .unwrap();
-    assert_eq!(idle["items"], json!([]));
-    assert_eq!(
-        idle["cursor"], cursor,
-        "a filtered final page skips unrelated changes"
-    );
-    let config =
-        json!({"kind":"configure","priority":"urgent","criteria":"交付验收","status":"active"})
-            .to_string();
-    let args = [
-        "task",
-        "space",
-        "write",
-        &a,
-        "--request-id",
-        "configure-once",
-        "--input",
-        &config,
-    ];
-    let reply = f.call(&args).unwrap();
-    let info = f.call(&["task", "space", "read", &a]).unwrap();
-    assert_eq!(info["criteria"], "交付验收");
-    assert_eq!(page(cursor)["items"][0]["priority"], "urgent");
-
-    // Recreate the crash window after SQL commit and before receipt finalization.
-    let path = f
-        .home
-        .runtime_dir
-        .join("cli-requests/sessions")
-        .join(format!("{:x}", Sha256::digest(b"manager")))
-        .join(format!("{:x}.json", Sha256::digest(b"configure-once")));
-    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    record["result"] = Value::Null;
-    std::fs::write(&path, record.to_string()).unwrap();
-    let found = f.call(&["request", "show", "configure-once"]).unwrap();
-    assert_eq!(found["status"], "completed");
-    assert_eq!(
-        found["response"]["data"]["activity_id"],
-        reply["activity_id"]
-    );
-    assert_eq!(f.call(&args).unwrap(), reply);
-    let mut conflict = args;
-    conflict[3] = &b;
-    assert_eq!(f.call(&conflict).unwrap_err().code, "request_conflict");
-    assert_eq!(page(cursor)["cursor"], reply["activity_id"]);
-
-    let path = f.root.join("action.json");
-    std::fs::write(
-        &path,
-        json!({"kind":"save_document","title":"计划","body":"# 方案\n可验收","item_ids":[]})
-            .to_string(),
-    )
-    .unwrap();
-    let doc = f
-        .call(&[
-            "task",
-            "space",
-            "write",
-            &a,
-            "--file",
-            path.to_str().unwrap(),
-        ])
-        .unwrap();
-    assert_eq!(doc["version"], 1);
-    let docs = f
-        .call(&[
-            "task",
-            "space",
-            "read",
-            &a,
-            "--input",
-            r#"{"kind":"documents","search":"验收"}"#,
-        ])
-        .unwrap();
-    assert_eq!(docs["items"][0]["id"], doc["id"]);
-    assert!(docs["items"][0].get("body").is_none());
-    f.call(&["task", "archive", &a]).unwrap();
-    assert_eq!(page(cursor)["items"][0]["visibility"], "archived");
-    assert_eq!(f.call(&args).unwrap_err().code, "permission_denied");
-    assert!(f
-        .call(&[
-            "task",
-            "space",
-            "read",
-            &a,
-            "--input",
-            r#"{"kind":"changes"}"#
-        ])
-        .is_err());
-    assert!(f.call(&["task", "space", "write", &a]).is_err());
-}
-
-#[test]
-fn cli_task_partial_edits_and_archive_preserve_task_and_session_data() {
-    let mut f = Fixture::managed();
-    let task = f
-        .call(&[
-            "task",
-            "create",
-            "--title",
-            "OldTaskMarker",
-            "--description",
-            "KeepDescriptionMarker",
-        ])
-        .unwrap();
-    let tid = task["task"]["id"].as_str().unwrap();
-    let sid = f.session();
-    link_project(&f, tid, &sid);
-    assert_eq!(
-        f.call(&["task", "archive", tid]).unwrap()["task"]["visibility"],
-        "archived"
-    );
-    let args = [
-        "task",
-        "update",
-        tid,
-        "--title",
-        "NewTaskMarker",
-        "--request-id",
-        "task-patch",
-    ];
-    assert!(f.call(&args[..5]).is_err());
-    assert_eq!(
-        f.db().get_workstream(tid).unwrap().unwrap().title,
-        "OldTaskMarker"
-    );
-    assert!(f.call(&["task", "list"]).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        f.call(&["task", "list", "--scope", "archived"]).unwrap()["items"][0]["id"],
-        tid
-    );
-    assert_eq!(
-        f.call(&["task", "unarchive", tid]).unwrap()["task"]["visibility"],
-        "normal"
-    );
-    let updated = f.call(&args).unwrap();
-    f.call(&args).unwrap();
-    assert_eq!(updated["task"]["title"], "NewTaskMarker");
-    assert_eq!(updated["task"]["description"], "KeepDescriptionMarker");
-    assert_eq!(updated["task"]["visibility"], "normal");
-    assert_eq!(updated["task"]["created_at"], task["task"]["created_at"]);
-    assert!(f.call(&["task", "update", tid, "--title", " "]).is_err());
-    assert_eq!(
-        f.call(&["task", "update", tid]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    f.call(&["task", "update", tid, "--description", ""])
-        .unwrap();
-    let task = f.db().get_workstream(tid).unwrap().unwrap();
-    assert_eq!(task.title, "NewTaskMarker");
-    assert_eq!(task.description, "");
-    assert_eq!(task.visibility, "normal");
-    assert_eq!(f.call(&["task", "list"]).unwrap()["items"][0]["id"], tid);
-
-    let agent_messages = f.call(&["session", "messages", &sid]).unwrap();
-    f.actor = f.session().into();
-    let original_messages = f.call(&["session", "messages", &sid]).unwrap();
-    assert_eq!(agent_messages["messages"], original_messages["messages"]);
-    let original_summary = f.call(&["session", "summary", &sid]).unwrap();
-    let archive = [
-        "session",
-        "archive",
-        &sid,
-        "--request-id",
-        "session-archive",
-    ];
-    assert_eq!(f.call(&archive).unwrap_err().code, "invalid_arguments");
-    let archived = crate::lifecycle::archive_session(f.db(), &sid).unwrap();
-    assert!(archived.archived_at.is_some());
-    assert!(f.call(&["session", "list"]).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|s| s["id"] != sid));
-    assert_eq!(
-        f.call(&["session", "list", "--scope", "archived"]).unwrap()["items"][0]["id"],
-        sid
-    );
-    assert_eq!(
-        f.call(&["session", "messages", &sid]).unwrap(),
-        original_messages
-    );
-    assert_eq!(
-        f.call(&["session", "summary", &sid]).unwrap(),
-        original_summary
-    );
-    crate::lifecycle::restore_session(f.db(), &sid).unwrap();
-    assert!(f.call(&["session", "show", &sid]).unwrap()["archived_at"].is_null());
-}
-
-#[test]
-fn cli_task_project_edits_preserve_session_project_and_directory() {
-    let f = Fixture::managed();
-    let sid = f.session();
-    let pid = f
-        .db()
-        .get_session(&sid)
-        .unwrap()
-        .unwrap()
-        .project_id
-        .unwrap();
-    let task = f
-        .call(&["task", "create", "--title", "Scope", "--project", &pid])
-        .unwrap();
-    let tid = task["task"]["id"].as_str().unwrap();
-    assert_eq!(
-        f.call(&["task", "project", "list", tid]).unwrap()["items"][0]["id"],
-        pid
-    );
-    f.call(&["task", "project", "set", tid]).unwrap();
-    assert!(f.call(&["task", "project", "list", tid]).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        f.db().get_session(&sid).unwrap().unwrap().project_id,
-        Some(pid)
-    );
-    assert!(f.root.join("fixture-project").is_dir());
-}
-
-fn link_project(f: &Fixture, task: &str, session: &str) {
-    let project = f
-        .db()
-        .get_session(session)
-        .unwrap()
-        .unwrap()
-        .project_id
-        .unwrap();
-    crate::workspace::workstream::set_workstream_projects(f.db(), task, &[project]).unwrap();
-}
-
-#[test]
 fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revision() {
     let f = Fixture::managed();
     let sid = f.session();
@@ -1137,9 +639,14 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
         .project_id
         .unwrap();
     let task = f
-        .call(&["task", "create", "--title", "同步任务", "--project", &pid])
+        .call(&[
+            "task",
+            "create",
+            "--input",
+            &json!({"title":"同步任务","description":"同步","project_ids":[pid]}).to_string(),
+        ])
         .unwrap();
-    let tid = task["task"]["id"].as_str().unwrap();
+    let tid = task["task_id"].as_str().unwrap();
     let session = json!({"items":[
         {"title":"路径同步","description":"保留目录","details":["literal_% 的文件保持不变"]},
         {"title":"窗口修复","description":"路径同步后的行为","details":[]}
@@ -1214,7 +721,13 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
             .unwrap()["items"],
         json!([])
     );
-    crate::workspace::workstream::archive_workstream(f.db(), tid).unwrap();
+    f.db()
+        .write()
+        .execute(
+            "UPDATE workstreams SET visibility='archived' WHERE id=?1",
+            [tid],
+        )
+        .unwrap();
     assert_eq!(
         f.call(&["summary", "search", "--query", "路径同步", "--kind", "task"])
             .unwrap()["items"],
@@ -1357,166 +870,6 @@ fn cli_summary_item_ids_locate_renamed_items_after_reordering_and_guard_stale_ve
         .call(&["summary", "search", "--query", "同步策略已修正"])
         .unwrap();
     assert_eq!(search["items"][0]["item_id"], id);
-}
-
-#[test]
-fn concurrent_session_notes_keep_both_authors_and_recheck_archival_on_write() {
-    use crate::workspace::{task_items, workstream};
-    use service::{Command, Service};
-    let f = Fixture::new();
-    let actors = [f.session(), f.session()];
-    let task = workstream::create_workstream(f.db(), "复验", "", &[]).unwrap();
-    let item = task_items::create(
-        f.db(),
-        &task.id,
-        task_items::CreateItem {
-            title: "验收".into(),
-            description: None,
-        },
-    )
-    .unwrap();
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let workers = actors.each_ref().map(|actor| {
-        let db = Arc::new(Db::open(&f.home.db_path).unwrap());
-        let service = Service::from_verified_host(&f.home, db, actor.clone()).unwrap();
-        let command = Command::ExecuteOnce {
-            request_id: "verify".into(),
-            command: Box::new(Command::AppendTaskItemNote {
-                task: task.id.clone(),
-                item_id: item.id.clone(),
-                text: "完成".into(),
-            }),
-        };
-        let ready = barrier.clone();
-        std::thread::spawn(move || {
-            ready.wait();
-            service.dispatch(command).unwrap()
-        })
-    });
-    let mut revisions = workers.map(|worker| worker.join().unwrap()["revision"].as_i64().unwrap());
-    revisions.sort();
-    assert_eq!(revisions, [2, 3]);
-    // Simulate an archive after authorization, before the append transaction.
-    assert!(task_items::can_execute(&f.db().read(), &task.id, &actors[0]).unwrap());
-    crate::lifecycle::archive_session(f.db(), &actors[0]).unwrap();
-    assert!(
-        task_items::append_from_session(f.db(), &task.id, &item.id, "迟到", &actors[0]).is_err()
-    );
-    workstream::archive_workstream(f.db(), &task.id).unwrap();
-    assert!(
-        task_items::append_from_session(f.db(), &task.id, &item.id, "迟到", &actors[1]).is_err()
-    );
-    let mut stored = task_items::list(f.db(), &task.id).unwrap().remove(0);
-    assert_eq!(stored.revision, 3);
-    stored.details.sort();
-    let mut expected = actors.map(|actor| format!("【会话 {actor}】 完成"));
-    expected.sort();
-    assert_eq!(stored.details, expected);
-}
-
-#[test]
-fn cli_work_items_use_independent_revisions_and_receipts_without_rewriting_summaries() {
-    let f = Fixture::managed();
-    let task = f.call(&["task", "create", "--title", "工作事项"]).unwrap()["task"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let file = f.root.join("work.json");
-    std::fs::write(&file, r#"{"title":"实现","description":"通过回归"}"#).unwrap();
-    let args = [
-        "task",
-        "item",
-        "create",
-        &task,
-        "--file",
-        file.to_str().unwrap(),
-        "--request-id",
-        "create-work",
-    ];
-    let created = f.call(&args).unwrap();
-    assert_eq!(f.call(&args).unwrap(), created);
-    let id = created["id"].as_str().unwrap();
-    assert_eq!(created["details"], json!([]));
-    std::fs::write(&file, r#"{"details":["验证通过"]}"#).unwrap();
-    let updated = f
-        .call(&[
-            "task",
-            "item",
-            "update",
-            &task,
-            "--item-id",
-            id,
-            "--revision",
-            "1",
-            "--file",
-            file.to_str().unwrap(),
-        ])
-        .unwrap();
-    assert_eq!(updated["revision"], 2);
-    assert_eq!(updated["details"], json!(["验证通过"]));
-    let mut noted = f
-        .call(&[
-            "task",
-            "item",
-            "note",
-            &task,
-            "--item-id",
-            id,
-            "--text",
-            "Windows 待验证",
-            "--request-id",
-            "note-work",
-        ])
-        .unwrap();
-    assert_eq!(noted["revision"], 3);
-    assert_eq!(
-        noted["details"],
-        json!(["验证通过", "【会话 manager】 Windows 待验证"])
-    );
-    std::fs::write(&file, r#"{"description":"旧草稿"}"#).unwrap();
-    assert_eq!(
-        f.call(&[
-            "task",
-            "item",
-            "update",
-            &task,
-            "--item-id",
-            id,
-            "--revision",
-            "2",
-            "--file",
-            file.to_str().unwrap(),
-        ])
-        .unwrap_err()
-        .code,
-        "stale_result"
-    );
-    noted.as_object_mut().unwrap().remove("request_id");
-    assert_eq!(
-        f.call(&["task", "item", "list", &task]).unwrap()["items"],
-        json!([noted])
-    );
-    let summary = f.call(&["task", "summary", &task]).unwrap();
-    assert_eq!(summary["revision"], 0);
-    assert!(summary["summary"].is_null());
-    let delete = [
-        "task",
-        "item",
-        "delete",
-        &task,
-        "--item-id",
-        id,
-        "--revision",
-        "3",
-        "--request-id",
-        "delete-work",
-    ];
-    assert_eq!(f.call(&delete).unwrap_err().code, "invalid_arguments");
-    crate::workspace::task_items::delete(f.db(), &task, id, 3).unwrap();
-    assert_eq!(
-        f.call(&["task", "item", "list", &task]).unwrap()["items"],
-        json!([])
-    );
 }
 
 pub fn seed_summary(

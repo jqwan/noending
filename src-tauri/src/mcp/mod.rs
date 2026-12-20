@@ -44,7 +44,7 @@ impl Local {
             return Ok(service.clone());
         }
         self.home.ensure_dirs()?;
-        let service = Service::open_with_instance(self.home.clone(), crate::storage::new_id())?;
+        let service = Service::open(self.home.clone())?;
         *value = Some(service.clone());
         Ok(service)
     }
@@ -64,7 +64,9 @@ enum Backend {
 impl Backend {
     fn has_verified_identity(&self) -> bool {
         match self {
-            Self::Local(_) => false,
+            Self::Local(_) => {
+                crate::session_control::AgentCaller::from_environment().has_credentials()
+            }
             Self::Desktop { .. } => true,
             Self::Terminal(_) => true,
         }
@@ -203,7 +205,7 @@ impl ServerHandler for Server {
             // Some hosts append initialize.instructions to every tool. Keep
             // domain-specific guidance in the corresponding tool descriptions.
             return config.with_instructions(concat!(
-                "NoEnding checks session_identity and appointments per call. Act with user authorization. ",
+                "NoEnding checks session_identity and permissions per call. Act with user authorization. ",
                 "Discover more via workspace_tools. Retry writes with identical request_id and arguments, check request_get after disconnects."
             ));
         }
@@ -212,7 +214,7 @@ impl ServerHandler for Server {
         } else {
             ""
         };
-        config.with_instructions(format!("NoEnding checks session identity and appointments. Only act with user authorization. mailbox_read does not mark read. mailbox_send stores a letter. Retry writes with identical request_id and arguments, check request_get after disconnects.{more}"))
+        config.with_instructions(format!("NoEnding checks session identity and permissions. Only act with user authorization. mailbox_read does not mark read. mailbox_send stores a letter. Retry writes with identical request_id and arguments, check request_get after disconnects.{more}"))
     }
 
     async fn list_tools(
@@ -332,7 +334,19 @@ impl ServerHandler for Server {
                         id,
                         &mut notice,
                     ),
-                    Backend::Local(local) => local.open()?.dispatch(local_command(command)),
+                    Backend::Local(local) => {
+                        let service = local.open()?;
+                        let command = match command {
+                            Command::Mcp { request } => {
+                                match request.resolve(id.as_deref(), &service.access()?)? {
+                                    Resolution::Catalog(data) => return Ok((data, false)),
+                                    Resolution::Operation(command) => command,
+                                }
+                            }
+                            command => command,
+                        };
+                        service.dispatch(local_command(command))
+                    }
                     Backend::Terminal(client) => client.call(local_command(command)),
                 }?;
                 Ok((data, notice))
@@ -364,6 +378,9 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
                     matches!(spec.tool.name.as_ref(), "status" | "runtime_list")
                         || tools::workspace_tool(spec)
                 });
+            }
+            if !backend.has_verified_identity() {
+                tools.retain(|spec| matches!(spec.tool.name.as_ref(), "status" | "runtime_list"));
             }
             tools.extend(tools::service_tools(
                 matches!(backend, Backend::Terminal(_))
