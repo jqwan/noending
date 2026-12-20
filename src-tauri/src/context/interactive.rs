@@ -34,6 +34,7 @@ impl From<bool> for Mode {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Scope {
     /// Only interactive, session-created contexts can be read through CLI/MCP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +44,7 @@ pub(super) struct Scope {
     mode: Mode,
     project: Option<ProjectGuard>,
     sessions: Vec<SessionSnapshot>,
-    collaboration: Option<collaboration::Snapshot>,
+    task: Option<task::Snapshot>,
     delivered: HashMap<String, HashSet<usize>>,
     saved: BTreeMap<String, SubmissionReceipt>,
     failures: BTreeMap<String, String>,
@@ -88,6 +89,17 @@ fn load(path: &Path) -> CliResult<Scope> {
             .map_err(|_| CliError::new("context_unavailable", "提取上下文不存在，请重新查询"))?,
     )
     .map_err(|_| CliError::new("context_unavailable", "提取上下文已失效，请重新查询"))?;
+    if scope.kind == "task"
+        && !scope
+            .task
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.matches(&scope.target, scope.owner_session.as_deref()))
+    {
+        return Err(CliError::new(
+            "context_unavailable",
+            "任务提取范围已失效，请重新查询",
+        ));
+    }
     if chrono::Utc::now() >= scope.expires_at {
         return Err(CliError::new(
             "context_expired",
@@ -112,7 +124,7 @@ impl Scope {
             mode,
             project: None,
             sessions: vec![],
-            collaboration: None,
+            task: None,
             delivered: HashMap::new(),
             saved: BTreeMap::new(),
             failures: BTreeMap::new(),
@@ -128,8 +140,7 @@ impl Scope {
             "task" => {
                 let conn = db.read();
                 let tx = conn.unchecked_transaction()?;
-                scope.collaboration =
-                    Some(collaboration::Snapshot::read(&tx, id, mode.regenerate())?);
+                scope.task = Some(task::Snapshot::read(&tx, id, mode.regenerate())?);
                 tx.commit()?;
             }
             "project" => {
@@ -236,7 +247,7 @@ impl Scope {
         let conn = db.read();
         if let Some(project) = &self.project {
             self.validate_project(&conn, project)
-        } else if let Some(snapshot) = &self.collaboration {
+        } else if let Some(snapshot) = &self.task {
             snapshot.validate(&conn)
         } else {
             self.sessions[0].validate(&conn)
@@ -288,8 +299,8 @@ impl Scope {
                     sessions: &self.sessions,
                 });
             }
-            if let Some(snapshot) = &self.collaboration {
-                return Ok(query::Input::Collaboration { snapshot });
+            if let Some(snapshot) = &self.task {
+                return Ok(query::Input::Task { snapshot });
             }
             return Ok(self.session_input(&self.sessions[0]));
         }
@@ -471,7 +482,7 @@ impl Scope {
                 &fields.summary,
             )?;
             json!(self.project_outcome(db, submitted_status(&reply), revision)?)
-        } else if let Some(snapshot) = &self.collaboration {
+        } else if let Some(snapshot) = &self.task {
             let fields = {
                 let conn = db.read();
                 self.require_read(&conn, &format!("{}.jsonl", self.target_key()))?;
@@ -576,7 +587,7 @@ impl Scope {
                 return Ok(None);
             }
             json!(self.project_outcome(db, ContextUpdateStatus::NoChange, project.revision)?)
-        } else if let Some(snapshot) = &self.collaboration {
+        } else if let Some(snapshot) = &self.task {
             if snapshot.needs_update(db)? {
                 return Ok(None);
             }
@@ -642,7 +653,7 @@ fn authorize_input(db: &Db, scope: &Scope, access: &crate::cli::access::Access) 
                 .iter()
                 .all(|snapshot| access.base_session_access(&snapshot.session.id)),
     )?;
-    if let Some(snapshot) = &scope.collaboration {
+    if let Some(snapshot) = &scope.task {
         access.require(snapshot.readable_by(&db.read(), &access.session)?)?;
     }
     Ok(())
@@ -677,6 +688,9 @@ pub(crate) fn session_context(
 ) -> CliResult<Value> {
     let mut scope = Scope::new(db, home, kind, id, mode)?;
     scope.owner_session = Some(access.session.clone());
+    if let Some(snapshot) = &mut scope.task {
+        snapshot.authorize_session(&db.read(), &access.session)?;
+    }
     authorize_input(db, &scope, access)?;
     publish(db, home, scope)
 }
@@ -724,27 +738,7 @@ pub(crate) fn read(
     let path = directory(home, id)?;
     let _lock = lock_snapshot(&path)?;
     let mut scope = load(&path)?;
-    let mut page = scope.read(db, input, cursor, limit, search)?;
-    // A task exposes linked ordinary projects. Agent profile references are
-    // private even when a task has historical links to those projects.
-    if let (Some(session), Some(projects)) = (
-        scope.owner_session.as_deref(),
-        page.pointer_mut("/records/0/record/projects")
-            .and_then(Value::as_array_mut),
-    ) {
-        if scope.kind() == "task" {
-            let conn = db.read();
-            let mut stmt = conn.prepare(
-                "SELECT a.project_id FROM project_agents a
-                WHERE NOT EXISTS(SELECT 1 FROM sessions s
-                  WHERE s.id=?1 AND s.workspace_path_id=a.workspace_path_id)",
-            )?;
-            let hidden = stmt
-                .query_map([session], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-            projects.retain(|id| id.as_str().is_some_and(|id| !hidden.contains(id)));
-        }
-    }
+    let page = scope.read(db, input, cursor, limit, search)?;
     if search.is_none() {
         save(&path, &scope)?;
     }
@@ -787,7 +781,7 @@ pub(crate) fn submit_with_delegation(
     })?;
     if let Some(mail) = mail {
         if submission.session_id.is_some()
-            || !super::delegation::matches(mail, &scope.kind, &scope.target, scope.mode)
+            || !super::delegation::matches(db, mail, &scope.kind, &scope.target, scope.mode)?
         {
             return Err(CliError::new(
                 "invalid_arguments",
@@ -886,13 +880,26 @@ mod tests {
         let target = f.add_session(2, 20);
         let recipient = f.add_session(1, 8);
         let latest = || delegation::latest(db, &home, "session", &target).unwrap();
-        let send =
-            || delegation::send(db, "session", &target, Mode::Regenerate, &recipient).unwrap();
+        let send = || {
+            delegation::send(
+                db,
+                "session",
+                &target,
+                Mode::Regenerate,
+                &recipient,
+                &crate::storage::new_id(),
+            )
+            .unwrap()
+        };
         assert!(latest().is_none());
         send();
         let first = latest().unwrap();
         assert_eq!(first.state, "delivered");
         let mail = &first.message_id;
+        assert_eq!(uuid::Uuid::parse_str(mail).unwrap().to_string(), *mail);
+        assert!(delegation::verify_recipient(db, &mail[..8], &recipient).is_err());
+        let ordinary_mail = db.mailbox_send(&recipient, None, "非委托来信").unwrap();
+        assert!(delegation::verify_recipient(db, &ordinary_mail.id, &recipient).is_err());
         assert!(db
             .mailbox_read(&recipient, mail)
             .unwrap()
@@ -947,6 +954,35 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "agent_failed");
         assert!(latest().unwrap().error.unwrap().contains("材料缺页"));
+    }
+    #[test]
+    fn delegation_replays_once_even_after_deleting_the_letter_and_rejects_changed_target() {
+        let f = ServiceFixture::new();
+        let db = f.db();
+        let target = f.add_session(1, 5);
+        let recipient = f.add_session(1, 5);
+        let event = crate::storage::new_id();
+        let send = |recipient: &str| {
+            delegation::send(db, "session", &target, Mode::Update, recipient, &event)
+        };
+        std::thread::scope(|scope| {
+            let concurrent = scope.spawn(|| send(&recipient).unwrap());
+            let created = send(&recipient).unwrap();
+            assert_ne!(concurrent.join().unwrap(), created);
+        });
+        assert!(send(&target).is_err());
+        let current = delegation::latest(db, &f.home(), "session", &target)
+            .unwrap()
+            .unwrap();
+        assert_ne!(current.message_id, event);
+        assert_eq!(db.mailbox_unread(&recipient).unwrap(), 1);
+        db.mailbox_delete(&recipient, &current.message_id, 1)
+            .unwrap();
+        assert!(!send(&recipient).unwrap());
+        assert_eq!(db.mailbox_unread(&recipient).unwrap(), 0);
+        assert!(delegation::latest(db, &f.home(), "session", &target)
+            .unwrap()
+            .is_none());
     }
     #[test]
     fn current_session_reads_and_submits_without_an_extraction_agent_and_appends_stay_pending() {
@@ -1144,7 +1180,15 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
-        crate::context::delegation::send(f.db(), kind, target, Mode::Update, &outside).unwrap();
+        crate::context::delegation::send(
+            f.db(),
+            kind,
+            target,
+            Mode::Update,
+            &outside,
+            &crate::storage::new_id(),
+        )
+        .unwrap();
         let mail = latest().message_id;
         assert!(
             submit_with_delegation(f.db(), &f.home(), next_id, child(&b), Some(&mail)).is_err()

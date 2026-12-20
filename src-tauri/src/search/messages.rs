@@ -158,16 +158,18 @@ pub fn mailbox(db: &Db, session_id: &str, query: &str) -> Result<MessageSearchRe
     let conn = db.read();
     let mut statement = conn.prepare(
         "SELECT m.id,m.recipient_session_id,
-                CASE WHEN m.id GLOB 'peer:user:*' THEN '远程用户'
-                     WHEN m.id GLOB 'peer:*' OR m.sender_session_id GLOB 'peer:*' THEN '远程会话'
-                     WHEN m.sender_session_id IS NULL THEN '用户'
-                     WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END,
+                CASE m.origin WHEN 'remote_user' THEN '远程用户'
+                     WHEN 'remote_session' THEN '远程会话'
+                     WHEN 'user' THEN '用户'
+                     WHEN 'local' THEN CASE WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END END,
                 m.created_at,m.body
-         FROM mailbox_messages m LEFT JOIN sessions s ON s.id=m.sender_session_id
-         WHERE m.recipient_session_id=?1 AND (m.id=?2 OR instr(lower(m.body),lower(?2))>0)
+         FROM visible_mailbox_messages m LEFT JOIN sessions s ON m.origin='local' AND s.id=m.sender_session_id
+         WHERE m.recipient_session_id=?1 AND (m.id=?2 OR (?4=0 AND instr(lower(m.body),lower(?2))>0))
          ORDER BY m.seq DESC LIMIT ?3",
     )?;
-    let rows = statement.query_map(params![session_id, query, RESULT_LIMIT + 1], |row| {
+    // A copied message ID must not also match replies quoting the original ID.
+    let exact = uuid::Uuid::parse_str(query).is_ok_and(|id| id.to_string() == query);
+    let rows = statement.query_map(params![session_id, query, RESULT_LIMIT + 1, exact], |row| {
         read_literal_hit(row, query)
     })?;
     Ok(MessageSearchResults::new(

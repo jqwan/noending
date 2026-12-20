@@ -7,8 +7,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 pub(super) enum Input<'a> {
-    Collaboration {
-        snapshot: &'a super::collaboration::Snapshot,
+    Task {
+        snapshot: &'a super::task::Snapshot,
     },
     Session {
         snapshot: &'a SessionSnapshot,
@@ -64,7 +64,7 @@ pub(super) fn target_summary(
 impl Input<'_> {
     pub fn count(&self, conn: &Connection) -> Result<usize> {
         match self {
-            Self::Collaboration { snapshot } => snapshot.count(conn),
+            Self::Task { snapshot } => snapshot.count(conn),
             Self::Session { snapshot, .. } => {
                 let from = snapshot.from;
                 Ok(crate::storage::message_query::part_count(
@@ -88,12 +88,15 @@ impl Input<'_> {
         // Short read transaction makes each page consistent. No transaction is
         // held while the agent tool thinks or invokes its next command.
         let tx = conn.unchecked_transaction()?;
-        let total = self.count(&tx)?;
-        if cursor > total {
-            return Err(other("游标超出输入范围"));
-        }
+        let checked_count = || -> Result<usize> {
+            let total = self.count(&tx)?;
+            if cursor > total {
+                return Err(other("游标超出输入范围"));
+            }
+            Ok(total)
+        };
         let value = match self {
-            Self::Collaboration { snapshot } => snapshot.page(&tx, cursor, limit, search)?,
+            Self::Task { snapshot } => snapshot.page(&tx, cursor, limit, search)?,
             Self::Session {
                 snapshot,
                 include_summary,
@@ -106,7 +109,7 @@ impl Input<'_> {
                     cursor,
                     limit,
                     search,
-                    total,
+                    checked_count()?,
                 )?
             }
             Self::Batch {
@@ -123,6 +126,7 @@ impl Input<'_> {
                 for s in *sessions {
                     s.validate(&tx)?;
                 }
+                let total = checked_count()?;
                 let end = (cursor + limit).min(total);
                 let mut records = Vec::new();
                 for position in cursor..end {

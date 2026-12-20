@@ -1,5 +1,5 @@
-//! Read-only memory coverage. Counts refer to ingested user/assistant messages,
-//! never to unseen bytes on disk or source-file tool events.
+//! Read-only memory coverage. Counts refer to ingested user/assistant messages
+//! or task-local activity, never to unseen bytes or private correspondence.
 use crate::error::{other, Result};
 use crate::storage::{freshness as repo, Db};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -19,7 +19,7 @@ pub struct SummaryFreshness {
 
 pub fn summary(conn: &Connection, kind: &str, id: &str) -> Result<SummaryFreshness> {
     if kind == "task" {
-        return super::collaboration::freshness(conn, id);
+        return super::task::freshness(conn, id);
     }
     let (state, key, scope) = match kind {
         "session" => ("session_contexts", "session_id", "s.id=?1"),

@@ -51,7 +51,7 @@ WITH documents AS (
  UNION ALL
  SELECT 'task',w.id,w.title,w.visibility,c.context_revision,c.summary
  FROM workstream_context_state c JOIN workstreams w ON w.id=c.workstream_id
- WHERE (json_extract(?4, '$.all_tasks') OR w.id IN (SELECT value FROM json_each(?4, '$.task')))
+ WHERE w.id IN (SELECT value FROM json_each(?4, '$.task'))
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id=?2))
  UNION ALL
  SELECT 'project',p.id,p.name,p.visibility,c.context_revision,c.summary

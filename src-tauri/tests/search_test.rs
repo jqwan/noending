@@ -159,6 +159,36 @@ fn inbox_search_matches_old_and_unread_mail_within_the_recipient() {
         .is_none());
 }
 
+#[test]
+fn inbox_search_uses_authoritative_origin_and_full_ids_even_when_quoted() {
+    use noending::search::messages::mailbox;
+    let db = open_db("inbox-origin");
+    let (recipient, _) = support::seed_conversation(&db, AgentTool::Codex, "recipient", &[]);
+    let first = "abcd1234-0000-4000-a000-000000000001";
+    let second = "abcd1234-0000-4000-a000-000000000002";
+    for (id, origin, body) in [
+        (first, "remote_session", "部署安排"),
+        (second, "remote_user", first),
+    ] {
+        db.write().execute(
+            "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin)
+             VALUES(?1,?2,'address',?3,?4,?5)",
+            rusqlite::params![id,recipient.id,body,noending::storage::now(),origin],
+        ).unwrap();
+    }
+    for (id, title) in [(first, "远程会话"), (second, "远程用户")] {
+        let hits = mailbox(&db, &recipient.id, id).unwrap().items;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+        assert_eq!(hits[0].title.as_deref(), Some(title));
+    }
+    assert!(mailbox(&db, &recipient.id, &first[..8])
+        .unwrap()
+        .items
+        .iter()
+        .all(|h| h.id != first));
+}
+
 /// Object lookup matches literal substrings, including punctuation.
 #[test]
 fn object_lookup_matches_substrings_and_literal_wildcards() {
@@ -882,7 +912,6 @@ fn navigation_lookup_with_context_discovers_disk_skills() {
 
 #[test]
 fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
-    use noending::agent;
     use noending::search::{
         navigation::lookup_with_context,
         objects::{matching_ids, ObjectKind},
@@ -892,8 +921,6 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
 
     let db = open_db("board-catalogs");
     let home = NoEndingHome::new(db.dir.to_str().unwrap(), None).unwrap();
-    let catalog = serde_json::to_value(agent::list_teams(&db, &home).unwrap()).unwrap();
-    let team_id = catalog["teams"][0]["id"].as_str().unwrap().to_owned();
     db.upsert_workstream(&support::workstream(
         "unique-task".into(),
         "Singular Verification Task",
@@ -940,34 +967,6 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     )
     .unwrap();
     let lookup = |query| lookup_with_context(&db, query, Some(&roots), Some(&home)).unwrap();
-    let finds_team = || {
-        lookup("Release Agent")
-            .items
-            .iter()
-            .any(|item| item.kind == ObjectKind::Team)
-    };
-    assert!(!finds_team());
-    let team = agent::change_team(
-        &db,
-        &home,
-        serde_json::from_value(
-            serde_json::json!({"id":team_id,"revision":catalog["teams"][0]["revision"]}),
-        )
-        .unwrap(),
-        agent::TeamEdit::AddMember { agent_id },
-    )
-    .unwrap();
-    assert!(finds_team());
-    let current = serde_json::to_value(team).unwrap();
-    agent::change_team(
-        &db,
-        &home,
-        serde_json::from_value(serde_json::json!({"id":team_id,"revision":current["revision"]}))
-            .unwrap(),
-        agent::TeamEdit::RemoveMember { agent_id },
-    )
-    .unwrap();
-    assert!(!finds_team());
     assert!(!lookup(&retired_id)
         .items
         .iter()
@@ -978,7 +977,7 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     assert!(task_matches.iter().any(|item| item.ref_id == "unique-task"));
     assert!(task_matches
         .iter()
-        .all(|item| item.kind != ObjectKind::Team));
+        .all(|item| item.kind == ObjectKind::Workstream));
     let schedule = serde_json::json!({
         "name": "Scheduled release review",
         "description": "Check release notes",
@@ -1005,15 +1004,14 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     let agent = agent_id.to_string();
     // A title identical to an ID is still a match, but the ID match comes first.
     db.upsert_workstream(&support::workstream(
-        "task-titled-like-team".into(),
-        &team_id,
+        "task-titled-like-agent".into(),
+        &agent,
     ))
     .unwrap();
     for (query, kind, id) in [
         (agent.as_str(), ObjectKind::Agent, project_id),
         (project_id, ObjectKind::Agent, project_id),
         ("ordinary-project", ObjectKind::Project, "ordinary-project"),
-        (team_id.as_str(), ObjectKind::Team, team_id.as_str()),
         (
             schedule_id.as_str(),
             ObjectKind::ScheduleTemplate,
@@ -1036,4 +1034,23 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
         matching_ids(&db, ObjectKind::Project, &agent, &[project_id.into()]).unwrap(),
         [project_id]
     );
+}
+
+#[test]
+fn task_board_search_matches_shared_progress_within_the_candidate_set() {
+    use noending::search::objects::{matching_ids, ObjectKind};
+    let db = open_db("shared-progress");
+    for id in ["visible", "excluded"] {
+        db.upsert_workstream(&support::workstream(id.into(), "Build"))
+            .unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO task_items(id, task_id, title, blocker, created_at, updated_at)
+            VALUES(?1,?1,'compile','待补跨平台验收',?2,?2)",
+                rusqlite::params![id, noending::storage::now()],
+            )
+            .unwrap();
+    }
+    let ids = matching_ids(&db, ObjectKind::Workstream, "跨平台", &["visible".into()]).unwrap();
+    assert_eq!(ids, ["visible"]);
 }

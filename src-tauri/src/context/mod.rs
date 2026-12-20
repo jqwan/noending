@@ -1,6 +1,5 @@
 //! Summary reads and extraction, delegated to an agent tool or performed by the
 //! current session. Both paths validate before a snapshot-guarded transaction.
-mod collaboration;
 pub(crate) mod delegation;
 pub(crate) mod diagnostics;
 pub mod freshness;
@@ -10,6 +9,7 @@ mod project;
 pub mod prompts;
 mod query;
 pub mod summary;
+mod task;
 pub mod tools;
 use crate::domain::{ContextUpdateError, ContextUpdateStatus, Session, SessionContextFields};
 use crate::error::{other, AppError, Result};
@@ -178,7 +178,7 @@ pub fn session_context_view(db: &Db, id: &str) -> Result<SessionContextView> {
     })
 }
 pub fn workstream_context_view(db: &Db, id: &str) -> Result<WorkstreamContextView> {
-    collaboration::view(db, id)
+    task::view(db, id)
 }
 
 type ContextRunner<'a> = dyn FnMut(
@@ -339,10 +339,6 @@ fn extract<T: serde::de::DeserializeOwned>(
         }
         Err(error) => Err(AppError::ContextUpdateFailed(operation.fail(&error))),
     }
-}
-
-fn task_projects(conn: &rusqlite::Connection, id: &str) -> Result<Vec<String>> {
-    crate::storage::workstream_projects::project_ids_for_workstream(conn, id)
 }
 
 fn require_cli(

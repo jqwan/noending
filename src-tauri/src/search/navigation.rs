@@ -178,43 +178,6 @@ pub fn lookup_with_context(
                 &[&description, &path],
             );
         }
-        if let Some(home) = home {
-            if let Ok(catalog) = crate::agent::list_teams(db, home) {
-                for team in catalog.teams {
-                    // Only actual members may make a team discoverable. Do
-                    // not pull unrelated profiles, project names or task titles
-                    // into its search terms.
-                    let members =
-                        crate::storage::agent_profiles::registered_agents(&db.read(), false)?;
-                    let labels = &team.content.labels;
-                    let mut extra = vec![
-                        team.content.description.as_str(),
-                        labels.member.as_str(),
-                        labels.project_lead.as_str(),
-                        labels.task_lead.as_str(),
-                    ];
-                    extra.extend(
-                        members
-                            .iter()
-                            .filter(|m| team.member_ids.contains(&m.id))
-                            .map(|m| m.name.as_str()),
-                    );
-                    extra.extend(
-                        team.positions
-                            .iter()
-                            .filter(|p| p.kind == crate::agent::TeamPositionKind::Chief)
-                            .map(|p| p.role.content.name.as_str()),
-                    );
-                    add(
-                        ObjectKind::Team,
-                        team.version.id,
-                        team.content.name,
-                        &team.content.description,
-                        &extra,
-                    );
-                }
-            }
-        }
         for template in crate::schedules::templates(db)? {
             let definition = template.definition;
             add(

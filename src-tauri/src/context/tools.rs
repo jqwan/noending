@@ -59,7 +59,7 @@ pub(super) fn run(
         "session" => templates.session,
         "task" => templates.task,
         _ => format!(
-            "项目材料包括目录关联会话（含归档会话）及任务背景。\n## 会话摘要\n{}\n## 项目摘要\n{}",
+            "项目材料来自目录关联会话（含归档会话）。\n## 会话摘要\n{}\n## 项目摘要\n{}",
             templates.session, templates.project
         ),
     };

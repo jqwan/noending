@@ -161,8 +161,31 @@ fn visible_project(db: &Db, id: &str) -> CliResult<crate::domain::Project> {
         .filter(|p| p.visibility == "normal")
         .ok_or_else(missing)
 }
-fn safe_receipt(home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
+fn mobile_event(device: &str, request: &str) -> String {
+    format!("mobile:{device}:{request}")
+}
+
+// The delivery receipt commits with the letter, before the request file is
+// completed. Only the originating device may recover this acknowledgement.
+fn mail_receipt(db: &Db, device: &str, request: &str) -> CliResult<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    db.read()
+        .query_row(
+            "SELECT message_id,created_at FROM mailbox_delivery_receipts WHERE k=?1",
+            [mobile_event(device, request)],
+            |r| Ok(json!({"message_id":r.get::<_,String>(0)?,"created_at":r.get::<_,String>(1)?})),
+        )
+        .optional()
+        .map_err(|_| rejected())
+}
+
+fn safe_receipt(db: &Db, home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
     let path = request_path(home, device, id)?;
+    if let Some(saved) = mail_receipt(db, device, id)? {
+        return Ok(
+            json!({"request_id":id,"status":"completed","response":{"ok":true,"data":saved}}),
+        );
+    }
     let mut receipt = match receipts::show_at(id, &path) {
         Ok(receipt) => receipt,
         Err(e) if e.code == "request_interrupted" => {
@@ -280,20 +303,43 @@ fn send_session_mail(
     mail: &Mail,
     notify: impl FnOnce(),
 ) -> CliResult<Value> {
-    write_once(
+    let event = mobile_event(device, &mail.request_id);
+    let persist = || {
+        db.mailbox_send_remote_user(id, &mail.body, &event)
+            .map_err(|e| {
+                if matches!(&e, crate::error::AppError::Other(reason) if reason.starts_with("request_conflict:")) {
+                    err("request_conflict", "此请求编号已用于其他信件")
+                } else {
+                    rejected()
+                }
+            })
+    };
+    let result = write_once(
         home,
         device,
         &mail.request_id,
         &json!(["session_mail", id, mail.body]),
         || {
             active_session(db, id)?;
-            let saved = db
-                .mailbox_send(id, None, &mail.body)
-                .map_err(|_| rejected())?;
-            notify();
-            Ok(json!({"message_id":saved.id,"created_at":saved.created_at}))
+            let (message_id, created_at, fresh) = persist()?;
+            if fresh {
+                notify();
+            }
+            Ok(json!({"message_id":message_id,"created_at":created_at}))
         },
-    )
+    );
+    if matches!(&result,Err(e) if matches!(e.code.as_str(),"request_interrupted"|"request_running"))
+    {
+        if let Some(saved) = mail_receipt(db, device, &mail.request_id)? {
+            // The immutable delivery key exists. Reusing the mailbox operation
+            // checks its original recipient and payload, even after edits.
+            let (id, _, fresh) = persist()?;
+            if !fresh && saved["message_id"] == id {
+                return Ok(saved);
+            }
+        }
+    }
+    result
 }
 
 fn send_terminal_message(
@@ -440,25 +486,24 @@ pub(super) fn dispatch(
         ("GET", ["agents"]) => {
             query_allowed(q, &[])?;
             let profiles = crate::agent::board_profiles(db, home).map_err(|_| rejected())?;
-            // Failure to load optional duties must not remove the agent directory.
-            let duties = crate::agent::responsibility_tasks(db, home, None).ok();
+            let conn = db.read();
+            let tx = conn.unchecked_transaction().map_err(|_| rejected())?;
+            let mut owned = tx.prepare(
+                "SELECT id FROM workstreams WHERE owner_agent_id=?1 AND visibility='normal' ORDER BY updated_at DESC,id",
+            ).map_err(|_|rejected())?;
             let mut rows = Vec::new();
             for profile in profiles {
-                let Some(project) = db
-                    .get_project(&profile.project_id)
-                    .map_err(|_| rejected())?
+                let Some(project) =
+                    crate::storage::workspace::get_project_conn(&tx, &profile.project_id)
+                        .map_err(|_| rejected())?
                 else {
                     continue;
                 };
                 if project.visibility == "normal" {
-                    let task_ids = duties
-                        .as_ref()
-                        .and_then(|map| map.get(&profile.id))
-                        .into_iter()
-                        .flatten()
-                        .filter(|task| task.visibility == "normal")
-                        .map(|task| &task.id)
-                        .collect::<Vec<_>>();
+                    let task_ids = owned
+                        .query_map([profile.id.to_string()], |r| r.get::<_, String>(0))
+                        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                        .map_err(|_| rejected())?;
                     rows.push(
                         json!({"id":profile.id,"name":project.name,"specialty":profile.specialty,
                         "project_id":project.id,"task_ids":task_ids}),
@@ -608,24 +653,7 @@ pub(super) fn dispatch(
         }
         ("GET", ["tasks"]) => {
             query_allowed(q, &["project_id"])?;
-            let tasks = db
-                .list_workstreams(q.get("project_id").map(String::as_str))
-                .map_err(|_| rejected())?;
-            let conn = db.read();
-            let mut projects = conn.prepare("SELECT p.id FROM workstream_projects wp JOIN projects p ON p.id=wp.project_id WHERE wp.workstream_id=?1 AND p.visibility='normal' ORDER BY p.id")
-                .map_err(|_| rejected())?;
-            let mut rows = Vec::new();
-            for task in tasks.into_iter().filter(|t| t.visibility == "normal") {
-                let (flow, _) =
-                    crate::workspace::task_space::card(&conn, &task.id).map_err(|_| rejected())?;
-                let ids = projects
-                    .query_map([&task.id], |r| r.get::<_, String>(0))
-                    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-                    .map_err(|_| rejected())?;
-                rows.push(json!({"id":task.id,"title":task.title,"description":task.description,
-                    "flow":flow,"created_at":task.created_at,"updated_at":task.updated_at,"project_ids":ids}));
-            }
-            Ok(Value::Array(rows))
+            tasks(db, q.get("project_id").map(String::as_str))
         }
         ("GET", ["tasks", id]) => {
             query_allowed(q, &[])?;
@@ -642,10 +670,138 @@ pub(super) fn dispatch(
         }
         ("GET", ["requests", id]) => {
             query_allowed(q, &[])?;
-            safe_receipt(home, device, id)
+            safe_receipt(db, home, device, id)
         }
         _ => Err(missing()),
     }
+}
+
+fn tasks(db: &Db, project: Option<&str>) -> CliResult<Value> {
+    let conn = db.read();
+    let tx = conn.unchecked_transaction().map_err(|_| rejected())?;
+    let mut ids = tx
+        .prepare(
+            "SELECT w.id FROM workstreams w
+        WHERE w.visibility='normal' AND (?1 IS NULL OR EXISTS (
+            SELECT 1 FROM workstream_projects wp JOIN projects p ON p.id=wp.project_id
+            WHERE wp.workstream_id=w.id AND p.id=?1 AND p.visibility='normal'))
+        ORDER BY w.updated_at DESC,w.id",
+        )
+        .map_err(|_| rejected())?;
+    let mut tasks = Vec::new();
+    for id in ids
+        .query_map([project], |r| r.get::<_, String>(0))
+        .map_err(|_| rejected())?
+    {
+        tasks.push(task_projection(&tx, &id.map_err(|_| rejected())?, false)?);
+    }
+    Ok(Value::Array(tasks))
+}
+
+fn select_fields(value: &Value, keys: &[&str]) -> Value {
+    let mut row = json!({});
+    for &key in keys {
+        row[key] = value[key].clone();
+    }
+    row
+}
+
+fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliResult<Value> {
+    use crate::workspace::task_space;
+    let task = if detail {
+        task_space::shared_conn(conn, id)
+    } else {
+        task_space::overview(conn, id)
+    }
+    .map_err(|_| rejected())?;
+    if task["visibility"] != "normal" {
+        return Err(missing());
+    }
+    let mut result = select_fields(
+        &task,
+        &[
+            "id",
+            "title",
+            "description",
+            "goal",
+            "scope",
+            "criteria",
+            "conclusion",
+            "status",
+            "priority",
+            "due_at",
+            "created_at",
+            "updated_at",
+            "counts",
+            "owner_agent_id",
+            "owner_name",
+            "lead_session_id",
+        ],
+    );
+    let mut projects = conn
+        .prepare(
+            "SELECT p.id FROM workstream_projects wp
+        JOIN projects p ON p.id=wp.project_id WHERE wp.workstream_id=?1 AND p.visibility='normal'
+        ORDER BY p.id",
+        )
+        .map_err(|_| rejected())?;
+    result["project_ids"] = json!(projects
+        .query_map([id], |r| r.get::<_, String>(0))
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|_| rejected())?);
+    if !detail {
+        return Ok(result);
+    }
+    result["items"] = Value::Array(
+        task["items"]
+            .as_array()
+            .ok_or_else(rejected)?
+            .iter()
+            .map(|item| {
+                select_fields(
+                    item,
+                    &[
+                        "id",
+                        "title",
+                        "description",
+                        "revision",
+                        "criteria",
+                        "status",
+                        "progress",
+                        "blocker",
+                        "next_step",
+                        "result_version",
+                        "evidence",
+                        "review",
+                    ],
+                )
+            })
+            .collect(),
+    );
+    result["dispatches"] = Value::Array(
+        task["dispatches"]
+            .as_array()
+            .ok_or_else(rejected)?
+            .iter()
+            .map(|d| {
+                select_fields(
+                    d,
+                    &[
+                        "id",
+                        "item_id",
+                        "round",
+                        "target_session_id",
+                        "delivery",
+                        "feedback",
+                        "active",
+                        "created_at",
+                        "updated_at",
+                    ],
+                )
+            })
+            .collect(),
+    );
+    Ok(result)
 }
 
 // Check the task and read its children in the same snapshot. Remote clients
@@ -665,8 +821,6 @@ fn task_detail(db: &Db, id: &str, document: Option<(&str, Option<u32>)>) -> CliR
         let value = docs(json!({"kind":"document","id":doc,"version":version}))?;
         return Ok(json!({"title":value["title"],"version":value["version"],"body":value["body"]}));
     }
-    let flow = crate::workspace::task_flow::read(&tx, id, &json!({"kind":"overview"}), None)
-        .map_err(|_| rejected())?;
     let mut documents = Vec::new();
     loop {
         let page = docs(json!({"kind":"documents","offset":documents.len(),"limit":100}))?;
@@ -677,50 +831,9 @@ fn task_detail(db: &Db, id: &str, document: Option<(&str, Option<u32>)>) -> CliR
             break;
         }
     }
-    let mut checklists = crate::workspace::task_items::editable(&tx, id)
-        .map_err(|_| rejected())?
-        .into_iter()
-        .map(|item| (item.id, item.details))
-        .collect::<HashMap<_, _>>();
-    let items = flow["items"]
-        .as_array()
-        .ok_or_else(rejected)?
-        .iter()
-        .map(|i| {
-            let details = i["id"]
-                .as_str()
-                .and_then(|key| checklists.remove(key))
-                .unwrap_or_default();
-            let mut row = json!({"details":details});
-            for key in [
-                "id",
-                "title",
-                "description",
-                "status",
-                "executor_name",
-                "progress",
-                "next_step",
-                "blocker",
-                "pinned",
-                "criteria",
-            ] {
-                row[key] = i[key].clone();
-            }
-            if let Some(submission) = i["submission"]["id"].as_i64() {
-                row["version"] = i["submission"]["data"]["version"].clone();
-                if i["review"]["data"]["submission_id"] == submission {
-                    row["review"] = i["review"]["data"]["text"].clone();
-                    row["remaining"] = i["review"]["data"]["remaining"].clone();
-                }
-            }
-            row
-        })
-        .collect::<Vec<_>>();
-    Ok(
-        json!({"id":id,"title":flow["title"],"description":flow["description"],"status":flow["status"],
-        "criteria":flow["criteria"],"priority":flow["priority"],"due_at":flow["due_at"],"counts":flow["counts"],
-        "items":items,"documents":documents}),
-    )
+    let mut summary = task_projection(&tx, id, true)?;
+    summary["documents"] = Value::Array(documents);
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -734,24 +847,60 @@ mod tests {
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Db::open(&home.db_path).unwrap();
-        let task = create_workstream(&db, "设计", "", &[]).unwrap().id;
+        db.write()
+            .execute(
+                "INSERT INTO projects(id,name,created_at,updated_at)
+            VALUES('p','Visible',?1,?1),('q','Hidden',?1,?1)",
+                [crate::storage::now()],
+            )
+            .unwrap();
+        let task = create_workstream(&db, "设计", "", &["p".into(), "q".into()])
+            .unwrap()
+            .id;
+        db.write()
+            .execute("UPDATE projects SET visibility='archived' WHERE id='q'", [])
+            .unwrap();
         let other = create_workstream(&db, "审核", "", &[]).unwrap().id;
         let save = |action: Value| {
             write(
                 &db,
-                &task,
-                &action,
                 None,
-                true,
+                "document_save",
+                &action,
                 &crate::storage::new_id(),
-                &home,
             )
             .unwrap()
         };
-        let result = save(json!({"kind":"save_document","title":"说明","body":"初稿"}));
+        let result = save(json!({"task_id":task,"title":"说明","body":"初稿"}));
         let id = result["id"].as_str().unwrap();
-        save(json!({"kind":"save_document","id":id,"base_version":1,"title":"说明","body":"定稿"}));
+        save(json!({"task_id":task,"id":id,"base_version":1,"title":"说明","body":"定稿"}));
+        db.write().execute("INSERT INTO task_items(id,task_id,title,status,blocker,next_step,created_at,updated_at)
+            VALUES('blocked',?1,'验证','blocked','硬件缺失','远程测试',?2,?2)",rusqlite::params![task,crate::storage::now()]).unwrap();
+        db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
+            project_id,task_version,native_id,tool,path_id,instruction,message_id,proof,created_at,updated_at)
+            VALUES('dispatch',?1,'blocked',1,'local','sender','target','p',1,'native','codex','path','私密工作指令','private-mail','内部投递证明',?2,?2)",
+            rusqlite::params![task,crate::storage::now()]).unwrap();
         let summary = task_detail(&db, &task, None).unwrap();
+        assert_eq!(summary["project_ids"], json!(["p"]));
+        assert_eq!(tasks(&db, Some("p")).unwrap()[0]["id"], task);
+        assert_eq!(tasks(&db, Some("q")).unwrap(), json!([]));
+        assert_eq!(summary["counts"]["blocked"], 1);
+        assert_eq!(summary["items"][0]["next_step"], "远程测试");
+        assert_eq!(summary["dispatches"][0]["delivery"], "queued");
+        let list = tasks(&db, None).unwrap();
+        let listed = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == task)
+            .unwrap();
+        assert!(listed.get("items").is_none());
+        assert_eq!(listed["counts"], summary["counts"]);
+        assert!(listed.get("dispatches").is_none());
+        for text in ["私密工作指令", "内部投递证明", "private-mail", "定稿"] {
+            assert!(!list.to_string().contains(text));
+            assert!(!summary.to_string().contains(text));
+        }
         assert_eq!(
             summary["documents"][0],
             json!({"id":id,"title":"说明","version":2})
@@ -770,6 +919,9 @@ mod tests {
             .unwrap();
         assert!(task_detail(&db, &task, version).is_err());
         assert!(task_detail(&db, &task, None).is_err());
+        let visible = tasks(&db, None).unwrap();
+        assert_eq!(visible.as_array().unwrap().len(), 1);
+        assert_eq!(visible[0]["id"], other);
     }
     #[test]
     fn personal_files_are_confined_to_current_ordinary_project_roots() {
@@ -984,6 +1136,12 @@ mod tests {
         let stored = db
             .mailbox_read(&id, sent["message_id"].as_str().unwrap())
             .unwrap();
+        assert_eq!(
+            uuid::Uuid::parse_str(&stored.id).unwrap().to_string(),
+            stored.id
+        );
+        assert_ne!(stored.id, request);
+        assert_eq!(json!(stored)["origin"], "remote_user");
         db.mailbox_mark(&id, &stored.id, stored.revision, true)
             .unwrap();
         assert_eq!(resume_prompt(&db, &id).unwrap(), None);
@@ -1013,16 +1171,30 @@ mod tests {
             "request_conflict"
         );
         assert_eq!(
-            safe_receipt(&home, &other_device, &request)
+            safe_receipt(&db, &home, &other_device, &request)
                 .unwrap_err()
                 .code,
             "not_found"
         );
         drop(db);
         let db = Db::open(&home.db_path).unwrap();
-        let receipt = safe_receipt(&home, &device, &request).unwrap();
+        let receipt = safe_receipt(&db, &home, &device, &request).unwrap();
         assert_eq!(receipt["status"], "completed");
         assert_eq!(receipt["response"]["data"], sent);
+        let path = request_path(&home, &device, &request).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(
+            safe_receipt(&db, &home, &device, &request).unwrap()["response"]["data"],
+            sent
+        );
+        assert_eq!(
+            send_session_mail(&db, &home, &device, &id, &different, || panic!(
+                "no duplicate"
+            ))
+            .unwrap_err()
+            .code,
+            "request_conflict"
+        );
         assert_eq!(
             send_session_mail(&db, &home, &device, &id, &mail, || panic!(
                 "persisted replay must not notify"
@@ -1033,6 +1205,12 @@ mod tests {
         assert_eq!(
             db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
             1
+        );
+        let other = send_session_mail(&db, &home, &other_device, &id, &mail, || {}).unwrap();
+        assert_ne!(other["message_id"], sent["message_id"]);
+        assert_eq!(
+            db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
+            2
         );
         drop(db);
         let _ = std::fs::remove_dir_all(root);
@@ -1068,7 +1246,7 @@ mod tests {
         let result = send_terminal_message(&db, &registry, &home, &device, &id, &message);
         assert_eq!(result.unwrap_err().code, "operation_rejected");
         assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
-        let receipt = safe_receipt(&home, &device, &message.request_id).unwrap();
+        let receipt = safe_receipt(&db, &home, &device, &message.request_id).unwrap();
         assert_eq!(receipt["status"], "completed");
         assert_eq!(receipt["response"]["ok"], false);
         assert_eq!(
@@ -1110,6 +1288,8 @@ mod tests {
         ));
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         let device = uuid::Uuid::new_v4().to_string();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
         let first = uuid::Uuid::new_v4().to_string();
         let command = json!(["synthetic"]);
         let failure = write_once(&home, &device, &first, &command, || {
@@ -1118,7 +1298,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(failure.code, "delivery_uncertain");
         assert_eq!(
-            safe_receipt(&home, &device, &first).unwrap()["status"],
+            safe_receipt(&db, &home, &device, &first).unwrap()["status"],
             "interrupted"
         );
         assert_eq!(
@@ -1134,7 +1314,7 @@ mod tests {
         let path = request_path(&home, &device, &second).unwrap();
         std::fs::write(path, b"{").unwrap(); // synthetic interrupted receipt
         assert_eq!(
-            safe_receipt(&home, &device, &second).unwrap()["status"],
+            safe_receipt(&db, &home, &device, &second).unwrap()["status"],
             "interrupted"
         );
         assert_eq!(
@@ -1145,6 +1325,7 @@ mod tests {
             .code,
             "request_interrupted"
         );
+        drop(db);
         let _ = std::fs::remove_dir_all(root);
     }
 

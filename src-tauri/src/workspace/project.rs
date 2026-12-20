@@ -443,7 +443,7 @@ pub(crate) fn rename_project_locked(
 }
 
 /// Check session/target preconditions in the same transaction as the rename.
-/// The caller holds the profile lock, which also serializes team edits.
+/// The caller holds the profile lock for the duration of the rename.
 pub(crate) fn rename_project_checked_locked(
     db: &Db,
     home: &super::home::NoEndingHome,
@@ -489,6 +489,72 @@ pub(crate) fn rename_project_checked_locked(
     }
 }
 
+// The target identity frozen at dispatch time must not follow a path to
+// another project. Orders possibly already sent require verification.
+fn revoke_project_queue(conn: &Connection, project: &str) -> Result<()> {
+    // This is automatic revocation, never a claim that a person has
+    // confirmed an in-flight job stopped. Leave verified_stop untouched.
+    let reason = "项目已归档、合并或移除，请重新确认会话归属";
+    let stamp = now();
+    let mut query = conn.prepare(
+        "UPDATE dispatches SET active=0,feedback='superseded',reason=?2,updated_at=?3,
+            delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL
+                THEN 'uncertain' ELSE 'revoked' END
+         WHERE active=1 AND delivery IN ('queued','sending') AND (project_id=?1 OR EXISTS(
+            SELECT 1 FROM project_session_membership m
+            WHERE m.project_id=?1 AND m.session_id=dispatches.sender_session_id))
+         RETURNING id,task_id,item_id,delivery",
+    )?;
+    let pending = query
+        .query_map(rusqlite::params![project, reason, stamp], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, task, item, delivery) in pending {
+        conn.execute(
+            "UPDATE task_items SET revision=revision+1,updated_at=?2 WHERE id=?1",
+            rusqlite::params![item, stamp],
+        )?;
+        super::task_flow::record(
+            conn,
+            &task,
+            Some(&item),
+            None,
+            "dispatch_cancel",
+            &serde_json::json!({"dispatch_id":id,"delivery":delivery,"reason":reason}),
+        )?;
+    }
+    Ok(())
+}
+
+fn project_link_changed(
+    conn: &Connection,
+    task: &str,
+    previous: &str,
+    replacement: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE workstreams SET version=version+1 WHERE id=?1",
+        [task],
+    )?;
+    super::task_flow::record(
+        conn,
+        task,
+        None,
+        None,
+        "task_update",
+        &serde_json::json!({
+            "removed_project_id":previous,"replacement_project_id":replacement
+        }),
+    )?;
+    Ok(())
+}
+
 /// Project archive state is independent of its tasks and sessions.
 pub fn set_project_archived(db: &Db, id: &str, archived: bool) -> Result<Project> {
     db.tx(|tx| set_project_archived_conn(tx, id, archived))
@@ -504,6 +570,9 @@ pub(crate) fn set_project_archived_conn(
     let visibility = if archived { "archived" } else { "normal" };
     let stamp = now();
     if project.visibility != visibility {
+        if archived {
+            revoke_project_queue(conn, id)?;
+        }
         conn.execute(
             "UPDATE projects SET visibility=?2, updated_at=?3 WHERE id=?1",
             rusqlite::params![id, visibility, stamp],
@@ -607,15 +676,23 @@ pub fn delete_project_permanently(
             let rows = st.query_map([id], |row| row.get(0))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
+        revoke_project_queue(tx, id)?;
         tx.execute("DELETE FROM workstream_projects WHERE project_id=?1", [id])?;
         for task in tasks {
-            crate::storage::bump_input_revision_conn(tx, &task)?;
-            tx.execute(
-                "UPDATE workstreams SET updated_at=?2 WHERE id=?1",
-                rusqlite::params![task, now()],
-            )?;
+            project_link_changed(tx, &task, id, None)?;
         }
-        if let Some(path_id) = crate::storage::agent_profiles::path_for_project(tx, id)? {
+        if let Some((agent_id, path_id)) =
+            crate::storage::agent_profiles::registration_for_project(tx, id)?
+        {
+            let unresolved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workstreams WHERE owner_agent_id=?1
+                    AND status NOT IN ('paused','completed','cancelled'))",
+                [agent_id.to_string()],
+                |r| r.get(0),
+            )?;
+            if unresolved {
+                return Err(other("智能体仍有未结束的任务，请先移交或暂停任务"));
+            }
             let home = home.ok_or_else(|| other("NoEnding Home 未初始化"))?;
             let path = paths
                 .iter()
@@ -1034,7 +1111,19 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         return Err(other("两个项目各有独立的智能体属性，不能自动合并"));
     }
 
+    if agent_count == 1
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE project_id IN (?1,?2))",
+            [&left.id, &right.id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(other(
+            "关联任务的普通项目不能与智能体档案合并，请先解除任务关联",
+        ));
+    }
     let (survivor, loser) = pick_canonical(&left, &right);
+    revoke_project_queue(conn, &loser.id)?;
     let mut moved = Vec::new();
     for path in list_workspace_paths_for_project_conn(conn, &loser.id)? {
         reassign_workspace_path_project_conn(conn, &path.id, &survivor.id)?;
@@ -1064,7 +1153,7 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
     for task in &affected_tasks {
-        crate::storage::bump_input_revision_conn(conn, task)?;
+        project_link_changed(conn, task, &loser.id, Some(&survivor.id))?;
     }
     conn.execute("INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) SELECT workstream_id,?1 FROM workstream_projects WHERE project_id=?2",rusqlite::params![survivor.id,loser.id])?;
     let old = crate::storage::project_context_repo::state(conn, &loser.id)?;
@@ -1326,11 +1415,16 @@ pub fn project_detail(
         crate::storage::workstream_projects::workstreams_for_project(&db.read(), project_id)?,
     );
     let agent_workstreams = match &agent {
-        Some(agent) => project_tasks(
-            crate::agent::responsibility_tasks(db, home, Some(agent.id))?
-                .remove(&agent.id)
-                .unwrap_or_default(),
-        ),
+        Some(agent) => {
+            let conn = db.read();
+            let mut st = conn.prepare(
+                "SELECT * FROM workstreams WHERE owner_agent_id=?1 ORDER BY updated_at DESC,id",
+            )?;
+            let tasks = st
+                .query_map([agent.id.to_string()], crate::storage::row_workstream)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            project_tasks(tasks)
+        }
         None => Vec::new(),
     };
     let sessions = db.project_session_items(project_id)?;

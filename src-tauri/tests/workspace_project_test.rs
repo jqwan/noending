@@ -681,6 +681,24 @@ fn merge_deletes_the_zero_path_project() {
     let s2 = session(&db, "s-2", "/legacy/two", &two.id);
     workstream(&db, "w-1", "keeps working");
     add_ws_path(&db, "w-1", &two.id);
+    let version = count_rows(&db, "SELECT version FROM workstreams WHERE id=?1", "w-1");
+    for (item, delivery) in [
+        ("queued-item", "queued"),
+        ("sending-item", "sending"),
+        ("done-item", "delivered"),
+    ] {
+        db.write()
+            .execute(
+                "INSERT INTO task_items(id,task_id,title,created_at,updated_at)
+            VALUES(?1,'w-1','build',?2,?2)",
+                rusqlite::params![item, noending::storage::now()],
+            )
+            .unwrap();
+        db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
+            project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,created_at,updated_at)
+            VALUES(?1,'w-1',?1,1,'local','sender',?2,?3,?4,'native','codex',?5,'build',?1,?6,?7,?7)",
+            rusqlite::params![item,s2.id,merged_away,version,two.id,delivery,noending::storage::now()]).unwrap();
+    }
 
     // One of them belongs to a family that already has a Project.
     let owner = ensure(
@@ -710,6 +728,31 @@ fn merge_deletes_the_zero_path_project() {
         "the merged Project is deleted, not left empty"
     );
     assert_eq!(paths_of(&db, &survivor).len(), 3, "its paths came too");
+    assert_eq!(
+        count_rows(&db, "SELECT version FROM workstreams WHERE id=?1", "w-1"),
+        version + 1
+    );
+    for (id, delivery, active) in [
+        ("queued-item", "revoked", false),
+        ("sending-item", "uncertain", false),
+        ("done-item", "delivered", true),
+    ] {
+        let actual = db
+            .read()
+            .query_row(
+                "SELECT delivery,active,project_id FROM dispatches WHERE item_id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(actual, (delivery.into(), active, merged_away.clone()));
+    }
     for s in [&s1, &s2] {
         assert_eq!(
             db.get_session(&s.id)
@@ -2201,4 +2244,56 @@ fn explicit_cleanup_retains_an_empty_project_and_rejects_unknown_projects() {
     assert!(noending::workspace::project::clean_missing_project_paths(&db, "nonexistent").is_err());
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn owner_project_shows_only_owned_tasks_and_requires_pause_before_permanent_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let home = noending::workspace::home::NoEndingHome::new(
+        root.path().canonicalize().unwrap().to_str().unwrap(),
+        None,
+    )
+    .unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    let agent = uuid::Uuid::new_v4();
+    let dir = noending::agent::directory(&home).join(agent.to_string());
+    db.upsert_project(&support::project("profile".into(), "Owner"))
+        .unwrap();
+    let path = insert_plain(&db, dir.to_str().unwrap(), "profile");
+    noending::storage::agent_profiles::register(&db.write(), agent, &path).unwrap();
+    workstream(&db, "owned", "Active task");
+    workstream(&db, "other", "Other task");
+    db.write()
+        .execute(
+            "UPDATE workstreams SET status='active',owner_agent_id=?1 WHERE id='owned'",
+            [agent.to_string()],
+        )
+        .unwrap();
+    let detail = project_detail(&db, "profile", &UnrestrictedWorkspace, &home)
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.agent_workstreams.len(), 1);
+    assert_eq!(detail.agent_workstreams[0].workstream.id, "owned");
+    assert!(detail.workstreams.is_empty());
+    set_project_archived(&db, "profile", true).unwrap();
+    let remove = || delete_project_permanently(&db, "profile", &UnrestrictedWorkspace, Some(&home));
+    assert!(remove().unwrap_err().to_string().contains("移交或暂停"));
+    assert!(db.get_project("profile").unwrap().is_some());
+    db.write()
+        .execute(
+            "UPDATE workstreams SET status='paused' WHERE id='owned'",
+            [],
+        )
+        .unwrap();
+    remove().unwrap();
+    assert!(db.get_project("profile").unwrap().is_none());
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM workstreams WHERE status='paused' AND owner_agent_id=?1",
+            &agent.to_string()
+        ),
+        1
+    );
 }

@@ -7,7 +7,7 @@
 //!   conversation, in order). Only ingestion writes these.
 //! * **NoEnding-owned Context** — `session_contexts` (the current summary) and
 //!   `workstream_context_state` (summary revisions and the
-//!   collaboration-message cursor). Only an
+//!   task activity cursor). Only an
 //!   explicit user action writes these.
 //!
 //! Every read of the conversation goes through the projection, so a message a
@@ -271,7 +271,7 @@ pub fn commit_session_context_conn(
     Ok(revision)
 }
 
-/// Persist the current collaboration summary after the caller validates its snapshot.
+/// Persist the current task summary after the caller validates its snapshot.
 pub fn commit_workstream_summary_conn(
     conn: &Connection,
     workstream_id: &str,
@@ -286,7 +286,7 @@ pub fn commit_workstream_summary_conn(
     Ok(get_workstream_context_state_conn(conn, workstream_id)?.context_revision)
 }
 
-// Collaboration summary revisions
+// Task summary revisions
 
 pub fn get_workstream_context_state_conn(
     conn: &Connection,

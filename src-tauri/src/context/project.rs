@@ -30,7 +30,6 @@ pub struct ProjectUpdateOutcome {
 pub(super) struct ProjectInput {
     project: crate::domain::Project,
     paths: Vec<String>,
-    tasks: Vec<serde_json::Value>,
     pub(super) session_ids: Vec<String>,
     pub(super) fingerprint: String,
 }
@@ -38,7 +37,7 @@ impl ProjectInput {
     pub(super) fn header(&self, home: &crate::workspace::home::NoEndingHome) -> serde_json::Value {
         let policy = crate::workspace::wiring::HomePolicy::new(home);
         let kind = crate::workspace::project::project_kind(&self.project, &self.paths, &policy);
-        serde_json::json!({"type":"project","name":self.project.name,"kind":kind,"working_directories":self.paths,"related_tasks":self.tasks})
+        serde_json::json!({"type":"project","name":self.project.name,"kind":kind,"working_directories":self.paths})
     }
     pub(super) fn read(conn: &Connection, id: &str) -> Result<Self> {
         let project = get_project_conn(conn, id)?.ok_or_else(|| other("项目不存在"))?;
@@ -46,14 +45,7 @@ impl ProjectInput {
         let paths = st
             .query_map([id], |r| r.get(0))?
             .collect::<std::result::Result<Vec<String>, _>>()?;
-        let mut tasks = crate::storage::workstream_projects::workstreams_for_project(conn, id)?;
-        tasks.sort_by(|a, b| a.id.cmp(&b.id));
-        let tasks: Vec<_> = tasks
-            .into_iter()
-            .map(
-                |w| serde_json::json!({"task_id":w.id,"title":w.title,"description":w.description}),
-            )
-            .collect();
+        // Keep independently revocable task content out of persistent project summaries.
         let mut st = conn.prepare("SELECT session_id FROM project_session_membership WHERE project_id=?1 ORDER BY session_id")?;
         let session_ids = st
             .query_map([id], |r| r.get(0))?
@@ -61,13 +53,12 @@ impl ProjectInput {
         // Store a small change token, not duplicate names, directories or task bodies.
         // Membership is included so even deleting a session (cascaded frontier) marks pending.
         let bytes = serde_json::to_vec(
-            &serde_json::json!({"name":project.name,"git_id":project.git_id,"paths":paths,"tasks":tasks,"sessions":session_ids}),
+            &serde_json::json!({"name":project.name,"git_id":project.git_id,"paths":paths,"sessions":session_ids}),
         )?;
         let fingerprint = format!("{:x}", Sha256::digest(bytes));
         Ok(Self {
             project,
             paths,
-            tasks,
             session_ids,
             fingerprint,
         })

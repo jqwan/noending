@@ -697,8 +697,8 @@ fn project_batch_uses_physical_scope_reuses_task_session_protocol_and_retries_pa
         assert_eq!((progress().processed, progress().remaining), (1, 0));
         assert!(!progress().summary_saved);
         let input = records(&dir.join(format!("project-{}.jsonl", p.id)));
-        assert_eq!(input[0]["related_tasks"][0]["task_id"], ws.id);
-        assert_eq!(input[0]["related_tasks"][0]["title"], ws.title);
+        assert!(!input[0].to_string().contains(&ws.id));
+        assert!(!input[0].to_string().contains(&ws.title));
         assert_eq!(input.iter().filter(|r| r["type"] == "session").count(), 2);
         assert_eq!(input[1]["current_summary"]["items"][0]["title"], "A 已完成");
         assert_eq!(input[2]["current_summary"]["items"][0]["title"], "B 已更新");
