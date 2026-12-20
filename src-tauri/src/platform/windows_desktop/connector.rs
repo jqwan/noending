@@ -15,14 +15,8 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
-const FIRST: u32 = 14;
-// Raise the floor for a security retirement, including stored launch approvals.
-const MIN: u32 = FIRST;
 pub(crate) fn supported(revision: u32) -> bool {
-    (MIN..=TOOL_REVISION).contains(&revision)
-}
-pub(crate) fn legacy_revision() -> u32 {
-    FIRST
+    revision == TOOL_REVISION
 }
 
 fn invalid() -> io::Error {
@@ -76,8 +70,34 @@ struct Manifest {
 struct Registration {
     desktop: PathBuf,
     build: Hash,
-    images: BTreeMap<u32, Hash>,
+    current: Manifest,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_cleanup: Vec<Retired>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Retired {
+    legacy: bool,
+    image: Manifest,
+}
+
+// Parsed only under the installer lock, never by either identity verifier.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousLayout {
+    desktop: PathBuf,
+    #[serde(rename = "build")]
+    _build: Hash,
+    images: BTreeMap<String, Hash>,
     minimum: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Installed {
+    Current(Registration),
+    Previous(PreviousLayout),
 }
 
 fn base() -> io::Result<PathBuf> {
@@ -158,34 +178,29 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 struct Store {
     root: PathBuf,
-    latest: u32,
     _pins: [File; 2],
 }
 impl Store {
     fn open(base: &Path, desktop: &Path, create: bool) -> io::Result<Self> {
         let root = base.join(install_key(desktop));
         let pins = [pin_dir(base, create)?, pin_dir(&root, create)?];
-        Ok(Self {
-            root,
-            _pins: pins,
-            latest: TOOL_REVISION,
-        })
+        Ok(Self { root, _pins: pins })
     }
     fn record(&self) -> PathBuf {
         self.root.join("registration.json")
     }
     fn folder(&self, rev: u32) -> PathBuf {
-        self.root.join(format!("v{rev}"))
+        self.root.join(format!("api-v{rev}"))
     }
     fn path(&self, rev: u32) -> PathBuf {
         self.folder(rev).join("ne.exe")
     }
 
     fn check(&self, r: &Registration, rev: u32) -> io::Result<File> {
-        if !(MIN..=self.latest).contains(&rev) || rev < r.minimum {
+        if !supported(rev) || r.current.revision != rev {
             return Err(invalid());
         }
-        let expected = *r.images.get(&rev).ok_or_else(invalid)?;
+        let expected = r.current.hash;
         let dir = self.folder(rev);
         let _pin = pin_dir(&dir, false)?;
         let manifest: Manifest = read(&dir.join("manifest.json"))?;
@@ -196,19 +211,13 @@ impl Store {
         Ok(file)
     }
 
-    // Only binaries below the compiled security floor may be retired.
-    // Delete by the same exclusive handle we hashed. Windows rejects legacy
-    // disposition on a mapped executable; never rename or force-close it.
-    fn retire(&self, rev: u32, expected: Hash) -> io::Result<()> {
+    // Use the same exclusive handle for validation and disposition. A mapped
+    // image stays in place until a later install after the owner exits.
+    fn dispose(file: File) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
             FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
         };
-        let _dir = pin_dir(&self.folder(rev), false)?;
-        let file = open_image(&self.path(rev), true)?;
-        if digest(&file)? != expected {
-            return Err(invalid());
-        }
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: the live handle and the complete input structure are
         // retained through the synchronous call.
@@ -226,30 +235,96 @@ impl Store {
         Ok(())
     }
 
+    fn retire(&self, old: &Retired) -> io::Result<()> {
+        let rev = old.image.revision;
+        let dir = if old.legacy {
+            self.root.join(format!("v{rev}"))
+        } else if rev < TOOL_REVISION {
+            self.folder(rev)
+        } else {
+            return Err(invalid());
+        };
+        let pin = match pin_dir(&dir, false) {
+            Ok(pin) => pin,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let manifest = open_image(&dir.join("manifest.json"), true)?;
+        if manifest.metadata()?.len() > 65536
+            || serde_json::from_reader::<_, Manifest>(&manifest).map_err(|_| invalid())?
+                != old.image
+        {
+            return Err(invalid());
+        }
+        match open_image(&dir.join("ne.exe"), true) {
+            Ok(file) => {
+                if digest(&file)? != old.image.hash {
+                    return Err(invalid());
+                }
+                Self::dispose(file)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        Self::dispose(manifest)?;
+        drop(pin);
+        // Never recurse into a folder containing unrelated files.
+        let _ = fs::remove_dir(dir);
+        Ok(())
+    }
+
+    fn publish(&self, r: &Registration) -> io::Result<()> {
+        let mut out = tempfile::NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut out, r)?;
+        out.as_file().sync_all()?;
+        out.persist(self.record()).map_err(|e| e.error)?;
+        Ok(())
+    }
+
     fn install(&self, desktop: &Path, source: &Path, rev: u32) -> io::Result<PathBuf> {
+        if !supported(rev) {
+            return Err(invalid());
+        }
         let _lock = file_lock::exclusive_wait(
             &self.root.join("install.lock"),
             std::time::Duration::from_secs(5),
         )?;
         let build = digest(&pinned(desktop)?)?;
-        let record = self.record();
-        let mut r: Registration = match read(&record) {
-            Ok(r) => r,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Registration {
-                desktop: desktop.into(),
-                build,
-                minimum: MIN,
-                images: BTreeMap::new(),
-            },
+        let mut pending_cleanup = Vec::new();
+        let mut active = None;
+        let mut changed = true;
+        match read::<Installed>(&self.record()) {
+            Ok(Installed::Current(r)) if r.desktop == desktop && r.current.revision <= rev => {
+                pending_cleanup = r.pending_cleanup;
+                if r.current.revision == rev {
+                    changed = r.build != build;
+                    active = Some(r.current);
+                } else {
+                    pending_cleanup.push(Retired {
+                        legacy: false,
+                        image: r.current,
+                    });
+                }
+            }
+            Ok(Installed::Previous(old)) if old.desktop == desktop && old.minimum >= 14 => {
+                for (key, hash) in old.images {
+                    let revision: u32 = key.parse().map_err(|_| invalid())?;
+                    if revision < 14 || key != revision.to_string() {
+                        return Err(invalid());
+                    }
+                    pending_cleanup.push(Retired {
+                        legacy: true,
+                        image: Manifest { revision, hash },
+                    });
+                }
+            }
+            Ok(_) => return Err(invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
-        };
-        if r.desktop != desktop || rev < r.minimum || !(MIN..=self.latest).contains(&rev) {
-            return Err(invalid());
         }
-        let mut changed = r.build != build || r.minimum < MIN;
-        r.build = build;
-        r.minimum = r.minimum.max(MIN);
-        if !r.images.contains_key(&rev) {
+        let current = if let Some(active) = active {
+            active
+        } else {
             // Never adopt an arbitrary executable or its self-declared hash.
             let mut original = pinned(source)?;
             let dir = self.folder(rev);
@@ -276,23 +351,25 @@ impl Store {
             // connector is byte-identical to this release's bundled CLI.
             use std::io::Seek;
             original.rewind()?;
-            r.images.insert(rev, digest(&original)?);
-            changed = true;
-        }
-        let _image = self.check(&r, rev)?;
-        r.images.retain(|&v, hash| {
-            if v >= FIRST && v < MIN && self.retire(v, *hash).is_ok() {
-                changed = true;
-                false
-            } else {
-                true
+            Manifest {
+                revision: rev,
+                hash: digest(&original)?,
             }
-        });
+        };
+        let mut r = Registration {
+            desktop: desktop.into(),
+            build,
+            current,
+            pending_cleanup,
+        };
+        let _image = self.check(&r, rev)?;
         if changed {
-            let mut out = tempfile::NamedTempFile::new_in(&self.root)?;
-            serde_json::to_writer(&mut out, &r)?;
-            out.as_file().sync_all()?;
-            out.persist(&record).map_err(|e| e.error)?;
+            self.publish(&r)?;
+        }
+        let before = r.pending_cleanup.len();
+        r.pending_cleanup.retain(|old| self.retire(old).is_err());
+        if r.pending_cleanup.len() != before {
+            self.publish(&r)?;
         }
         Ok(self.path(rev))
     }
@@ -303,8 +380,8 @@ fn normalized(path: &Path) -> io::Result<PathBuf> {
 }
 fn revision(path: &Path) -> Option<u32> {
     let dir = path.parent()?.file_name()?.to_str()?;
-    let v = dir.strip_prefix('v')?.parse().ok()?;
-    (dir == format!("v{v}") && path.file_name()? == "ne.exe").then_some(v)
+    let v = dir.strip_prefix("api-v")?.parse().ok()?;
+    (dir == format!("api-v{v}") && path.file_name()? == "ne.exe").then_some(v)
 }
 
 pub(crate) fn install() -> io::Result<PathBuf> {
@@ -461,33 +538,56 @@ mod tests {
         );
         assert_eq!(resolve_at(&f.base, &image).unwrap().0, f.desktop);
         assert!(child.try_wait().unwrap().is_none());
-        let hash = digest(&pinned(&image).unwrap()).unwrap();
-        assert!(f.store.retire(TOOL_REVISION, hash).is_err());
+        assert!(open_image(&image, true).and_then(Store::dispose).is_err());
         assert!(image.is_file());
         drop(child.stdin.take());
         child.wait().unwrap();
-        assert!(f.store.retire(TOOL_REVISION, [0; 32]).is_err());
-        f.store.retire(TOOL_REVISION, hash).unwrap();
-        assert!(!image.exists());
     }
 
     #[test]
-    fn new_wire_keeps_approved_older_image_until_revoked() {
-        let mut f = Fixture::new();
-        let old = f.install();
-        let next = TOOL_REVISION + 1;
-        f.store.latest = next;
-        fs::write(&f.source, "next cli").unwrap();
-        let new = f.store.install(&f.desktop, &f.source, next).unwrap();
-        assert_ne!(new, old);
-        let mut r: Registration = read(&f.store.record()).unwrap();
-        assert!(f.store.check(&r, TOOL_REVISION).is_ok());
-        assert!(f.store.check(&r, next).is_ok());
-        assert_eq!(fs::read(old).unwrap(), b"cli one");
-        assert_eq!(fs::read(new).unwrap(), b"next cli");
-        r.minimum = next;
-        assert!(f.store.check(&r, TOOL_REVISION).is_err());
-        assert!(f.store.check(&r, next).is_ok());
+    fn reset_revokes_old_images_before_cleanup_and_retries_busy_files() {
+        let f = Fixture::new();
+        let dir = f.store.root.join("v14");
+        fs::create_dir(&dir).unwrap();
+        let old = dir.join("ne.exe");
+        fs::write(&old, "previous cli").unwrap();
+        let hash = digest(&pinned(&old).unwrap()).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec(&Manifest { revision: 14, hash }).unwrap(),
+        )
+        .unwrap();
+        let previous = serde_json::json!({
+            "desktop": f.desktop, "build": vec![0u8; 32],
+            "images": {"14": hash}, "minimum": 14
+        });
+        fs::write(f.store.record(), previous.to_string()).unwrap();
+        let busy = pinned(&old).unwrap();
+        assert!(resolve_at(&f.base, &old).is_err());
+        let new = f.install();
+        assert!(resolve_at(&f.base, &new).is_ok());
+        assert!(!supported(TOOL_REVISION + 1));
+        assert!(!supported(0));
+        assert!(verify_at(&f.base, &f.desktop, &old).is_err());
+        assert!(old.exists());
+        let reg: Registration = read(&f.store.record()).unwrap();
+        assert_eq!(reg.pending_cleanup.len(), 1);
+        assert!(f.store.check(&reg, TOOL_REVISION + 1).is_err());
+        assert_ne!(f.store.folder(14), dir);
+        drop(busy);
+        fs::write(&old, "user replacement").unwrap();
+        f.install();
+        assert_eq!(fs::read(&old).unwrap(), b"user replacement");
+        fs::write(&old, "previous cli").unwrap();
+        fs::write(dir.join("keep"), "custom").unwrap();
+        assert_eq!(f.install(), new);
+        assert!(!old.exists());
+        assert!(!dir.join("manifest.json").exists());
+        assert!(dir.join("keep").exists());
+        assert!(read::<Registration>(&f.store.record())
+            .unwrap()
+            .pending_cleanup
+            .is_empty());
     }
 
     #[test]
