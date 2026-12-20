@@ -285,6 +285,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 tool: options.required("tool")?,
                 native_id: options.required("native-id")?,
             },
+            "schedule" => schedule(&words, &mut options)?,
             "session" if action == "identity" && words.len() == 2 => Command::SessionControl {
                 command: crate::session_control::ControlCommand::Identity { claimed: None },
             },
@@ -778,6 +779,55 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         request_id,
     })
 }
+fn schedule(words: &[String], options: &mut Options) -> CliResult<Command> {
+    use crate::schedules::{
+        api::{Action, Control, ScheduleCommand as Op, Update},
+        Frequency, PromptDefinition,
+    };
+    let definition = |opt: &mut Options| -> CliResult<PromptDefinition> {
+        if let Some(file) = opt.take("file") {
+            return Ok(serde_json::from_str(&std::fs::read_to_string(file)?)?);
+        }
+        let frequency = if let Some(at) = opt.take("at") {
+            let at = chrono::DateTime::parse_from_rfc3339(&at)
+                .map_err(|_| invalid("--at 需要带时区的 RFC3339 时间"))?
+                .timestamp();
+            Some(Frequency::Once { at })
+        } else {
+            opt.take("frequency")
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()?
+        };
+        Ok(PromptDefinition {
+            name: opt.required("name")?,
+            description: opt.required("message")?,
+            frequency,
+        })
+    };
+    let op = match words.get(1).map(String::as_str) {
+        Some("list") if words.len() == 2 => Op::List,
+        Some("get") => Op::Get { id: id(words)? },
+        Some("create") if words.len() == 2 => Op::Create(definition(options)?),
+        Some("update") => Op::Update(Update {
+            id: id(words)?,
+            revision: options.required("revision")?,
+            definition: definition(options)?,
+        }),
+        Some(action @ ("pause" | "resume" | "trigger" | "delete")) => Op::Control(Control {
+            id: id(words)?,
+            revision: options.required("revision")?,
+            action: match action {
+                "pause" => Action::Pause,
+                "resume" => Action::Resume,
+                "trigger" => Action::Trigger,
+                "delete" => Action::Delete,
+                _ => unreachable!(),
+            },
+        }),
+        _ => return Err(invalid("使用 ne schedule --help 查看用法")),
+    };
+    Ok(op.command())
+}
 fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::Submission> {
     Ok(serde_json::from_str(&std::fs::read_to_string(
         options.required("file")?,
@@ -786,12 +836,20 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(resource: Option<&str>) -> CliResult<Value> {
     let usage = match resource {
-        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
+        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
         Some("team") => vec!["ne team show", "ne team update --revision REV [--name NAME] [--description TEXT] [--guidelines TEXT] [--user-label TEXT] [--chief-label TEXT] [--member-label TEXT] [--project-lead-label TEXT] [--task-lead-label TEXT]", "ne team update-position ID --revision REV [--description TEXT] [--prompt TEXT]", "ne team add-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team remove-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
         Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent rename AGENT_ID --name NAME --revision CARD_REV [--request-id ID]", "ne agent self", "ne agent templates", "ne agent health ID", "ne agent session-status REQUEST_ID", "ne agent publish --file CARD.json [--request-id ID]"],
         Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE) [--task ID [--item ID]]", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
+        Some("schedule") => vec![
+            "仅当前核验会话的普通指令。写入可带 --request-id，重试时保持不变。",
+            "ne schedule list", "ne schedule get ID",
+            "ne schedule create --name NAME --message TEXT [--at RFC3339 | --frequency JSON]",
+            "ne schedule update ID --revision REV --name NAME --message TEXT [--at RFC3339 | --frequency JSON]",
+            "创建和完整替换也可改用 --file FILE 提交定义 JSON。省略频率即手动。at/start 为 Unix 秒。",
+            "ne schedule pause|resume|trigger|delete ID --revision REV",
+        ],
         Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session archive ID", "ne session unarchive ID", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec!["ne task item list ID", "ne task item create ID --file FILE", "ne task item note ID --item-id ID --text TEXT", "ne task item update ID --item-id ID --revision N --file FILE", "ne task item delete ID --item-id ID --revision N", "ne task list [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne task count [--project ID] [--assigned] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne task show ID", "ne task summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne task create --title TEXT [--description TEXT] [--project ID ...]", "ne task update ID [--title TEXT] [--description TEXT]", "ne task archive ID", "ne task unarchive ID", "ne task project list ID", "ne task project set ID [--project ID ...]"],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project archive ID", "ne project unarchive ID", "ne project rename ID --name TEXT", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],

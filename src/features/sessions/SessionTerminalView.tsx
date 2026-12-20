@@ -11,7 +11,7 @@ import "./sessions.css";
 import PageHeader from "../../layout/PageHeader";
 import SessionSchedules from "../schedules/SessionSchedules";
 import SessionSubpageTabs from "./SessionSubpageTabs";
-import TerminalMailbox from "./TerminalMailbox";
+import TerminalMailbox, { TerminalMessageComposer } from "./TerminalMailbox";
 import { useMailbox, isTerminalReply } from "./useMailbox";
 import { DesktopContinueButton } from "./SessionHeaderActions";
 import SessionSearchButton from "./SessionSearchButton";
@@ -91,10 +91,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     ? { kind: "ready", snapshot: cachedTerminal.snapshot, exited: cachedTerminal.exited, stream: null }
     : { kind: "loading" });
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const notificationInputRef = useRef<HTMLTextAreaElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const inputOwnership = useRef<{ terminalId: string; managed: boolean } | null>(null);
-  const focusMailboxInput = useCallback(() => {
-    const input = notificationInputRef.current;
+  const focusMessageInput = useCallback(() => {
+    const input = messageInputRef.current;
     if (input && !input.closest("[hidden]")) input.focus();
   }, []);
   // 路由种子只填首帧；任何权威快照/事件（包括 null）都会替换它。
@@ -330,7 +330,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       if (entry.term.element) container.appendChild(entry.term.element);
     }
     const live = entry;
-    live.onManagedFocus = focusMailboxInput;
+    live.onManagedFocus = focusMessageInput;
 
     // 横幅与实例的退出事实同步：挂载时读一次，之后由 exit 事件推送。
     setState((prev) =>
@@ -370,7 +370,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       live.renderer.onDimensionsChange = null;
       layout.dispose();
     };
-  }, [snapshot, stream, focusMailboxInput]);
+  }, [snapshot, stream, focusMessageInput]);
 
   useEffect(() => {
     const live = liveTerminals.get(terminalId);
@@ -387,13 +387,13 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
         if (!mountedRef.current || liveTerminals.get(terminalId) !== live || live.managed !== managed) return;
         if (managed) {
           live.term.blur();
-          focusMailboxInput();
+          focusMessageInput();
         } else if (previous?.terminalId === terminalId && previous.managed && !live.exited) {
           live.term.focus();
         }
       });
     }
-  }, [notification, snapshot, exited, terminalId, focusMailboxInput]);
+  }, [notification, snapshot, exited, terminalId, focusMessageInput]);
 
   // 未绑定的终端以「新会话」为名；绑定后标题换成会话本名。agent 在
   // attach 回来前用路由种子，避免首帧丢失图标。
@@ -442,7 +442,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     <DetailPanelProvider kind="terminal" fileContext={fileContext}
       connectingSessionId={state.kind === "loading" ? initialSessionId : undefined}
       fileRequest={fileRequest?.revision === identity.revision && fileRequest.projectId === fileContext?.project.project.id ? fileRequest : null}
-      hint={mailboxNotification?.managed ? "终端已自动托管，可从右侧栏发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
+      hint={snapshot?.live && !exited && mailboxNotification?.managed ? "终端已自动托管，可在下方发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
       <PageHeader
         title={headerTitle} icon={headerAgent ? <AgentToolIcon agent={headerAgent} size={18} /> : <Icon name="terminal" />}
         navigation={<SessionSubpageTabs sessionId={boundSessionId} title={headerTitle} terminalId={terminalId} terminalLive={state.kind === "ready" ? !exited : undefined}
@@ -512,11 +512,15 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
           )}
           <DetailLayout mainClassName="detail-main-terminal" label="终端详情栏" panel={<>
               <TerminalMailbox key={`mailbox:${mailboxSessionId ?? terminalId}`} terminalId={terminalId} sessionId={mailboxSessionId} notification={mailboxNotification} error={mailboxError}
-                refresh={refreshMailbox} inputRef={notificationInputRef} navigate={navigate} live={!exited && snapshot.live} />
+                refresh={refreshMailbox} navigate={navigate} />
               {identity.revision >= 0 && boundSessionId && !meta?.archived && (
                 <SessionSchedules key={boundSessionId} sessionId={boundSessionId} />
               )}
-            </>}><div className={`terminal-host${isMacTerminal() ? " terminal-mac" : ""}`} data-platform={isWindowsTerminal() ? "windows" : isMacTerminal() ? "mac" : "other"} ref={containerRef} /></DetailLayout>
+            </>}>
+            <div className={`terminal-host${isMacTerminal() ? " terminal-mac" : ""}`} data-platform={isWindowsTerminal() ? "windows" : isMacTerminal() ? "mac" : "other"} ref={containerRef} />
+            <TerminalMessageComposer key={mailboxSessionId ?? terminalId} terminalId={terminalId} sessionId={mailboxSessionId}
+              notification={mailboxNotification} refresh={refreshMailbox} inputRef={messageInputRef} live={!exited && snapshot.live} />
+          </DetailLayout>
         </>
       )}
 

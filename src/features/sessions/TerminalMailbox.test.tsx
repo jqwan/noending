@@ -1,7 +1,7 @@
 import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import TerminalMailbox from "./TerminalMailbox";
+import TerminalMailbox, { TerminalMessageComposer } from "./TerminalMailbox";
 import { MailboxHistory } from "./MailboxMessages";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
@@ -198,13 +198,18 @@ it("restores mailbox history on return while a fresh read is pending", async () 
   expect(screen.getByRole("heading", { name: "信箱（1）" })).toBeTruthy();
   expect(screen.queryByText("正在读取信箱…")).toBeNull();
 });
+function mountComposer() {
+  return render(<TerminalMessageComposer live terminalId="t" sessionId={notification.session_id}
+    notification={{ ...notification, managed: true }} refresh={vi.fn().mockResolvedValue(undefined)} />);
+}
+
 it("submits the full user message directly to the bound terminal without writing mail", async () => {
-  mount(); const input = await screen.findByRole("textbox", { name: "发送消息" }); await waitFor(() => expect(input).toHaveProperty("disabled", false));
+  mountComposer(); const input = await screen.findByRole("textbox", { name: "发送消息" }); await waitFor(() => expect(input).toHaveProperty("disabled", false));
   const text = "长消息".repeat(1000); fireEvent.change(input, { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, text, "queue")); expect(api.mailboxSend).not.toHaveBeenCalled();
 });
 it("sends the direct message draft with Enter and leaves newlines and IME confirmation to the input", async () => {
-  mount();
+  mountComposer();
   const input = await screen.findByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "请查看报告" } });
 
@@ -222,7 +227,7 @@ it("sends the direct message draft with Enter and leaves newlines and IME confir
   expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, body, "queue");
 });
 it("toggles the delivery icon without sending or changing the draft", async () => {
-  mount();
+  mountComposer();
   const input = screen.getByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "立即处理" } });
   const toggle = screen.getByRole("button", { name: "发送模式：排队发送" });
@@ -239,7 +244,7 @@ it("toggles the delivery icon without sending or changing the draft", async () =
 });
 it("preserves a direct-message draft on submission failure", async () => {
   vi.mocked(api.terminalSendMessage).mockRejectedValueOnce("终端尚未就绪");
-  mount();
+  mountComposer();
   const input = screen.getByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "待发送" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));

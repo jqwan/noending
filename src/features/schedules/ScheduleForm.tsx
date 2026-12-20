@@ -28,10 +28,14 @@ export function frequencyLabel(frequency: ScheduleFrequency | null) {
 
 export function ScheduleTiming({ schedule }: { schedule: SessionSchedule<{ frequency: ScheduleFrequency | null }> }) {
   const { definition, finished, next_at, last_at, last_result } = schedule;
+  const waiting = last_result?.startsWith("等待投递") === true;
+  if (waiting && next_at !== null && last_at !== null && next_at <= last_at) {
+    return <>{frequencyLabel(definition.frequency)}<br />{last_result}</>;
+  }
   const status = finished ? "已结束" : next_at === null ? "已暂停" : `下次 ${new Date(next_at * 1000).toLocaleString()}`;
   return <>
     {frequencyLabel(definition.frequency)}{definition.frequency && <> · {status}</>}
-    {last_at && <><br />上次 {new Date(last_at * 1000).toLocaleString()} · {last_result}</>}
+    {!waiting && last_at && <><br />上次 {new Date(last_at * 1000).toLocaleString()} · {last_result}</>}
   </>;
 }
 

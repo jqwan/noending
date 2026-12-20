@@ -154,6 +154,8 @@ impl Service {
                 command: ControlCommand::Identity { .. },
             } => return Ok(()),
             ExecuteOnce { .. } => return Err(CliError::new("invalid_arguments", "不能嵌套写请求")),
+            // session_permissions loads the verified scope in the projection.
+            SessionPermissions(_) => return Ok(()),
             // read_task checks the caller and selects the appropriate projection.
             Show {
                 kind: Kind::Task, ..
@@ -178,7 +180,7 @@ impl Service {
         let access = self.access()?;
         access.check_read(&self.db, &self.home, command)?;
         match command {
-            AgentHealth { .. } | SessionPermissions(_) => Ok(()),
+            AgentHealth { .. } => Ok(()),
             TeamUpdate(_)
             | TeamUpdatePosition(_)
             | AgentTemplates
@@ -224,6 +226,9 @@ impl Service {
             | Sources
             | ExtractionSettings
             | DeleteTaskItem { .. } => require(false),
+            SessionControl {
+                command: ControlCommand::Schedule { .. },
+            } => require(access.active_session),
             SessionControl {
                 command: ControlCommand::Resume { session },
             } => check_resume(&self.db, &self.home, &access, session),
@@ -290,11 +295,11 @@ pub(crate) struct Permissions {
 pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serde_json::Value> {
     use serde_json::json;
     let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
-        "team_update":a.is_chief(),"manage_members":a.is_chief(),"agent_create":a.is_chief(),
+        "own_schedules":a.active_session,"team_update":a.is_chief(),"manage_members":a.is_chief(),"agent_create":a.is_chief(),
         "agent_session_start":a.active_agent,"agent_session_start_others":a.is_chief(),
         "own_session_resume":a.active_agent,"agent_publish":a.agent_id.is_some(),
         "agent_rename":a.active_agent,"agent_rename_all":a.is_chief(),
-        "requires_user_authorization":["appointments","team_changes","agent_rename"],
+        "requires_user_authorization":["appointments","team_changes","agent_rename","schedule_changes"],
         "api_revision":crate::external_session::TOOL_REVISION});
     match (p.task, p.project) {
         (Some(_), Some(_)) => {

@@ -57,6 +57,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish`、`agent_rename` |
 | 团队调度和任免 | `team_show`、`team_add_member`、`team_remove_member`、`agent_session_start`、`team_appoint`、`team_dismiss`、`team_transfer` |
 | 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
+| 本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
 | 历史与证据 | `session_search`、`session_messages` |
 | 事项摘要 | `summary_search`、`summary_get`、`summary_context`、`summary_input`、`summary_submit` |
@@ -126,6 +127,20 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 桌面应用与 MCP 可同时使用同一 Home；桌面端通过已有数据库变更观察刷新。其他参数及业务语义见 [CLI 使用说明](cli.md)。
 
+## 本会话指令
+
+`session_permissions.own_schedules` 表示当前已核验会话能否管理自己的普通指令。写入应有用户授权。后端按本次身份确定归属，不能传目标会话或凭职位跨会话管理，心跳与全局模板单独管理。
+
+| 调用 | 用途 |
+| --- | --- |
+| `schedule_list {}` | 列出名称、频率、状态、下次执行时间和版本，省略正文 |
+| `schedule_get {id}` | 读取完整定义及版本 |
+| `schedule_create {name,description,frequency?}` | 创建指令，正文放在 `description`，省略频率时只手动触发 |
+| `schedule_update {id,revision,definition}` | 用完整定义替换，定义字段与创建相同 |
+| `schedule_control {id,revision,action}` | 用 `pause`、`resume`、`trigger` 或 `delete` 暂停、恢复、立即触发或删除 |
+
+[频率与触发规则](cli.md#本会话指令)与桌面端一致。更新和控制传入实际读到的版本，遇到 `revision_conflict` 先重读。写请求重试复用 `request_id`。旧连接器可[查询新增工具](#在原连接使用新增工具)。
+
 ## 会话控制与信箱
 
 活跃智能体无需入队或任职即可用 `agent_session_start` 指定自己的 ID 新建档案会话，或用 `session_resume {id}` 续接自己档案里其他未归档会话。续接使用 NoEnding 会话 ID。使用 `session_permissions` 查看本人新建权限 `agent_session_start`、本人续接权限 `own_session_resume` 和调度其他成员权限 `agent_session_start_others`。项目管理权限独立计算。
@@ -151,7 +166,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 读取不自动已读，标记使用实际读取到的版本，冲突后重读。会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。收件会话可用 `mailbox_read` 查询当前查阅状态。发送成功、已读与任务完成彼此独立。写请求复用 request_id；发送／标记回执不保存另一份正文。
 
-新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。用户在终端右侧栏发送消息时，直接提交正文而非写入信箱，可选排队发送或立即插队；手机端同样支持。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
+新信到达时，桌面可继续没有运行终端且支持 TUI 的收件会话。已有终端开启自动托管后，来信提醒和指令在空闲、上一轮完成或状态未知时排队提交。工作中或等待授权时暂缓来信提醒，失败或中断时解除托管。自动托管时，用户可在终端下方直接提交消息，可选排队发送或立即插队。手动接管时输入框隐藏。手机端也支持直接发送，消息不写入信箱。详见 [CLI 指南](cli.md#会话信箱)及 [NoEnding Skill 的信箱参考](../../src-tauri/skills/noending/references/mailbox.md)。
 
 ### macOS 和 Windows 系统终端中的会话
 

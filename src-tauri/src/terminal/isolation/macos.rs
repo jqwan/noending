@@ -384,6 +384,59 @@ fn link_login(
     Ok(())
 }
 
+// Pi checks its private bin directory before PATH. Snapshot only its search
+// tools so a download or replacement in one terminal cannot change the host.
+fn stage_pi_tools(source: &Path, tool_home: &Path) {
+    let Ok(bin) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(source.join("bin"))
+    else {
+        return;
+    };
+    let target = tool_home.join("bin");
+    let Ok(dir) = fs::create_dir(&target).and_then(|_| fs::File::open(&target)) else {
+        return;
+    };
+    for name in ["fd", "rg"] {
+        // The cache is optional. Leave missing tools to Pi's normal lookup.
+        let Ok(file) = open_child(&bin, name, libc::O_RDONLY | libc::O_NONBLOCK) else {
+            continue;
+        };
+        let Ok(meta) = file.metadata() else { continue };
+        let mode = meta.permissions().mode();
+        if !meta.is_file() || meta.len() == 0 || mode & 0o100 == 0 || mode & 0o6000 != 0 {
+            continue;
+        }
+        let slot = CString::new(name).unwrap();
+        // APFS shares the original data blocks until either copy changes.
+        if unsafe { libc::fclonefileat(file.as_raw_fd(), dir.as_raw_fd(), slot.as_ptr(), 0) } == 0 {
+            continue;
+        }
+        // Cross-volume launches need a real copy. Preserve extended attributes
+        // and never expose a partial executable to Pi.
+        let Ok(tmp) = tempfile::NamedTempFile::new_in(&target) else {
+            continue;
+        };
+        let copied = unsafe {
+            libc::fcopyfile(
+                file.as_raw_fd(),
+                tmp.as_file().as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
+            )
+        };
+        if copied == 0
+            && tmp
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(0o700))
+                .is_ok()
+        {
+            let _ = tmp.persist_noclobber(target.join(name));
+        }
+    }
+}
+
 // The temporary tool root carries trust and transcript selection. Resolve
 // existing user resources in place so updates are visible and no secrets or
 // extension trees are copied. File access still goes through the same policy.
@@ -438,11 +491,14 @@ fn link_tool_resources(
             tool_home,
             &["skills", "plugins", "commands", "agents", "CLAUDE.md"],
         ),
-        AgentTool::Pi => link(
-            &roots.pi,
-            tool_home,
-            &["skills", "extensions", "themes", "prompts"],
-        ),
+        AgentTool::Pi => {
+            stage_pi_tools(&roots.pi, tool_home);
+            link(
+                &roots.pi,
+                tool_home,
+                &["skills", "extensions", "themes", "prompts"],
+            )
+        }
         AgentTool::Antigravity => link(
             &roots.home,
             user_home,

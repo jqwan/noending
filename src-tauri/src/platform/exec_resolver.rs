@@ -22,6 +22,40 @@ pub struct AgentToolInstallation {
     pub version: Option<String>,
 }
 
+/// Resolve known npm launchers without passing caller text through cmd.exe.
+#[cfg(windows)]
+pub(crate) fn npm_entry(shim: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !shim.is_absolute() {
+        return None;
+    }
+    let dir = shim.parent()?;
+    let entries: &[&str] = match shim.file_name()?.to_str()?.to_ascii_lowercase().as_str() {
+        "codex.cmd" => &[r"node_modules\@openai\codex\bin\codex.js"],
+        "claude.cmd" => &[r"node_modules\@anthropic-ai\claude-code\cli.js"],
+        "pi.cmd" => &[
+            r"node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js",
+            r"node_modules\@earendil-works\pi-coding-agent\dist\cli.js",
+            r"node_modules\@mariozechner\pi-coding-agent\dist\bundle\cli.js",
+            r"node_modules\@mariozechner\pi-coding-agent\dist\cli.js",
+        ],
+        _ => return None,
+    };
+    let source = std::fs::read_to_string(shim).ok()?;
+    let entry = entries.iter().find(|file| {
+        source.contains(&format!(r#""%dp0%\{file}" %*"#)) && dir.join(file).is_file()
+    })?;
+    let local = dir.join("node.exe");
+    let node = if local.is_file() {
+        local
+    } else {
+        crate::platform::exec_resolver::resolve_executable("node")?
+    };
+    if !node.is_absolute() || !node.file_name()?.to_str()?.eq_ignore_ascii_case("node.exe") {
+        return None;
+    }
+    Some((node, dir.join(entry)))
+}
+
 /// Extra directories to probe beyond the inherited PATH, because GUI apps
 /// on macOS commonly miss homebrew / nvm / cargo locations.
 fn candidate_dirs() -> Vec<PathBuf> {

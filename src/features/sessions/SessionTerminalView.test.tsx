@@ -603,8 +603,7 @@ it("opens output locations in the bound project on each mount, and removes them 
   const view = renderView();
   await screen.findByRole("button", { name: "文件" });
   const original = FakeTerminal.last!;
-  const mailbox = screen.getByRole("textbox", { name: "发送消息" });
-  fireEvent.change(mailbox, { target: { value: "待发草稿" } });
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
   original.focus();
   const leaveTerminal = new KeyboardEvent("keydown", { key: "F6", cancelable: true });
   expect(original.keyHandler!(leaveTerminal)).toBe(false);
@@ -615,12 +614,16 @@ it("opens output locations in the bound project on each mount, and removes them 
   expect(original.written.some(chunk => new TextDecoder().decode(chunk as Uint8Array) === "still-streaming")).toBe(true);
   fireEvent.keyDown(screen.getByRole("region", { name: "预览内容" }), { key: "Escape" });
   expect(document.activeElement).toBe(original.textarea);
-  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("value", "待发草稿");
   view.unmount();
   expect(original.fileProvider).toBeNull();
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...await api.terminalNotifications("t-1"), managed: true, input_revision: 1 });
   renderView();
   await waitFor(() => expect(original.fileProvider).toBeTruthy());
+  const composer = await screen.findByRole("textbox", { name: "发送消息" });
+  fireEvent.change(composer, { target: { value: "待发草稿" } });
   await openDiagnostic("second.ts");
+  expect(screen.getByRole("textbox", { name: "发送消息" })).toBe(composer);
+  expect(composer).toHaveProperty("value", "待发草稿");
   expect(FakeTerminal.last).toBe(original);
   act(() => pushIdentity(null, 2));
   await waitFor(() => expect(screen.queryByRole("button", { name: "文件" })).toBeNull());
@@ -1006,12 +1009,18 @@ it("keeps a terminal usable when closing fails", async () => {
 });
 
 it("collapses the status sidebar without changing ownership or losing a composer draft", async () => {
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...await api.terminalNotifications("t-1"), managed: true });
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   const view = renderView();
   const input = await screen.findByRole("textbox", { name: "发送消息" });
+  const sidebar = screen.getByRole("complementary", { name: "终端详情栏" });
+  expect(within(sidebar).queryByRole("textbox", { name: "发送消息" })).toBeNull();
+  expect(within(sidebar).getByRole("button", { name: "写信" })).toBeTruthy();
   fireEvent.change(input, { target: { value: "keep this draft" } });
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.queryByRole("complementary", { name: "终端详情栏" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "发送消息" })).toBe(input);
+  expect(input).toHaveProperty("value", "keep this draft");
   expect(api.terminalSetManaged).not.toHaveBeenCalled();
   view.unmount();
   renderView();
@@ -1059,6 +1068,8 @@ it("managed terminals block user input but still answer terminal queries and res
   await waitFor(() => expect(api.terminalSetManaged).toHaveBeenLastCalledWith("t-1", 1, false));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "终端输入" })));
   expect(term.textarea.readOnly).toBe(false);
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
   act(() => FakeTerminal.last!.dataHandler("manual input"));
   expect(api.terminalInput).toHaveBeenCalledWith("t-1", "manual input", undefined, 2);
   vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, revision: 2, input_revision: 2, draft_revision: 1 });
@@ -1147,7 +1158,7 @@ it("remembers a successful draft opt-out across remounts but still blocks author
   expect(api.terminalSetManaged).toHaveBeenCalledWith("t-1", 1, true, 6);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
-it("restores managed focus routing after remount and keeps a collapsed sidebar from taking focus", async () => {
+it("keeps the managed composer focused and usable with the sidebar closed after remount", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   const base = { ...await api.terminalNotifications("t-1"), managed:true, active_terminal_id: "t-1" };
   vi.mocked(api.terminalNotifications).mockResolvedValue(base);
@@ -1161,12 +1172,32 @@ it("restores managed focus routing after remount and keeps a collapsed sidebar f
   expect(document.activeElement).toBe(input);
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   FakeTerminal.last!.focus();
-  expect(document.activeElement).not.toBe(input);
-  expect(document.activeElement).not.toBe(FakeTerminal.last!.textarea);
-  act(() => (vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, revision: 2, input_revision:2, managed:false }), eventHandlers.get("terminal-notifications-changed")?.({ payload: null })));
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value: "继续验证" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(input).toHaveProperty("value", ""));
+  expect(api.terminalSendMessage).toHaveBeenCalledWith("t-1", base.identity_revision, "继续验证", "queue");
+  await waitFor(() => expect(input).toHaveProperty("disabled", false));
+  fireEvent.change(input, { target: { value: "待发草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送模式：排队发送" }));
+  const switchMode = async (managed: boolean, revision: number) => {
+    vi.mocked(api.terminalNotifications).mockResolvedValue({ ...base, revision, input_revision: revision, managed });
+    await act(async () => { eventHandlers.get("terminal-notifications-changed")?.({ payload: null }); });
+  };
+  await switchMode(false, 2);
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "终端输入" })));
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "发送模式：立即插队" })).toBeNull();
+  await switchMode(true, 3);
+  const restored = await screen.findByRole("textbox", { name: "发送消息" });
+  expect(restored).toHaveProperty("value", "待发草稿");
+  expect(screen.getByRole("button", { name: "发送模式：立即插队" })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(restored));
+  expect(api.terminalSendMessage).toHaveBeenCalledTimes(1);
 });
-it("preserves an unsent sidebar draft when its Session gets a replacement terminal", async () => {
+it("preserves an unsent terminal draft when its Session gets a replacement terminal", async () => {
+  const base = await api.terminalNotifications("t-1");
+  vi.mocked(api.terminalNotifications).mockImplementation(async terminalId => ({ ...base, terminal_id: terminalId, managed: true }));
   vi.mocked(api.terminalAttach).mockImplementation(async id => snapshot({terminal_id:id}));
   const first=render(<SessionTerminalView terminalId="t-1" navigate={vi.fn()} />);
   const input=await screen.findByRole("textbox",{name:"发送消息"});
@@ -1195,20 +1226,20 @@ it("keeps the unread mailbox and its focus when returning before notification st
 
   expect(screen.getByRole("button", { name: "查看来信：待处理消息" })).toBeTruthy();
   expect(screen.queryByText("对话就绪后可以使用信箱。")).toBeNull();
-  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
   expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", true);
   const title = screen.getByRole("button", { name: "信箱（1）" });
   title.focus();
 
   await act(async () => { pending.resolve(confirmed); });
   expect(document.activeElement).toBe(title);
-  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
   expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", false);
 
   // A real unbind clears the old mailbox immediately and waits for confirmation.
   pushIdentity(null, 2);
   expect(screen.queryByRole("button", { name: "查看来信：待处理消息" })).toBeNull();
-  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
   const unbound = deferred<TerminalNotifications>();
   vi.mocked(api.terminalNotifications).mockReturnValue(unbound.promise);
   act(() => eventHandlers.get("terminal-notifications-changed")?.({ payload: null }));

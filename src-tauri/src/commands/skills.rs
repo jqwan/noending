@@ -627,6 +627,23 @@ mod tests {
 
     #[test]
     fn catalog_cache_reuses_the_scan_until_invalidated() {
+        // Other tests install bundled skills and invalidate this process-wide
+        // cache. Keep the two scans and the explicit invalidation in one child.
+        const CHILD: &str = "NE_TEST_SKILL_CACHE";
+        if std::env::var_os(CHILD).is_none() {
+            let case = "commands::skills::tests::catalog_cache_reuses_the_scan_until_invalidated";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", case, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
         let root =
             std::env::temp_dir().join(format!("noending-skill-cache-{}", uuid::Uuid::new_v4()));
         let home = root.join("home");

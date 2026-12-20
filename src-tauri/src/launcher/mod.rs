@@ -523,24 +523,23 @@ impl SessionLauncher {
                 let reservation = if let Some(expected) = embedded.reconnect {
                     embedded.registry.reserve_reconnect(expected, session_id)?
                 } else {
-                    embedded
-                        .registry
-                        .reserve_resume(session_id)
-                        .map_err(other)?
+                    embedded.registry.reserve_resume(session_id)?
                 };
                 // The embedded tool may use an isolated CODEX_HOME. Check
                 // the native writer again after reserving a new terminal.
                 if embedded.reconnect.is_none()
                     && crate::adapters::codex::inbox::loaded(&session)?.is_some()
                 {
-                    return Err(other(
+                    return Err(crate::error::AppError::SessionOccupied(
                         "该会话已在外部 Codex 中打开，请先在原处结束会话再续接",
                     ));
                 }
                 if embedded.reconnect.is_none()
                     && crate::adapters::antigravity::cli_writer_active(&session)?
                 {
-                    return Err(crate::error::AppError::AntigravityCliOccupied);
+                    return Err(crate::error::AppError::SessionOccupied(
+                        "该会话已在外部 Antigravity CLI 中打开，请先在原处结束会话再续接",
+                    ));
                 }
                 let outcome = (embedded.spawn)(
                     &cmd,

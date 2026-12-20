@@ -1,4 +1,4 @@
-import { DetailPanelBadge, DetailPanelFooter } from "../../components/DetailLayout";
+import { DetailPanelBadge } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
@@ -12,61 +12,48 @@ import { WorkspaceMailProvider } from "./WorkspaceMail";
 import { remoteOrigin } from "./mailboxOrigin";
 import type { Route } from "../../app/routes";
 
-export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, inputRef, navigate, live = true }: {
-  live?: boolean; terminalId: string; sessionId: string | null; notification: TerminalNotifications | null; error: string;
+type TerminalProps = {
+  terminalId: string;
+  sessionId: string | null;
+  notification: TerminalNotifications | null;
   refresh: () => Promise<void>;
-  inputRef?: RefObject<HTMLTextAreaElement>;
-  navigate: (route: Route) => void;
-}) {
-  const confirmedSession = notification?.session_id === session ? session : null;
-  const { page, error: listError, refresh: refreshMessages, more } = useMailboxMessages(session, "unread");
-  const [draft, setDraft] = useViewState(`mailbox.${session ?? terminalId}.draft`, "");
-  const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
-  const [editing, setEditing] = useState<{ message: MailboxMessage; text: string } | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
+};
+
+function useTerminalAction(refresh: TerminalProps["refresh"], refreshMessages?: () => Promise<unknown>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
-  useEffect(() => {
-    if (notification?.managed) { setEditing(null); setDeleting(null); }
-    if (page && editing && !page.items.some(m => m.id === editing.message.id && m.revision === editing.message.revision)) setEditing(null);
-    if (page && deleting && !page.items.some(m => m.id === deleting)) setDeleting(null);
-  }, [notification?.managed, page, editing, deleting]);
   const run = async (fn: () => Promise<unknown>) => {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
     try { await fn(); }
     catch (e) { setError(String(e)); }
-    finally { await Promise.allSettled([refresh(), refreshMessages()]); pending.current = false; setBusy(false); }
+    finally { await Promise.allSettled([refresh(), refreshMessages?.()]); pending.current = false; setBusy(false); }
   };
+  return { busy, error, run };
+}
+
+export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, navigate }: TerminalProps & {
+  error: string;
+  navigate: (route: Route) => void;
+}) {
+  const confirmedSession = notification?.session_id === session ? session : null;
+  const { page, error: listError, refresh: refreshMessages, more } = useMailboxMessages(session, "unread");
+  const { busy, error, run } = useTerminalAction(refresh, refreshMessages);
+  const [editing, setEditing] = useState<{ message: MailboxMessage; text: string } | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  useEffect(() => {
+    if (notification?.managed) { setEditing(null); setDeleting(null); }
+    if (page && editing && !page.items.some(m => m.id === editing.message.id && m.revision === editing.message.revision)) setEditing(null);
+    if (page && deleting && !page.items.some(m => m.id === deleting)) setDeleting(null);
+  }, [notification?.managed, page, editing, deleting]);
   const edit = (m: MailboxMessage, body: string | null) => run(async () => {
     if (!notification) return;
     await api.mailboxEdit(terminalId, notification.identity_revision, m.id, m.revision, body);
     setEditing(null); setDeleting(null);
   });
-  const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
-    if (!files.length) return;
-    event.preventDefault();
-    if (pending.current || !confirmedSession || !live) return;
-    const input = event.currentTarget, start = input.selectionStart, end = input.selectionEnd;
-    void run(async () => {
-      const paths: string[] = [];
-      for (const file of files) {
-        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) throw new Error("仅支持不超过 20 MiB 的 PNG、JPEG 和 WebP 图片");
-        const data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(new Error("读取图片失败")); reader.readAsDataURL(file);
-        });
-        paths.push(await api.terminalCacheImage(terminalId, { mime: file.type, data_base64: data }));
-      }
-      setDraft(current => `${current.slice(0, start)}${paths.join("\n")}${current.slice(end)}`);
-    });
-  };
   const managed = notification?.managed ?? false;
   const mutable = !!confirmedSession && !managed && !notification?.writing;
-  const canEdit = live && !!confirmedSession && !busy;
-  const canSend = canEdit && !notification?.writing;
-  const oversize = new TextEncoder().encode(draft).length > 16384;
   return <WorkspaceMailProvider session={confirmedSession} latest={page?.items[0]?.id}>
     <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.unread}）` : ""}</span></>} actions={<>
         <MailboxWriteButton sessionId={confirmedSession} disabled={busy} onSent={() => { void refreshMessages(); void refresh(); }} />
@@ -93,16 +80,53 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
     {page?.items.length === 0 && <p className="small muted">暂无未读来信</p>}
     {page?.next_cursor != null && <button className="btn small" onClick={() => void more()}>加载更多</button>}
     </div>
-    <DetailPanelFooter><form className="terminal-message-composer" onSubmit={e => {
+    </DetailSection>
+  </WorkspaceMailProvider>;
+}
+
+export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef }: TerminalProps & {
+  live: boolean;
+  inputRef?: RefObject<HTMLTextAreaElement>;
+}) {
+  const confirmedSession = notification?.session_id === session ? session : null;
+  const { busy, error, run } = useTerminalAction(refresh);
+  const [draft, setDraft] = useViewState(`mailbox.${session ?? terminalId}.draft`, "");
+  const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
+  // Keep the draft and delivery mode mounted while manual input owns the terminal.
+  if (!live || !notification?.managed) return null;
+
+  const canEdit = !!confirmedSession && !busy;
+  const canSend = canEdit && !notification.writing;
+  const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    if (!canEdit) return;
+    const input = event.currentTarget, start = input.selectionStart, end = input.selectionEnd;
+    void run(async () => {
+      const paths: string[] = [];
+      for (const file of files) {
+        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) throw new Error("仅支持不超过 20 MiB 的 PNG、JPEG 和 WebP 图片");
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(new Error("读取图片失败")); reader.readAsDataURL(file);
+        });
+        paths.push(await api.terminalCacheImage(terminalId, { mime: file.type, data_base64: data }));
+      }
+      setDraft(current => `${current.slice(0, start)}${paths.join("\n")}${current.slice(end)}`);
+    });
+  };
+  const oversize = new TextEncoder().encode(draft).length > 16384;
+  return <div className="terminal-message-bar">
+    <form className="terminal-message-composer" onSubmit={e => {
       e.preventDefault();
-      if (!canSend || !notification || oversize || !draft.trim()) return;
+      if (!canSend || oversize || !draft.trim()) return;
       const submitted = draft;
       void run(async () => {
         await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
         setDraft(current => current === submitted ? "" : current);
       });
     }}>
-      <textarea ref={inputRef} aria-label="发送消息" value={draft} disabled={!canEdit} rows={2}
+      <textarea ref={inputRef} aria-label="发送消息" value={draft} disabled={!canEdit} rows={1}
         onPaste={pasteImage} onChange={e => setDraft(e.target.value)} placeholder="给终端发消息…"
         aria-description="Enter 发送，Shift+Enter 换行"
         onKeyDown={e => {
@@ -110,11 +134,9 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
           e.preventDefault();
           if (!e.repeat) e.currentTarget.form?.requestSubmit();
         }} />
-      {oversize && <p className="small warning" role="alert">消息不得超过 16 KiB。</p>}
       <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
-        disableMode={!canEdit} disableSend={!canSend || oversize || !draft.trim()} desktop manualInput={!managed} />
-    </form></DetailPanelFooter>
-
-    </DetailSection>
-  </WorkspaceMailProvider>;
+        disableMode={!canEdit} disableSend={!canSend || oversize || !draft.trim()} desktop />
+      {(oversize || error) && <p className="small warning" role="alert">{oversize ? "消息不得超过 16 KiB。" : error}</p>}
+    </form>
+  </div>;
 }

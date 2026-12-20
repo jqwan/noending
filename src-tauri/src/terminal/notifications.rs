@@ -322,18 +322,39 @@ impl TerminalRegistry {
         session: &str,
         arrivals: Option<&[String]>,
     ) -> Result<Option<bool>> {
+        self.external_delivery(db, home, session, |writer| {
+            if let Some(ids) = arrivals {
+                return writer.remind_when_idle(db, session, || {
+                    allows_cold_wake(db, Some(home), session, ids)
+                });
+            }
+            writer.remind(db, session, || {
+                db.mailbox_unread(session).is_ok_and(|n| n > 0)
+            })?;
+            Ok(true)
+        })
+    }
+
+    /// Resolve the owner once for mail, scheduled prompts and heartbeats.
+    /// Hold the reservation through queue submission. Only None permits spawn.
+    pub(crate) fn external_delivery(
+        &self,
+        db: &Db,
+        home: &crate::workspace::home::NoEndingHome,
+        session: &str,
+        deliver: impl FnOnce(&crate::adapters::codex::inbox::Writer) -> Result<bool>,
+    ) -> Result<Option<bool>> {
         let row = db
             .get_session(session)?
-            .ok_or_else(|| other("收件会话不存在"))?;
-        // agy cannot accept a queued turn from a second process. Retain the
-        // pending batch for the owner's verified MCP calls until read or exit.
+            .ok_or_else(|| other("目标会话不存在"))?;
+        // agy cannot accept a queued turn from a second process. Wait for release.
         if crate::adapters::antigravity::cli_writer_active(&row)? {
             return Ok(Some(false));
         }
         let Some(writer) = crate::adapters::codex::inbox::loaded(&row)? else {
             return Ok(None);
         };
-        let _reservation = self.reserve_resume(session).map_err(other)?;
+        let _reservation = self.reserve_resume(session)?;
         crate::launcher::availability::validate_resume_session(&row)?;
         #[cfg(any(target_os = "macos", windows))]
         super::isolation::FileScope::resolve(
@@ -342,22 +363,12 @@ impl TerminalRegistry {
             std::path::Path::new(
                 row.cwd
                     .as_deref()
-                    .ok_or_else(|| other("收件会话缺少工作目录"))?,
+                    .ok_or_else(|| other("目标会话缺少工作目录"))?,
             ),
             Some(session),
             false,
         )?;
-        if let Some(ids) = arrivals {
-            return writer
-                .remind_when_idle(db, session, || {
-                    allows_cold_wake(db, Some(home), session, ids)
-                })
-                .map(Some);
-        }
-        writer.remind(db, session, || {
-            db.mailbox_unread(session).is_ok_and(|n| n > 0)
-        })?;
-        Ok(Some(true))
+        deliver(&writer).map(Some)
     }
 
     pub(crate) fn record_initial_reminder(&self, id: &str, session: &str, ids: &[String]) {
@@ -655,11 +666,13 @@ impl TerminalRegistry {
         db: &Db,
         terminal: &super::TerminalSummary,
         prompt: &str,
+        claim: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
-        self.write_reminder(
+        self.write_when_ready(
             db,
             &terminal.terminal_id,
             ReminderKind::Scheduled(terminal.identity_revision, prompt),
+            claim,
         )
         .map(|sent| sent.is_some())
     }
@@ -696,6 +709,16 @@ impl TerminalRegistry {
         db: &Db,
         id: &str,
         kind: ReminderKind<'_>,
+    ) -> Result<Option<Submission>> {
+        self.write_when_ready(db, id, kind, || Ok(()))
+    }
+
+    fn write_when_ready(
+        &self,
+        db: &Db,
+        id: &str,
+        kind: ReminderKind<'_>,
+        claim: impl FnOnce() -> Result<()>,
     ) -> Result<Option<Submission>> {
         let _permit = crate::background::begin_terminal(self.app.as_ref())?;
         // One local operation owns the writer; no lock is retained for a model response.
@@ -752,7 +775,9 @@ impl TerminalRegistry {
                     return Ok(None);
                 }
             }
-            if kind == ReminderKind::Automatic && r.notification.agy_paste_prefix.is_some() {
+            if matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
+                && r.notification.agy_paste_prefix.is_some()
+            {
                 // Keep this batch pending for the next mailbox pass.
                 return Ok(None);
             }
@@ -811,6 +836,9 @@ impl TerminalRegistry {
         }
         let key = messaging::submit_key(summary.agent, kind.delivery(), native_root.as_deref())
             .map_err(|e| other(e.message))?;
+        // Persist an automatic occurrence only after the readiness checks.
+        // Recheck the binding and draft after the database write.
+        claim()?;
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live

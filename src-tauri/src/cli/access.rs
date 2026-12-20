@@ -26,7 +26,7 @@ pub(crate) struct Access {
     // Task details, linked projects, appointments and extraction stay scoped.
     tasks: Ids,
     // Active sessions can browse all tasks, including archived ones.
-    pub(super) all_tasks: bool,
+    pub(crate) active_session: bool,
 }
 
 fn ids(conn: &Connection, sql: &str, bindings: impl Params) -> CliResult<Ids> {
@@ -59,7 +59,7 @@ impl Access {
             base_sessions: Ids::new(),
             readable_sessions: Ids::new(),
             tasks: Ids::new(),
-            all_tasks: active,
+            active_session: active,
         };
         for position in authority.positions {
             match (position.kind, position.target_id) {
@@ -171,7 +171,7 @@ impl Access {
         self.base_sessions.contains(id)
     }
     pub(crate) fn summary_read(&self, kind: Kind, id: &str) -> bool {
-        (kind == Kind::Task && self.all_tasks) || self.scoped_ids(kind).contains(id)
+        (kind == Kind::Task && self.active_session) || self.scoped_ids(kind).contains(id)
     }
     pub(super) fn scoped_ids(&self, kind: Kind) -> &Ids {
         match kind {

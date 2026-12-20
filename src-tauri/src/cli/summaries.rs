@@ -39,7 +39,7 @@ pub(super) fn page(
     use super::service::Kind;
     let allowed = serde_json::to_string(&json!({
         "project": access.scoped_ids(Kind::Project),
-        "all_tasks": access.all_tasks,
+        "all_tasks": access.active_session,
         "task": access.scoped_ids(Kind::Task),
         "session": access.scoped_ids(Kind::Session)
     }))?;

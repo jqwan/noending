@@ -211,7 +211,7 @@ fn zcode_connector_without_a_verified_launch_rejects_session_calls() {
     let fixture = Fixture::new();
     let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
     command.env("NOENDING_EXTERNAL_HOST", "zcode");
-    let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+    let mut client = Client::start(command);
     assert!(
         !fixture.home.db_path.exists(),
         "external connectors must not open or migrate SQLite"
@@ -275,7 +275,7 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
     for (host, invalid, valid) in cases {
         let mut command = fixture.command(env!("CARGO_BIN_EXE_ne"));
         command.env("NOENDING_EXTERNAL_HOST", host);
-        let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+        let mut client = Client::start(command);
         assert_eq!(
             client.call_with_meta("session_identity", json!({}), Some(invalid))["error"]["code"],
             "session_context_missing",
@@ -335,11 +335,10 @@ struct Client {
     serial: u32,
 }
 impl Client {
-    fn start(command: Command) -> Self {
-        Self::start_with_guidance(command, &["mailbox_read", "mailbox_send"])
-    }
-
-    fn start_with_guidance(mut command: Command, expected: &[&str]) -> Self {
+    fn start(mut command: Command) -> Self {
+        let external = command
+            .get_envs()
+            .any(|(key, value)| key == "NOENDING_EXTERNAL_HOST" && value.is_some());
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -379,8 +378,22 @@ impl Client {
         );
         assert_eq!(initialized["result"]["serverInfo"]["name"], "noending");
         let guidance = initialized["result"]["instructions"].as_str().unwrap();
-        for phrase in expected {
-            assert!(guidance.contains(phrase));
+        if external {
+            // Hosts can repeat these instructions for every tool they expose.
+            assert!(guidance.chars().count() <= 256, "{guidance}");
+            for phrase in [
+                "NoEnding",
+                "session_identity",
+                "appointments",
+                "user authorization",
+                "request_id",
+                "arguments",
+                "request_get",
+            ] {
+                assert!(guidance.contains(phrase), "missing {phrase}");
+            }
+        } else {
+            assert!(guidance.contains("mailbox_read") && guidance.contains("mailbox_send"));
         }
         client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         client
@@ -1337,6 +1350,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
         ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
         |ControlCommand::AgentSessionStatus{..}|ControlCommand::StartAgent(_)|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        ControlCommand::Schedule{verified_session,operation}=>Ok(json!({"owner":verified_session,"operation":operation,"run":noending_lib::storage::new_id()})),
         ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
@@ -1352,6 +1366,34 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         client.ok("session_terminals", json!({"session":"sender"}))["session"],
         "sender"
     );
+    // The scheduler gets the signed caller, and the same logical write
+    // through CLI and MCP must not result in a second call.
+    let created = client.ok(
+        "schedule_create",
+        json!({"name":"复核","description":"检查进展","request_id":"cross-schedule"}),
+    );
+    assert_eq!(created["owner"], "sender");
+    assert_eq!(created["operation"]["op"], "create");
+    let replay = support::command_as(env!("CARGO_BIN_EXE_ne"), "caller-terminal")
+        .env("NOENDING_HOME", &f.home.root)
+        .args([
+            "schedule",
+            "create",
+            "--name",
+            "复核",
+            "--message",
+            "检查进展",
+            "--request-id",
+            "cross-schedule",
+        ])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert!(replay.status.success(), "{response}");
+    let mut expected = created;
+    expected["request_id"] = json!("cross-schedule");
+    assert_eq!(response["data"], expected, "{response}");
+    assert_eq!(client.ok("schedule_list", json!({}))["owner"], "sender");
     let cwd = f.root.to_str().unwrap();
     let arguments = json!({
         "cwd": cwd,
@@ -2960,7 +3002,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
                 .arg("--home")
                 .arg(&home)
                 .args(["mcp", "serve"]);
-            Client::start_with_guidance(cmd, &["mailbox_peers"])
+            Client::start(cmd)
         })
         .collect();
     let meta = json!({"threadId":noending_lib::storage::new_id()});
@@ -3237,7 +3279,7 @@ fn legacy_launch_keys_and_matching_metadata_cannot_grant_macos_access() {
         command
             .env("NOENDING_EXTERNAL_HOST", agent.as_str())
             .env(key, "A".repeat(43));
-        let mut client = Client::start_with_guidance(command, &["NoEnding"]);
+        let mut client = Client::start(command);
         let status = host.desktop_launch_status(agent).unwrap();
         assert!(status.enabled);
         assert!(!status.connected);
@@ -4238,6 +4280,21 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
         let mut client = Client::start(command);
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
+        if external {
+            for (name, term) in [
+                ("mailbox_read", "sender_authority.assignment"),
+                ("mailbox_send", "task_id"),
+                ("mailbox_send", "mailbox_peers"),
+                ("mailbox_mark", "revision"),
+                ("team_appoint", "team_show"),
+            ] {
+                let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+                assert!(
+                    tool["description"].as_str().unwrap().contains(term),
+                    "{name} missing {term}"
+                );
+            }
+        }
         for tool in [
             "service_status",
             "service_start",

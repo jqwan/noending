@@ -59,8 +59,7 @@ impl Writer {
     fn check_source(&self, session: &Session) -> Result<PathBuf> {
         let id = self.thread.to_string();
         let root = self.root.canonicalize()?;
-        let mismatch =
-            || other("外部 Codex 占用了同名线程，但当前转录不一致。来信仍未读，请刷新会话");
+        let mismatch = || other("外部 Codex 占用了同名线程，但当前转录不一致。请刷新会话");
         if session.agent != AgentTool::Codex
             || session.is_archived()
             || session.root_native_session_id != id
@@ -83,7 +82,7 @@ impl Writer {
     fn current_source(&self, db: &Db, session: &str) -> Result<PathBuf> {
         let current = db
             .get_session(session)?
-            .ok_or_else(|| other("收件会话不存在"))?;
+            .ok_or_else(|| other("目标会话不存在"))?;
         self.check_source(&current)
     }
 
@@ -98,7 +97,7 @@ impl Writer {
             })
     }
 
-    fn program(&self, db: &Db) -> Result<PathBuf> {
+    fn program(&self, db: &Db) -> Result<Option<PathBuf>> {
         let configured = db
             .get_installation(AgentTool::Codex)?
             .map(|i| PathBuf::from(i.executable_path))
@@ -107,17 +106,15 @@ impl Writer {
             .or_else(|| exec_resolver::resolve_executable("codex"))
             .filter(|p| self.supports_queue(p))
         {
-            return Ok(cli);
+            return Ok(Some(cli));
         }
         #[cfg(target_os = "macos")]
         if let Some(cli) = crate::external_session::native_desktop::bundled_codex_cli()
             .filter(|p| self.supports_queue(p))
         {
-            return Ok(cli);
+            return Ok(Some(cli));
         }
-        Err(other(
-            "外部 Codex 正在使用此会话，未找到支持 queue 的 Codex。来信仍未读",
-        ))
+        Ok(None)
     }
 
     pub(crate) fn remind(
@@ -126,12 +123,14 @@ impl Writer {
         session: &str,
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<()> {
-        let cli = self.program(db)?;
+        let cli = self
+            .program(db)?
+            .ok_or_else(|| other("未找到支持 queue 的 Codex。来信仍未读"))?;
         self.current_source(db, session)?;
         if !still_eligible() {
             return Ok(());
         }
-        self.enqueue(&cli)
+        self.run_queue(&cli, None, None)
     }
 
     /// Only Ok(false) may be retried, after rediscovering the writer. Ok(true)
@@ -142,6 +141,27 @@ impl Writer {
         session: &str,
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<bool> {
+        self.queue_when_idle(db, session, None, still_eligible, || Ok(()))
+    }
+
+    pub(crate) fn schedule_when_idle(
+        &self,
+        db: &Db,
+        session: &str,
+        prompt: &str,
+        claim: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        self.queue_when_idle(db, session, Some(prompt), || true, claim)
+    }
+
+    fn queue_when_idle(
+        &self,
+        db: &Db,
+        session: &str,
+        prompt: Option<&str>,
+        still_eligible: impl FnOnce() -> bool,
+        claim: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
         let path = self.current_source(db, session)?;
         let source = StableFile::open(&path)?;
         if !held(&self.root, self.thread)? || !can_queue(&source, is_compressed(&path))? {
@@ -150,7 +170,13 @@ impl Writer {
 
         // The capability probe may take seconds. Recheck the arrival and
         // reject a changed head, archive, new turn or closed writer before queue.
-        let cli = self.program(db)?;
+        let Some(cli) = self.program(db)? else {
+            return if prompt.is_some() {
+                Ok(false)
+            } else {
+                Err(other("未找到支持 queue 的 Codex。来信仍未读"))
+            };
+        };
         if !still_eligible() {
             return Ok(true);
         }
@@ -160,38 +186,66 @@ impl Writer {
         {
             return Ok(false);
         }
-        self.enqueue(&cli)?;
+        // Never pass arbitrary text to a Windows batch script. Preserve the
+        // fixed notice for older CLI wrappers but defer unsupported schedules.
+        #[cfg(windows)]
+        let entry = if prompt.is_some()
+            && !cli
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            let Some(pair) = exec_resolver::npm_entry(&cli) else {
+                return Ok(false);
+            };
+            Some(pair)
+        } else {
+            None
+        };
+        claim()?;
+        // SQLite can have been busy. Recheck after recording the claim too.
+        if prompt.is_some()
+            && (self.current_source(db, session)? != path
+                || source.validate().is_err()
+                || !held(&self.root, self.thread)?)
+        {
+            return Ok(false);
+        }
+        #[cfg(windows)]
+        if let Some((node, script)) = entry {
+            self.run_queue(&node, Some(&script), prompt)?;
+            return Ok(true);
+        }
+        self.run_queue(&cli, None, prompt)?;
         Ok(true)
     }
 
-    fn enqueue(&self, cli: &Path) -> Result<()> {
+    fn run_queue(&self, cli: &Path, script: Option<&Path>, prompt: Option<&str>) -> Result<()> {
         let root = self
             .root
             .to_str()
             .ok_or_else(|| other("Codex 数据目录无效"))?;
         let id = self.thread.to_string();
-        // Queue only the fixed reminder. No --resume: if the writer closes
-        // during delivery the existing thread can consume it when reopened.
-        // Never retry a possibly accepted request or start a second process.
-        let result = exec_runner::run_with_env(
-            cli,
-            &[
-                "queue",
-                "--thread",
-                &id,
-                "--message",
-                INCOMING_MAIL_REMINDER,
-            ],
-            Some(&self.root),
-            8,
-            &[("CODEX_HOME", root)],
-        );
+        // Mail can only supply the fixed notice. No --resume and no second
+        // launch on an uncertain result, even if the owner exits mid-call.
+        let mut args = Vec::new();
+        if let Some(path) = script {
+            args.push(path.to_str().ok_or_else(|| other("Codex 启动路径无效"))?);
+        }
+        args.extend(["queue", "--thread", &id]);
+        let body = prompt.unwrap_or(INCOMING_MAIL_REMINDER);
+        let escaped;
+        if body.starts_with('-') {
+            escaped = format!("--message={body}");
+            args.push(&escaped);
+        } else {
+            args.extend(["--message", body]);
+        }
+        let result =
+            exec_runner::run_with_env(cli, &args, Some(&self.root), 8, &[("CODEX_HOME", root)]);
         match result {
             Ok(out) if out.success => Ok(()),
-            Ok(out) if out.exit_code.is_some() => {
-                Err(other("外部 Codex 未接受来信提醒，请在原会话查信"))
-            }
-            _ => Err(other("无法确认外部 Codex 是否已收到提醒，请在原会话查信")),
+            Ok(out) if out.exit_code.is_some() => Err(other("外部 Codex 未接受消息，请检查原会话")),
+            _ => Err(other("无法确认外部 Codex 是否已收到消息，请检查原会话")),
         }
     }
 }
@@ -419,13 +473,13 @@ exit /b 0
     }
 
     #[test]
-    fn external_mail_only_queues_a_fixed_notice_to_the_verified_writer() {
+    fn verified_writer_queues_only_the_notice_for_mail_and_full_text_for_schedules() {
         // Use a separate test process so other tests never see our CODEX_HOME.
         const CHILD: &str = "NE_TEST_CODEX_MAIL_FIXTURE";
         let Some(folder) = std::env::var_os(CHILD) else {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().canonicalize().unwrap();
-            let case = "adapters::codex::inbox::tests::external_mail_only_queues_a_fixed_notice_to_the_verified_writer";
+            let case = "adapters::codex::inbox::tests::verified_writer_queues_only_the_notice_for_mail_and_full_text_for_schedules";
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", case, "--nocapture"])
                 .env(CHILD, &root)
@@ -514,8 +568,86 @@ exit /b 0
         db.mailbox_send(&s, None, "different arrival").unwrap();
         // The original arrival was read. Do not use the unrelated unread count.
         assert!(deliver().unwrap());
-        assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 10);
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 10);
+        fs::remove_file(tool.join("reject")).unwrap();
+        fs::remove_file(&log).unwrap();
+        let reserved = std::cell::Cell::new(0);
+        let schedule = |text: &str| {
+            registry
+                .external_delivery(&db, &home, &s, |writer| {
+                    writer.schedule_when_idle(&db, &s, text, || {
+                        reserved.set(reserved.get() + 1);
+                        Ok(())
+                    })
+                })
+                .unwrap()
+        };
+        use std::io::Write;
+        let mark = |kind: &str| {
+            let mut file = File::options().append(true).open(&source).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"event_msg","payload":{"type":kind,"turn_id":"busy"}})
+            )
+            .unwrap();
+        };
+        let text = "【定时指令】\n\n检查 $HOME 和 '引号' & %PATH%";
+        mark("task_started");
+        assert_eq!(schedule(text), Some(false));
+        assert!(!log.exists());
+        assert_eq!(reserved.get(), 0);
+        mark("task_complete");
+        #[cfg(unix)]
+        {
+            assert_eq!(schedule(text), Some(true));
+            assert_eq!(schedule("【心跳】"), Some(true));
+            assert_eq!(reserved.get(), 2);
+            let entries = fs::read_to_string(&log).unwrap();
+            let request = |body: &str| format!("queue\n--thread\n{id}\n--message\n{body}\n");
+            assert_eq!(entries, request(text) + &request("【心跳】"));
+            // A new turn may have started during the SQLite claim itself.
+            let writer = loaded(&db.get_session(&s).unwrap().unwrap())
+                .unwrap()
+                .unwrap();
+            assert!(!writer
+                .schedule_when_idle(&db, &s, text, || {
+                    mark("task_started");
+                    Ok(())
+                })
+                .unwrap());
+            assert_eq!(fs::read_to_string(&log).unwrap(), entries);
+        }
+        #[cfg(windows)]
+        {
+            // No arbitrary prompt through a non-npm .cmd shim.
+            assert_eq!(schedule(text), Some(false));
+            assert!(!log.exists());
+            assert_eq!(reserved.get(), 0);
+            let js = root.join(r"node_modules\@openai\codex\bin\codex.js");
+            fs::create_dir_all(js.parent().unwrap()).unwrap();
+            fs::write(
+                &js,
+                "require('fs').writeFileSync('arguments',JSON.stringify(process.argv.slice(2)))",
+            )
+            .unwrap();
+            fs::write(
+                root.join("codex.cmd"),
+                r#"@echo off
+if "%~1"=="--help" (echo queue message&exit /b 0)
+"%_prog%" "%dp0%\node_modules\@openai\codex\bin\codex.js" %*"#,
+            )
+            .unwrap();
+            assert_eq!(schedule(text), Some(true));
+            assert_eq!(
+                serde_json::from_slice::<Vec<String>>(&fs::read(&log).unwrap()).unwrap(),
+                ["queue", "--thread", &id, "--message", text]
+            );
+        }
+        assert!(registry.for_session(&s).is_none());
         drop(held);
+        assert_eq!(schedule(text), None);
+
         assert!(!deliver().unwrap());
         assert!(launch()
             .unwrap_err()

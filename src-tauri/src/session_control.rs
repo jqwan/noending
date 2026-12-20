@@ -1,5 +1,6 @@
 //! Home-scoped desktop control. Data-only CLI/MCP commands remain standalone.
 pub(crate) mod terminal_rpc;
+pub use crate::schedules::api::ScheduleCommand;
 use crate::{
     agent_runtime::AgentRuntimeOverrides,
     cli::{receipts, service::Command, transport, CliError, CliResult},
@@ -154,6 +155,12 @@ pub enum ControlCommand {
     CallExternalSession {
         call: crate::external_session::Call,
     },
+    Schedule {
+        operation: ScheduleCommand,
+        // A caller cannot choose the target, even through raw session RPC.
+        #[serde(skip)]
+        verified_session: Option<String>,
+    },
     Start(StartSession),
     StartAgent(StartAgentSession),
     AgentSessionStatus {
@@ -167,7 +174,8 @@ impl ControlCommand {
     fn requires_session(&self) -> bool {
         matches!(
             self,
-            Self::Start(_)
+            Self::Schedule { .. }
+                | Self::Start(_)
                 | Self::StartAgent(_)
                 | Self::Resume { .. }
                 | Self::List { .. }
@@ -177,6 +185,9 @@ impl ControlCommand {
     }
 
     pub(crate) fn is_write(&self) -> bool {
+        if let Self::Schedule { operation, .. } = self {
+            return operation.is_write();
+        }
         !matches!(
             self,
             Self::List { .. }
@@ -870,6 +881,23 @@ pub(crate) fn dispatch_verified(
         }
         return Ok(json!({"session_id":session}));
     }
+    if let ControlCommand::Schedule {
+        verified_session,
+        operation,
+    } = &mut command
+    {
+        crate::schedules::api::require_active(&db.read(), session)?;
+        *verified_session = Some(session.to_owned());
+        if !operation.is_write() {
+            return run(command);
+        }
+        let id =
+            request_id.ok_or_else(|| CliError::new("invalid_arguments", "写入指令需要请求编号"))?;
+        let payload = serde_json::to_vec(&Command::SessionControl {
+            command: command.clone(),
+        })?;
+        return receipts::execute_for(home, id, Some(session), &payload, || run(command));
+    }
     let scope = crate::cli::access::Access::load(db, home, session)?;
     let payload = serde_json::to_vec(&Command::SessionControl {
         command: command.clone(),
@@ -1017,6 +1045,15 @@ pub(crate) fn dispatch(
     let registry = app.state::<crate::terminal::TerminalRegistry>();
     let state = app.state::<crate::commands::AppState>();
     match command {
+        ControlCommand::Schedule {
+            verified_session,
+            operation,
+        } => {
+            let session = verified_session
+                .as_deref()
+                .ok_or_else(crate::cli::access::denied)?;
+            crate::schedules::api::dispatch(app, session, operation)
+        }
         ControlCommand::Service {
             operation,
             instance_id,

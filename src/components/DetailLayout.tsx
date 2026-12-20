@@ -44,7 +44,6 @@ type Panel = {
 const PanelContext = createContext<Panel | null>(null);
 const SectionKindContext = createContext<string | null>(null);
 const BadgeContext = createContext<HTMLElement | null>(null);
-const FooterContext = createContext<HTMLElement | null>(null);
 const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 1000;
 const mainMinimum = 388;
 
@@ -170,7 +169,6 @@ function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNod
   const [retained, setRetained] = useState<FilePanelContext | null>(null);
   const [pathActions, setPathActions] = useState<HTMLSpanElement | null>(null);
   const [badge, setBadge] = useState<HTMLSpanElement | null>(null);
-  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (panel?.open && panel.files?.showing) panel.files.onVisible();
   }, [panel]);
@@ -185,7 +183,7 @@ function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNod
   // 收起只改变可见性。保留已打开的树和正文，换会话或换项目时立即释放。
   const mounted = context && (fileView || sameScope) ? context : connecting ? retained : null;
   if (mounted !== retained) setRetained(mounted);
-  // 分栏时把工具放进常驻标题栏。抽屉只移动工具，文件和输入表单始终留在原位置。
+  // 分栏时把工具放进常驻标题栏。抽屉只移动工具，文件始终留在原位置。
   const target = panel.open && !panel.drawer ? panel.heading : null;
   const tab = panel.kind === "terminal" ? "协作" : "资料";
   const tools = <div className="detail-panel-tools">
@@ -216,10 +214,9 @@ function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNod
     {mounted && <div className="detail-panel-file-view" hidden={!fileView}>
       <ProjectFilesPane {...mounted} request={files?.request} pathActions={fileView ? pathActions : null} />
     </div>}
-    <BadgeContext.Provider value={badge}><FooterContext.Provider value={footer}>
+    <BadgeContext.Provider value={badge}>
       <div className="detail-panel-scroll" hidden={fileView}><SectionKindContext.Provider value={panel.group}>{children}</SectionKindContext.Provider></div>
-      <div className="detail-panel-footer" hidden={fileView} ref={setFooter} />
-    </FooterContext.Provider></BadgeContext.Provider>
+    </BadgeContext.Provider>
   </aside></>;
 }
 
@@ -227,12 +224,6 @@ function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNod
 export function DetailPanelBadge({ children }: { children: ReactNode }) {
   const target = useContext(BadgeContext);
   return target ? createPortal(children, target) : null;
-}
-
-/** 保持表单状态由业务组件拥有，只把输入区显示在详情栏底部。 */
-export function DetailPanelFooter({ children }: { children: ReactNode }) {
-  const target = useContext(FooterContext);
-  return target ? createPortal(children, target) : <>{children}</>;
 }
 
 type SideContent = { panel: Panel; content: ReactNode; label?: string };

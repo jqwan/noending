@@ -1,4 +1,5 @@
 //! Scheduled prompts delivered to one existing, terminal-resumable session.
+pub(crate) mod api;
 mod worker;
 use crate::{
     commands::{run_on_blocking_worker, AppState},
@@ -6,15 +7,16 @@ use crate::{
     storage::Db,
 };
 use chrono::{Datelike, Days, Local, NaiveTime, TimeZone, Utc};
+use rmcp::schemars;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 pub(crate) use worker::Scheduler;
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Frequency {
+pub enum Frequency {
     Custom { rule: String, start: i64 },
     Once { at: i64 },
     Interval { minutes: u32 },
@@ -110,12 +112,13 @@ pub(crate) enum Definition {
     Heartbeat(HeartbeatDefinition),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PromptDefinition {
+pub struct PromptDefinition {
     pub(crate) name: String,
     pub(crate) description: String,
-    frequency: Option<Frequency>,
+    /// Omit for manual only. at/start are Unix seconds, time is local HH:MM, weekdays are 1 (Mon) to 7 (Sun).
+    pub(crate) frequency: Option<Frequency>,
 }
 
 impl PromptDefinition {
@@ -358,6 +361,19 @@ fn require_heartbeat_session(conn: &Connection, session: &str) -> Result<()> {
     Ok(())
 }
 
+fn active_session(conn: &Connection, session: &str) -> Result<bool> {
+    let active: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions s
+         LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
+         LEFT JOIN projects p ON p.id=a.project_id
+         WHERE s.id=?1 AND s.archived_at IS NULL
+           AND (a.agent_id IS NULL OR p.visibility='normal'))",
+        [session],
+        |r| r.get(0),
+    )?;
+    Ok(active)
+}
+
 fn require_terminal(db: &Db, session_id: &str) -> Result<()> {
     let states =
         crate::launcher::availability::terminal_resume_states(db, &[session_id.to_owned()])?;
@@ -379,7 +395,7 @@ fn write_schedule(
     definition: &Definition,
     enabled: bool,
     now: i64,
-) -> Result<()> {
+) -> Result<String> {
     if matches!(definition, Definition::Heartbeat(_)) {
         require_heartbeat_session(conn, session)?;
         if template.is_some() {
@@ -406,13 +422,15 @@ fn write_schedule(
             params![next, raw, template, id, session],
         )?;
         require_row(changed)?;
+        Ok(id.to_owned())
     } else {
+        let id = Uuid::new_v4().to_string();
         conn.execute(
             "INSERT INTO session_schedules(id,session_id,template_id,definition,next_at) VALUES (?,?,?,?,?)",
-            params![Uuid::new_v4().to_string(), session, template, raw, next],
+            params![id, session, template, raw, next],
         )?;
+        Ok(id)
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -456,6 +474,7 @@ pub(crate) async fn save_session_schedule(
             enabled,
             Utc::now().timestamp(),
         )
+        .map(|_| ())
     })
     .await?
 }

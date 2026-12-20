@@ -1,22 +1,19 @@
 ---
 name: noending
-description: 使用 NoEnding 查询工作区、确认团队成员身份、接续或移交事项、维护 personal/WORK.md、收发信、找回记忆和提取摘要。适用于心跳、来信提醒、团队调度、定时指令、协作邀请、后台管理与权限排查。
+description: NoEnding 工作区查询、身份与任命、来信提醒与回信、任务交接和进展、团队调度、心跳、定时指令、记忆和摘要。
 ---
 
-调用 NoEnding 时使用[接入规则](references/access.md)中的入口，按需核对[项目和会话身份](references/identity.md)。遵守用户的当前指令和持续授权。涉及团队分工时，[确认成员身份](references/agent.md#确认团队成员身份)并[核验交办范围](references/mailbox.md#核验交办范围)。普通开发请求不自动创建任务、发信或加入协作。
+遵守用户指令和持续授权。普通开发不自动建任务、发信或加入协作。用同一 Home 的 MCP 或[绑定 CLI](references/access.md)。业务逐次验权，拒绝或禁用即停。写入超时查回执，用原参数和请求号重试，版本冲突先重读。
 
-| 遇到的事 | 指引 |
-| --- | --- |
-| 查询或管理 NoEnding 后台、排查关窗后不可用 | [后台管理](references/access.md#后台管理) |
-| 核对内嵌、桌面或外部终端会话，排查权限 | [会话身份](references/identity.md)与[会话权限](references/agent.md#会话权限) |
-| 产品用法、工作区统计或项目现状 | [产品帮助与工作区查询](references/product.md) |
-| 回顾对话、核对决定或原话 | [找回记忆](references/memory.md) |
-| `【心跳】` | 按本人 `HEARTBEAT.md` 检查，[按职责复查](references/task.md#心跳按职责复查) |
-| 按当前职位或项目查任务 | [从当前任命接手任务](references/task.md#从当前任命接手任务) |
-| 接续工作、记录 `personal/WORK.md` 或移交 | [事项接手](references/task.md#事项接手) |
-| 判断是否在队、核对分工或收到 `【NoEnding · 团队调度】` | [确认团队成员身份](references/agent.md#确认团队成员身份)与[团队调度](references/agent.md#团队调度) |
-| 查询、创建或更名智能体、调度成员会话、按用户授权任免 | [智能体工具](references/agent.md) |
-| `【定时指令】` | 按标签下方的提示词处理。 |
-| `【来信提醒】` 或用户要求收发信 | [查信与回信](references/mailbox.md) |
-| 收到协作室邀请、在房间内分工或协调收尾 | [在协作室工作](references/collaboration.md) |
-| 整理摘要或收到 `--connection … extraction` | [整理摘要](references/extraction.md) |
+## 常用操作
+
+- SELF 取自本会话 `session_identity {}` 的 `session_id`，换会话重验。档案会话查任命时，用 `agent_self {}` 的 `id` 核对 `team_show {}` 的 `member_ids` 和 `positions[].members`，遵守 `guidelines`。
+- `【来信提醒】` 查 `mailbox_list {session:SELF,state:"unread"}`（DeepSeek Harness 省略 `session`）。无未读即止，有信按[收信与验权](references/mailbox.md#收到来信提醒)逐封处理。授权完整无需另查团队。
+- 查本人任务用 `object_list {kind:"task",assigned:true}`，按 `next_cursor` 续页。已知任务查 `object_get {kind:"task",id}`、`task_items {task:id}`。未归档任务追加进展用 `task_item_note {task:id,item_id,text}`，无需版本或署名。
+- 收到 `【定时指令】` 执行标签下的提示词。[管理本会话指令](references/product.md#本会话指令)与 ChatGPT 自动化分开。
+
+## 按需阅读
+
+- [身份、任命与权限](references/identity.md) · [智能体与任免](references/agent.md) · [【NoEnding · 团队调度】](references/agent.md#团队调度)
+- `【心跳】` 按本人 `HEARTBEAT.md` [复查](references/task.md#心跳按职责复查) · [任务与 `personal/WORK.md`](references/task.md) · [协作室](references/collaboration.md)
+- [产品帮助](references/product.md) · [后台](references/access.md#后台管理) · [找回记忆](references/memory.md) · [摘要与 `--connection … extraction`](references/extraction.md)

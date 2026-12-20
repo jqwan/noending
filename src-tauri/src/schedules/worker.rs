@@ -1,7 +1,7 @@
 use super::{require_heartbeat_session, require_terminal, Definition, Trigger};
 use crate::{
-    commands::{resume_in_background, AppState},
-    error::{other, Result},
+    commands::{noending_home, resume_in_background, AppState},
+    error::{other, AppError, Result},
     storage::Db,
     terminal::TerminalRegistry,
 };
@@ -55,15 +55,23 @@ impl Scheduler {
     }
 }
 
+enum Delivery {
+    Submitted,
+    Waiting(&'static str),
+}
+
 fn dispatch(
     app: &AppHandle,
     db: &Db,
     session: &str,
     definition: &Definition,
     trigger: Trigger,
-) -> Result<&'static str> {
+    claim: &mut dyn FnMut() -> Result<()>,
+) -> Result<Delivery> {
     let registry = app.state::<TerminalRegistry>();
-    require_terminal(db, session)?;
+    if !super::active_session(&db.read(), session)? {
+        return Err(other("会话或所属智能体已失效，无法触发指令"));
+    }
     if matches!(definition, Definition::Heartbeat(_)) {
         require_heartbeat_session(&db.read(), session)?;
     }
@@ -77,37 +85,111 @@ fn dispatch(
                 &prompt,
                 crate::terminal::messaging::MessageDelivery::Queue,
             )?;
-        } else if !registry.submit_scheduled_prompt(db, &terminal, &prompt)? {
-            return Ok("已跳过：会话忙碌或终端未托管");
+        } else if !registry.submit_scheduled_prompt(db, &terminal, &prompt, claim)? {
+            return Ok(Delivery::Waiting("等待投递：内嵌终端尚未空闲或未托管"));
         }
     } else {
-        resume_in_background(app, session, Some(&prompt))?;
+        let home = noending_home(app).ok_or_else(|| other("NoEnding Home 尚未初始化"))?;
+        match registry.external_delivery(db, &home, session, |writer| {
+            writer.schedule_when_idle(db, session, &prompt, &mut *claim)
+        })? {
+            Some(true) => (),
+            Some(false) => return Ok(Delivery::Waiting("等待投递：外部会话暂时无法接收指令")),
+            None => {
+                require_terminal(db, session)?;
+                claim()?;
+                resume_in_background(app, session, Some(&prompt))?;
+            }
+        }
     }
-    Ok("已投递")
+    Ok(Delivery::Submitted)
 }
 
-// Reserve before touching the terminal. A restart never replays a claimed occurrence.
-fn reserve(db: &Db, id: &str, now: i64) -> Result<Option<(String, Definition)>> {
-    db.tx(|tx| {
-        let mut st = tx.prepare(
-            "SELECT session_id,definition FROM session_schedules WHERE id=? AND next_at<=?",
+// Keep the original deadline durable while waiting. Claim only at the input
+// boundary, before an external queue, PTY write or cold launch can consume it.
+struct Due {
+    session: String,
+    raw: String,
+    at: i64,
+}
+
+impl Due {
+    fn load(db: &Db, id: &str, now: i64) -> Result<Option<Self>> {
+        Ok(db.read().query_row(
+            "SELECT session_id,definition,next_at FROM session_schedules WHERE id=? AND next_at<=?",
+            params![id,now],
+            |row| Ok(Self {session: row.get(0)?, raw: row.get(1)?, at: row.get(2)?}),
+        ).optional()?)
+    }
+
+    fn claim(&self, db: &Db, id: &str, now: i64, definition: &Definition) -> Result<()> {
+        let next = definition
+            .frequency()
+            .ok_or_else(|| other("该指令未设置定时触发"))?
+            .next(now)?;
+        let changed = db.write().execute(
+            "UPDATE session_schedules SET next_at=?,finished=?,last_at=?,last_result='已开始投递，结果待确认'
+             WHERE id=? AND session_id=? AND definition=? AND next_at=?",
+            params![next,next.is_none(),now,id,self.session,self.raw,self.at],
         )?;
-        let mut rows = st.query(params![id,now])?;
-        let Some(row) = rows.next()? else {return Ok(None)};
-        let session = row.get(0)?;
-        let definition: Definition = serde_json::from_str(&row.get::<_,String>(1)?)?;
-        let next = definition.frequency().ok_or_else(|| other("该指令未设置定时触发"))?.next(now)?;
-        let finished = next.is_none();
-        tx.execute(
-            "UPDATE session_schedules SET next_at=?,finished=?,last_at=?,last_result='已开始投递，结果待确认' WHERE id=?",
-            params![next, finished, now, id],
-        )?;
-        Ok(Some((session, definition)))
-    })
+        super::require_row(changed)
+    }
+
+    // Scheduler gate excludes concurrent edits. Only a definite pre-send
+    // refusal can restore a claim. A timeout or partial write stays consumed.
+    fn attempt(
+        &self,
+        db: &Db,
+        id: &str,
+        now: i64,
+        deliver: impl FnOnce(&Definition, &mut dyn FnMut() -> Result<()>) -> Result<Delivery>,
+    ) -> Result<bool> {
+        let definition = serde_json::from_str(&self.raw)?;
+        let mut claimed = false;
+        let result = deliver(&definition, &mut || {
+            self.claim(db, id, now, &definition)?;
+            claimed = true;
+            Ok(())
+        });
+        let result = match result {
+            Err(AppError::SessionOccupied(_)) => {
+                Ok(Delivery::Waiting("等待投递：会话正在启动或已被占用"))
+            }
+            Err(AppError::TerminalAwaitingIdentity) => {
+                Ok(Delivery::Waiting("等待投递：终端尚未完成会话核验"))
+            }
+            other => other,
+        };
+        let status = match result {
+            Ok(Delivery::Submitted) => "已投递".to_owned(),
+            Err(error) => format!("投递失败：{error}"),
+            Ok(Delivery::Waiting(reason)) => {
+                // Avoid rotating the CLI/MCP revision every poll. A claim may
+                // need undoing if ownership changed at the final write check.
+                let changed = db.write().execute(
+                    "UPDATE session_schedules SET next_at=?1,finished=0,last_at=?2,last_result=?3
+                 WHERE id=?4 AND session_id=?5 AND definition=?6 AND last_result IS NOT ?3
+                   AND ((?7 AND last_at=?2 AND last_result='已开始投递，结果待确认')
+                        OR (NOT ?7 AND next_at=?1))",
+                    params![self.at, now, reason, id, self.session, self.raw, claimed],
+                )?;
+                return Ok(changed > 0);
+            }
+        };
+        if !claimed {
+            // Invalid source, archived target or other permanent rejection.
+            self.claim(db, id, now, &definition)?;
+        }
+        save_result(db, id, now, &status)?;
+        Ok(true)
+    }
 }
 
 fn reserve_manual(db: &Db, session: &str, id: &str, now: i64) -> Result<Definition> {
     db.tx(|tx| {
+        if !super::active_session(tx,session)? {
+            return Err(other("会话或所属智能体已失效，无法触发指令"));
+        }
         let raw: String = tx.query_row(
             "SELECT definition FROM session_schedules WHERE id=? AND session_id=? AND json_extract(definition,'$.kind') IS NULL",
             params![id, session], |row| row.get(0),
@@ -121,19 +203,11 @@ fn reserve_manual(db: &Db, session: &str, id: &str, now: i64) -> Result<Definiti
     })
 }
 
-fn record_result(
-    app: &AppHandle,
-    db: &Db,
-    session: &str,
-    id: &str,
-    now: i64,
-    result: &str,
-) -> Result<()> {
+fn save_result(db: &Db, id: &str, now: i64, result: &str) -> Result<()> {
     db.write().execute(
         "UPDATE session_schedules SET last_result=? WHERE id=? AND last_at=?",
         params![result, id, now],
     )?;
-    let _ = app.emit("session-schedules-changed", session);
     Ok(())
 }
 
@@ -143,11 +217,15 @@ pub(super) fn trigger_prompt(app: &AppHandle, session: &str, id: &str) -> Result
     let now = Utc::now().timestamp();
     let _permit = crate::background::begin_terminal(Some(app))?;
     let definition = reserve_manual(db, session, id, now)?;
-    let result = match dispatch(app, db, session, &definition, Trigger::Manual) {
-        Ok(status) => status.to_owned(),
+    let result = match dispatch(app, db, session, &definition, Trigger::Manual, &mut || {
+        Ok(())
+    }) {
+        Ok(Delivery::Submitted) => "已投递".into(),
+        Ok(Delivery::Waiting(_)) => "投递失败：外部会话暂时无法接收指令，请稍后重试".into(),
         Err(error) => format!("投递失败：{error}"),
     };
-    record_result(app, db, session, id, now, &result)?;
+    save_result(db, id, now, &result)?;
+    let _ = app.emit("session-schedules-changed", session);
     Ok(result)
 }
 
@@ -164,34 +242,33 @@ fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let mut delivered = HashSet::new();
+    let mut attempted = HashSet::new();
     for (id, session) in rows {
         let _guard = gate.lock().map_err(|_| other("指令暂不可用"))?;
         if stop.load(Ordering::Acquire) {
             break;
         }
-        if delivered.contains(&session) {
+        if attempted.contains(&session) {
             continue;
         }
         let now = Utc::now().timestamp();
-        // Never consume a due occurrence while the service is draining.
         let _permit = crate::background::begin_terminal(Some(app))?;
-        let (session, definition) = match reserve(db, &id, now) {
-            Ok(Some(work)) => work,
-            Ok(None) => continue,
-            Err(error) => {
-                eprintln!("[session schedules] could not reserve {id}: {error}");
-                continue;
-            }
+        let Some(due) = Due::load(db, &id, now)? else {
+            continue;
         };
-        let result = match dispatch(app, db, &session, &definition, Trigger::Scheduled) {
-            Ok(status) => {
-                delivered.insert(session.clone());
-                status.to_owned()
+        if due.session != session {
+            continue;
+        }
+        attempted.insert(session.clone());
+        match due.attempt(db, &id, now, |definition, claim| {
+            dispatch(app, db, &session, definition, Trigger::Scheduled, claim)
+        }) {
+            Ok(true) => {
+                let _ = app.emit("session-schedules-changed", &session);
             }
-            Err(e) => format!("投递失败：{e}"),
-        };
-        record_result(app, db, &session, &id, now, &result)?;
+            Ok(false) => (),
+            Err(error) => eprintln!("[session schedules] could not deliver {id}: {error}"),
+        }
     }
     Ok(())
 }
@@ -204,6 +281,112 @@ mod tests {
         set_schedule_enabled, write_schedule, Definition, Frequency, PromptDefinition,
     };
     use chrono::{Local, TimeZone};
+
+    fn reserve(db: &Db, id: &str, now: i64) -> Result<Option<(String, Definition)>> {
+        let Some(due) = Due::load(db, id, now)? else {
+            return Ok(None);
+        };
+        let definition = serde_json::from_str(&due.raw)?;
+        due.claim(db, id, now, &definition)?;
+        Ok(Some((due.session, definition)))
+    }
+
+    fn pending(db: &Db, frequency: Frequency) -> String {
+        db.write().execute("INSERT OR IGNORE INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES ('s','codex','root','test','source')", []).unwrap();
+        write_schedule(
+            &db.write(),
+            "s",
+            None,
+            None,
+            &Definition::Prompt(PromptDefinition {
+                name: "检查".into(),
+                description: "正文".into(),
+                frequency: Some(frequency),
+            }),
+            true,
+            100,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn waiting_once_survives_restart_and_launch_race_but_never_replays_after_submission() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("db.sqlite");
+        let db = Db::open(&path).unwrap();
+        let id = pending(&db, Frequency::Once { at: 120 });
+        let due = Due::load(&db, &id, 120).unwrap().unwrap();
+        let wait = || Ok(Delivery::Waiting("等待投递：外部会话忙碌"));
+        assert!(due.attempt(&db, &id, 120, |_, _| wait()).unwrap());
+        assert!(!due.attempt(&db, &id, 135, |_, _| wait()).unwrap());
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        let rows = session_schedules(&db, "s").unwrap();
+        assert!(!rows[0].finished);
+        assert_eq!(rows[0].next_at, Some(120));
+        assert_eq!(rows[0].last_at, Some(120));
+        let due = Due::load(&db, &id, 150).unwrap().unwrap();
+        due.attempt(&db, &id, 150, |_, claim| {
+            claim()?;
+            assert!(Due::load(&db, &id, 150)?.is_none());
+            Err(AppError::SessionOccupied("external"))
+        })
+        .unwrap();
+        let due = Due::load(&db, &id, 165).unwrap().unwrap();
+        assert_eq!(due.at, 120);
+        due.attempt(&db, &id, 165, |definition, claim| {
+            assert_eq!(
+                definition.delivery_text(Trigger::Scheduled),
+                "【定时指令】\n\n正文"
+            );
+            claim()?;
+            Ok(Delivery::Submitted)
+        })
+        .unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(Due::load(&db, &id, 500).unwrap().is_none());
+        let rows = session_schedules(&db, "s").unwrap();
+        assert!(rows[0].finished);
+        assert_eq!(rows[0].last_result.as_deref(), Some("已投递"));
+    }
+
+    #[test]
+    fn pending_edits_cancel_stale_claims_and_uncertain_sends_are_not_retried() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("db.sqlite")).unwrap();
+        let id = pending(&db, Frequency::Once { at: 120 });
+        let due = Due::load(&db, &id, 120).unwrap().unwrap();
+        due.attempt(&db, &id, 120, |_, _| {
+            Err(AppError::TerminalAwaitingIdentity)
+        })
+        .unwrap();
+        set_schedule_enabled(&db.write(), "s", &id, false, 125).unwrap();
+        assert!(due
+            .claim(&db, &id, 130, &serde_json::from_str(&due.raw).unwrap())
+            .is_err());
+        assert!(Due::load(&db, &id, 130).unwrap().is_none());
+        let id = pending(&db, Frequency::Once { at: 130 });
+        let due = Due::load(&db, &id, 130).unwrap().unwrap();
+        due.attempt(&db, &id, 130, |_, claim| {
+            claim()?;
+            Err(AppError::AgentLaunchUncertain("timeout".into()))
+        })
+        .unwrap();
+        assert!(Due::load(&db, &id, 150).unwrap().is_none());
+
+        let id = pending(&db, Frequency::Interval { minutes: 1 });
+        let due = Due::load(&db, &id, 160).unwrap().unwrap();
+        due.attempt(&db, &id, 160, |_, _| Ok(Delivery::Waiting("等待投递")))
+            .unwrap();
+        due.attempt(&db, &id, 600, |_, claim| {
+            claim()?;
+            Ok(Delivery::Submitted)
+        })
+        .unwrap();
+        assert!(Due::load(&db, &id, 659).unwrap().is_none());
+        assert_eq!(Due::load(&db, &id, 660).unwrap().unwrap().at, 660);
+    }
 
     #[test]
     fn calendar_rules_use_local_time_and_stop_after_the_final_occurrence() {
@@ -481,6 +664,14 @@ mod tests {
             )
             .unwrap();
         db.tx(|tx| apply_template(tx, template, 320)).unwrap();
+        assert_eq!(state(), (None, false, Some(310)));
+        db.write()
+            .execute(
+                "UPDATE sessions SET archived_at=? WHERE id='s'",
+                [crate::storage::now()],
+            )
+            .unwrap();
+        assert!(reserve_manual(&db, "s", &id, 321).is_err());
         assert_eq!(state(), (None, false, Some(310)));
     }
 

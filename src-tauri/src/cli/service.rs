@@ -804,7 +804,7 @@ impl Service {
                 Ok(json!({"listening":false,"exit":code}))
             }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","room"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","sync","source","runtime","agent","request","session_control","mailbox","room","schedule"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -1194,7 +1194,7 @@ impl Service {
         };
         let access = self.access()?;
         let scoped = access.task_details(id);
-        access.require(scoped || access.all_tasks)?;
+        access.require(scoped || access.active_session)?;
         let task = {
             let conn = self.db.read();
             let tx = conn.unchecked_transaction()?;
@@ -1373,7 +1373,7 @@ impl Service {
             .transpose()?;
         filters.tool = parse_tool(filters.tool.take())?;
         let visible = access.scoped_ids(filters.kind);
-        let all_tasks = filters.kind == Kind::Task && access.all_tasks && !filters.assigned;
+        let all_tasks = filters.kind == Kind::Task && access.active_session && !filters.assigned;
         let objects = if filters.assigned {
             let mut assigned = match access.responsible_agent_id() {
                 Some(id) => crate::agent::responsibility_task_ids(&self.db, &self.home, id)?,

@@ -149,6 +149,30 @@
   width: 2px;
   height: 2px;
 }
+.terminal-message-bar {
+  flex: none;
+  min-width: 0;
+  max-height: 45%;
+  overflow: auto;
+  padding: var(--space-sm) var(--main-gutter, var(--space-lg)) var(--space-md);
+  container-type: inline-size;
+}
+.terminal-message-bar .terminal-message-composer {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.terminal-message-bar .terminal-message-composer textarea {
+  min-width: 0;
+  min-height: var(--control-height);
+  max-height: min(8lh, 20vh);
+}
+.terminal-message-bar .terminal-message-composer > :is(.terminal-message-help, [role="alert"]) {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 320px) {
+  .terminal-message-bar .terminal-message-composer { grid-template-columns: minmax(0, 1fr); }
+}
 .terminal-host {
   flex: 1;
   min-width: 0;

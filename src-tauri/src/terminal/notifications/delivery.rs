@@ -210,7 +210,7 @@ impl TerminalRegistry {
             // The launcher reports this before spawning, so retry is safe.
             let deferred = matches!(
                 result,
-                Ok(false) | Err(crate::error::AppError::AntigravityCliOccupied)
+                Ok(false) | Err(crate::error::AppError::SessionOccupied(_))
             );
             if !deferred {
                 let _pass = registry.mailbox_pass.lock().unwrap();

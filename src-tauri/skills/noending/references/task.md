@@ -2,19 +2,27 @@
 
 ## 接手已有工作
 
-用户给了任务 ID 就用该 ID 查任务和事项。只给了目标时，在相关项目里按标题、描述和本次范围定位。接续时找最近已确认的进展和未验收事项，背景不足可查协作摘要或[历史对话](memory.md)。分工按[当前协作](collaboration.md)核对。
+已知任务 ID 直接查，来信可从 `sender_authority.assignment` 取 `task_id` 和可选的 `item_id`。只给目标时按项目、标题、描述定位，查全时按 `next_cursor` 续页。
 
-任务描述概括「目标」和「现状」，用户明确调整目标时才扩大范围。当前工作归属不明确时，继续完成用户请求。任务写入只记录范围内的工作。更新现状时融合用户最新描述，保留仍有效的要求和验收边界。
+| 操作 | MCP | CLI |
+| --- | --- | --- |
+| 核对任务目标 | `object_get {kind:"task",id:T}` | `ne task show T` |
+| 核对原事项、最新进展与交接 | `task_items {task:T}` | `ne task item list T` |
+| 向未归档任务的已有事项追加进展 | `task_item_note {task:T,item_id:I,text:TEXT}` | `ne task item note T --item-id I --text TEXT` |
+
+T 是任务 ID，I 是事项 ID。已接手或完成的工作不重复启动。只追加接手情况、进展、证据或阻碍，无需 `revision` 或署名。没有对应事项时请负责人建立。结果不明先[查回执](access.md#业务查询与回执)，同一写入重试保持参数和请求号不变。
+
+需要背景时查[历史对话](memory.md)或[协作记录](collaboration.md)。跨轮接续或移交见[事项接手](#事项接手)。任务描述概括目标和现状，按用户要求调整范围，更新时保留最新约定与验收边界。归属不明时继续用户已明确的工作。
 
 ## 从当前任命接手任务
 
-1. [确认团队成员身份](agent.md#确认团队成员身份)和[当前任命](agent.md#核对团队任命)。担任项目负责人时，用项目席位的 `target_id` 查询 `ne task list --project PROJECT_ID`。默认查未归档任务，查历史可加 `--scope all`，按 `next_cursor` 续页。担任任务负责人时可直接用任务席位的 `target_id` 查任务。总负责人按本次约定的项目范围跟进。无任命时只按明确委托或已接受的事项跟进。
-2. 用 `ne task show TASK_ID` 和 `ne task item list TASK_ID` 核对目标、未验收事项和已确认进展。跨项目结果按任务 ID 去重，由同一位任务负责人统筹，各项目负责人协调本项目贡献。若席位空缺，沿用已有分工。用户指定的任务、交接来信或协作邀请都可作为入口。
-3. 按用户交办或已核对的职责安排会话工作，必要时明确委托哪段会话协调、处理范围和验收条件。执行后记录结果、验证证据和待处理事项。每项任务最多一位任务负责人。
+1. 要按职责找工作时，在档案会话[核对成员和任命](identity.md#确认团队成员身份)。已核验的具体交办直接按[交办范围](mailbox.md#核验交办范围)处理。
+2. 用 `object_list {kind:"task",assigned:true}` 或 `ne task list --assigned` 查本人负责的任务及所负责普通项目的关联任务。默认只列未归档任务，同一任务只列一次。单个项目用 `project` 或 `--project ID`，含归档用 `scope:"all"` 或 `--scope all`。任免或关联变化后重新查。
+3. 任务席位的 `target_id` 可直接用于上表。跨项目结果按任务 ID 去重，由任务负责人统筹，各项目负责人协调各自贡献。席位空缺时沿用已有分工。总负责人按本次约定的项目范围跟进，无任命时只按明确委托或已接受的事项跟进。
 
 ## 任务事项
 
-所有已核验的有效会话均可列出和统计任务，查看说明、事项，读取和搜索任务摘要，包括已归档任务。只有未归档任务可用 `ne task item note` 或 `task_item_note` 向已有事项追加进展、验证结果或阻碍。服务端自动标记调用会话。不要代填署名。没有对应事项时，请负责人建立。只记录适合执行者查阅的信息。
+所有已核验的有效会话均可列出和统计任务，查看说明、事项，读取和搜索任务摘要，包括已归档任务。追加进展由服务端标记调用会话。只记录适合执行者查阅的信息。
 
 查阅任务不会扩大项目、会话、文件、协作室或摘要更新权限。归档和恢复任务、修改目标、新建或整体编辑事项由总负责人、任务负责人或负责全部关联项目的项目负责人办理。
 
@@ -34,7 +42,7 @@
 
 按本人 `HEARTBEAT.md` 查信和[在办记录](#事项接手)。原会话仍在做、已暂停、已移交或状态不明时，不重复启动。仅接手事项不会使任务进入按任命查询的列表。
 
-涉及团队职责时[确认成员身份](agent.md#确认团队成员身份)并核对当前任命。未入队或无任命时无需巡查团队任务。总负责人关注遗漏、跨项目冲突和阻塞。项目或任务负责人用 `ne task list --assigned` 或 `object_list {kind:"task",assigned:true}` 查本人负责的任务和所负责普通项目的关联任务，默认仅未归档，同一任务只列一次。按 `next_cursor` 续页。任免或项目关联变化后重新查询。
+涉及团队职责时[按当前任命查任务](#从当前任命接手任务)。未入队或无任命时无需巡查团队任务，总负责人关注遗漏、跨项目冲突和阻塞。
 
 ## 定位与关系
 
@@ -42,7 +50,6 @@
 | --- | --- | --- |
 | 全部任务（含归档） | `ne task list --scope all` | `object_list {kind:"task",scope:"all"}` |
 | 任务摘要 | `ne task summary ID` | `summary_get {kind:"task",id}` |
-| 查询任务详情 | `ne task show ID` | `object_get {kind: "task", id}` |
 | 项目任务 | `ne task list --project ID --scope all` | `object_list {kind: "task", project, scope: "all"}` |
 | 任务关联项目 | `ne task project list ID` | `object_get {kind: "task", id}`，读取关联项目 |
 
@@ -64,9 +71,7 @@
 
 | 操作 | CLI | MCP |
 | --- | --- | --- |
-| 读取全部任务事项 | `ne task item list TASK_ID` | `task_items {task: TASK_ID}` |
 | 新增事项 | `ne task item create TASK_ID --file FILE` | `task_item_create {task: TASK_ID, content: {title, description?}}` |
-| 追加单条进展 | `ne task item note TASK_ID --item-id ITEM_ID --text TEXT` | `task_item_note {task: TASK_ID, item_id: ITEM_ID, text: TEXT}` |
 | 修改标题、要求或融合进展 | `ne task item update TASK_ID --item-id ITEM_ID --revision N --file FILE` | `task_item_update {task: TASK_ID, item_id, revision, patch: {title?, description?, details?}}` |
 
 CLI 的 `FILE` 为 UTF-8 JSON，结构与表中的 `content` 或 `patch` 一致。更新时省略字段可保留原值。

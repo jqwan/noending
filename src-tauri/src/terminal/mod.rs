@@ -371,27 +371,26 @@ impl TerminalRegistry {
     }
 
     /// Atomically reject both a live Resume and another pending spawn.
-    pub fn reserve_resume(
-        &self,
-        session_id: &str,
-    ) -> std::result::Result<ResumeReservation<'_>, String> {
+    pub fn reserve_resume(&self, session_id: &str) -> Result<ResumeReservation<'_>> {
         let mut reservations = self
             .resume_reservations
             .lock()
-            .map_err(|_| "terminal reservation lock poisoned".to_string())?;
+            .map_err(|_| other("terminal reservation lock poisoned"))?;
         let records = self
             .records
             .lock()
-            .map_err(|_| "terminal registry lock poisoned".to_string())?;
+            .map_err(|_| other("terminal registry lock poisoned"))?;
         let mut live = false;
         for record in records.values() {
             let record = record
                 .lock()
-                .map_err(|_| "terminal record lock poisoned".to_string())?;
+                .map_err(|_| other("terminal record lock poisoned"))?;
             live |= record.summary.live && record.summary.session_id.as_deref() == Some(session_id);
         }
         if reservations.contains(session_id) || live {
-            return Err("该会话已有运行中或正在启动的内嵌终端；等它退出后可以再次启动".into());
+            return Err(crate::error::AppError::SessionOccupied(
+                "该会话已有运行中或正在启动的内嵌终端；等它退出后可以再次启动",
+            ));
         }
         reservations.insert(session_id.to_string());
         Ok(ResumeReservation {
@@ -3703,7 +3702,7 @@ mod tests {
         let terminal = registry.for_session(&session).unwrap();
         let scheduled_prompt = "【定时指令】\n\n核对任务";
         assert!(!registry
-            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
+            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt, || Ok(()))
             .unwrap());
         registry
             .set_managed(&db, &id, terminal.identity_revision, true)
@@ -3731,7 +3730,7 @@ mod tests {
             let eligible = matches!(state, Unknown | Idle | Completed);
             assert_eq!(
                 registry
-                    .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
+                    .submit_scheduled_prompt(&db, &terminal, scheduled_prompt, || Ok(()))
                     .unwrap(),
                 eligible
             );
@@ -3752,7 +3751,7 @@ mod tests {
             .unwrap();
         assert!(registry.write(&id, "人工输入").is_ok());
         assert!(!registry
-            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt)
+            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt, || Ok(()))
             .unwrap());
     }
 
@@ -3816,7 +3815,7 @@ mod tests {
             registry.check_mailboxes(&db).unwrap();
             let terminal = registry.for_session(&session.id).unwrap();
             assert!(registry
-                .submit_scheduled_prompt(&db, &terminal, scheduled)
+                .submit_scheduled_prompt(&db, &terminal, scheduled, || Ok(()))
                 .unwrap());
             let exit = until("managed child exit", || {
                 registry.attach(&id).ok()?.summary.exit_code

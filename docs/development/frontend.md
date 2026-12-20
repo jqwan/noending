@@ -45,7 +45,7 @@
 | 错误反馈与空状态 | `Notice`、`EmptyState` |
 | 详情展示卡片 | `DetailSection`，标题、数量、状态与操作留在公共标题区 |
 | 详情列表与属性 | `DetailList`、`DetailListRow`、`DetailFields`、`common.Field` |
-| 双区详情、侧栏及固定输入 | `DetailPanelProvider`、`DetailLayout`、`DetailPanelFooter` |
+| 双区详情与侧栏 | `DetailPanelProvider`、`DetailLayout` |
 | 侧栏开关与宽度调整 | `PanelToggle`、`PanelResizer` |
 
 不在业务页手工拼接公共标题栏的布局或分隔线。属性字段沿用公共标签、字段值、复制按钮和间距；内容正文按语义使用普通文本、Markdown 或事项排版，不另造卡片外壳。
@@ -60,7 +60,7 @@
 
 列表路径用 `CompactPath`，属性路径全文换行；悬停、打开与复制始终使用完整路径，不从截断后的显示文字恢复路径。
 
-终端输入通过 `DetailPanelFooter` 固定在右栏底部。收起右栏不能销毁终端、丢失草稿或改变输入权限；终端尺寸应随可用空间更新。终端 TUI 的隐藏输入层与文档排版不套用应用控件样式。
+自动托管时，消息输入框固定在主区的终端下方，收起右栏或切换到文件时保持可见。手动接管或终端退出时隐藏整个输入区，保留草稿和发送模式。终端尺寸随可用空间更新。终端 TUI 的隐藏输入层与文档排版不套用应用控件样式。
 
 ## 跳转、加载与状态记忆
 

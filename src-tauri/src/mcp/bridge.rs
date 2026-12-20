@@ -195,6 +195,64 @@ mod tests {
     }
 
     #[test]
+    fn schedule_tools_have_the_same_scope_and_write_contract_on_older_connectors() {
+        use crate::session_control::ControlCommand;
+        let current = tools::catalog();
+        let mut old = tools::catalog();
+        old.retain(|s| !s.tool.name.starts_with("schedule_"));
+        let bridge = entries(&old);
+        let def = json!({"name":"检查","description":"回顾进展","frequency":{"kind":"daily","time":"08:00"}});
+        for (name, args, write) in [
+            ("schedule_list", json!({}), false),
+            ("schedule_get", json!({"id":"x"}), false),
+            ("schedule_create", def.clone(), true),
+            (
+                "schedule_update",
+                json!({"id":"x","revision":"rev","definition":def}),
+                true,
+            ),
+            (
+                "schedule_control",
+                json!({"id":"x","revision":"rev","action":"trigger"}),
+                true,
+            ),
+        ] {
+            let spec = current.iter().find(|s| s.tool.name == name).unwrap();
+            let (expected, direct_id) = spec.command(args.clone()).unwrap();
+            assert_eq!(direct_id.is_some(), write);
+            let mut forged = args.clone();
+            forged["session"] = json!("foreign");
+            assert!(spec.command(forged).is_err());
+            let via = if write {
+                "workspace_write"
+            } else {
+                "workspace_read"
+            };
+            let proxy = bridge.iter().find(|s| s.tool.name == via).unwrap();
+            let (call, id) = proxy
+                .command(json!({"name":name,"arguments":args}))
+                .unwrap();
+            let Command::Mcp { request } = call else {
+                panic!()
+            };
+            let Resolution::Operation(decoded) = request.resolve(id.as_deref()).unwrap() else {
+                panic!()
+            };
+            let wire = serde_json::to_value(decoded).unwrap();
+            assert_eq!(wire, serde_json::to_value(expected).unwrap());
+            assert!(matches!(
+                serde_json::from_value::<Command>(wire).unwrap(),
+                Command::SessionControl {
+                    command: ControlCommand::Schedule {
+                        verified_session: None,
+                        ..
+                    }
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn frozen_catalog_discovers_only_new_public_tools_and_preserves_their_contracts() {
         let mut old = tools::catalog();
         old.retain(|s| {

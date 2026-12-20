@@ -89,6 +89,21 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
   expect(api.saveScheduleTemplate).not.toHaveBeenCalled();
 });
 
+it("keeps an overdue instruction pausable and clears its waiting message on pause", async () => {
+  let next: number | null = 1700000000;
+  vi.mocked(api.listSessionSchedules).mockImplementation(async () => [{
+    id: "waiting", template_id: null, definition: { ...draft, frequency: { kind: "once", at: 1700000000 } },
+    next_at: next, last_at: 1700000001, last_result: "等待投递：外部会话暂时无法接收指令", finished: false,
+  }]);
+  vi.mocked(api.setSessionScheduleEnabled).mockImplementation(async () => { next = null; });
+  render(<SessionSchedules sessionId="s" />);
+  await screen.findByText(/等待投递/);
+  expect(screen.queryByText(/已结束|下次/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: `暂停${draft.name}` }));
+  await screen.findByText(/已暂停/);
+  expect(screen.queryByText(/等待投递/)).toBeNull();
+});
+
 it("toggles an instruction before its delete button without opening the editor", async () => {
   let row: SessionSchedule = {
     id: "instance", template_id: "template", definition: draft, next_at: 2000000000,

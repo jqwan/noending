@@ -65,7 +65,7 @@ impl From<crate::error::AppError> for CliError {
             AppError::Json(_) => "invalid_json",
             AppError::ContextUpdateFailed(_)
             | AppError::Other(_)
-            | AppError::AntigravityCliOccupied
+            | AppError::SessionOccupied(_)
             | AppError::TerminalAwaitingIdentity => "operation_rejected",
             AppError::AgentLaunchUncertain(_) => "delivery_uncertain",
         };

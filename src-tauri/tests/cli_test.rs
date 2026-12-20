@@ -1090,7 +1090,8 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
                 }),
             }
         }
-        ControlCommand::Resume { .. }
+        ControlCommand::Schedule { .. }
+        | ControlCommand::Resume { .. }
         | ControlCommand::AgentSessionStatus { .. }
         | ControlCommand::StartAgent(_)
         | ControlCommand::Handoff { .. }

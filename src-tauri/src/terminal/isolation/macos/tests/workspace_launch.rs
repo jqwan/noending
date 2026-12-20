@@ -283,6 +283,52 @@ fn codex_native_and_embedded_writers_contend_per_thread() {
 }
 
 #[test]
+fn pi_reuses_only_private_copies_of_cached_search_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let bin = host.pi.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["fd", "rg", "pi"] {
+        fs::write(bin.join(name), format!("#!/bin/sh\necho {name}\n")).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let launch = || {
+        let state = state_under(&root, AgentTool::Pi);
+        link_tool_resources(AgentTool::Pi, &host, &state.user_home, &state.tool_home).unwrap();
+        state
+    };
+    let first = launch();
+    let staged = first.tool_home.join("bin");
+    for name in ["fd", "rg"] {
+        let output = Command::new(staged.join(name)).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, format!("{name}\n").as_bytes());
+    }
+    assert!(!staged.join("pi").exists());
+    fs::write(staged.join("fd"), "changed").unwrap();
+    drop(first);
+    assert!(!staged.exists());
+    assert_eq!(
+        fs::read_to_string(bin.join("fd")).unwrap(),
+        "#!/bin/sh\necho fd\n"
+    );
+
+    fs::remove_file(bin.join("rg")).unwrap();
+    std::os::unix::fs::symlink(bin.join("pi"), bin.join("rg")).unwrap();
+    let next = launch();
+    assert!(next.tool_home.join("bin/fd").is_file());
+    assert!(!next.tool_home.join("bin/rg").exists());
+    drop(next);
+
+    fs::set_permissions(bin.join("fd"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(bin.join("rg")).unwrap();
+    let last = launch();
+    assert!(!last.tool_home.join("bin/fd").exists());
+    assert!(!last.tool_home.join("bin/rg").exists());
+}
+
+#[test]
 fn existing_user_resources_and_terminal_mcp_survive_trust_projection() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

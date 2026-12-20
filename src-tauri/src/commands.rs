@@ -375,7 +375,7 @@ pub async fn continue_session_desktop(
             let terminals = app.state::<crate::terminal::TerminalRegistry>();
             let _handoff = if agent == AgentTool::Codex {
                 terminals.bind_discovered(&state.db);
-                Some(terminals.reserve_resume(&session_id).map_err(other)?)
+                Some(terminals.reserve_resume(&session_id)?)
             } else {
                 None
             };

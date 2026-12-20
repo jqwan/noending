@@ -1393,3 +1393,89 @@ pub fn seed_summary(
     }
     Ok(summary)
 }
+
+#[test]
+fn schedule_cli_binds_the_verified_caller_and_replays_only_its_own_write() {
+    use crate::schedules::api::ScheduleCommand;
+    use crate::session_control::{dispatch_verified, ControlCommand};
+    let f = Fixture::new();
+    let actor = f.session();
+    let parse =
+        |args: &[&str]| arguments::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert!(parse(&["schedule", "list", "--session", "other"]).is_err());
+    assert!(parse(&[
+        "schedule",
+        "create",
+        "--name",
+        "a",
+        "--message",
+        "b",
+        "--at",
+        "08:00"
+    ])
+    .is_err());
+    let arguments::Invocation::Request {
+        command,
+        request_id,
+        ..
+    } = parse(&[
+        "schedule",
+        "create",
+        "--name",
+        "a",
+        "--message",
+        "b",
+        "--at",
+        "2030-01-01T08:00:00+08:00",
+        "--request-id",
+        "prompt-1",
+    ])
+    .unwrap()
+    else {
+        panic!()
+    };
+    let service::Command::ExecuteOnce { command, .. } = serde_json::from_value(command).unwrap()
+    else {
+        panic!()
+    };
+    let service::Command::SessionControl { command } = *command else {
+        panic!()
+    };
+    let calls = std::cell::Cell::new(0);
+    let submit = || {
+        dispatch_verified(
+            &f.home,
+            f.db(),
+            &actor,
+            command.clone(),
+            request_id.as_deref(),
+            |c| {
+                calls.set(calls.get() + 1);
+                let ControlCommand::Schedule {
+                    verified_session: Some(owner),
+                    operation: ScheduleCommand::Create(def),
+                } = c
+                else {
+                    panic!()
+                };
+                assert_eq!(owner, actor);
+                assert_eq!(
+                    def.frequency,
+                    Some(crate::schedules::Frequency::Once { at: 1893456000 })
+                );
+                Ok(json!({"created":true}))
+            },
+        )
+    };
+    assert_eq!(submit().unwrap(), json!({"created":true}));
+    assert_eq!(submit().unwrap(), json!({"created":true}));
+    assert_eq!(calls.get(), 1);
+    f.db()
+        .write()
+        .execute(
+            "UPDATE sessions SET archived_at=?1 WHERE id=?2",
+            rusqlite::params![now(), actor],
+        )
+        .unwrap();
+    assert_eq!(submit().unwrap_err().code, "permission_denied");
+}

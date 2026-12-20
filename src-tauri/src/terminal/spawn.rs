@@ -215,32 +215,7 @@ fn npm_multiline(cmd: &AgentToolCommand) -> Option<String> {
     if separator != "--" || !prompt.contains(['\r', '\n']) || !shim.is_absolute() {
         return None;
     }
-    let dir = shim.parent()?;
-    let entries: &[&str] = match shim.file_name()?.to_str()?.to_ascii_lowercase().as_str() {
-        "codex.cmd" => &[r"node_modules\@openai\codex\bin\codex.js"],
-        "claude.cmd" => &[r"node_modules\@anthropic-ai\claude-code\cli.js"],
-        "pi.cmd" => &[
-            r"node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js",
-            r"node_modules\@earendil-works\pi-coding-agent\dist\cli.js",
-            r"node_modules\@mariozechner\pi-coding-agent\dist\bundle\cli.js",
-            r"node_modules\@mariozechner\pi-coding-agent\dist\cli.js",
-        ],
-        _ => return None,
-    };
-    let source = std::fs::read_to_string(shim).ok()?;
-    let entry = entries.iter().find(|file| {
-        source.contains(&format!(r#""%dp0%\{file}" %*"#)) && dir.join(file).is_file()
-    })?;
-    let local = dir.join("node.exe");
-    let node = if local.is_file() {
-        local
-    } else {
-        crate::platform::exec_resolver::resolve_executable("node")?
-    };
-    if !node.is_absolute() || !node.file_name()?.to_str()?.eq_ignore_ascii_case("node.exe") {
-        return None;
-    }
-    let path = dir.join(entry);
+    let (node, path) = crate::platform::exec_resolver::npm_entry(shim)?;
     let args = std::iter::once(path.to_str()?)
         .chain(cmd.args.iter().map(String::as_str))
         .map(|value| {
