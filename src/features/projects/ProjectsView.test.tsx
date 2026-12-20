@@ -1,3 +1,6 @@
+import { createMemory } from "../../mobile/MobileApp";
+import { createMobileApi } from "../../mobile/api";
+import { LinkedProvider } from "../workspaces/linked";
 import { invalidateTargets, removedTargets } from "../../app/removedTargets";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
@@ -471,4 +474,25 @@ it("intersects complete lookup matches with project filters and preserves sortin
   expect(screen.queryByText("Healthy result")).toBeNull();
   expect(screen.queryByText("Archived result")).toBeNull();
   await waitFor(()=>expect(api.matchObjects).toHaveBeenCalledWith("project","result", ["late"]));
+});
+
+it("groups repository aliases in both board modes while keeping their original destinations", async () => {
+  const repository_key = "2".repeat(64);
+  vi.mocked(api.listProjectCards).mockResolvedValue([card({ repository_key })]);
+  const origin = "https://desk.test.ts.net";
+  const peer = createMobileApi(<T,>(path: string) => Promise.resolve((path === "/status"
+    ? { authorized: true, device_id: "peer" }
+    : path === "/projects" ? [{ id: "p-1", name: "别名", repository_key }] : []) as T), origin);
+  render(<LinkedProvider sources={[{ name: "desk", origin, api: peer, memory: createMemory() }]}>
+    <ProjectsView navigate={navigate} />
+  </LinkedProvider>);
+  await screen.findByText("别名");
+  for (const mode of ["卡片视图", "列表视图"]) {
+    fireEvent.click(screen.getByRole("button", { name: mode }));
+    const group = within(await screen.findByRole("region", { name: "NoEnding · 同一仓库" }));
+    fireEvent.click(group.getByText("别名"));
+    expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "project", id: "p-1", title: "别名" } });
+    fireEvent.click(group.getByText("NoEnding"));
+    expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p-1", initialTitle: "NoEnding" });
+  }
 });

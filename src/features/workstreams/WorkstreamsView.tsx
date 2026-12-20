@@ -1,3 +1,4 @@
+import { useRepositoryGroups } from "../workspaces/repositories";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
@@ -51,26 +52,27 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     if (action === "new") setCreatingWs(true);
   }, [action, actionSeq]);
 
+  const repositories = useRepositoryGroups(!archivedMode);
+  const selectedProject = repositories.key(projectId);
   const remoteProjects = useLinkedItems("project");
   const projectOptions = useMemo(() => {
     const projects = new Map<string, string>();
     for (const card of cards ?? []) {
       for (const project of card.projects) projects.set(project.id, project.name);
     }
-    if (!archivedMode) for (const p of remoteProjects) projects.set(p.ref_id, p.title + " · " + p.name);
-    return [...projects.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-Hans"));
-  }, [cards, archivedMode, remoteProjects]);
+    return repositories.options([...projects].map(([id, name]) => ({ id, name })), archivedMode ? [] : remoteProjects).sort((a, b) => a[1].localeCompare(b[1], "zh-Hans"));
+  }, [cards, archivedMode, remoteProjects, repositories]);
 
   const filtersActive =
     query.trim() !== "" || status !== "all" || projectId !== "all";
 
   const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
       .filter(c => status === "all" || c.status === status)
-      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status]);
+      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => repositories.key(p.id) === selectedProject))) ?? null, [cards, projectId, archivedMode, status, repositories, selectedProject]);
   const directory = useLinkedItems("workstream");
   const linked = archivedMode ? [] : directory.filter(item =>
-    (projectId === "all" || (projectId === "none" ? item.projects?.length === 0 : item.projects?.includes(projectId))) &&
-    (status === "all" || item.status === status) && matchesLinked(item, query));
+    (projectId === "all" || (projectId === "none" ? item.projects?.length === 0 : item.projects?.some(id => repositories.key(id) === selectedProject))) &&
+    (status === "all" || item.status === status) && matchesLinked(item, query, repositories));
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("workstream", query, cards, candidateIds);
   const list = useMemo(() => {
@@ -198,7 +200,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
               <div className="ws-control">
                 <span className="muted small">项目</span>
                 <CustomSelect
-                  value={projectId}
+                  value={selectedProject}
                   onChange={(val) => setProjectId(val)}
                   ariaLabel="全部项目"
                   options={[

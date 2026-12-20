@@ -1121,3 +1121,47 @@ it("separates local and linked pins and routes identical project and session IDs
   expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
   expect(api.continueSessionDesktop).not.toHaveBeenCalled();
 });
+
+it("interleaves a renamed repository across devices and requests stopped resume eligibility only on demand", async () => {
+  const repository_key = "a".repeat(64);
+  const local = session({ title: "本机中间", started_at: "2026-10-02T00:00:00Z" });
+  vi.mocked(api.listSessions).mockResolvedValue([local]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([projectCard({ kind: "git", repository_key })]);
+  const origin = "https://dev.lab.ts.net";
+  const read = vi.fn(async (path: string) => {
+    if (path === "/status") return { authorized: true, device_id: "test" };
+    if (path === "/projects") return [
+      { id: "other", name: "异名", repository_key },
+      { id: "p-1", name: "项目A", repository_key: "b".repeat(64) },
+      { id: "legacy", name: "项目A" },
+    ];
+    if (path.startsWith("/sessions?")) return [
+      { ...local, project_id: "other", title: "远程最新", live: false, can_resume: path.endsWith("resume=1"), started_at: "2026-10-03T00:00:00Z" },
+      { ...local, project_id: "other", id: "old", title: "远程最早", live: false, started_at: "2026-10-01T00:00:00Z" },
+      { ...local, id: "fork", title: "另一个库", live: true },
+      { ...local, id: "legacy", project_id: "legacy", title: "无仓库信息", live: false },
+    ];
+    return [];
+  });
+  const peer = createMobileApi(<T,>(path: string) => read(path) as Promise<T>, origin);
+  const navigate = vi.fn();
+  render(<LinkedProvider sources={[{ name: "dev", origin, api: peer, memory: createMemory() }]}>
+    <Sidebar route={{ view: "new-session" }} navigate={navigate} />
+  </LinkedProvider>);
+  await screen.findByText("远程最新");
+  await screen.findByText("本机中间");
+  expect(screen.getAllByText("项目A")).toHaveLength(3);
+  expect(screen.queryByText("异名")).toBeNull();
+  const rows = screen.getAllByRole("button", { name: /^(远程最新|本机中间|远程最早)$/ });
+  expect(rows.map(e => e.textContent)).toEqual(["远程最新", "本机中间", "远程最早"]);
+  expect(screen.getAllByLabelText("来自 dev")).toHaveLength(4);
+  expect(read).not.toHaveBeenCalledWith("/sessions?limit=100&resume=1");
+  fireEvent.click(screen.getByRole("button", { name: "筛选与排序会话" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "可终端继续" }));
+  await waitFor(() => expect(read).toHaveBeenCalledWith("/sessions?limit=100&resume=1"));
+  const remote = await screen.findByRole("button", { name: "远程最新" });
+  expect(screen.queryByText("远程最早")).toBeNull();
+  expect(screen.getByText("另一个库")).toBeTruthy();
+  fireEvent.click(remote);
+  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "远程最新" } });
+});

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLinked } from "../features/workspaces/linked";
+import { projectCards as sidebarProjects, repositoryGroups } from "../features/workspaces/repositories";
+import { useLinked, useLinkedResumeFilter } from "../features/workspaces/linked";
 import { api } from "../api";
 import { createLiveReadResource } from "../hooks/liveReadResource";
 import { useSessionTerminals } from "../features/sessions/useSessionTerminals";
@@ -69,9 +70,6 @@ export interface UseSidebarDataResult {
 const sidebarSessions = createLiveReadResource(() => api.listSessions(undefined, undefined, "all"), [
   { name: EVT_TERMINALS },
   { name: EVT_SYNCED, affects: event => affectsSidebar(event, "sessions") },
-]);
-const sidebarProjects = createLiveReadResource(() => api.listProjectCards(), [
-  { name: EVT_SYNCED, affects: event => affectsSidebar(event, "projects") },
 ]);
 const emptySessions: SessionListItem[] = [];
 const emptyProjects: ProjectCardData[] = [];
@@ -203,6 +201,8 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
   );
 
   const sources = useLinked();
+  useLinkedResumeFilter(enabled && filters.includes("canContinue") && !runningOnly);
+  const repositories = useMemo(() => repositoryGroups(projects, sources), [projects, sources]);
   const linked = useMemo(() => linkedSidebarRows(sources), [sources]);
   const allMergedSessions = useMemo(() => {
     return mergeSidebarSessions(sessions, terminals, [], sortBy, {}, linked);
@@ -227,7 +227,7 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
         ),
         groupBy,
         sortBy,
-        projectMap,
+        projectMap, repositories,
       );
       candidates = groups.flatMap((group) => {
         if (groupBy === "none") return group.sessions.slice(0, flatVisibleCount);
@@ -252,7 +252,7 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
     isSessionPinned,
     runningOnly,
     groupBy,
-    projectMap,
+    projectMap, repositories,
     flatVisibleCount,
     collapsedGroups,
     expandedGroupSessions,
@@ -274,9 +274,9 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
       ).filter((s) => !isSessionPinned(s) && (!runningOnly || s.linked?.live || s.terminals.some((t) => t.live))),
       groupBy,
       sortBy,
-      projectMap,
+      projectMap, repositories,
     ).filter((group) => group.sessions.length > 0);
-  }, [sessions, terminals, linked, filters, runningOnly, groupBy, sortBy, projectMap, isSessionPinned, resumeStates]);
+  }, [sessions, terminals, linked, filters, runningOnly, groupBy, sortBy, projectMap, repositories, isSessionPinned, resumeStates]);
 
   const collapseKey = useCallback((groupId: string) => `${groupBy}:${groupId}`, [groupBy]);
 

@@ -111,6 +111,31 @@ fn session_view(registry: &TerminalRegistry, row: &SessionListItem) -> Value {
         "live":terminal.is_some(), "activity":terminal.map(|x|x.activity)
     })
 }
+fn session_page(
+    db: &Db,
+    registry: &TerminalRegistry,
+    items: &[SessionListItem],
+    check_resume: bool,
+) -> CliResult<Value> {
+    // Only the desktop's continuable filter asks for this costlier check.
+    // Never send the raw error (which may include local paths).
+    let states = if check_resume {
+        let ids = items.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        crate::launcher::availability::terminal_resume_states(db, &ids).map_err(|_| rejected())?
+    } else {
+        HashMap::new()
+    };
+    Ok(json!(items
+        .iter()
+        .map(|row| {
+            let mut view = session_view(registry, row);
+            if let Some(state) = states.get(&row.id) {
+                view["can_resume"] = json!(state.available || view["live"] == true);
+            }
+            view
+        })
+        .collect::<Vec<_>>()))
+}
 fn validate_mail(body: &str) -> CliResult<()> {
     if body.trim().is_empty() || body.len() > 16_384 {
         Err(err("invalid_arguments", "来信正文需非空且不超过 16 KiB。"))
@@ -431,7 +456,12 @@ pub(super) fn dispatch(
             Ok(json!(live))
         }
         ("GET", ["sessions"]) => {
-            query_allowed(q, &["project_id", "limit", "offset"])?;
+            query_allowed(q, &["project_id", "limit", "offset", "resume"])?;
+            let check_resume = match q.get("resume").map(String::as_str) {
+                None => false,
+                Some("1") => true,
+                _ => return Err(invalid()),
+            };
             let items = db
                 .session_items_page(
                     SessionFilter {
@@ -443,10 +473,7 @@ pub(super) fn dispatch(
                     query_number(q, "offset", 0, i32::MAX as i64)?.unwrap_or_default() as usize,
                 )
                 .map_err(|_| rejected())?;
-            Ok(json!(items
-                .iter()
-                .map(|row| session_view(&registry, row))
-                .collect::<Vec<_>>()))
+            session_page(db, &registry, &items, check_resume)
         }
         ("GET", ["sessions", id]) => {
             query_allowed(q, &[])?;
@@ -527,7 +554,7 @@ pub(super) fn dispatch(
             Ok(json!(cards
                 .into_iter()
                 .filter(|p| p.visibility == "normal")
-                .map(|p| json!({"id":p.id,"name":p.name,"kind":p.kind,
+                .map(|p| json!({"id":p.id,"name":p.name,"kind":p.kind,"repository_key":p.repository_key,
                     "path_count":p.path_count,"missing_path_count":p.missing_path_count,
                     "last_activity_at":p.last_activity_at.unwrap_or(p.updated_at)}))
                 .collect::<Vec<_>>()))
@@ -778,6 +805,12 @@ mod tests {
             .unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, all[2].id);
+        let registry = TerminalRegistry::new(None);
+        let ordinary = session_page(&db, &registry, &page, false).unwrap();
+        assert!(ordinary[0].get("can_resume").is_none());
+        let filtered = session_page(&db, &registry, &page, true).unwrap();
+        assert_eq!(filtered[0]["can_resume"], false);
+        assert!(filtered[0].get("resume_reason").is_none());
         assert!(db
             .session_items_page(Default::default(), Some(2), 3)
             .unwrap()

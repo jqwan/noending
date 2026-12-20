@@ -1,0 +1,17 @@
+.repository-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: var(--space-sm);
+}
+.repository-group-cards {
+  gap: var(--space-xs);
+}
+.repository-group-cards > .ws-card {
+  min-height: unset;
+  flex: 1;
+}
+.repository-group-list > .linked-entry {
+  width: 100%;
+}

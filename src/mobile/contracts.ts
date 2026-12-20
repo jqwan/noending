@@ -4,7 +4,7 @@ export type ObjectKind = "session" | "agent" | "project" | "task";
 export type Agent = { id: string; name: string; specialty: string | null; project_id: string | null };
 export type Project = {
   id: string; name: string; kind?: string; last_activity_at?: string;
-  path_count?: number; missing_path_count?: number;
+  path_count?: number; missing_path_count?: number; repository_key?: string | null;
 };
 type TaskSummary = {
   status: string;
@@ -72,7 +72,7 @@ export interface MobileApi {
   requestAccess(): Promise<Status>;
   running?(): Promise<Session[]>;
   agents(): Promise<Agent[]>;
-  sessions(projectId?: string, offset?: number): Promise<Session[]>;
+  sessions(projectId?: string, offset?: number, resume?: boolean): Promise<Session[]>;
   session(id: string): Promise<Session>;
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
   mailbox(id: string, cursor?: number): Promise<LettersPage>;

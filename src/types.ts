@@ -100,6 +100,7 @@ export interface Project {
 
 /** list_project_cards 的一张卡片。诊断信息（uuid、git_id）留在 Detail。 */
 export interface ProjectCardData {
+  repository_key?: string | null;
   id: string;
   name: string;
   name_customized: boolean;

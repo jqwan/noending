@@ -1,4 +1,5 @@
 import { AGENT_TOOL_LABELS, type AgentTool, type TerminalSummary, type SessionListItem, type ProjectCardData, type TerminalResumeState } from "../types";
+import type { RepositoryGroups } from "../features/workspaces/repositories";
 import { linkedKey, type LinkedSource } from "../features/workspaces/linked";
 import { FORMAT_CAPS } from "../features/sessions/sessionFormats";
 import { terminalContinueState } from "../features/sessions/continueDesktop";
@@ -128,7 +129,7 @@ function isSessionTerminalContinuable(
 }
 
 export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at"> & {
-  linked?: { origin: string; name: string; id: string; project: string; live: boolean; activity: LinkedSource["sessions"][number]["activity"] };
+  linked?: { origin: string; name: string; id: string; project: string; live: boolean; canResume: boolean; activity: LinkedSource["sessions"][number]["activity"] };
   source_kind?: string;
   sessionId: string | null;
   terminals: TerminalSummary[];
@@ -148,7 +149,7 @@ export function linkedSidebarRows(sources: LinkedSource[]): SidebarSession[] {
       started_at: row.started_at, last_activity_at: row.last_activity_at,
       last_conversation_at: row.last_conversation_at ?? row.last_activity_at,
       activityAt: Date.parse(row.last_activity_at ?? "") || 0,
-      linked: { origin, name, id: row.id, live: row.live, activity: row.activity,
+      linked: { origin, name, id: row.id, live: row.live, canResume: row.can_resume === true && !row.archived_at, activity: row.activity,
         project: row.project_id ? names.get(row.project_id) ?? "未知项目" : "无项目" },
     }));
   });
@@ -212,7 +213,7 @@ export function mergeSidebarSessions(
     if (filterUnarchived && row.archived_at && !hasTerminal) {
       continue;
     }
-    if (filterCanContinue && !hasTerminal && (row.linked || !isSessionTerminalContinuable(row, resumeStates[row.id]))) {
+    if (filterCanContinue && !hasTerminal && (row.linked ? !row.linked.canResume : !isSessionTerminalContinuable(row, resumeStates[row.id]))) {
       continue;
     }
     result.push(row);
@@ -269,6 +270,7 @@ export function groupSidebarSessions(
   groupBy: SidebarGroupBy,
   sortBy: SidebarSortKey = "createdAt",
   projectMap: Map<string, ProjectCardData>,
+  repositories?: RepositoryGroups,
 ): SidebarSessionGroup[] {
   if (groupBy === "none") {
     const sorted = [...sessions].sort((a, b) => compareSidebarSessions(a, b, sortBy));
@@ -286,8 +288,12 @@ export function groupSidebarSessions(
     let groupId: string;
     let groupTitle: string;
 
+    const repository = groupBy === "project" && s.project_id ? repositories?.index.get(s.project_id) : undefined;
     if (groupBy === "project") {
-      if (s.linked && s.project_id) {
+      if (repository) {
+        groupId = repository.id;
+        groupTitle = repository.name;
+      } else if (s.linked && s.project_id) {
         groupId = s.project_id;
         groupTitle = s.linked.project;
       } else if (s.project_id && projectMap.has(s.project_id)) {
@@ -320,7 +326,7 @@ export function groupSidebarSessions(
       group = {
         id: groupId,
         title: groupTitle,
-        ...(groupBy === "project" && s.linked && { device: s.linked }),
+        ...(groupBy === "project" && !repository && s.linked && { device: s.linked }),
         latestTime: 0,
         sessions: [],
       };

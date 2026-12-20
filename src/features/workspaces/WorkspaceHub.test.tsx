@@ -264,6 +264,13 @@ it("keeps the first page if a peer has not upgraded to pagination", async () => 
     .mockRejectedValueOnce(new MobileError("未知参数", 400, "invalid_arguments"));
   expect(await sessionDirectory({ ...api, sessions }, () => false)).toHaveLength(100);
   expect(sessions).toHaveBeenCalledTimes(2);
+  sessions.mockReset().mockRejectedValueOnce(new MobileError("旧版不识别接续筛选", 400, "invalid_arguments"))
+    .mockResolvedValueOnce([s]);
+  expect(await sessionDirectory({ ...api, sessions }, () => false, true)).toEqual([s]);
+  expect(sessions.mock.calls).toEqual([[undefined, undefined, true], [undefined, undefined]]);
+  sessions.mockReset().mockRejectedValueOnce(new MobileError("撤权", 401, "unauthorized"));
+  await expect(sessionDirectory({ ...api, sessions }, () => false, true)).rejects.toThrow("撤权");
+  expect(sessions).toHaveBeenCalledTimes(1);
 });
 
 it("sorts peer and local cards together without merging identical IDs or changing local order", () => {

@@ -10,6 +10,15 @@ export type Source = { origin: string; name: string; api: MobileApi; memory: Wor
 type Directory = { sessions: Session[]; projects: Project[]; agents: Agent[]; tasks: Task[] };
 export type LinkedSource = Source & Directory & { state: Connection; grant?: string; access?: Status; onGrantChange?: () => void };
 const empty: Directory = { sessions: [], projects: [], agents: [], tasks: [] };
+const RequestResume = createContext<((enabled: boolean) => void) | null>(null);
+export function useLinkedResumeFilter(enabled: boolean) {
+  const request = useContext(RequestResume);
+  useEffect(() => {
+    if (!enabled || !request) return;
+    request(true);
+    return () => request(false);
+  }, [enabled, request]);
+}
 const Linked = createContext<LinkedSource[]>([]);
 export const useLinked = () => useContext(Linked);
 export const linkedKey = (origin: string, id: string) => JSON.stringify([origin, id]);
@@ -22,12 +31,17 @@ export function DeviceMark({ name, origin, compact }: Pick<Source, "name" | "ori
 }
 
 // Keep the previous server's first page usable until both computers update.
-export async function sessionDirectory(api: MobileApi, cancelled: () => boolean) {
+export async function sessionDirectory(api: MobileApi, cancelled: () => boolean, resume = false): Promise<Session[]> {
   const sessions = new Map<string, Session>();
   for (let offset = 0; !cancelled(); offset += 100) {
     let page: Session[];
-    try { page = await api.sessions(undefined, offset || undefined); }
+    try {
+      page = resume ? await api.sessions(undefined, offset || undefined, true)
+        : await api.sessions(undefined, offset || undefined);
+    }
     catch (error) {
+      if (resume && !offset && error instanceof MobileError && error.code === "invalid_arguments")
+        return sessionDirectory(api, cancelled, false);
       if (offset && error instanceof MobileError && error.code === "invalid_arguments") break;
       throw error;
     }
@@ -40,7 +54,7 @@ export async function sessionDirectory(api: MobileApi, cancelled: () => boolean)
 
 type Snapshot = { state: Connection; data: Directory; access?: Status; grant?: string };
 type Publish = (origin: string, value: Snapshot) => void;
-function Reader({ source, publish }: { source: Source; publish: Publish }) {
+function Reader({ source, publish, resume }: { source: Source; publish: Publish; resume: boolean }) {
   useEffect(() => {
     const { origin, api, memory } = source;
     let disposed = false;
@@ -73,7 +87,7 @@ function Reader({ source, publish }: { source: Source; publish: Publish }) {
         memory.grant = status.device_id;
         memory.intentKey = bound.workspaceKey;
         const [sessions, projects, agents, tasks] = await Promise.all([
-          sessionDirectory(bound, cancelled), bound.projects(), bound.agents(), bound.tasks(),
+          sessionDirectory(bound, cancelled, resume), bound.projects(), bound.agents(), bound.tasks(),
         ]);
         if (!cancelled() && memory.grant === status.device_id)
           publish(origin, { state: "online", grant: status.device_id, data: { sessions, projects, agents, tasks } });
@@ -97,11 +111,12 @@ function Reader({ source, publish }: { source: Source; publish: Publish }) {
       window.removeEventListener("pageshow", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [source, publish]);
+  }, [source, publish, resume]);
   return null;
 }
 
 export function LinkedProvider({ sources, children }: { sources: Source[]; children: ReactNode }) {
+  const [resume, setResume] = useState(false);
   const [snapshots, setSnapshots] = useState(new Map<string, Snapshot>());
   useEffect(() => {
     setSnapshots(prev => new Map([...prev].filter(([id]) => sources.some(source => source.origin === id))));
@@ -130,7 +145,7 @@ export function LinkedProvider({ sources, children }: { sources: Source[]; child
     return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, access: snapshot?.access, state: snapshot?.state ?? "checking" as const };
   }), [readers, snapshots]);
   return <Linked.Provider value={links}>
-    {sources.map(source => <Reader key={linkedKey(source.origin, String(generations.get(source.origin) ?? 0))} source={source} publish={publish} />)}
-    {children}
+    {sources.map(source => <Reader key={linkedKey(source.origin, String(generations.get(source.origin) ?? 0))} source={source} publish={publish} resume={resume} />)}
+    <RequestResume.Provider value={setResume}>{children}</RequestResume.Provider>
   </Linked.Provider>;
 }

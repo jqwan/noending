@@ -9,6 +9,7 @@ import { formatDateTime, sessionDisplayTitle } from "../features/sessions/sessio
 import type { Route } from "../app/routes";
 import type { MessageSearchHit, NavigationItem } from "../types";
 
+import { useRepositoryGroups } from "../features/workspaces/repositories";
 import { matchesLinked, useLinkedItems, type LinkedItem } from "../features/workspaces/LinkedItems";
 import { DeviceMark } from "../features/workspaces/linked";
 
@@ -93,8 +94,34 @@ export default function CommandPalette({ onClose, navigate, session }: {
   const busy = !waitingForQuery && !result && !failed;
   const showLoading = useLoadingDelay(busy, 300);
   const linked = useLinkedItems();
+  const repositories = useRepositoryGroups(mode === "objects");
   const items = result?.items.filter(item => !("kind" in item) || Object.prototype.hasOwnProperty.call(KINDS, item.kind)) ?? [];
-  if (result && mode === "objects") items.push(...linked.filter(item => matchesLinked(item, query)).slice(0, 50));
+  let morePeers = false;
+  if (result && mode === "objects") {
+    const term = query.trim().toLocaleLowerCase();
+    const matches = linked.filter(item => matchesLinked(item, query, repositories));
+    // The directory lists sessions first. A project name in every session's
+    // hint must not crowd the actual project out of the first page.
+    const rank = (item: LinkedItem) => {
+      if (item.route.target.id === term || item.title.toLocaleLowerCase() === term) return item.kind === "project" ? 0 : 1;
+      return item.kind === "project" ? 2 : 3;
+    };
+    if (term) matches.sort((a, b) => rank(a) - rank(b));
+    morePeers = matches.length > 50;
+    const peers = matches.slice(0, 50);
+    // A query using a remote project alias can also open its local counterpart.
+    const seen = new Set(items.flatMap(item => "kind" in item && item.kind === "project" ? [item.ref_id] : []));
+    for (const peer of peers) {
+      items.push(peer);
+      if (peer.kind !== "project" || !term) continue;
+      const group = repositories.index.get(peer.ref_id);
+      if (!group || !peer.title.toLocaleLowerCase().includes(term)) continue;
+      for (const member of group.members) if (!member.origin && !seen.has(member.id)) {
+        items.push({ kind: "project", ref_id: member.id, title: member.name, hint: "本机", archived: false, agent: null });
+        seen.add(member.id);
+      }
+    }
+  }
   const modes: SearchMode[] = sessionId ? ["history", "mailbox"] : ["objects", "history"];
   const title = sessionId ? "搜索当前会话" : "全局搜索";
   const terms = new Set([query, ...(query.match(/[\p{L}\p{N}]+/gu) ?? [])].map(normalizeMatch));
@@ -211,7 +238,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
       </div>
       {items.length > 0 && <div className="palette-footer">
         <span className="palette-shortcuts"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>Enter</kbd> 打开</span>
-        {result?.has_more && <span>{mode === "objects" ? "结果较多，请补充名称或目录，也可以输入完整 ID。" : `仅显示前 ${items.length} 条，可补充关键词。`}</span>}
+        {(result?.has_more || morePeers) && <span>{mode === "objects" ? "结果较多，请补充名称或目录，也可以输入完整 ID。" : `仅显示前 ${items.length} 条，可补充关键词。`}</span>}
       </div>}
     </Modal>
   );

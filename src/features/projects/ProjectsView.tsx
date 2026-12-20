@@ -1,3 +1,5 @@
+import { useRepositoryGroups } from "../workspaces/repositories";
+import "./repositoryGroups.css";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
@@ -196,6 +198,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
     if (agentOnly) return teamProjects ? scopedCards.filter(card => teamProjects.has(card.id)) : scopedCards;
     return scopedCards.filter(card => FILTERS[filter](card) && (kindFilter === "all" || card.kind === kindFilter));
   }, [scopedCards, agentOnly, teamProjects, filter, kindFilter]);
+  const repositories = useRepositoryGroups(!archivedMode && !agentOnly, cards ?? []);
   const directory = useLinkedItems(agentOnly ? "agent" : "project");
   const linked = archivedMode || (agentOnly && teamProjects !== undefined) ? [] : directory.filter(item => {
     if (!agentOnly) {
@@ -203,7 +206,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
       const missing = item.project?.missing_path_count;
       if (filter !== "all" && (missing === undefined || (filter === "ok") !== (missing === 0))) return false;
     }
-    return matchesLinked(item, query);
+    return matchesLinked(item, query, repositories);
   });
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("project", query, cards, candidateIds);
@@ -211,9 +214,26 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
     if (!candidates || search.pending || search.error) return null;
     const term = query.trim().toLocaleLowerCase();
     return candidates
-      .filter(c => !search.ids || search.ids.has(c.id) || agentDetails?.get(c.id)?.profile.specialty?.toLocaleLowerCase().includes(term));
-  }, [candidates, search, query, agentDetails]);
+      .filter(c => !search.ids || search.ids.has(c.id) || repositories.aliases(c.id).toLocaleLowerCase().includes(term) || agentDetails?.get(c.id)?.profile.specialty?.toLocaleLowerCase().includes(term));
+  }, [candidates, search, query, agentDetails, repositories]);
   const rows = boardRows(list, linked, sort);
+  // Keep the board sort position of the first matching row. The separate
+  // buttons inside each group retain their own device and lifecycle actions.
+  function renderGroups(render: (row: typeof rows[number]) => React.ReactNode) {
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = repositories.key("route" in row ? row.ref_id : row.id);
+      const members = groups.get(key) ?? [];
+      members.push(row);
+      groups.set(key, members);
+    }
+    return [...groups].map(([key, members]) => members.length === 1 ? render(members[0]) : (
+      <section className={`repository-group repository-group-${viewMode}`} key={key}
+        aria-label={repositories.index.get(key)?.name + " · 同一仓库"}>
+        {members.map(render)}
+      </section>
+    ));
+  }
 
   const handleDeleteTarget = async (p: LifecycleProject) => {
     if (deleteBusy) return;
@@ -381,7 +401,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
 
         {viewMode === "cards" ? (
           <div className="ws-grid board-grid">
-            {rows.map(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
+            {renderGroups(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
               <ProjectCard
                 key={c.id}
                 card={c}
@@ -396,7 +416,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
           </div>
         ) : (
           <div className="project-list">
-            {rows.map(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
+            {renderGroups(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
               <article className="project-list-row" key={`list-${c.id}`}>
                 <button
                   type="button"

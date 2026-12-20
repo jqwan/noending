@@ -1,3 +1,8 @@
+import { createMemory } from "../../mobile/MobileApp";
+import { createMobileApi } from "../../mobile/api";
+import { LinkedProvider } from "../workspaces/linked";
+import CommandPalette from "../../components/CommandPalette";
+import { clearReadResources } from "../../hooks/readResource";
 import { invalidateTargets, removedTargets } from "../../app/removedTargets";
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -12,7 +17,7 @@ vi.mock("../../api", () => ({
   api: { matchObjects: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     listSessions: vi.fn(),
-    listProjects: vi.fn(),
+    listProjects: vi.fn(), listProjectCards: vi.fn(), lookupNavigation: vi.fn(),
     listIngestSources: vi.fn(),
     archiveSession: vi.fn(),
     restoreSession: vi.fn(),
@@ -66,6 +71,7 @@ beforeEach(() => {
   Object.values(removedTargets).forEach(ids => ids.clear());
   navigate.mockClear();
   vi.mocked(api.matchObjects).mockReset().mockResolvedValue([]);
+  clearReadResources();
   clearSessionsCache();
   viewState.clear(); localStorage.clear();
   vi.mocked(api.listSessions).mockReset();
@@ -147,4 +153,36 @@ it("matches all session identities before the visible card limit", async () => {
   await screen.findByText("Session 124");
   expect(screen.queryByText("Session 0")).toBeNull();
   expect(api.matchObjects).toHaveBeenCalledWith("session","native-id", sessions.map(session => session.id));
+});
+
+it("filters both workspaces by one repository and searches aliases without losing device routing", async () => {
+  const origin = "https://dev.test.ts.net";
+  const project = { id: "p1", name: "本机工程", git_id: "git", name_customized: true, visibility: "normal" as const,
+    created_at: "", updated_at: "", repository_key: "f".repeat(64) };
+  vi.mocked(api.listProjects).mockResolvedValue([project]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([{ ...project, kind: "git", path_count: 1, missing_path_count: 0,
+    workstream_count: 0, session_count: 1, representative_paths: [], search_paths: [], last_activity_at: null }]);
+  vi.mocked(api.listSessions).mockResolvedValue([session({ title: "本机代码", project_id: "p1", workspace_path_id: "w" })]);
+  vi.mocked(api.lookupNavigation).mockResolvedValue({ items: [], has_more: false });
+  const peer = createMobileApi(<T,>(path: string) => Promise.resolve((path === "/status" ? { authorized: true, device_id: "grant" }
+    : path === "/projects" ? [{ id: "p2", name: "远端别名", repository_key: project.repository_key }, { id: "p1", name: "其他" }]
+    : path.startsWith("/sessions?") ? [{ id: "s1", title: "远程代码", project_id: "p2", live: false, agent: "codex" },
+      ...Array.from({ length: 50 }, (_, i) => ({ id: "s-" + i, title: "任务" + i, project_id: "p2", live: false, agent: "codex" })),
+      { id: "other", title: "不相关", project_id: "p1", live: false, agent: "codex" }] : []) as T), origin);
+  const sources = [{ name: "dev", origin, api: peer, memory: createMemory() }];
+  const board = render(<LinkedProvider sources={sources}><SessionsView navigate={navigate} /></LinkedProvider>);
+  await screen.findByText("不相关");
+  fireEvent.click(screen.getByRole("button", { name: /^全部项目/ }));
+  fireEvent.click(await screen.findByRole("option", { name: "本机工程 / 远端别名" }));
+  expect(screen.queryByText("不相关")).toBeNull();
+  expect(screen.getByText("本机代码")).toBeTruthy();
+  expect(screen.getByText("远程代码")).toBeTruthy();
+  board.rerender(<LinkedProvider sources={sources}><CommandPalette navigate={navigate} onClose={vi.fn()} /></LinkedProvider>);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "远端别名" } });
+  await screen.findByRole("option", { name: /本机工程/ });
+  expect(screen.getByRole("option", { name: /远端别名.*项目/ })).toBeTruthy();
+  expect(screen.getByText(/结果较多/)).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "本机工程" } });
+  fireEvent.click(await screen.findByRole("option", { name: /远程代码/ }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "session", id: "s1", title: "远程代码" } });
 });
