@@ -53,7 +53,14 @@ pub(crate) fn npm_entry(shim: &Path) -> Option<(PathBuf, PathBuf)> {
     if !node.is_absolute() || !node.file_name()?.to_str()?.eq_ignore_ascii_case("node.exe") {
         return None;
     }
-    Some((node, dir.join(entry)))
+    // Node can reject verbatim Windows script paths with EISDIR on the drive.
+    // Only hand off the ordinary spelling if it resolves to the same file.
+    let script = dir.join(entry);
+    let plain = crate::platform::paths::normalize_external_path(&script);
+    if plain != script && plain.canonicalize().ok()? != script.canonicalize().ok()? {
+        return None;
+    }
+    Some((node, plain))
 }
 
 /// Extra directories to probe beyond the inherited PATH, because GUI apps
