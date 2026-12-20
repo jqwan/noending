@@ -15,6 +15,13 @@ pub(crate) struct Agent {
 }
 
 #[derive(Serialize)]
+pub(crate) struct DirectoryEntry {
+    #[serde(flatten)]
+    pub agent: Agent,
+    pub specialty: String,
+}
+
+#[derive(Serialize)]
 pub(crate) struct TeamAgent {
     #[serde(flatten)]
     pub agent: Agent,
@@ -27,7 +34,6 @@ pub(crate) struct TeamAgent {
 pub struct AgentBoardProfile {
     pub id: uuid::Uuid,
     pub project_id: String,
-    pub intro: String,
     pub specialty: String,
     pub warning: Option<String>,
 }
@@ -36,11 +42,9 @@ pub struct AgentBoardProfile {
 pub(crate) struct AgentCard {
     #[serde(flatten)]
     pub agent: Agent,
-    pub intro: String,
     pub specialty: String,
     pub revision: Option<String>,
     pub contacts: Vec<CardContact>,
-    pub positions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -50,6 +54,7 @@ pub struct CardContact {
     pub session_id: String,
     /// Short public name, not the private conversation title.
     pub label: String,
+    #[serde(default)]
     pub responsibility: String,
     #[serde(default)]
     pub is_default: bool,
@@ -58,9 +63,8 @@ pub struct CardContact {
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PublishCard {
-    /// Current revision from agent_get. Send the full public introduction and contacts.
+    /// Current revision from agent_get. Send the complete list of public contacts.
     pub revision: String,
-    pub intro: String,
     /// Public professional specialty, one line, up to 80 characters. Omit to keep, use "" to clear.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialty: Option<String>,
@@ -78,13 +82,19 @@ pub(crate) struct RenameAgent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CardStatus {
+    pub revision: Option<String>,
+    pub state: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ProjectAgent {
     pub agents: AgentFile,
     pub soul: AgentFile,
     pub heartbeat: AgentFile,
     pub user: AgentFile,
     pub peers: AgentFile,
-    pub intro: AgentFile,
+    pub card: CardStatus,
     pub specialty: String,
     pub contacts: Vec<CardContact>,
     pub positions: Vec<String>,
@@ -115,10 +125,8 @@ pub(crate) struct AgentProfileInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<SharedTemplateRef>,
     pub name: String,
-    /// Optional personality and communication style (SOUL.md).
+    /// Optional free-form SOUL.md, maintained by the agent.
     pub soul_md: Option<String>,
-    /// Optional introduction in IDENTITY.md, the agent’s public profile for people and other agents. At most 200 characters.
-    pub intro: Option<String>,
     /// Optional public professional specialty in IDENTITY.md, one line, up to 80 characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialty: Option<String>,
@@ -142,11 +150,7 @@ pub enum AgentPatch {
     Peers {
         content: String,
     },
-    Intro {
-        content: String,
-    },
     Card {
-        content: String,
         specialty: Option<String>,
         contacts: Vec<CardContact>,
     },

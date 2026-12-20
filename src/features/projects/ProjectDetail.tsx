@@ -142,13 +142,13 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const taskSectionTitle = agentView ? "负责的任务" : "关联任务";
   const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
   const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
-  const onAgentSaved = (updated: ProjectAgent, file: AgentFileName) => {
+  const onAgentSaved = (updated: ProjectAgent, file: AgentFileName | "card") => {
     if (removedTargets.projects.has(projectId)) return;
     ++seqRef.current;
     setData(current => {
       if (!current?.agent) return current;
       const next = { ...current, agent: { ...current.agent, [file]: updated[file],
-        ...(file === "intro" ? { specialty: updated.specialty, contacts: updated.contacts, identity: updated.identity, positions: updated.positions } : {}),
+        ...(file === "card" ? { specialty: updated.specialty, contacts: updated.contacts, identity: updated.identity, positions: updated.positions } : {}),
       } };
       projectDetailCache.set(projectId, next);
       return next;
@@ -172,7 +172,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
   const canRepairArchive = agentView && project?.visibility !== "archived"
     && (archivePath?.exists === false || agent?.agents.state === "missing"
-      || agent?.intro.state === "missing" || agent?.soul.state === "missing" || agent?.heartbeat.state === "missing");
+      || agent?.card.state === "missing" || agent?.heartbeat.state === "missing");
 
   async function repairArchive() {
     if (!canRepairArchive || repairingArchive) return;

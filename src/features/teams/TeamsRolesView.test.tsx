@@ -112,7 +112,7 @@ it("manages archive documents including AGENTS.md in the agent templates tab", a
   expect(form.getByRole("button", { name: "保存" })).toHaveProperty("disabled", true);
   fireEvent.change(specialty, { target: { value: "质量与回归验证" } });
   const documents = { "AGENTS.md": "按验收清单工作", "SOUL.md": "谨慎核对", "HEARTBEAT.md": "查看到期任务",
-    "USER.md": "先给结论", "PEERS.md": "按智能体 ID 记录合作印象", "名片简介": "我负责验收" };
+    "USER.md": "先给结论", "PEERS.md": "按智能体 ID 记录合作印象" };
   for (const [filename, text] of Object.entries(documents)) {
     fireEvent.change(form.getByRole("textbox", { name: filename }), { target: { value: text } });
   }
@@ -127,8 +127,8 @@ it("manages archive documents including AGENTS.md in the agent templates tab", a
   expect(edit.getByRole("textbox", { name: "职业专长" })).toHaveProperty("value", "质量与回归验证");
   expect(edit.getByRole("textbox", { name: "USER.md" })).toHaveProperty("value", documents["USER.md"]);
   expect(edit.getByRole("textbox", { name: "PEERS.md" })).toHaveProperty("value", documents["PEERS.md"]);
-  expect(edit.getByRole("textbox", { name: "名片简介" })).toHaveProperty("value", "我负责验收");
-  fireEvent.change(edit.getByRole("textbox", { name: "名片简介" }), { target: { value: "我验收发布交付" } });
+  expect(edit.queryByRole("textbox", { name: "名片简介" })).toBeNull();
+  fireEvent.change(edit.getByRole("textbox", { name: "SOUL.md" }), { target: { value: "我验收发布交付" } });
   fireEvent.click(edit.getByRole("button", { name: "保存" }));
   await screen.findByText("我验收发布交付");
   fireEvent.click(screen.getByRole("button", { name: "删除智能体模板" }));
@@ -409,7 +409,7 @@ it("refreshes the roster after a failed load and filters large assignment lists 
 it("finds agent templates by professional specialty without counting it as a document", async () => {
   vi.mocked(api.listAgentTemplates).mockResolvedValue({ templates: [
     { id: "a", name: "验收模板", revision: "1", documents: {
-      agents: null, soul: "细致", user: null, heartbeat: null, intro: null, specialty: "质量验证",
+      agents: null, soul: "细致", user: null, heartbeat: null, specialty: "质量验证",
     } },
   ], unreadable_templates: [] });
   render(<Workspace initialRoute={{ view: "team-roles", tab: "agent-templates" }} />);

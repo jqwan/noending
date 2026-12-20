@@ -578,12 +578,12 @@ impl Service {
                 Ok(json!({"id":id,"published":true}))
             }
             Command::AgentList { name } => Ok(serde_json::to_value(
-                crate::agent::list_public_agents(&self.db, name.as_deref())?,
+                crate::agent::list_public_agents(&self.db, &self.home, name.as_deref())?,
             )?),
             Command::AgentGet { id } => {
                 let id = uuid::Uuid::parse_str(&id)
                     .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 无效"))?;
-                let card = crate::agent::public_card(&self.db, &self.home, id, &self.access()?)?
+                let card = crate::agent::public_card(&self.db, &self.home, id)?
                     .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
                 Ok(serde_json::to_value(card)?)
             }

@@ -15,7 +15,6 @@ export default function AgentBoardSummary({ details }: { details?: AgentBoardDet
     {profile.specialty && <span className="agent-board-line" title={`职业专长：${profile.specialty}`}>
       <Icon name="spark" /><span className="sr-only">职业专长：</span><span className="truncate">{profile.specialty}</span>
     </span>}
-    {profile.intro && <span className="ws-card-desc" title={profile.intro}>{profile.intro}</span>}
     {assignments && <span className="agent-board-line" title={`团队与分工：${assignments}`}>
       <Icon name="team" /><span className="sr-only">团队与分工：</span><span className="truncate">{assignments}</span>
     </span>}

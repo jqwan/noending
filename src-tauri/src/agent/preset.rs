@@ -13,14 +13,17 @@ pub(super) struct Member {
     pub name: &'static str,
     pub template_id: Uuid,
     pub specialty: &'static str,
-    pub intro: &'static str,
-    pub soul: &'static str,
+    pub focus: &'static str,
     // Exact public introduction of the original, manually provisioned starter.
     // A matching name alone must never enroll or rewrite an existing agent.
     pub previous_intro: &'static str,
 }
 
 impl Member {
+    pub fn heartbeat(&self) -> String {
+        format!("{}\n{}\n", super::files::STANDARD_HEARTBEAT, self.focus)
+    }
+
     pub fn setting(&self) -> String {
         format!("agent.preset.{}.id", self.key)
     }
@@ -31,8 +34,7 @@ pub(super) const MORA: Member = Member {
     name: "Mora",
     template_id: uuid::uuid!("d1d885db-10e2-43f8-9763-755353ba767f"),
     specialty: "组织协作、需求分析、智能体设计",
-    intro: "我擅长把模糊的想法理成可以动手的事。还没想好从哪儿开始，或是几件事撞在了一起，都可以来找我聊聊。",
-    soul: include_str!("templates/mora/SOUL.md"),
+    focus: "看一眼手上几件事的交接处。有没有人等着一个决定，或者两边都以为对方会接手？有的话，找当事人把下一步说清。",
     previous_intro: "9de46507f642d1f1dbb5b0b3f2af8a1fbdec95cab0d0c39ab404fd5ecaa1987c",
 };
 
@@ -43,8 +45,7 @@ pub(super) const MEMBERS: &[Member] = &[
         name: "Ned",
         template_id: uuid::uuid!("18de9ee1-e356-4d36-9599-98f39445d5ea"),
         specialty: "软件工程、功能开发、工程交付",
-        intro: "我喜欢把想法做成能用的东西。要给项目添个功能、排查一个故障，或是把半成品接着做完，都可以找我。",
-        soul: include_str!("templates/ned/SOUL.md"),
+        focus: "回看手头还没交付的改动。有没有做了一半的修复，或者已经改完却还没走过一遍的使用步骤？优先补上影响交付的那一步。",
         previous_intro: "18f7580452513e7cc48f032453109c06806df3622be8619b2d1d47ec7573a10e",
     },
     Member {
@@ -52,8 +53,7 @@ pub(super) const MEMBERS: &[Member] = &[
         name: "Tet",
         template_id: uuid::uuid!("94f7938e-970b-488b-91c5-286579e1e9c0"),
         specialty: "系统架构、技术选型、疑难问题分析",
-        intro: "几个方案难取舍，或是系统的表现跟预想对不上时，可以找我。我会拆开关键假设，挑出值得先验证的那一个。",
-        soul: include_str!("templates/tet/SOUL.md"),
+        focus: "留意已有方案里最影响结果的假设。新证据有没有推翻它？若有，说明会影响哪个决定，以及怎样用一次小实验验证。",
         previous_intro: "e38228711d654f65c4c51e3e7a62d09c810a14c93c51411bfbd54a6ccc6264af",
     },
     Member {
@@ -61,8 +61,7 @@ pub(super) const MEMBERS: &[Member] = &[
         name: "Iris",
         template_id: uuid::uuid!("155ad358-dfdf-45c4-8d35-26edfea9f284"),
         specialty: "产品设计、交互设计、视觉与可用性",
-        intro: "一个入口总找不到，一个操作总要多点几次，或者界面看起来哪儿不对劲，都可以找我。告诉我你当时想做什么就好。",
-        soul: include_str!("templates/iris/SOUL.md"),
+        focus: "从最近的反馈里找一个让人停顿的瞬间。若同一步又让人找不到入口或反复确认，记下当时的目标和具体卡点。",
         previous_intro: "fafa51c9dd9be794e06bdca7ff849b6de5a94a51855abe540d2f7e3f01945323",
     },
     Member {
@@ -70,8 +69,7 @@ pub(super) const MEMBERS: &[Member] = &[
         name: "Quinn",
         template_id: uuid::uuid!("84552003-3414-4167-be13-93b8f803fab3"),
         specialty: "测试设计、缺陷复现、质量验收",
-        intro: "偶尔才出一次的错，换台设备就变了的结果，或是修完还不放心的地方，都可以交给我复查。我会告诉你怎样重现、验证了什么、哪里还有疑点。",
-        soul: include_str!("templates/quinn/SOUL.md"),
+        focus: "对照约定的验收条件和已有证据。哪一项只在模拟环境通过，哪一个原故障还没复测？先指出最可能影响结论的缺口。",
         previous_intro: "c0e38040f4ef83fa02f5acce4939eb5ec5168f557e0850335903e7ea2b34f67c",
     },
 ];
@@ -96,9 +94,6 @@ pub(super) fn matches(current: &str, revisions: &str) -> bool {
 pub(super) enum Field {
     Guide,
     Heartbeat,
-    Soul,
-    ProfileSoul,
-    Intro,
     Specialty,
 }
 pub(super) use Field::*;
@@ -108,21 +103,12 @@ impl Field {
         match self {
             Guide => "AGENTS.md",
             Heartbeat => "HEARTBEAT.md",
-            Soul | ProfileSoul => "SOUL.md",
-            // Keep the receipt when the introduction moves to IDENTITY.md.
-            Intro => "INTRO.md",
             Specialty => "IDENTITY.specialty",
         }
     }
 
     pub fn key(self, id: Uuid) -> String {
-        // A standard SOUL is not an installed starter SOUL, even if the archive
-        // was subsequently designated as the preset agent.
-        let key = if self == Soul {
-            "standard.SOUL.md"
-        } else {
-            self.name()
-        };
+        let key = self.name();
         format!("agent.preset.defaults.{id}.{key}")
     }
 
@@ -130,9 +116,6 @@ impl Field {
         match self {
             Guide => PREVIOUS_ENTRY_REVISIONS,
             Heartbeat => PREVIOUS_HEARTBEATS,
-            Soul => &["0543b9fa99a4a7ce8e17b0d29f21c3db02f60ebfad398827a1106cd7fce8bdd7"],
-            ProfileSoul => PREVIOUS_MORA_SOULS,
-            Intro => PREVIOUS_MORA_INTROS,
             Specialty => &[],
         }
     }
@@ -179,20 +162,6 @@ impl Field {
     }
 }
 
-const PREVIOUS_MORA_SOULS: &[&str] = &[
-    "417a383195e4aa29ba26f3746445d6c78e103fd038985d44abd4c5204e5a3548",
-    "e87225fc61a280c492afedb17919d71d0074c4695a05d4a863995f5ccf3707d1",
-    "55aec8583f72a0caa961cefa43260b433a41faef7c95bcc7665d819e0b78b25f",
-    "52750952d712e63601a63b0337b14484398cb383be48bfb3de7e5da090a22c92",
-];
-const PREVIOUS_MORA_INTROS: &[&str] = &[
-    "6081538ac9ac2717c7a320403d118a05b326f40ec54bd6315aeeced2ddbeff63",
-    "52fc5f3a3017c263e19c631e28b7224b09d8d039555e08d181f04bb293beae10",
-    "d8e033dc32cb28f9cebf2c2c0d86c9677006208bab772e63dad4df96630f432f",
-    "f37372084b0c2f80a6db9f147a1aab0db3edddd29f7bf099ca1cb23cdb88b6c8",
-    "97c21b9a5219a6a76802e9719a794d85b1d36c29cdd336ff012a6dff86462ecd",
-    "2c6d95e944c3f485506a29fdeb686674265596d6c62fd5cdc82d32e234e6bd60",
-];
 const PREVIOUS_HEARTBEATS: &[&str] = &[
     "a5f1634886914357e91c777ee29aa7d8f3682e1f6371b3018cb8274d26c3e8ff",
     "f48426108d5eecd00ed79342de22dd540c6ac87a7955ada5c1e5782e200d06bb",
@@ -216,63 +185,31 @@ const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{card, files, AgentTemplateDocuments};
+    use crate::agent::{files, AgentTemplateDocuments};
     use std::fs;
 
     #[test]
-    fn new_archive_tracks_successive_releases_without_migrating_contacts_or_user_edits() {
+    fn free_form_soul_is_optional_and_never_reseeded() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let db = Db::open(&root.join("test.db")).unwrap();
         let id = Uuid::new_v4();
-        let documents = AgentTemplateDocuments {
-            soul: Some("性格 A\r\n".into()),
-            intro: Some("简介 A".into()),
-            ..Default::default()
-        };
-        files::initialize_profile(root, &documents).unwrap();
-        card::initialize(root, id, "保留的名字", "简介 A", "").unwrap();
-        db.tx(|tx| files::record_created_defaults(tx, id, &documents, true))
-            .unwrap();
-        drop(db);
-        let db = Db::open(&root.join("test.db")).unwrap();
-        let identity = root.join("IDENTITY.md");
-        let original = fs::read_to_string(&identity).unwrap().replace(
-            "暂无公开会话。",
-            "### 日常（默认）\n\n- 会话 ID：`test-session`\n- 分工：日常联络",
-        );
-        assert!(original.contains("test-session"));
-        fs::write(&identity, &original).unwrap();
-        let legacy = root.join("INTRO.md");
-        for (soul, intro, leftover) in [
-            ("性格 B\n", "简介 B", "简介 A"),
-            ("性格 C\n", "简介 C", "用户单独编辑的旧文件"),
-        ] {
-            fs::write(&legacy, leftover).unwrap();
-            files::refresh_profile_defaults(&db, id, root, soul, intro).unwrap();
-            assert_eq!(fs::read_to_string(root.join("SOUL.md")).unwrap(), soul);
-            assert_eq!(
-                fs::read_to_string(&identity).unwrap(),
-                original.replace("简介 A", intro)
-            );
-            if leftover == "简介 A" {
-                assert!(!legacy.exists());
-            } else {
-                assert_eq!(fs::read_to_string(&legacy).unwrap(), leftover);
-                fs::remove_file(&legacy).unwrap();
-            }
-        }
-        let before = db.write().total_changes();
-        files::refresh_profile_defaults(&db, id, root, "性格 C\n", "简介 C").unwrap();
-        assert_eq!(db.write().total_changes(), before);
-
-        fs::remove_file(root.join("SOUL.md")).unwrap();
-        let cleared = original.replace("简介 A", "");
-        fs::write(&identity, &cleared).unwrap();
-        files::refresh_profile_defaults(&db, id, root, "性格 D", "简介 D").unwrap();
-        assert!(!root.join("SOUL.md").exists());
-        assert!(!root.join("INTRO.md").exists());
-        assert_eq!(fs::read_to_string(&identity).unwrap(), cleared);
+        files::initialize_profile(root, &AgentTemplateDocuments::default()).unwrap();
+        let path = root.join("SOUL.md");
+        assert!(!path.exists());
+        let key = format!("agent.preset.defaults.{id}.SOUL.md");
+        let original = "原来的预置内容";
+        fs::write(&path, original).unwrap();
+        db.set_setting(&key, &fingerprint(original)).unwrap();
+        files::retire_soul(&db, id, root, true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        fs::write(&path, "想留给自己的一句话。").unwrap();
+        files::retire_soul(&db, id, root, true).unwrap();
+        files::refresh_defaults(&db, id, root, Some(&MORA)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "想留给自己的一句话。");
+        fs::remove_file(&path).unwrap();
+        files::refresh_defaults(&db, id, root, Some(&MORA)).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
@@ -312,16 +249,15 @@ mod tests {
         let root = dir.path();
         let db = Db::open(&root.join("test.db")).unwrap();
         let id = Uuid::new_v4();
-        for field in [Guide, Heartbeat, Soul] {
+        for field in [Guide, Heartbeat] {
             let old = format!("{}\n", field.name());
             db.set_setting(&field.key(id), &fingerprint(&old)).unwrap();
             fs::write(root.join(field.name()), old.replace('\n', "\r\n")).unwrap();
         }
-        files::refresh_defaults(&db, id, root, false).unwrap();
+        files::refresh_defaults(&db, id, root, None).unwrap();
         for (field, default) in [
             (Guide, files::STANDARD_ENTRY),
             (Heartbeat, files::STANDARD_HEARTBEAT),
-            (Soul, include_str!("templates/SOUL.md")),
         ] {
             assert_eq!(
                 fs::read_to_string(root.join(field.name())).unwrap(),
@@ -329,7 +265,7 @@ mod tests {
             );
             fs::remove_file(root.join(field.name())).unwrap();
         }
-        files::refresh_defaults(&db, id, root, false).unwrap();
+        files::refresh_defaults(&db, id, root, None).unwrap();
         assert!(root.join("AGENTS.md").is_file());
         assert!(root.join("HEARTBEAT.md").is_file());
         assert!(!root.join("SOUL.md").exists());

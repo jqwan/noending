@@ -40,7 +40,7 @@ export function RoleListRow({ role, meta, actions, onEdit }: {
       </>} />
     {canExpand && <div id={detailId} role="region" aria-label={`${role.name}提示词`}
       className="team-role-details" hidden={!expanded}>
-      {expanded && <div className="md-body agent-intro-body team-role-prompt">
+      {expanded && <div className="md-body agent-document-body team-role-prompt">
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{role.prompt}</ReactMarkdown>
       </div>}
     </div>}

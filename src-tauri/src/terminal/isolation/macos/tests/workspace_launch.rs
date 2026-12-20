@@ -74,7 +74,6 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
             template: None,
             name: "Resume".into(),
             soul_md: None,
-            intro: None,
             specialty: None,
         },
     )

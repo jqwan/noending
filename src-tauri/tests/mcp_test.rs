@@ -2837,8 +2837,7 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     let f = Fixture::new();
     let _host = f.manager();
     let mut client = f.start_as("chief");
-    let introduction = "字".repeat(200);
-    let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "intro":introduction, "specialty":"档案设计"});
+    let profile = json!({"name":"档案设计师", "soul_md":"私有性格", "specialty":"档案设计"});
     let mut args = profile.clone();
     args["request_id"] = json!("create-designer");
     let created = client.ok("agent_create", args);
@@ -2882,18 +2881,21 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     std::fs::write(&file, old.to_string()).unwrap();
     assert_eq!(cli(&["create", "--file", path])["ok"], false);
     assert_eq!(client.call("agent_create", old)["ok"], false);
-    let too_long = json!({"name":"超长介绍", "intro":"字".repeat(201)});
-    std::fs::write(&file, too_long.to_string()).unwrap();
+    let removed = json!({"name":"旧参数", "intro":"简介"});
+    std::fs::write(&file, removed.to_string()).unwrap();
     for error in [
         cli(&["create", "--file", path]),
-        client.call("agent_create", too_long),
+        client.call("agent_create", removed),
     ] {
         assert_eq!(error["ok"], false);
-        assert_eq!(error["error"]["message"], "名片简介不能超过 200 字");
     }
     assert_eq!(
         client.ok("agent_list", json!({"name":"档案设计师"})),
-        json!([created])
+        json!([{"id":id,"name":"档案设计师","specialty":"档案设计"}])
+    );
+    assert_eq!(
+        cli(&["list", "--name", "档案设计师"])["data"],
+        json!([{"id":id,"name":"档案设计师","specialty":"档案设计"}])
     );
     assert_eq!(
         cli(&["create", "--name", "新同事"])["data"]["name"],
@@ -2904,21 +2906,15 @@ fn agent_creation_shares_cli_and_mcp_receipts_and_keeps_private_content_local() 
     let card = client.ok("agent_get", json!({"id":id}));
     assert_eq!(card["id"], id);
     assert_eq!(card["name"], "档案设计师");
-    assert_eq!(card["intro"], introduction);
+    assert!(card.get("intro").is_none());
     assert_eq!(card["specialty"], "档案设计");
     assert_eq!(card["contacts"], json!([]));
     assert!(card["revision"].is_string());
     assert!(!root.join("INTRO.md").exists());
-    let external_edit = "字".repeat(201);
-    let identity_path = root.join("IDENTITY.md");
-    let original = std::fs::read_to_string(&identity_path).unwrap();
-    let expanded = original.replace(&introduction, &external_edit);
-    std::fs::write(&identity_path, &expanded).unwrap();
-    assert_eq!(
-        client.ok("agent_get", json!({"id":id}))["intro"],
-        format!("{}…", "字".repeat(199))
-    );
-    assert_eq!(std::fs::read_to_string(&identity_path).unwrap(), expanded);
+    assert!(!card.to_string().contains("私有性格"));
+    assert!(!std::fs::read_to_string(root.join("IDENTITY.md"))
+        .unwrap()
+        .contains("## 简介"));
 }
 
 #[test]
@@ -2967,8 +2963,8 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     }
 
     let matches = json!([
-        {"id":first,"name":duplicate_name},
-        {"id":second,"name":duplicate_name}
+        {"id":first,"name":duplicate_name,"specialty":""},
+        {"id":second,"name":duplicate_name,"specialty":""}
     ]);
     let mut public = f.start();
     for (tool, args) in [
@@ -2999,7 +2995,7 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     assert_eq!(
         client.ok("agent_list", json!({})),
         json!([
-            {"id":other,"name":"A 发布顾问"},
+            {"id":other,"name":"A 发布顾问","specialty":""},
             matches[0],
             matches[1]
         ])
@@ -3012,7 +3008,7 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     let card = client.ok("agent_get", json!({"id":matches[0]["id"]}));
     assert_eq!(card["id"], first);
     assert_eq!(card["name"], duplicate_name);
-    assert_eq!(card["intro"], "");
+    assert!(card.get("intro").is_none());
     assert_eq!(card["contacts"], json!([]));
     client.finish();
 
@@ -3490,17 +3486,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
         },
     )
     .unwrap();
-    let card = agent::prepare_profile_files(&db, &f.home, &archive.project_id).unwrap();
-    agent::update_profile(
-        &db,
-        &f.home,
-        &archive.project_id,
-        card.intro.revision.as_deref(),
-        agent::AgentPatch::Intro {
-            content: "我可以核对交付。".into(),
-        },
-    )
-    .unwrap();
+    agent::prepare_profile_files(&db, &f.home, &archive.project_id).unwrap();
     std::fs::write(
         std::path::Path::new(&archive.canonical_path).join("USER.md"),
         "私有印象",
@@ -3584,9 +3570,9 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let mut public = f.start();
     let card = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(card["name"], "交付协调员");
-    assert_eq!(card["intro"], "我可以核对交付。");
+    assert!(card.get("intro").is_none());
     assert_eq!(card["contacts"], json!([]));
-    let publish = json!({"intro":"核对交付","specialty":"质量工程","revision":card["revision"],"contacts":[{"label":"验收","responsibility":"复查结果","session_id":manager}],"request_id":"publish-card-once"});
+    let publish = json!({"specialty":"质量工程","revision":card["revision"],"contacts":[{"label":"验收","session_id":manager}],"request_id":"publish-card-once"});
     let mut invalid = publish.clone();
     invalid["contacts"][0]["session_id"] = json!("other-id");
     invalid["request_id"] = json!("invalid-publish");
@@ -3602,16 +3588,20 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     let published = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(published["contacts"][0]["session_id"], manager);
     assert_eq!(published["contacts"][0]["is_default"], true);
+    assert_eq!(published["contacts"][0]["responsibility"], "");
     assert!(!published.to_string().contains("私有印象"));
     assert!(!published.to_string().contains("协作者私密记录"));
     assert!(published.get("peers").is_none());
     assert_eq!(published["specialty"], "质量工程");
-    let updated = json!({"intro":"安排复测","revision":published["revision"],"contacts":published["contacts"]});
+    let updated = json!({"revision":published["revision"],"contacts":published["contacts"]});
     manager_client.ok("agent_publish", updated);
     let kept = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(kept["specialty"], "质量工程");
-    assert_eq!(kept["intro"], "安排复测");
-    manager_client.ok("agent_publish", json!({"intro":"安排复测","specialty":"","revision":kept["revision"],"contacts":kept["contacts"]}));
+    assert!(kept.get("intro").is_none());
+    manager_client.ok(
+        "agent_publish",
+        json!({"specialty":"","revision":kept["revision"],"contacts":kept["contacts"]}),
+    );
     let cleared = manager_client.ok("agent_get", json!({"id":recipient}));
     assert_eq!(cleared["specialty"], "");
     assert_eq!(cleared["contacts"], published["contacts"]);

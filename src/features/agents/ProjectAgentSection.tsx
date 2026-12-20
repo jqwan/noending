@@ -15,7 +15,7 @@ import { agentTemplateCatalog } from "./agentTemplates";
 import "./agents.css";
 
 const documents = [
-  { file: "soul", filename: "SOUL.md", empty: "尚未设定性格与交流方式。" },
+  { file: "soul", filename: "SOUL.md", empty: "可留空。智能体可以随时写下或修改自己的想法。" },
   { file: "heartbeat", filename: "HEARTBEAT.md", empty: "尚未设定心跳事项。" },
   { file: "user", filename: "USER.md", empty: "智能体还没有记录对用户的印象。" },
   { file: "peers", filename: "PEERS.md", empty: "合作后可按名称和智能体 ID 记录对其他智能体的印象。" },
@@ -23,7 +23,7 @@ const documents = [
 ] as const;
 
 export function AgentMarkdown({ content, label }: { content: string; label: string }) {
-  return <DetailContent label={label} className="md-body agent-intro-body">
+  return <DetailContent label={label} className="md-body agent-document-body">
     <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{content}</ReactMarkdown>
   </DetailContent>;
 }

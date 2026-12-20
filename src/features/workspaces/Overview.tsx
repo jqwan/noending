@@ -16,7 +16,7 @@ const sections: { id: Tab; name: string; icon: IconName }[] = [
 
 async function rows(api: Lists, tab: Tab): Promise<(Destination & { detail?: string })[]> {
   switch (tab) {
-    case "agent": return (await api.agents()).map(a => ({ kind: tab, id: a.id, title: a.name, projectId: a.project_id ?? undefined, detail: a.intro ?? "" }));
+    case "agent": return (await api.agents()).map(a => ({ kind: tab, id: a.id, title: a.name, projectId: a.project_id ?? undefined, detail: a.specialty ?? "" }));
     case "project": return (await api.projects()).map(p => ({ kind: tab, id: p.id, title: p.name }));
     case "task": return (await api.tasks()).map(t => ({ kind: tab, id: t.id, title: t.title, detail: t.description }));
     default: return (await (tab === "running" && api.running ? api.running() : api.sessions())).filter(s => tab !== "running" || s.live).map(s => ({

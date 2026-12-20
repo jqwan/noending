@@ -1166,9 +1166,7 @@ pub(crate) fn change_team_inner(
         }
     }
     document.revision = document.save(&directory(home))?;
-    let team = document.project(&targets);
-    super::profiles::sync_team_cards_locked(db, home, &team);
-    Ok(team)
+    Ok(document.project(&targets))
 }
 
 struct AppointmentAuthority {
@@ -1383,7 +1381,6 @@ pub(crate) fn change_appointment_as_session(
     )?;
     apply_personnel_change(&mut document, &targets, edit, Some(&authority))?;
     document.save(&directory(home))?;
-    super::profiles::sync_team_cards_locked(db, home, &document.project(&targets));
     Ok(())
 }
 

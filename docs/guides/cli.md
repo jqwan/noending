@@ -277,19 +277,19 @@ ne agent publish --file card.json --request-id publish-card
 创建时选用 `--name` 或 `--file`。文件是 UTF-8 JSON，例如：
 
 ```json
-{"name":"验收员","intro":"我可以帮你核对交付。","soul_md":"先给结论，再列依据。"}
+{"name":"验收员","specialty":"发布验收"}
 ```
 
-总负责人可按用户要求创建智能体，仅名称必填。`specialty` 为单行职业专长，最多 80 字。公开介绍 `intro` 最多 200 字。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。新档案使用默认运行指南和 NoEnding Skill。
+总负责人可按用户要求创建智能体，仅名称必填。`specialty` 为单行职业专长，最多 80 字。`soul_md` 可选，支持自由文本。成功返回公开的 `id` 和 `name`，同名智能体有独立 ID。重试时使用原请求编号和相同内容。新档案使用默认运行指南和 NoEnding Skill。
 
-`ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片和自我介绍。名录和名片向每个已核验的会话开放。名片会列出可见职位及公开联系会话，按分工将信发给对应的 `session_id`。
+`ne agent list` 返回同一 Home 内未归档智能体的 `id`、`name` 和 `specialty`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片。名录和名片向每个已核验的会话开放。用 `ne team show` 查可见任命。名片列出公开联系会话，按分工将信发给对应的 `session_id`。
 
 **团队调度**　总负责人可为其他在册、未归档的成员新建独立会话。`ne agent start` 需要指定成员 ID、运行工具和任务内容。长消息可用 `--file FILE` 替代 `--message TEXT`。NoEnding 自动定位成员档案，标明发起智能体和发起会话。不能指定目录、历史会话或覆盖对方运行参数。`binding: pending` 表示终端已启动，等待真实会话绑定。重试用原请求号。后续通过信箱沟通。
 
-在自己的档案会话里，用 `ne agent show` 返回的最新 `revision`、简介和完整联系会话列表填写 `card.json`。每条联系会话必须属于该档案且未归档。仅公布可供协作的名称和分工。传空数组会撤下全部联系方式。省略 `specialty` 保留原专长，传空字符串可清除。
+在自己的档案会话里，用 `ne agent show` 返回的最新 `revision`和完整联系会话列表填写 `card.json`。每条联系会话必须属于该档案且未归档。填写公开名称，分工可选。传空数组会撤下全部联系方式。省略 `specialty` 保留原专长，传空字符串可清除。
 
 ```json
-{"revision":"名片版本","intro":"负责验收。","contacts":[{"session_id":"会话 ID","label":"交付复验","responsibility":"核对验收记录","is_default":true}]}
+{"revision":"名片版本","contacts":[{"session_id":"会话 ID","label":"交付复验","responsibility":"核对验收记录","is_default":true}]}
 ```
 
 `ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，本人任命用 `ne team self` 查询。见[智能体档案、团队与职位](agent-roles.md)。

@@ -422,7 +422,7 @@ pub(super) fn dispatch(
                     continue;
                 };
                 if project.visibility == "normal" {
-                    rows.push(json!({"id":profile.id,"name":project.name,"intro":profile.intro,"project_id":project.id}));
+                    rows.push(json!({"id":profile.id,"name":project.name,"specialty":profile.specialty,"project_id":project.id}));
                 }
             }
             Ok(json!(rows))

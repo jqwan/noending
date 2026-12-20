@@ -945,9 +945,9 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "peers" | "intro";
+export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "peers";
 export type AgentContact = { session_id: string; label: string; responsibility: string; is_default: boolean };
-export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; content: string; specialty?: string; contacts: AgentContact[] };
+export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; specialty?: string; contacts: AgentContact[] };
 
 export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, string | null> & {
   peers?: string | null;
@@ -964,7 +964,7 @@ export interface ProjectAgent {
   heartbeat: AgentFile;
   user: AgentFile;
   peers: AgentFile;
-  intro: AgentFile;
+  card: Pick<AgentFile, "revision" | "state">;
   specialty?: string;
   contacts?: AgentContact[];
   identity?: string;
@@ -984,7 +984,6 @@ export interface TeamInput { name: string; description: string; guidelines: stri
 export interface AgentBoardProfile {
   id: string;
   project_id: string;
-  intro: string;
   specialty?: string;
   warning: string | null;
 }

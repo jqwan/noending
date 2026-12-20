@@ -1,7 +1,7 @@
 import type { TerminalMessageDelivery } from "../types";
 
 export type ObjectKind = "session" | "agent" | "project" | "task";
-export type Agent = { id: string; name: string; intro: string | null; project_id: string | null };
+export type Agent = { id: string; name: string; specialty: string | null; project_id: string | null };
 export type Project = { id: string; name: string };
 export type Task = { id: string; title: string; description: string };
 export type TaskDetail = Task & { items: { id: string; title: string; description: string; details: string[] }[] };

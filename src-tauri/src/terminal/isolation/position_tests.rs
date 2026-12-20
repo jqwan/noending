@@ -49,7 +49,6 @@ impl Workspace {
                     template: None,
                     name: name.into(),
                     soul_md: None,
-                    intro: None,
                     specialty: Some("档案管理员".into()),
                 },
             )

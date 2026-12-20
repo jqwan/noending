@@ -45,7 +45,7 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
     assert_eq!(chief.ok("team_show", json!({})), team);
 
     let card = reviewer.ok("agent_get", json!({"id":member}));
-    let mut publish = json!({"revision":card["revision"],"intro":"联络人","specialty":"复核",
+    let mut publish = json!({"revision":card["revision"],"specialty":"复核",
         "contacts":[{"session_id":"reviewer","label":"交付","responsibility":"检查交付"}]});
     publish["name"] = json!("不能用发布接口更名");
     assert_eq!(
@@ -89,7 +89,7 @@ fn rename_uses_live_authority_across_cli_and_mcp_even_outside_the_team() {
     );
     let renamed = reviewer.ok("agent_get", json!({"id":member}));
     assert_ne!(renamed["revision"], before["revision"]);
-    for key in ["id", "intro", "contacts", "specialty", "positions"] {
+    for key in ["id", "contacts", "specialty"] {
         assert_eq!(renamed[key], before[key]);
     }
     assert_eq!(renamed["contacts"][0]["session_id"], "reviewer");
@@ -216,7 +216,7 @@ fn published_contact_checks_current_directory_without_disclosing_paths() {
     reviewer.ok(
         "agent_publish",
         json!({
-            "revision":card["revision"],"intro":"交互复核",
+            "revision":card["revision"],
             "contacts":[{"session_id":"reviewer","label":"体验","responsibility":"核对交互"}]
         }),
     );
@@ -443,6 +443,9 @@ fn labels_team_text_and_template_are_scoped_and_revisioned() {
     let mut client = f.start_as("chief");
     let before = client.ok("team_show", json!({}));
     assert_eq!(before["description"], "");
+    let leader = &before["positions"][0]["members"][0];
+    let original_card = client.ok("agent_get", json!({"id":leader}));
+    assert!(original_card.get("positions").is_none());
     let args = json!({"revision":before["revision"],"name":"Studio","description":"Our team","guidelines":"Review",
        "user_label":"创办人","chief_label":"主理","member_label":"伙伴","project_lead_label":"项目主理","task_lead_label":"交付人","request_id":"labels"});
     let update = client.ok("team_update", args.clone());
@@ -497,11 +500,7 @@ fn labels_team_text_and_template_are_scoped_and_revisioned() {
     assert_eq!(current["labels"]["member"], "伙伴");
     assert_eq!(current["guidelines"], "Review");
     assert_eq!(current["description"], "Our team");
-    let leader = &current["positions"][0]["members"][0];
-    assert_eq!(
-        client.ok("agent_get", json!({"id":leader}))["positions"],
-        json!(["主理"])
-    );
+    assert_eq!(client.ok("agent_get", json!({"id":leader})), original_card);
     assert!(client
         .call(
             "team_update",
@@ -547,7 +546,6 @@ fn labels_team_text_and_template_are_scoped_and_revisioned() {
                     agents: Some("Private instructions".into()),
                     heartbeat: Some("Private heartbeat".into()),
                     specialty: Some("testing".into()),
-                    intro: Some("Hello".into()),
                 },
             },
             None,

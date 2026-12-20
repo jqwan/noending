@@ -93,7 +93,7 @@ function Agents({ selected, api, epoch, onError, open, query, setQuery }: Search
     <Search label="搜索智能体" value={query} onChange={setQuery} />
     <Loading loaded={!!data} error={error} empty={!data?.length} />
     {!!data?.length && !agents.length && <EmptyState title="未找到匹配的智能体" />}
-    {agents.map(a => <Row key={a.id} current={selected === a.id} icon="agent" title={a.name} subtitle={a.intro ?? undefined} onClick={() => open({ kind: "agent", id: a.id, title: a.name })} />)}
+    {agents.map(a => <Row key={a.id} current={selected === a.id} icon="agent" title={a.name} subtitle={a.specialty ?? undefined} onClick={() => open({ kind: "agent", id: a.id, title: a.name })} />)}
   </>;
 }
 function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
@@ -267,8 +267,8 @@ function AgentDetail({ api, id, epoch, onError, open }: ViewProps & { id: string
       <h3>最近会话</h3>
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
-      {data.agent.intro && <details className="mobile-agent-intro">
-        <summary>简介</summary><p>{data.agent.intro}</p>
+      {data.agent.specialty && <details className="mobile-agent-specialty">
+        <summary>职业专长</summary><p>{data.agent.specialty}</p>
       </details>}
     </>}
   </>;

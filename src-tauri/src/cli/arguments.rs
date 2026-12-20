@@ -339,7 +339,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                         template: None,
                         name: options.required("name")?,
                         soul_md: None,
-                        intro: None,
                         specialty: None,
                     }
                 };

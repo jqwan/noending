@@ -10,7 +10,7 @@
 - `session` 限明确委托。`workspace` 核对用户来信或服务记录。`remote_session`、`remote_user` 无本地权限。`unavailable` 仅继续已明确授权的工作。
 - `assignment.scope` 为 `task` 涵盖整项，`project` 限 `project_ids`，`request` 仅邀请。无任务核对 `current_positions`、`target_id` 或明确委托。范围变化重读，信息完整免查团队。[任免](team.md)另核授权。
 
-按 `task_id,item_id` [核对接手](task.md)，已读不代表接手。[摘要委托](extraction.md)按委托提交。[协作邀请](collaboration.md)进入等待前标读，已失效只标读。
+按 `task_id,item_id` [核对接手](task.md)，已读不代表接手。确认接手后，回信或在原事项说明谁负责、下一步做什么。[摘要委托](extraction.md)按委托提交。[协作邀请](collaboration.md)进入等待前标读，已失效只标读。
 
 ## 写信或回信
 

@@ -23,7 +23,6 @@ pub struct AgentTemplateDocuments {
     pub heartbeat: Option<String>,
     pub user: Option<String>,
     pub peers: Option<String>,
-    pub intro: Option<String>,
     pub specialty: Option<String>,
 }
 
@@ -31,9 +30,6 @@ impl AgentTemplateDocuments {
     fn validate(&self) -> Result<()> {
         if let Some(specialty) = &self.specialty {
             super::card::validate_specialty(specialty)?;
-        }
-        if let Some(intro) = &self.intro {
-            files::validate_intro(intro)?;
         }
         Ok(())
     }
@@ -89,7 +85,18 @@ fn load(root: &Path, id: Uuid) -> Result<Option<AgentTemplate>> {
     let Some((text, revision)) = files::read_document(root, &file)? else {
         return Ok(None);
     };
-    let stored: StoredTemplate = roles::parse(&file, &text)?;
+    // Only the on-disk reader accepts the retired field. Keep API inputs strict.
+    let mut raw = text
+        .parse::<toml_edit::Document>()
+        .map_err(|e| other(format!("{file}：{e}")))?;
+    if let Some(docs) = raw
+        .get_mut("template")
+        .and_then(|t| t.get_mut("documents"))
+        .and_then(|d| d.as_table_like_mut())
+    {
+        docs.remove("intro");
+    }
+    let stored: StoredTemplate = roles::parse(&file, &raw.to_string())?;
     if stored.schema_version != FORMAT_VERSION || stored.id != id {
         return Err(other(format!("{file} 的格式版本或模板 ID 无效。")));
     }
@@ -219,17 +226,26 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
             None,
         ),
     };
-    let mut changed = false;
+    let mut changed = installed.remove("INTRO.md").is_some();
     let documents = &mut input.documents;
+    if let Some(old) = installed.remove("SOUL.md") {
+        if documents
+            .soul
+            .as_deref()
+            .is_some_and(|s| preset::matches(&preset::fingerprint(s), &old))
+        {
+            documents.soul = None;
+            changed = true;
+        }
+    }
+    let heartbeat = member.heartbeat();
     for (field, value, default) in [
         (preset::Guide, &mut documents.agents, files::STANDARD_ENTRY),
         (
             preset::Heartbeat,
             &mut documents.heartbeat,
-            files::STANDARD_HEARTBEAT,
+            heartbeat.as_str(),
         ),
-        (preset::ProfileSoul, &mut documents.soul, member.soul),
-        (preset::Intro, &mut documents.intro, member.intro),
         (
             preset::Specialty,
             &mut documents.specialty,
@@ -302,7 +318,6 @@ mod tests {
                 specialty: Some("本地专长".into()),
                 heartbeat: Some("old heartbeat\r\n".into()),
                 soul: Some("自定义性格".into()),
-                intro: Some(String::new()),
                 user: Some("保留用户印象".into()),
                 peers: Some("保留协作者印象".into()),
             },
@@ -324,13 +339,12 @@ mod tests {
         let updated = current();
         let docs = &updated.input.documents;
         assert_eq!(updated.input.name, "已改名");
-        assert_eq!(docs.heartbeat.as_deref(), Some(files::STANDARD_HEARTBEAT));
+        assert_eq!(docs.heartbeat, Some(member.heartbeat()));
         assert_eq!(docs.soul.as_deref(), Some("自定义性格"));
         assert_eq!(docs.specialty.as_deref(), Some("本地专长"));
         assert_eq!(docs.user.as_deref(), Some("保留用户印象"));
         assert_eq!(docs.peers.as_deref(), Some("保留协作者印象"));
         assert!(docs.agents.is_none());
-        assert_eq!(docs.intro.as_deref(), Some(""));
         refresh_template(root, member).unwrap();
         assert_eq!(current().version.revision, updated.version.revision);
     }

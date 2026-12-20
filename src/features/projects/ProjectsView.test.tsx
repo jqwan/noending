@@ -105,8 +105,8 @@ describe("Projects Board", () => {
       card({ id: "one", name: "验收员", is_agent: true }), card({ id: "two", name: "记录员", is_agent: true }),
     ]);
     vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([
-      { id: "archive-a", project_id: "one", specialty: "质量验证", intro: "核对交付记录。", warning: null },
-      { id: "archive-b", project_id: "two", intro: "", warning: null },
+      { id: "archive-a", project_id: "one", specialty: "质量验证", warning: null },
+      { id: "archive-b", project_id: "two", warning: null },
     ]);
     vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
       id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
@@ -116,7 +116,7 @@ describe("Projects Board", () => {
     await screen.findByText("验收员");
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
-      const agent = within((await screen.findByText("核对交付记录。")).closest("article")!);
+      const agent = within((await screen.findByText("质量验证")).closest("article")!);
       expect(agent.getByText("质量验证")).toBeTruthy();
       expect(agent.getByText("发布组")).toBeTruthy();
       expect(agent.queryByText(/目录|3 任务/)).toBeNull();
@@ -143,7 +143,7 @@ describe("Projects Board", () => {
   it("creates agents from a selected template or the default empty template and opens their projects", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
-      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null, intro: null, specialty: "工程验收" } }],
+      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null, specialty: "工程验收" } }],
       unreadable_templates: [],
     });
     const stamp = "2026-11-19T00:00:00Z";

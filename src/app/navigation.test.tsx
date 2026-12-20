@@ -227,7 +227,7 @@ it("renders a cold project board with real content on its first commit while bac
 it("prepares the agent template board without reading inactive team tabs", async () => {
   vi.mocked(api.listAgentTemplates).mockResolvedValue({
     templates: [{ id: "template", revision: "version", name: "通用审阅",
-      documents: { agents: null, soul: null, heartbeat: null, intro: null, user: null } }],
+      documents: { agents: null, soul: null, heartbeat: null, user: null } }],
     unreadable_templates: [],
   });
   await prepareNavigation({ view: "team-roles", tab: "agent-templates" });

@@ -303,14 +303,14 @@
 }
 .mobile-composer > [role="alert"] { flex: 0 0 100%; margin: 0; }
 .mobile-composer-hint { margin: 0; }
-.mobile-agent-intro, .mobile-install-guide {
+.mobile-agent-specialty, .mobile-install-guide {
   color: var(--text-secondary);
   border-top: 1px solid var(--border-subtle);
   margin-top: var(--space-lg);
   padding: var(--space-md) 0;
 }
-.mobile-agent-intro summary, .mobile-install-guide summary { cursor: pointer; }
-.mobile-agent-intro p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mobile-agent-specialty summary, .mobile-install-guide summary { cursor: pointer; }
+.mobile-agent-specialty p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mobile-pair, .mobile-offline {
   width: min(100%, 460px);
   margin-inline: auto;

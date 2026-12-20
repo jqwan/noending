@@ -90,14 +90,23 @@ pub(crate) fn session_agent_id_conn(
     .map_err(Into::into)
 }
 
-pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
+pub(crate) fn list_public_agents(
+    db: &Db,
+    home: &NoEndingHome,
+    name: Option<&str>,
+) -> Result<Vec<DirectoryEntry>> {
     let filter = name.unwrap_or_default().trim().to_lowercase();
     Ok(repo::registered_agents(&db.read(), false)?
         .into_iter()
         .filter(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter))
-        .map(|row| Agent {
-            id: row.id,
-            name: row.name,
+        .map(|row| DirectoryEntry {
+            agent: Agent {
+                id: row.id,
+                name: row.name,
+            },
+            specialty: validated_archive_root(home, Path::new(&row.path))
+                .map(|root| card::inspect(&root).1)
+                .unwrap_or_default(),
         })
         .collect())
 }
@@ -128,23 +137,16 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
             let mut profile = AgentBoardProfile {
                 id: row.id,
                 project_id: row.project_id,
-                intro: String::new(),
                 specialty: String::new(),
                 warning: None,
             };
             match validated_archive_root(home, Path::new(&row.path)) {
                 Ok(root) => {
-                    let (intro, specialty, _) = card::inspect(&root);
+                    let (status, specialty, _) = card::inspect(&root);
                     profile.specialty = specialty;
-                    let intro = files::excerpt(&intro.content);
-                    let lines = || intro.lines().map(str::trim).filter(|line| !line.is_empty());
-                    let excerpt = lines()
-                        .find(|line| !line.starts_with('#'))
-                        .or_else(|| lines().next())
-                        .unwrap_or("")
-                        .trim_start_matches('#')
-                        .trim();
-                    profile.intro = excerpt.into();
+                    if status.state == "unavailable" {
+                        profile.warning = Some("无法读取名片".into());
+                    }
                 }
                 Err(_) => profile.warning = Some("档案目录不可用".into()),
             }
@@ -157,7 +159,6 @@ pub(crate) fn public_card(
     db: &Db,
     home: &NoEndingHome,
     id: uuid::Uuid,
-    access: &crate::cli::access::Access,
 ) -> Result<Option<AgentCard>> {
     let _guard = lock(home)?;
     let Some((project, path)) = project_archive_by_id(db, home, id)? else {
@@ -174,23 +175,14 @@ pub(crate) fn public_card(
                     id,
                     name: project.name,
                 },
-                intro: String::new(),
                 specialty: String::new(),
                 revision: None,
-                positions: Vec::new(),
                 contacts: Vec::new(),
             }))
         }
         Err(e) => return Err(e),
     };
-    Ok(Some(card::project_public(
-        db,
-        home,
-        &root,
-        id,
-        project.name,
-        access,
-    )?))
+    Ok(Some(card::project_public(db, &root, id, project.name)?))
 }
 
 /// Only operational hints for an active team member. No paths, personal
@@ -219,21 +211,15 @@ pub(crate) fn health(
     let Ok(root) = validate_directory(home, &path) else {
         return Ok(json!({"id":id,"archive":"unavailable"}));
     };
-    let missing = [
-        "AGENTS.md",
-        "IDENTITY.md",
-        "SOUL.md",
-        "CLAUDE.md",
-        "HEARTBEAT.md",
-    ]
-    .into_iter()
-    .filter(|name| {
-        !root
-            .join(name)
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file())
-    })
-    .collect::<Vec<_>>();
+    let missing = ["AGENTS.md", "IDENTITY.md", "CLAUDE.md", "HEARTBEAT.md"]
+        .into_iter()
+        .filter(|name| {
+            !root
+                .join(name)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        })
+        .collect::<Vec<_>>();
     let skill = root.join(".agents/skills/noending/SKILL.md");
     let skill_ready = skill.canonicalize().ok().is_some_and(|file| {
         file.is_file()
@@ -243,7 +229,7 @@ pub(crate) fn health(
                     .any(|s| s.name == "noending" && Path::new(&s.path) == file)
             })
     });
-    let contacts = public_card(db, home, id, access)
+    let contacts = public_card(db, home, id)
         .ok()
         .flatten()
         .map(|card| card.contacts);
@@ -481,14 +467,10 @@ pub(crate) fn create_user_profile(
             .ok_or_else(|| other("模板未开放、已变更或不可用，请重新查询可用模板。"))?;
         let approved = selected.input.documents;
         documents.soul = approved.soul;
-        documents.intro = approved.intro;
         documents.specialty = approved.specialty;
     }
     if input.soul_md.is_some() {
         documents.soul = input.soul_md;
-    }
-    if input.intro.is_some() {
-        documents.intro = input.intro;
     }
     if input.specialty.is_some() {
         documents.specialty = input.specialty;
@@ -530,14 +512,7 @@ pub fn prepare_preset_profiles(
         members.push(id);
         let archive = registered_archive(&db.read(), home, &project.id)?;
         if let Some((_, root)) = archive {
-            // Only the original starter cards predate the specialty field.
-            // Subsequent releases follow the per-field receipts, including clears.
-            if db.get_setting(&preset::Specialty.key(id))?.is_none()
-                && preset::fingerprint(&card::inspect(&root).0.content) == member.previous_intro
-            {
-                db.set_setting(&preset::Intro.key(id), member.previous_intro)?;
-            }
-            files::refresh_profile_defaults(db, id, &root, member.soul, member.intro)?;
+            files::retire_soul(db, id, &root, true)?;
             card::refresh_specialty(db, id, &root, member.specialty)?;
         }
     }
@@ -569,9 +544,7 @@ fn install_member(
                 && matches.next().is_none()
                 && registered_archive(&db.read(), home, &agent.project_id)?.is_some_and(
                     |(id, root)| {
-                        id == agent.id
-                            && preset::fingerprint(&card::inspect(&root).0.content)
-                                == member.previous_intro
+                        id == agent.id && card::matches_old_starter(&root, member.previous_intro)
                     },
                 );
             // An empty receipt reserves a conflicting name without adopting
@@ -588,8 +561,7 @@ fn install_member(
         roots,
         member.name,
         AgentTemplateDocuments {
-            soul: Some(member.soul.into()),
-            intro: Some(member.intro.into()),
+            heartbeat: Some(member.heartbeat()),
             specialty: Some(member.specialty.into()),
             ..Default::default()
         },
@@ -646,7 +618,6 @@ fn create_profile_locked(
             &staging,
             agent_id,
             name.trim(),
-            documents.intro.as_deref().unwrap_or_default(),
             documents.specialty.as_deref().unwrap_or_default(),
         )?;
         prepare_default_skill(db, home, roots, &staging)
@@ -730,18 +701,11 @@ pub fn update_profile(
     let edit = |patch| card::edit(db, home, &root, id, revision, patch, None);
     match patch {
         AgentPatch::Card {
-            content,
             specialty,
             contacts,
         } => edit(card::Edit {
-            intro: content,
             specialty,
-            contacts: Some(contacts),
-        })?,
-        AgentPatch::Intro { content } => edit(card::Edit {
-            intro: content,
-            specialty: None,
-            contacts: None,
+            contacts,
         })?,
         patch => files::save(&root, revision, patch)?,
     }
@@ -767,17 +731,18 @@ pub fn prepare_profile_files(
     let project = db
         .get_project(project_id)?
         .ok_or_else(|| other("智能体项目不存在"))?;
-    let teams = list_teams_locked(db, home)?;
     card::sync(
         home,
         &root,
         id,
         &project.name,
-        Some(card::positions(&teams.teams, id)),
         &db.read(),
         &mut IdentityWrite::default(),
     )?;
-    files::initialize(&root, None, None)?;
+    let members = preset_members(db)?;
+    let member = members.get(&id).copied();
+    let heartbeat = member.map(preset::Member::heartbeat);
+    files::initialize(&root, None, None, heartbeat.as_deref())?;
     if !path.exists {
         crate::storage::workspace::update_workspace_path_observation_conn(
             &db.write(),
@@ -810,7 +775,7 @@ pub(crate) fn sync_project_identity(
         }
         return Ok(());
     };
-    card::sync(home, &root, id, &project.name, None, conn, write)
+    card::sync(home, &root, id, &project.name, conn, write)
 }
 
 fn registered_archive(
@@ -825,34 +790,6 @@ fn registered_archive(
         Ok(root) => Ok(Some((id, root))),
         Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
-    }
-}
-
-/// Keep the generated view in step with appointments without making a
-/// successfully committed team edit fail if an unrelated archive is offline.
-pub(super) fn sync_team_cards_locked(db: &Db, home: &NoEndingHome, team: &Team) {
-    let conn = db.read();
-    let result = repo::registered_agents(&conn, true);
-    if let Ok(rows) = result {
-        for row in rows {
-            let result = (|| {
-                let Some((id, root)) = registered_archive(&conn, home, &row.project_id)? else {
-                    return Ok(());
-                };
-                card::sync(
-                    home,
-                    &root,
-                    id,
-                    &row.name,
-                    Some(card::positions(std::slice::from_ref(team), id)),
-                    &conn,
-                    &mut IdentityWrite::default(),
-                )
-            })();
-            if let Err(error) = result {
-                eprintln!("[noending] could not refresh identity {}: {error}", row.id);
-            }
-        }
     }
 }
 
@@ -891,26 +828,31 @@ pub(crate) fn publish_as_session(
         id,
         Some(&input.revision),
         card::Edit {
-            intro: input.intro,
             specialty: input.specialty,
-            contacts: Some(input.contacts),
+            contacts: input.contacts,
         },
         Some(session),
     )
 }
 
-/// Refresh generated identities and default instructions in registered archives.
-pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
-    let _lock = lock(home)?;
-    let teams = list_teams_locked(db, home)?;
-    let mut presets = std::collections::HashSet::new();
+fn preset_members(
+    db: &Db,
+) -> Result<std::collections::HashMap<uuid::Uuid, &'static preset::Member>> {
+    let mut presets = std::collections::HashMap::new();
     for member in preset::MEMBERS {
         if let Some(value) = db.get_setting(&member.setting())? {
             if let Ok(id) = uuid::Uuid::parse_str(&value) {
-                presets.insert(id);
+                presets.insert(id, member);
             }
         }
     }
+    Ok(presets)
+}
+
+/// Refresh generated identities and default instructions in registered archives.
+pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
+    let _lock = lock(home)?;
+    let presets = preset_members(db)?;
     let project_ids = {
         let conn = db.read();
         let mut stmt = conn.prepare("SELECT project_id FROM project_agents")?;
@@ -927,11 +869,13 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
                         &root,
                         id,
                         &project.name,
-                        Some(card::positions(&teams.teams, id)),
                         &db.read(),
                         &mut IdentityWrite::default(),
                     )?;
-                    files::refresh_defaults(db, id, &root, presets.contains(&id))?;
+                    files::refresh_defaults(db, id, &root, presets.get(&id).copied())?;
+                    if !presets.contains_key(&id) {
+                        files::retire_soul(db, id, &root, false)?;
+                    }
                     files::seed_personal_space(&root)?;
                 }
                 Ok::<(), AppError>(())
@@ -1181,6 +1125,19 @@ mod tests {
             refresh_archive_files(&db, &home).unwrap();
             assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
         }
+        // A receipt links this particular archive to a starter, even under
+        // another name. An unchanged common heartbeat follows the new focus.
+        db.set_setting(&preset::MORA.setting(), &id.to_string())
+            .unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(
+            fs::read_to_string(&heartbeat).unwrap(),
+            preset::MORA.heartbeat()
+        );
+        assert_eq!(
+            db.get_setting(&preset::Heartbeat.key(id)).unwrap().unwrap(),
+            preset::fingerprint(&preset::MORA.heartbeat())
+        );
         // Choosing a historical value after the upgrade is now a user edit.
         fs::write(&heartbeat, previous_heartbeat).unwrap();
         refresh_archive_files(&db, &home).unwrap();

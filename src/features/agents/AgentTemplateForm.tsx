@@ -3,7 +3,7 @@ import { teamLabels } from "../teams/positionRules";
 import { useId, useState } from "react";
 import DialogActions from "../../components/DialogActions";
 import type { AgentTemplateDocuments, AgentTemplateInput } from "../../types";
-import { agentDocuments, introLimit } from "./agentTemplates";
+import { agentDocuments } from "./agentTemplates";
 import SpecialtyField, { validSpecialty } from "./SpecialtyField";
 
 export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
@@ -17,10 +17,9 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
   const [shared, setShared] = useState(initial?.allow_team_create ?? false);
   const [name, setName] = useState(initial?.name ?? "");
   const [documents, setDocuments] = useState<AgentTemplateDocuments>(initial?.documents ?? {
-    agents: null, soul: null, heartbeat: null, user: null, peers: null, intro: null,
+    agents: null, soul: null, heartbeat: null, user: null, peers: null,
   });
-  const introLength = Array.from(documents.intro?.trim() ?? "").length;
-  const valid = Boolean(name.trim()) && introLength <= introLimit && validSpecialty(documents.specialty ?? "");
+  const valid = Boolean(name.trim()) && validSpecialty(documents.specialty ?? "");
 
   return <form className="ui-form" onSubmit={event => {
     event.preventDefault();
@@ -35,23 +34,11 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
       <SpecialtyField value={documents.specialty ?? ""} disabled={busy}
         onChange={specialty => setDocuments(current => ({ ...current, specialty }))} />
     </div>
-    <div className="dialog-field">
-      <div className="agent-card-form-row">
-        <label className="label bold" htmlFor={`${id}-intro`}>名片简介</label>
-        <span id={`${id}-intro-length`} className="muted small">{introLength} / {introLimit} 字</span>
-      </div>
-      <textarea id={`${id}-intro`} className="input textarea" rows={2} value={documents.intro ?? ""} disabled={busy}
-        aria-invalid={introLength > introLimit} aria-describedby={`${id}-intro-length`}
-        onChange={event => {
-          const value = event.target.value;
-          setDocuments(current => ({ ...current, intro: value.trim() ? value : null }));
-        }} />
-    </div>
     <div className="dialog-form-columns">
-      {agentDocuments.filter(({ file }) => file !== "intro").map(({ file, filename }) => (
+      {agentDocuments.map(({ file, filename }) => (
         <div className={file === "agents" ? "dialog-field agent-template-guide" : "dialog-field"} key={file}>
           <label className="label bold" htmlFor={`${id}-${file}`}>{filename}</label>
-          <textarea id={`${id}-${file}`} className="input textarea" rows={3} value={documents[file] ?? ""} disabled={busy}
+          <textarea id={`${id}-${file}`} className="input textarea" rows={3} placeholder={file === "soul" ? "选填，自由书写，智能体可自行修改" : undefined} value={documents[file] ?? ""} disabled={busy}
             onChange={event => {
               const value = event.target.value;
               setDocuments(current => ({ ...current, [file]: value.trim() ? value : null }));
@@ -65,7 +52,7 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
           onChange={event => setShared(event.target.checked)} />
         允许{teamLabels(team).chief}使用此模板创建智能体
       </label>
-      <span id={`${id}-sharing`} className="small muted">仅套用性格、职业专长和名片简介。执行指南和心跳使用默认内容，不复制印象记录。</span>
+      <span id={`${id}-sharing`} className="small muted">仅套用选填的 SOUL 和职业专长。执行指南和心跳使用默认内容，不复制印象记录。</span>
     </div>
     <DialogActions>
       <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>取消</button>
