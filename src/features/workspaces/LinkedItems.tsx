@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import type { RepositoryGroups } from "./repositories";
 import type { LinkedRoute, Route } from "../../app/routes";
 import Icon from "../../components/Icon";
 import AgentToolIcon from "../../components/AgentToolIcon";
@@ -84,10 +83,8 @@ export function boardRows<T extends {
   });
 }
 
-export function matchesLinked(item: LinkedItem, query: string, repositories?: RepositoryGroups) {
-  const aliases = item.kind === "workstream" ? item.projects?.map(id => repositories?.aliases(id)).join(" ")
-    : repositories?.aliases(item.kind === "project" ? item.ref_id : item.projectKey);
-  const text = [item.title, item.hint, item.name, item.route.target.id, aliases].join(" ").toLocaleLowerCase();
+export function matchesLinked(item: LinkedItem, query: string) {
+  const text = [item.title, item.hint, item.name, item.route.target.id].join(" ").toLocaleLowerCase();
   return query.trim().toLocaleLowerCase().split(/\s+/).every(term => text.includes(term));
 }
 

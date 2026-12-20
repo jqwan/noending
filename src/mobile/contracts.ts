@@ -4,7 +4,7 @@ export type ObjectKind = "session" | "agent" | "project" | "task";
 export type Agent = { id: string; name: string; specialty: string | null; project_id: string | null };
 export type Project = {
   id: string; name: string; kind?: string; last_activity_at?: string;
-  path_count?: number; missing_path_count?: number; repository_key?: string | null;
+  path_count?: number; missing_path_count?: number;
 };
 type TaskSummary = {
   status: string;

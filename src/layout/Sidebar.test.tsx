@@ -1122,11 +1122,12 @@ it("separates local and linked pins and routes identical project and session IDs
   expect(api.continueSessionDesktop).not.toHaveBeenCalled();
 });
 
-it("interleaves a renamed repository across devices and requests stopped resume eligibility only on demand", async () => {
+it("keeps a shared repository separate across devices and requests stopped resume eligibility only on demand", async () => {
   const repository_key = "a".repeat(64);
   const local = session({ title: "本机中间", started_at: "2026-10-02T00:00:00Z" });
   vi.mocked(api.listSessions).mockResolvedValue([local]);
-  vi.mocked(api.listProjectCards).mockResolvedValue([projectCard({ kind: "git", repository_key })]);
+  const localCard = { ...projectCard({ kind: "git" }), repository_key };
+  vi.mocked(api.listProjectCards).mockResolvedValue([localCard]);
   const origin = "https://dev.lab.ts.net";
   const read = vi.fn(async (path: string) => {
     if (path === "/status") return { authorized: true, device_id: "test" };
@@ -1151,10 +1152,14 @@ it("interleaves a renamed repository across devices and requests stopped resume 
   await screen.findByText("远程最新");
   await screen.findByText("本机中间");
   expect(screen.getAllByText("项目A")).toHaveLength(3);
-  expect(screen.queryByText("异名")).toBeNull();
+  expect(screen.getByText("异名")).toBeTruthy();
   const rows = screen.getAllByRole("button", { name: /^(远程最新|本机中间|远程最早)$/ });
-  expect(rows.map(e => e.textContent)).toEqual(["远程最新", "本机中间", "远程最早"]);
-  expect(screen.getAllByLabelText("来自 dev")).toHaveLength(4);
+  expect(rows.map(e => e.textContent)).toEqual(["远程最新", "远程最早", "本机中间"]);
+  const group = screen.getByRole("button", { name: /异名.*来自 dev/ });
+  fireEvent.click(group);
+  expect(screen.queryByText("远程最新")).toBeNull();
+  expect(screen.getByText("本机中间")).toBeTruthy();
+  fireEvent.click(group);
   expect(read).not.toHaveBeenCalledWith("/sessions?limit=100&resume=1");
   fireEvent.click(screen.getByRole("button", { name: "筛选与排序会话" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "可终端继续" }));

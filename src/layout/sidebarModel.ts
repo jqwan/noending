@@ -1,5 +1,4 @@
 import { AGENT_TOOL_LABELS, type AgentTool, type TerminalSummary, type SessionListItem, type ProjectCardData, type TerminalResumeState } from "../types";
-import type { RepositoryGroups } from "../features/workspaces/repositories";
 import { linkedKey, type LinkedSource } from "../features/workspaces/linked";
 import { FORMAT_CAPS } from "../features/sessions/sessionFormats";
 import { terminalContinueState } from "../features/sessions/continueDesktop";
@@ -270,7 +269,6 @@ export function groupSidebarSessions(
   groupBy: SidebarGroupBy,
   sortBy: SidebarSortKey = "createdAt",
   projectMap: Map<string, ProjectCardData>,
-  repositories?: RepositoryGroups,
 ): SidebarSessionGroup[] {
   if (groupBy === "none") {
     const sorted = [...sessions].sort((a, b) => compareSidebarSessions(a, b, sortBy));
@@ -288,12 +286,8 @@ export function groupSidebarSessions(
     let groupId: string;
     let groupTitle: string;
 
-    const repository = groupBy === "project" && s.project_id ? repositories?.index.get(s.project_id) : undefined;
     if (groupBy === "project") {
-      if (repository) {
-        groupId = repository.id;
-        groupTitle = repository.name;
-      } else if (s.linked && s.project_id) {
+      if (s.linked && s.project_id) {
         groupId = s.project_id;
         groupTitle = s.linked.project;
       } else if (s.project_id && projectMap.has(s.project_id)) {
@@ -326,7 +320,7 @@ export function groupSidebarSessions(
       group = {
         id: groupId,
         title: groupTitle,
-        ...(groupBy === "project" && !repository && s.linked && { device: s.linked }),
+        ...(groupBy === "project" && s.linked && { device: s.linked }),
         latestTime: 0,
         sessions: [],
       };

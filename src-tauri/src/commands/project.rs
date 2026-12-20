@@ -3,8 +3,6 @@
 //! Projects are derived from registered directories. Archive and permanent-delete
 //! actions are explicit; task/session lifecycle remains independent.
 
-mod repository;
-
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,8 +31,6 @@ pub struct ProjectCardData {
     pub id: String,
     pub name: String,
     pub name_customized: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repository_key: Option<String>,
     pub visibility: String,
     pub kind: ProjectKind,
     pub purpose: Option<ProjectPurpose>,
@@ -68,8 +64,6 @@ pub fn project_cards(
 ) -> Result<Vec<ProjectCardData>> {
     let projects = db.list_projects()?;
     let conn = db.read();
-
-    let mut repositories = repository::keys(&conn)?;
 
     // Path totals + missing counts, one grouped query.
     let mut path_count: BTreeMap<String, i64> = BTreeMap::new();
@@ -204,7 +198,6 @@ pub fn project_cards(
             let session_activity = session_activity.get(&p.id).cloned().flatten();
             let workstream_activity = workstream_activity.get(&p.id).cloned().flatten();
             ProjectCardData {
-                repository_key: repositories.remove(&p.id),
                 purpose: crate::workspace::project::project_purpose(
                     &p.id,
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),

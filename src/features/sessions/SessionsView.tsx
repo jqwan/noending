@@ -1,4 +1,3 @@
-import { useRepositoryGroups } from "../workspaces/repositories";
 import { matchesLinked, useLinkedItems } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
@@ -123,34 +122,32 @@ export default function SessionsView({ navigate, scope }: {
   const filtersActive =
     query.trim() !== "" || agent !== "all" || projectId !== "all";
 
-  const repositories = useRepositoryGroups(!archivedMode);
-  const selectedProject = repositories.key(projectId);
   const candidates = useMemo(() => sessions?.filter((s) => (agent === "all" ? true : s.agent === agent))
       // 和 Project 徽章同一个判据：只有存在物理锚点的行才算这个 Project 的成员。
       // 徽章说"历史标签，已不决定任何事"的行不能一边显示成无归属、一边又被筛进来
       .filter((s) =>
         projectId === "all" ? true : projectId === "none"
           ? !s.workspace_path_id || !s.project_id
-          : !!s.workspace_path_id && !!s.project_id && repositories.key(s.project_id) === selectedProject
-      ) ?? null, [sessions, agent, projectId, repositories, selectedProject]);
+          : !!s.workspace_path_id && s.project_id === projectId
+      ) ?? null, [sessions, agent, projectId]);
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("session", query, sessions, candidateIds);
   const shown = useMemo(() => {
     if (!candidates || search.pending || search.error) return null;
     return candidates
-      .filter((s) => !search.ids || search.ids.has(s.id) || (!!s.workspace_path_id && repositories.aliases(s.project_id).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
+      .filter((s) => !search.ids || search.ids.has(s.id))
       .sort((a, b) =>
         (b.last_activity_at ?? b.started_at ?? "").localeCompare(
           a.last_activity_at ?? a.started_at ?? "",
         ),
       );
-  }, [candidates, search, repositories, query]);
+  }, [candidates, search]);
 
   const directory = useLinkedItems("session");
   const linkedProjects = useLinkedItems("project");
   const linked = useMemo(() => archivedMode ? [] : directory.filter(item =>
-    (agent === "all" || item.agent === agent) && (projectId === "all" || repositories.key(item.projectKey ?? "none") === selectedProject)
-    && matchesLinked(item, query, repositories)), [archivedMode, directory, agent, projectId, query, repositories, selectedProject]);
+    (agent === "all" || item.agent === agent) && (projectId === "all" || item.projectKey === projectId)
+    && matchesLinked(item, query)), [archivedMode, directory, agent, projectId, query]);
   const total = (sessions?.length ?? 0) + (archivedMode ? 0 : directory.length);
 
   const archiveTarget = sessions?.find((s) => s.id === archiveSessionId) ?? null;
@@ -309,14 +306,17 @@ export default function SessionsView({ navigate, scope }: {
               <div className="ws-control">
                 <span className="muted small">项目</span>
                 <CustomSelect
-                  value={selectedProject}
+                  value={projectId}
                   onChange={(val) => setProjectId(val)}
                   ariaLabel="全部项目"
                   title="按工作目录所属项目筛选"
                   options={[
                     { value: "all", label: "全部项目" },
-                    ...repositories.options(projects, archivedMode ? [] : linkedProjects).map(([value, label]) => ({
-                      value, label, icon: value.startsWith("[") ? "desktop" as const : "project" as const,
+                    ...(!archivedMode ? linkedProjects.map(p => ({ value: p.ref_id, label: p.title + " · " + p.name, icon: "desktop" as const })) : []),
+                    ...projects.map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                      icon: "project",
                     })),
                   ]}
                 />

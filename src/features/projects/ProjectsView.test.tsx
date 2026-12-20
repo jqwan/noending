@@ -476,9 +476,10 @@ it("intersects complete lookup matches with project filters and preserves sortin
   await waitFor(()=>expect(api.matchObjects).toHaveBeenCalledWith("project","result", ["late"]));
 });
 
-it("groups repository aliases in both board modes while keeping their original destinations", async () => {
+it("keeps projects separate in both board modes even when repository and project IDs match", async () => {
   const repository_key = "2".repeat(64);
-  vi.mocked(api.listProjectCards).mockResolvedValue([card({ repository_key })]);
+  const localCard = { ...card(), repository_key };
+  vi.mocked(api.listProjectCards).mockResolvedValue([localCard]);
   const origin = "https://desk.test.ts.net";
   const peer = createMobileApi(<T,>(path: string) => Promise.resolve((path === "/status"
     ? { authorized: true, device_id: "peer" }
@@ -489,10 +490,10 @@ it("groups repository aliases in both board modes while keeping their original d
   await screen.findByText("别名");
   for (const mode of ["卡片视图", "列表视图"]) {
     fireEvent.click(screen.getByRole("button", { name: mode }));
-    const group = within(await screen.findByRole("region", { name: "NoEnding · 同一仓库" }));
-    fireEvent.click(group.getByText("别名"));
+    expect(screen.queryByRole("region", { name: /同一仓库/ })).toBeNull();
+    fireEvent.click(screen.getByText("别名"));
     expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "project", id: "p-1", title: "别名" } });
-    fireEvent.click(group.getByText("NoEnding"));
+    fireEvent.click(screen.getByText("NoEnding"));
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p-1", initialTitle: "NoEnding" });
   }
 });
