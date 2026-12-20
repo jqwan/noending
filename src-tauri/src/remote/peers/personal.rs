@@ -122,19 +122,7 @@ pub(super) fn extend_routes(
             }
             let sent = result["sent"].as_array_mut().ok_or_else(invalid)?;
             for m in l.sent.iter().filter(|m| m.from == session) {
-                // Previous versions cached a session title even for agent recipients.
-                let title = if c.agents.contains(&m.to) {
-                    l.contacts
-                        .get(&m.to)
-                        .and_then(|v| v.card.project.as_deref())
-                        .unwrap_or("智能体")
-                } else {
-                    &m.title
-                };
-                sent.push(
-                    json!({"message_id":m.id,"address":l.address(&m.to),"workspace":l.name,
-                    "title":title,"created_at":m.created_at,"status":m.status}),
-                );
+                sent.push(l.receipt(m, c.agents.contains(&m.to)));
             }
             sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
         }

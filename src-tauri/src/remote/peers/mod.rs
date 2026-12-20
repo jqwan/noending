@@ -271,6 +271,27 @@ impl Link {
     fn address(&self, id: &str) -> String {
         format!("peer:{}:{id}", self.id)
     }
+    // A receipt outlives a contact and its grant. The legacy Sent.title may
+    // contain a private session name even after the directory was redacted.
+    fn receipt(&self, msg: &Sent, personal_agent: bool) -> Value {
+        let title = self
+            .contacts
+            .get(&msg.to)
+            .filter(|c| c.generation == msg.generation)
+            .map(|c| {
+                if personal_agent {
+                    c.card.project.as_deref().unwrap_or("智能体")
+                } else {
+                    c.card.title.as_str()
+                }
+            })
+            .filter(|title| !title.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| receipt_placeholder(&msg.to));
+        json!({"message_id":msg.id,"address":self.address(&msg.to),"workspace":self.name,
+            "title":title,"created_at":msg.created_at,"status":msg.status})
+    }
+
     fn unshare(&mut self, id: &str) {
         self.shared.remove(id);
         for msg in &mut self.sent {
@@ -413,7 +434,7 @@ pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<V
                 contacts.push(item);
             }
             for msg in l.sent.iter().filter(|m| m.from == session) {
-                sent.push(json!({"message_id":msg.id,"address":l.address(&msg.to),"workspace":l.name,"title":msg.title,"created_at":msg.created_at,"status":msg.status}));
+                sent.push(l.receipt(msg, false));
             }
         }
         sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
@@ -452,6 +473,10 @@ pub(crate) fn enqueue(
     })
 }
 
+fn receipt_placeholder(id: &str) -> String {
+    format!("会话 · {:.8}", id)
+}
+
 fn queue(
     db: &Db,
     link: &mut Link,
@@ -485,7 +510,8 @@ fn queue(
         from: session.into(),
         to: to.into(),
         generation: contact.generation.clone(),
-        title: contact.card.title.clone(),
+        // Preserve the old on-disk field without copying a title into history.
+        title: receipt_placeholder(to),
         created_at: created_at.clone(),
         user,
         status: Status::Queued,
