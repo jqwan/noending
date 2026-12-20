@@ -40,7 +40,7 @@ pub struct ProjectCardData {
     pub path_count: i64,
     /// Paths last observed as gone from disk; the card's "有目录缺失" signal.
     pub missing_path_count: i64,
-    /// Linked project tasks, or tasks assigned by current appointments on the agent board.
+    /// Linked project tasks, or tasks owned by this agent.
     pub workstream_count: i64,
     /// Associated sessions including archived sessions.
     pub session_count: i64,
@@ -60,7 +60,7 @@ pub struct ProjectCardData {
 pub fn project_cards(
     db: &Db,
     policy: &dyn WorkspacePolicy,
-    home: &NoEndingHome,
+    _home: &NoEndingHome,
 ) -> Result<Vec<ProjectCardData>> {
     let projects = db.list_projects()?;
     let conn = db.read();
@@ -124,11 +124,10 @@ pub fn project_cards(
 
     let agent_projects = {
         let mut st = conn.prepare(
-            "SELECT a.project_id, a.agent_id, CASE WHEN a.agent_id = (SELECT value FROM settings WHERE key=?1)
-                 AND wp.exists_on_disk = 1 THEN wp.canonical_path END
+            "SELECT a.project_id, a.agent_id, CASE WHEN wp.exists_on_disk = 1 THEN wp.canonical_path END
              FROM project_agents a JOIN workspace_paths wp ON wp.id=a.workspace_path_id",
         )?;
-        let rows = st.query_map([crate::agent::MORA_PRESET_ID], |row| {
+        let rows = st.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 (
@@ -178,20 +177,12 @@ pub fn project_cards(
         }
     }
 
-    drop(conn);
-    if !agent_projects.is_empty() {
-        let assignments = crate::agent::responsibility_tasks(db, home, None)?;
-        for (project, (agent, _)) in &agent_projects {
-            if let Some(tasks) = assignments.get(agent) {
-                workstream_count.insert(project.clone(), tasks.len() as i64);
-                workstream_activity.insert(
-                    project.clone(),
-                    tasks.first().map(|task| task.updated_at.clone()),
-                );
-            }
-        }
+    for (project, (agent, _)) in &agent_projects {
+        let (n,updated)=conn.query_row("SELECT count(*),max(updated_at) FROM workstreams WHERE owner_agent_id=? AND visibility='normal'",[agent.to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        workstream_count.insert(project.clone(), n);
+        workstream_activity.insert(project.clone(), updated);
     }
-
+    drop(conn);
     let cards = projects
         .into_iter()
         .map(|p| {

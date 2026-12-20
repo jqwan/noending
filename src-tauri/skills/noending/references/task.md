@@ -28,7 +28,7 @@
 
 `dispatch_get {task_id,dispatch_id}` 核实 `delivery` 和 `feedback`。排队、投递中都未确认送达。待核实 `uncertain` 时核对原会话和证据，禁止自动重发。未反馈先查证，不能代造回复。仅通信、手动接管或有草稿时尊重现状，不抢占或换目标。
 
-每个事项至多一轮有效。已送达的工作可能仍在继续，先联系原会话确认收尾。用 `dispatch_cancel {task_id,dispatch_id,reason,verified_stop?}` 结束原轮次。已收反馈时写明 `reason`。投递中、待核实、已尝试发送但仍在排队、已投递未反馈时，须先确认原会话已停止，再用 `verified_stop` 记录依据。改派或返工另开一轮。迟到反馈归原轮次，不能替换最新成果。
+每个事项至多一轮有效。已送达的工作可能仍在继续，先联系原会话确认收尾。用 `dispatch_cancel {task_id,dispatch_id,reason,verified_stop?}` 结束原轮次。已收反馈时写明 `reason`。投递中、待核实、已尝试发送但仍在排队、已投递（含已反馈）时，须先确认原会话已停止，再用 `verified_stop` 记录依据。改派或返工另开一轮。迟到反馈归原轮次，不能替换最新成果。
 
 ## 验收
 

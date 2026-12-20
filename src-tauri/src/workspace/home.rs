@@ -40,12 +40,11 @@ pub const BOOTSTRAP_FILE_NAME: &str = "home.json";
 /// What a Home relocation moves. `workspace/` is absent on purpose: it
 /// holds user files, and silently relocating them is data loss with extra steps.
 #[cfg(test)]
-pub const MIGRATABLE_DIRS: [&str; 8] = [
+pub const MIGRATABLE_DIRS: [&str; 7] = [
     DATA_DIR_NAME,
     RUNTIME_DIR_NAME,
     LOGS_DIR_NAME,
     "agents",
-    "teams",
     "role-templates",
     "terminal-state",
     "mailbox-images",

@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 pub(crate) mod windows;
 
 pub(crate) const NAME: &str = "vault";
-pub(crate) const PARTS: [(&str, &str); 4] = [
+pub(crate) const PARTS: [(&str, &str); 3] = [
     ("data", "data"),
-    ("teams", "teams"),
     ("role-templates", "role-templates"),
     ("runtime/remote", "remote"),
 ];
@@ -357,7 +356,7 @@ mod tests {
         home.ensure_dirs().unwrap();
         for _ in 0..2 {
             mac::migrate(&home).unwrap();
-            assert!(root.join("teams").is_dir());
+            assert!(!root.join("teams").exists());
             assert!(root.join("role-templates").symlink_metadata().is_err());
             assert!(!root.join("vault/role-templates").exists());
         }
@@ -550,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn vault_keeps_agent_team_session_and_physical_cwd_identity() {
+    fn vault_keeps_agent_session_and_physical_cwd_identity() {
         use crate::{
             agent,
             domain::AgentTool,
@@ -571,16 +570,10 @@ mod tests {
         let db = Db::open(&home.db_path).unwrap();
         let layer = WorkspaceLayer::new(&home);
         agent::prepare_preset_profiles(&db, &home, &layer, &roots).unwrap();
-        let first = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        assert_eq!(first.member_ids.len(), 5);
+        let id =
+            crate::storage::agent_profiles::registered_agents(&db.read(), false).unwrap()[0].id;
         let paths_before = db.list_workspace_paths().unwrap().len();
-        assert_eq!(paths_before, first.member_ids.len());
-        let id = first
-            .positions
-            .iter()
-            .find(|seat| seat.kind == agent::TeamPositionKind::Chief)
-            .unwrap()
-            .members[0];
+        assert_eq!(paths_before, 1);
         let path = home.root.join("agents").join(id.to_string());
         let path_id = path_identity(path.to_str().unwrap());
         let project = db.get_workspace_path(&path_id).unwrap().unwrap().project_id;
@@ -606,9 +599,6 @@ mod tests {
             crate::storage::isolated_ingest_root(&db.read()).unwrap(),
             home.root.join("terminal-state")
         );
-        let current = agent::list_teams(&db, &home).unwrap().teams.pop().unwrap();
-        assert_eq!(first.version.revision, current.version.revision);
-        assert_eq!(current.member_ids, first.member_ids);
         assert_eq!(db.list_workspace_paths().unwrap().len(), paths_before);
         assert_eq!(agent::session_agent_id(&db, &session).unwrap(), Some(id));
         let native = path.canonicalize().unwrap();

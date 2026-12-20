@@ -20,3 +20,8 @@
 - 本机用 `agent_get {id}` 查联系方式。互联用 `mailbox_peers` 的 `contacts[].address` 原样传给 `session`，按消息 ID 查 `sent` 的 `queued/delivered/read/rejected`。同名地址不会互换，排队或暂缓提醒时勿重发。
 
 内嵌可用 `mailbox_wait {timeout_seconds,limit}` 等新信，到约定时限停止。外部连接器只查列表，不持续轮询。
+
+
+## 信件标识
+
+操作信件时使用本工作区的完整 36 位 UUID。界面只显示前 8 位，点击可复制完整编号。同一前缀可能对应多封信。来源取自已核验的投递记录，回信引用原信并单独编号。阅读、标读和回信均不接受短码。重试沿用请求号和全部原参数，另发相同内容时使用新请求号。

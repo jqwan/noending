@@ -59,7 +59,7 @@ class LocalUpgrade(unittest.TestCase):
                 upgrade()
                 source = main.with_name("ne").read_bytes()
                 stamp = hashlib.sha256(source).hexdigest()
-                connector = old.parent.with_name(f"api-v1-{stamp}") / "ne"
+                connector = old.parent.with_name(f"api-v2-{stamp}") / "ne"
                 self.assertEqual(connector.read_bytes(), source)
                 self.assertIn(str(connector), config.read_text())
                 self.assertIn("enabled = false", config.read_text())

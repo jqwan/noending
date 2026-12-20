@@ -356,20 +356,7 @@ pub(super) fn rebind(
     fs::create_dir_all(protected.parent().unwrap())?;
     fs::write(protected, serde_json::to_vec(&previous)?)?;
 
-    let team = crate::agent::relocation_team_revision(from)?;
-    if team != crate::agent::relocation_team_revision(staged)? {
-        return Err(other("团队配置与原目录不一致，未切换。"));
-    }
     let mut conn = database(staged)?;
-    if team.is_none()
-        && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
-            [crate::agent::MORA_PRESET_ID],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Err(other("原工作区缺少已初始化的团队文件，请先核对。"));
-    }
     let tx = conn.transaction()?;
     let archives = storage::agent_profiles::registered_agents(&tx, true)?
         .into_iter()

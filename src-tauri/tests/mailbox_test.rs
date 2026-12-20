@@ -276,3 +276,26 @@ fn desktop_sender_metadata_tracks_session_changes_without_changing_message_prove
     assert!(retained.sender.is_none());
     assert_eq!(retained.body, "progress");
 }
+
+#[test]
+fn mail_identity_is_independent_of_origin_and_short_codes_cannot_address_mail() {
+    let f = Fixture::new();
+    let db = f.db();
+    let a = "01234567-0000-4000-8000-000000000001";
+    let b = "01234567-0000-4000-8000-000000000002";
+    for id in [a, b] {
+        db.write().execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at) VALUES(?1,'b','a',?1,'2026-12-21')",[id]).unwrap();
+    }
+    assert!(db.mailbox_read("b", "01234567").is_err());
+    assert!(db.mailbox_mark("b", "01234567", 1, true).is_err());
+    db.mailbox_mark("b", b, 1, true).unwrap();
+    assert!(db.mailbox_read("b", a).unwrap().read_at.is_none());
+    assert!(db.mailbox_read("b", b).unwrap().read_at.is_some());
+    let local = db.mailbox_send("b", Some("a"), "local").unwrap();
+    let user = db.mailbox_send("b", None, "user").unwrap();
+    for id in [&local.id, &user.id] {
+        assert_eq!(uuid::Uuid::parse_str(id).unwrap().to_string(), *id);
+    }
+    assert_eq!(serde_json::to_value(local).unwrap()["origin"], "local");
+    assert_eq!(serde_json::to_value(user).unwrap()["origin"], "user");
+}

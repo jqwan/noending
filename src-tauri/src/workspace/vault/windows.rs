@@ -275,10 +275,10 @@ mod tests {
     }
 
     #[test]
-    fn vault_preserves_database_teams_pairing_and_live_shared_clients() {
+    fn vault_preserves_database_pairing_and_live_shared_clients() {
         let (_tmp, home) = fixture();
         let root = &home.root;
-        for part in ["agents/member", "teams", "runtime/remote", "project"] {
+        for part in ["agents/member", "runtime/remote", "project"] {
             fs::create_dir_all(root.join(part)).unwrap();
             fs::write(root.join(part).join("file"), part).unwrap();
         }
@@ -293,7 +293,6 @@ mod tests {
             assert_eq!(db.get_setting("check").unwrap().as_deref(), Some("before"));
             for (old, new) in [
                 ("data", "vault/data"),
-                ("teams", "vault/teams"),
                 ("runtime/remote", "vault/remote"),
                 ("agents/member", "agents/member"),
                 ("project", "project"),

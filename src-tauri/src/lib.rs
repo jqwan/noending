@@ -6,7 +6,6 @@ pub mod agent;
 pub mod agent_runtime;
 mod background;
 pub mod cli;
-pub mod collaboration;
 pub mod commands;
 pub mod context;
 pub mod domain;
@@ -149,20 +148,12 @@ pub fn run() {
             {
                 let state = app.state::<commands::AppState>();
                 let handle = app.handle().clone();
-                let collaboration_cache =
-                    std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
                 let watcher = cli::watch_with_tick(state.db.clone(), &home, move || {
                     let state = handle.state::<commands::AppState>();
                     let registry = handle.state::<terminal::TerminalRegistry>();
                     registry.bind_discovered(&state.db);
                     registry.kick_notifications("");
-                    if let Ok(mut cache) = collaboration_cache.lock() {
-                        commands::collaboration::emit_external_changes(
-                            &handle,
-                            &state.db,
-                            &mut cache,
-                        );
-                    }
+                    let _ = handle.emit("tasks-changed", ());
                     let _ = handle.emit("cli-data-changed", ());
                 }, background::ticker(app.handle().clone()));
                 app.manage(watcher);
@@ -290,24 +281,15 @@ pub fn run() {
             commands::project::restore_project,
             commands::project::delete_project_permanently,
             commands::workspace::get_workspace_settings,
-            commands::workstream::create_workstream,
             commands::workstream::probe_workspace_path,
             commands::workstream::list_recent_workspace_paths,
-            commands::workstream::update_workstream,
             commands::workstream::list_workstream_cards,
-            commands::workstream::set_workstream_projects,
-            commands::workstream::archive_workstream,
-            commands::workstream::restore_workstream,
             commands::workstream::delete_workstream_permanently,
             commands::get_default_tool,
             // Explicit summary reads and user-triggered extraction.
             commands::get_session_context,
-            commands::workstream::task_space_read,
-            commands::workstream::task_space_write,
-            commands::workstream::list_task_items,
-            commands::workstream::create_task_item,
-            commands::workstream::update_task_item,
-            commands::workstream::delete_task_item,
+            commands::workstream::task_read,
+            commands::workstream::task_write,
             commands::get_workstream_context_state,
             commands::get_project_context_state,
             commands::update_project_context,
@@ -359,14 +341,6 @@ pub fn run() {
             commands::write_clipboard_for_terminal,
             commands::terminal_attach,
             commands::terminal_activity_seen,
-            commands::collaboration::collaboration_candidates,
-        commands::collaboration::collaboration_room_coordinator,
-        commands::collaboration::collaboration_member_wake,
-        commands::collaboration::collaboration_room_get,
-        commands::collaboration::collaboration_room_messages,
-        commands::collaboration::collaboration_room_send,
-        commands::collaboration::collaboration_room_start,
-        commands::collaboration::collaboration_room_stop,
             schedules::preview_schedule,
             schedules::list_schedule_templates,
             schedules::save_schedule_template,
@@ -411,12 +385,8 @@ pub fn run() {
             commands::agent::list_agent_templates,
             commands::agent::save_agent_template,
             commands::agent::delete_agent_template,
-            commands::agent::list_teams,
             commands::agent::get_session_permissions,
             commands::agent::list_agent_board_profiles,
-            commands::agent::list_team_agents,
-            commands::agent::get_team,
-            commands::agent::change_team,
             remote::peers::workspace_links,
             remote::peers::workspace_link_edit,
             remote::peers::workspace_link_candidates,

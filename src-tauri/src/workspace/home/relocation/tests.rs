@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    agent::{self, RoleContent, TeamEdit, TeamPositionKind},
+    agent,
     domain::AgentTool,
     storage::Db,
     workspace::{home::migrate_data_root, wiring::WorkspaceLayer},
@@ -86,7 +86,7 @@ fn only_authenticated_stages_can_be_recovered_and_retries_take_a_fresh_copy() {
 }
 
 #[test]
-fn archive_move_preserves_appointments_and_native_session_after_rescan() {
+fn archive_move_preserves_profile_and_native_session_after_rescan() {
     for vault in [false, true] {
         let root = tempfile::tempdir().unwrap();
         move_profile(root.path(), vault);
@@ -187,50 +187,10 @@ fn move_profile(destination: &Path, managed: bool) {
         },
     )
     .unwrap();
-    let task = crate::workspace::workstream::create_workstream(&db, "Operations", "", &[]).unwrap();
-    let team = agent::list_teams(&db, &old).unwrap().teams.remove(0);
-    assert!(!team.member_ids.contains(&owner));
-    let position_id = team
-        .positions
-        .iter()
-        .find(|p| p.kind == TeamPositionKind::TaskLead && p.target_id.as_ref() == Some(&task.id))
-        .unwrap()
-        .role
-        .version
-        .id
-        .parse()
-        .unwrap();
-    let role = RoleContent {
-        name: "Operations".into(),
-        description: "Workspace".into(),
-        prompt: "Check".into(),
-    };
     // Existing user files survive a move even after their editor was retired.
     let legacy = old.root.join("role-templates");
     std::fs::create_dir_all(&legacy).unwrap();
     std::fs::write(legacy.join("local.toml"), "local content").unwrap();
-    let team = agent::change_team(
-        &db,
-        &old,
-        team.version,
-        TeamEdit::UpdatePosition {
-            position_id,
-            input: role,
-        },
-    )
-    .unwrap();
-    let team = agent::change_team(
-        &db,
-        &old,
-        team.version,
-        TeamEdit::Appoint {
-            agent_id: owner,
-            position_id,
-        },
-    )
-    .unwrap();
-    let assigned = team;
-    assert!(assigned.member_ids.contains(&owner));
     let rel = PathBuf::from("agents").join(owner.to_string());
     let archive = old.root.join(&rel);
     fs::write(archive.join("personal/.note"), "private").unwrap();
@@ -343,17 +303,6 @@ fn move_profile(destination: &Path, managed: bool) {
     let db = Db::open(&new.db_path).unwrap();
     let layer = WorkspaceLayer::new(&new);
     agent::prepare_preset_profiles(&db, &new, &layer, &roots).unwrap();
-    let team = agent::list_teams(&db, &new).unwrap().teams.remove(0);
-    assert_eq!(team.version.revision, assigned.version.revision);
-    assert_eq!(team.member_ids, assigned.member_ids);
-    let moved_seat = team
-        .positions
-        .iter()
-        .find(|p| p.role.version.id == position_id.to_string())
-        .unwrap();
-    assert_eq!(moved_seat.members, [owner]);
-    assert_eq!(moved_seat.target_id.as_ref(), Some(&task.id));
-    assert_eq!(moved_seat.role.content.prompt, "Check");
     assert_eq!(
         std::fs::read_to_string(new.root.join("role-templates/local.toml")).unwrap(),
         "local content"

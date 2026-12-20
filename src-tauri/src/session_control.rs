@@ -40,7 +40,7 @@ pub struct StartSession {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartAgentSession {
-    /// Your own active agent ID, or another active team member ID when you are chief.
+    /// Your own active agent ID.
     pub agent_id: String,
     pub tool: String,
     /// Initial prompt for yourself, or the assignment for another member.
@@ -72,15 +72,8 @@ impl StartAgentSession {
                 "请选择有效运行工具并提供任务内容",
             ));
         }
-        let (actor, cwd, labels) = member_target(db, home, sender, recipient)?;
-        let message = if actor == recipient {
-            self.message.clone()
-        } else {
-            format!(
-                "【NoEnding · 团队调度】\n发起人：{} {actor}\n发起会话：{sender}\n接收{}：{recipient}\n请用 NoEnding Skill 核对自己是否在队、发起人的现职和本次分工。按当前协作约定和用户授权处理，通过信箱回复发起会话。\n\n{}",
-                labels.chief, labels.member, self.message
-            )
-        };
+        let (actor, cwd) = member_target(db, home, sender, recipient)?;
+        let message = self.message.clone();
         Ok(StartSession {
             tool: self.tool.clone(),
             cwd,
@@ -100,11 +93,11 @@ fn member_target(
     home: &NoEndingHome,
     sender: &str,
     recipient: uuid::Uuid,
-) -> CliResult<(uuid::Uuid, String, crate::agent::TeamLabels)> {
-    crate::agent::member_launch_target(db, home, sender, recipient)?.ok_or_else(|| {
+) -> CliResult<(uuid::Uuid, String)> {
+    crate::agent::own_launch_target(db, home, sender, recipient)?.ok_or_else(|| {
         CliError::new(
             "permission_denied",
-            "只能为自己新建会话，或由总负责人为其他在册成员新建会话，请核对档案状态和目录",
+            "只能为自己新建分身，请核对档案状态和目录",
         )
     })
 }
@@ -1134,7 +1127,7 @@ pub(crate) fn dispatch(
         ControlCommand::Start(options) => {
             let home = app.state::<NoEndingHome>();
             if let Some(origin) = &options.member_origin {
-                let (actor, cwd, _) =
+                let (actor, cwd) =
                     member_target(&state.db, &home, &origin.sender, origin.recipient)?;
                 if actor != origin.actor || cwd != options.cwd || options.runtime.is_some() {
                     return Err(crate::cli::access::denied());

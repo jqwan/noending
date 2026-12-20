@@ -241,16 +241,40 @@ fn validate(conn: &Connection) -> Result<()> {
     }
     for (table, columns) in [
         (
-            "task_flow",
-            &["status", "priority", "criteria", "due_at"][..],
+            "workstreams",
+            &[
+                "owner_agent_id",
+                "lead_session_id",
+                "version",
+                "status",
+                "scope",
+                "goal",
+                "conclusion",
+            ][..],
         ),
         (
-            "task_item_flow",
+            "task_items",
             &[
-                "executor_id",
-                "assignment_version",
-                "submission_id",
-                "review_id",
+                "revision",
+                "result_version",
+                "evidence",
+                "review",
+                "status",
+                "progress",
+                "next_step",
+                "blocker",
+            ][..],
+        ),
+        (
+            "dispatches",
+            &[
+                "task_id",
+                "item_id",
+                "message_id",
+                "target_session_id",
+                "delivery",
+                "feedback",
+                "active",
             ][..],
         ),
         ("task_activities", &["task_id", "kind", "data"][..]),
@@ -269,7 +293,6 @@ fn validate(conn: &Connection) -> Result<()> {
             "project_agents",
             &["agent_id", "project_id", "workspace_path_id"][..],
         ),
-        ("workstream_agents", &["workstream_id", "agent_id"][..]),
         ("schedule_templates", &["definition"][..]),
         (
             "session_schedules",
@@ -296,6 +319,12 @@ fn validate(conn: &Connection) -> Result<()> {
                 "read_at",
                 "revision",
                 "notify_immediately",
+                "origin",
+                "reply_to",
+                "peer_id",
+                "remote_id",
+                "remote_seq",
+                "event_key",
             ][..],
         ),
         (
@@ -365,11 +394,12 @@ struct RequiredObject {
 
 /// Objects the current format is made of, read off [`CURRENT_SCHEMA`] so a new
 /// table or index cannot be forgotten here.
-fn schema_parts() -> [&'static str; 3] {
+fn schema_parts() -> [&'static str; 4] {
     [
         CURRENT_SCHEMA,
         crate::workspace::task_flow::SCHEMA,
         crate::workspace::task_space::SCHEMA,
+        crate::workspace::dispatch::SCHEMA,
     ]
 }
 
@@ -422,15 +452,35 @@ const CURRENT_SCHEMA: &str = r#"
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
+      owner_agent_id TEXT,
+      lead_session_id TEXT,
+      transfer_agent_id TEXT,
+      version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','active','paused','completed','cancelled')),
+      priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high','urgent')),
+      due_at TEXT,
+      scope TEXT NOT NULL DEFAULT '',
+      goal TEXT NOT NULL DEFAULT '',
+      criteria TEXT NOT NULL DEFAULT '',
+      conclusion TEXT NOT NULL DEFAULT '',
       visibility TEXT NOT NULL DEFAULT 'normal',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS tasks_owner ON workstreams(owner_agent_id,status,lead_session_id);
     CREATE TABLE IF NOT EXISTS task_items (
       id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
       title TEXT NOT NULL CHECK(length(trim(title)) > 0),
       description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','blocked','review','completed','cancelled')),
+      progress TEXT NOT NULL DEFAULT '',
+      blocker TEXT NOT NULL DEFAULT '',
+      next_step TEXT NOT NULL DEFAULT '',
+      criteria TEXT NOT NULL DEFAULT '',
+      result_version TEXT,
+      evidence TEXT NOT NULL DEFAULT '',
+      review TEXT,
       details TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(details) AND json_type(details)='array'),
       revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
       created_at TEXT NOT NULL,
@@ -553,7 +603,7 @@ const CURRENT_SCHEMA: &str = r#"
       updated_at TEXT NOT NULL,
       refreshed_at TEXT
     );
-    -- One collaboration summary per task; the message cursor spans all runs.
+    -- Shared task summary and its input frontier.
     CREATE TABLE IF NOT EXISTS workstream_context_state (
       workstream_id TEXT PRIMARY KEY REFERENCES workstreams(id) ON DELETE CASCADE,
       context_revision INTEGER NOT NULL DEFAULT 0,
@@ -668,13 +718,6 @@ END;
       workspace_path_id TEXT NOT NULL UNIQUE,
       FOREIGN KEY(workspace_path_id,project_id) REFERENCES workspace_paths(id,project_id) ON UPDATE CASCADE
     );
-    -- Retained for compatibility with existing Homes; current tasks use team appointments.
-    CREATE TABLE IF NOT EXISTS workstream_agents (
-      workstream_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
-      agent_id TEXT NOT NULL REFERENCES project_agents(agent_id) ON DELETE CASCADE,
-      PRIMARY KEY(workstream_id,agent_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_workstream_agents_agent ON workstream_agents(agent_id,workstream_id);
     CREATE VIEW IF NOT EXISTS project_session_membership AS
       SELECT s.id AS session_id, wp.project_id FROM sessions s
       JOIN workspace_paths wp ON wp.id=s.workspace_path_id;
@@ -732,7 +775,15 @@ END;
     END;
 CREATE TABLE IF NOT EXISTS mailbox_messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  id TEXT NOT NULL UNIQUE,
+  id TEXT NOT NULL UNIQUE CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-'
+      AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32
+      AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
+  origin TEXT NOT NULL DEFAULT 'local' CHECK(origin IN ('local','user','remote_session','remote_user')),
+  reply_to TEXT,
+  peer_id TEXT,
+  remote_id TEXT,
+  remote_seq INTEGER,
+  event_key TEXT,
   recipient_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   sender_session_id TEXT,
   body TEXT NOT NULL CHECK(length(trim(body)) > 0),
@@ -741,104 +792,21 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
   notify_immediately INTEGER NOT NULL DEFAULT 0 CHECK(notify_immediately IN (0,1))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_seq);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_event ON mailbox_messages(recipient_session_id,event_key);
+CREATE INDEX IF NOT EXISTS mail_reply ON mailbox_messages(reply_to);
+CREATE TABLE IF NOT EXISTS summary_delegations (
+  message_id TEXT PRIMARY KEY,
+  event_key TEXT NOT NULL UNIQUE,
+  recipient_session_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  mode TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS summary_delegations_by_target ON summary_delegations(kind,target_id);
 CREATE INDEX IF NOT EXISTS mailbox_recipient ON mailbox_messages(recipient_session_id,seq);
 CREATE INDEX IF NOT EXISTS mailbox_unread ON mailbox_messages(recipient_session_id,seq) WHERE read_at IS NULL;
-
--- Collaboration rooms: one per task. The persisted configuration (membership,
--- coordinator) lives here; per-run wake state, messages, read positions and
--- participation leases live in the sibling tables below.
-CREATE TABLE IF NOT EXISTS collaboration_rooms (
-  id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL UNIQUE REFERENCES workstreams(id) ON DELETE CASCADE,
-  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
-  -- Persisted member selection: [{session_id, wake_method}]. Membership is
-  -- revalidated against the task on every start, never trusted from the UI.
-  selected_members TEXT NOT NULL CHECK(json_valid(selected_members) AND json_type(selected_members)='array'),
-  coordinator_session_id TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS collaboration_runs (
-  id TEXT PRIMARY KEY,
-  room_id TEXT NOT NULL REFERENCES collaboration_rooms(id) ON DELETE CASCADE,
-  status TEXT NOT NULL DEFAULT 'starting' CHECK (status IN ('starting','active','stopped')),
-  started_at TEXT NOT NULL,
-  activated_at TEXT,
-  stopped_at TEXT,
-  -- NULL = the desktop user; a session id keeps the coordinator's identity,
-  -- mirroring the mailbox sender semantics.
-  stop_initiator_session_id TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_collaboration_runs_room ON collaboration_runs(room_id, started_at);
-CREATE TABLE IF NOT EXISTS collaboration_run_members (
-  run_id TEXT NOT NULL REFERENCES collaboration_runs(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  wake_method TEXT NOT NULL CHECK (wake_method IN ('terminal','desktop')),
-  wake_status TEXT NOT NULL DEFAULT 'pending' CHECK (wake_status IN ('pending','opened','failed')),
-  wake_request_id TEXT UNIQUE,
-  wake_error TEXT,
-  PRIMARY KEY (run_id, session_id)
-);
-CREATE INDEX IF NOT EXISTS idx_collaboration_run_members_session ON collaboration_run_members(session_id);
--- The single shared message store. Rows survive member session deletion with
--- the real sender preserved: no foreign key to sessions here.
-CREATE TABLE IF NOT EXISTS collaboration_messages (
-  id TEXT PRIMARY KEY,
-  room_id TEXT NOT NULL REFERENCES collaboration_rooms(id) ON DELETE CASCADE,
-  run_id TEXT NOT NULL REFERENCES collaboration_runs(id) ON DELETE CASCADE,
-  seq INTEGER NOT NULL,
-  sender_session_id TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('text','start','stop')),
-  body TEXT NOT NULL CHECK(length(trim(body)) > 0),
-  created_at TEXT NOT NULL,
-  request_id TEXT UNIQUE,
-  UNIQUE(room_id, seq)
-);
--- Per-member processing cursor, one row per run: a new run starts before its
--- own start notice, so old-run messages stay reviewable without re-execution.
-CREATE TABLE IF NOT EXISTS collaboration_reads (
-  room_id TEXT NOT NULL REFERENCES collaboration_rooms(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  run_id TEXT NOT NULL REFERENCES collaboration_runs(id) ON DELETE CASCADE,
-  through_seq INTEGER NOT NULL CHECK(through_seq >= 0),
-  read_at TEXT NOT NULL,
-  PRIMARY KEY (room_id, session_id, run_id)
-);
--- Run-scoped participation lease: the connection identity is the row id, so a
--- superseded connection's heartbeat or exit cannot touch its replacement.
-CREATE TABLE IF NOT EXISTS collaboration_participations (
-  id TEXT PRIMARY KEY,
-  room_id TEXT NOT NULL REFERENCES collaboration_rooms(id) ON DELETE CASCADE,
-  run_id TEXT NOT NULL REFERENCES collaboration_runs(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  holder TEXT NOT NULL CHECK (holder IN ('cli','mcp')),
-  -- The concrete holder instance (an MCP server connection or the CLI
-  -- resident kind), so a new connection takes over instead of reusing a
-  -- lease its own process cannot renew.
-  holder_instance TEXT NOT NULL DEFAULT '',
-  phase TEXT CHECK (phase IS NULL OR phase IN ('listening','processing')),
-  -- When the current phase began, so the UI can show processing duration
-  -- instead of mistaking the renewing heartbeat for a work start.
-  phase_since TEXT,
-  last_heartbeat_at TEXT NOT NULL,
-  left_at TEXT,
-  UNIQUE(run_id, session_id)
-);
-CREATE INDEX IF NOT EXISTS idx_collaboration_participations_session ON collaboration_participations(session_id);
--- Request ledger for user actions that carry no natural artifact row
--- (coordinator swaps, member wake retries): the fingerprint proves a replay
--- is the same operation instead of silently returning unrelated data.
-CREATE TABLE IF NOT EXISTS collaboration_requests (
-  request_id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('start','stop','send','coordinator','wake')),
-  room_id TEXT NOT NULL,
-  run_id TEXT NOT NULL,
-  -- The immutable original operation: actor, task/room/run and every written
-  -- argument. A replay must match this exactly or be rejected, never answered
-  -- from configuration that later runs may have changed.
-  fingerprint TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
 
 "#;
 

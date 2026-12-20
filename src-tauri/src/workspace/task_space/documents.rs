@@ -40,8 +40,7 @@ enum Change {
     },
 }
 
-fn entry(row: &rusqlite::Row<'_>, who: Option<&str>, manager: bool) -> rusqlite::Result<Value> {
-    let creator: Option<String> = row.get(7)?;
+fn entry(row: &rusqlite::Row<'_>, _who: Option<&str>, manager: bool) -> rusqlite::Result<Value> {
     let ids: String = row.get(3)?;
     let items: Vec<String> = serde_json::from_str(&ids).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
@@ -49,7 +48,7 @@ fn entry(row: &rusqlite::Row<'_>, who: Option<&str>, manager: bool) -> rusqlite:
     Ok(json!({
         "id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"version":row.get::<_,i64>(2)?,
         "item_ids":items,"author":row.get::<_,Option<String>>(4)?,"summary":row.get::<_,String>(5)?,
-        "updated_at":row.get::<_,String>(6)?,"can_edit":row.get::<_,bool>(8)? && (manager || who.is_some() && who==creator.as_deref())
+        "updated_at":row.get::<_,String>(6)?,"can_edit":row.get::<_,bool>(8)? && manager
     }))
 }
 
@@ -85,7 +84,7 @@ pub(crate) fn read(
                     SELECT json_extract(data,'$.document_id') AS doc, min(id) AS created,
                            max(json_extract(data,'$.version')) AS visible
                     FROM task_activities WHERE task_id=?1 AND id<=?6
-                      AND kind IN ('save_document','restore_document') GROUP BY doc
+                      AND kind IN ('document_save','document_restore') GROUP BY doc
                 )
                 {SELECT} FROM versions s JOIN task_documents d ON d.id=s.doc AND d.task_id=?1
                  JOIN workstreams w ON w.id=d.task_id
@@ -200,6 +199,9 @@ pub(super) fn write(
     who: Option<&str>,
     manager: bool,
 ) -> Result<Value> {
+    if !manager {
+        return Err(other("permission_denied: 文档只读"));
+    }
     let (id, base, title, body, summary, mut items, restored) = match serde_json::from_value::<
         Change,
     >(a.clone())?
@@ -250,10 +252,10 @@ pub(super) fn write(
             (id, 1)
         }
         (Some(id), Some(base)) if base > 0 => {
-            let n=c.execute("UPDATE task_documents SET version=version+1 WHERE task_id=? AND id=? AND version=? AND (? OR creator=?)",params![task,id,base,manager,who])?;
+            let n=c.execute("UPDATE task_documents SET version=version+1 WHERE task_id=? AND id=? AND version=?",params![task,id,base])?;
             if n != 1 {
                 return Err(other(
-                    "文档版本冲突、文档不存在或无权编辑。请保留草稿并重新读取。",
+                    "version_conflict: 文档版本冲突或不存在。请保留草稿并重新读取。",
                 ));
             }
             (id, base + 1)
@@ -283,9 +285,9 @@ pub(super) fn write(
         None,
         who,
         if restored.is_some() {
-            "restore_document"
+            "document_restore"
         } else {
-            "save_document"
+            "document_save"
         },
         &json!({"document_id":id,"version":version,"title":title,"item_ids":linked,"restored_from":restored}),
     )?;

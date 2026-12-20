@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::workstream;
+use crate::workspace::{home::NoEndingHome, task_items, workstream};
 
 struct Space {
     _root: tempfile::TempDir,
@@ -18,11 +18,24 @@ impl Space {
         for actor in ["planning", "engineering", "technical", "design", "quality"] {
             db.write().execute("INSERT INTO sessions(id,title,agent_tool,root_native_session_id,source_kind,source_path) VALUES(?1,?1,'codex',?1,'test','test')",[actor]).unwrap();
         }
+        db.write().execute_batch("INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','Project','1','1');").unwrap();
+        let path = crate::storage::workspace::insert_workspace_path_conn(
+            &db.write(),
+            home.root_str().as_str(),
+            "p",
+        )
+        .unwrap();
+        db.write()
+            .execute(
+                "UPDATE sessions SET workspace_path_id=? WHERE id!='quality'",
+                [path],
+            )
+            .unwrap();
         let task = workstream::create_workstream(
             &db,
             "任务协作与共享文档重构",
             "在同一任务内并行交付和复测",
-            &[],
+            &["p".into()],
         )
         .unwrap()
         .id;
@@ -44,22 +57,75 @@ impl Space {
             item,
         }
     }
-    fn call(&self, actor: Option<&str>, action: Value) -> Result<Value> {
-        write(
-            &self.db,
-            &self.task,
-            &action,
-            actor,
-            actor.is_none(),
-            &new_id(),
-            &self.home,
-        )
+
+    fn call(&self, actor: Option<&str>, mut args: Value) -> Result<Value> {
+        let name = if args["kind"] == "save_document" {
+            "document_save"
+        } else {
+            "document_restore"
+        };
+        args.as_object_mut().unwrap().remove("kind");
+        args["task_id"] = json!(self.task);
+        write(&self.db, actor, name, &args, &new_id())
     }
-    fn get(&self, query: Value) -> Value {
-        read(&self.db, &self.home, &self.task, &query, None, true).unwrap()
+    fn get(&self, mut args: Value) -> Value {
+        let name = if args["kind"] == "documents" {
+            "document_list"
+        } else {
+            "document_get"
+        };
+        args.as_object_mut().unwrap().remove("kind");
+        args["task_id"] = json!(self.task);
+        read(&self.db, None, name, &args).unwrap()
+    }
+    fn leads(&self) -> (String, String, String) {
+        use crate::{domain::AgentTool, workspace::wiring::WorkspaceLayer};
+        let f = self;
+        let base = f._root.path();
+        let roots = crate::skills::Roots {
+            home: base.into(),
+            codex: base.join("codex"),
+            claude: base.join("claude"),
+            pi: base.join("pi"),
+            dsh: base.join("dsh"),
+        };
+        let profile = agent::create_profile_with_roots(
+            &f.db,
+            &f.home,
+            &WorkspaceLayer::new(&f.home),
+            agent::AgentCreate {
+                name: "负责".into(),
+                soul_md: None,
+                template: None,
+            },
+            &roots,
+        )
+        .unwrap();
+        let path =
+            f.db.list_workspace_paths_for_project(&profile.id)
+                .unwrap()
+                .remove(0);
+        let make = |native| {
+            f.db.upsert_logical_session_unchecked(
+                AgentTool::Codex,
+                native,
+                None,
+                Some(&path.canonical_path),
+                Some(&path.id),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .0
+        };
+        let first = make("first");
+        let second = make("second");
+        let agent_id = agent::session_agent_id(&f.db, &first).unwrap().unwrap();
+
+        (first, second, agent_id.to_string())
     }
 }
-
 #[test]
 fn immutable_versions_search_section_conflict_and_restore() {
     let f = Space::new();
@@ -81,19 +147,8 @@ fn immutable_versions_search_section_conflict_and_restore() {
     assert!(results["items"][0].get("body").is_none());
     let change =
         json!({"kind":"save_document","id":id,"base_version":1,"title":"新版","body":"联测"});
-    assert!(f.call(Some("design"), change.clone()).is_err());
-    assert!(write(
-        &f.db,
-        &f.task,
-        &change,
-        Some("design"),
-        true,
-        &new_id(),
-        &f.home
-    )
-    .is_err());
     assert_eq!(
-        f.call(Some("technical"), change.clone()).unwrap()["version"],
+        f.call(Some("design"), change.clone()).unwrap()["version"],
         2
     );
     assert!(f.call(None, change).is_err());
@@ -107,27 +162,23 @@ fn immutable_versions_search_section_conflict_and_restore() {
     let other = workstream::create_workstream(&f.db, "另一个任务", "", &[])
         .unwrap()
         .id;
-    assert!(read(&f.db, &f.home, &other, &q, None, true).is_err());
+    assert!(read(
+        &f.db,
+        None,
+        "document_get",
+        &json!({"task_id":other,"id":id})
+    )
+    .is_err());
     assert!(write(
         &f.db,
-        &other,
-        &json!({"kind":"save_document","title":"外部","body":"","item_ids":[f.item]}),
         None,
-        true,
-        &new_id(),
-        &f.home
+        "document_save",
+        &json!({"task_id":other,"title":"外部","body":"","item_ids":[f.item]}),
+        &new_id()
     )
     .is_err());
     assert_eq!(
-        read(
-            &f.db,
-            &f.home,
-            &other,
-            &json!({"kind":"documents"}),
-            None,
-            true
-        )
-        .unwrap()["items"],
+        read(&f.db, None, "document_list", &json!({"task_id":other})).unwrap()["items"],
         json!([])
     );
     workstream::archive_workstream(&f.db, &f.task).unwrap();
@@ -140,120 +191,6 @@ fn immutable_versions_search_section_conflict_and_restore() {
         .is_err());
     workstream::restore_workstream(&f.db, &f.task).unwrap();
     assert_eq!(f.get(q)["versions"].as_array().unwrap().len(), 3);
-}
-
-#[test]
-fn atomic_invitation_with_durable_receipt_survives_interruption() {
-    let f = Space::new();
-    let request_id = new_id();
-    let request = json!({"kind":"invite","item_id":f.item,"target_id":"engineering","executor_id":null,"assignment_version":0});
-    let send =
-        |db: &Db, action: &Value| write(db, &f.task, action, None, true, &request_id, &f.home);
-    let before = f.get(json!({"kind":"overview"}));
-    f.db.write().execute_batch("CREATE TEMP TRIGGER force_error BEFORE INSERT ON task_space_requests BEGIN SELECT RAISE(ABORT,'lost connection'); END;").unwrap();
-    assert!(send(&f.db, &request).is_err());
-    assert_eq!(f.get(json!({"kind":"overview"})), before);
-    assert_eq!(
-        f.db.mailbox_list("engineering", "unread", None, 10)
-            .unwrap()
-            .total,
-        0
-    );
-    f.db.write()
-        .execute_batch("DROP TRIGGER force_error;")
-        .unwrap();
-    let result = send(&f.db, &request).unwrap();
-    assert_eq!(result["notification"], "sent");
-    let reopened = Db::open(&f.home.db_path).unwrap();
-    assert_eq!(send(&reopened, &request).unwrap(), result);
-    assert!(send(&reopened, &json!({"kind":"decision","text":"conflict"})).is_err());
-    let inbox = reopened
-        .mailbox_list("engineering", "unread", None, 10)
-        .unwrap();
-    assert_eq!(inbox.total, 1);
-    assert_eq!(inbox.items.len(), 1);
-    let delta = f.get(json!({"kind":"history","after":before["cursor"]}));
-    assert_eq!(delta["activities"].as_array().unwrap().len(), 1);
-    assert_eq!(delta["activities"][0]["id"], result["activity_id"]);
-    assert_eq!(
-        f.get(json!({"kind":"overview"}))["items"][0]["executor_id"],
-        Value::Null
-    );
-}
-
-#[test]
-fn five_sessions_work_in_parallel_handoff_submit_retest_and_sign_off() {
-    let f = Space::new();
-    let task = &f.task;
-    let item = &f.item;
-    let ux = task_items::create(
-        &f.db,
-        task,
-        task_items::CreateItem {
-            title: "交互原型".into(),
-            description: None,
-        },
-    )
-    .unwrap()
-    .id;
-    f.call(None,json!({"kind":"configure","status":"active","priority":"high","criteria":"双端同一版本通过"})).unwrap();
-    let doc=f.call(Some("planning"),json!({"kind":"save_document","title":"验收计划","body":"Mac 和 Windows","item_ids":[item,ux]})).unwrap();
-    for (i, worker) in [(item, "engineering"), (&ux, "design")] {
-        f.call(
-            Some(worker),
-            json!({"kind":"claim","item_id":i,"executor_id":null,"assignment_version":0}),
-        )
-        .unwrap();
-    }
-    f.call(
-        Some("design"),
-        json!({"kind":"block","item_id":ux,"text":"等待接口","next_step":"拿到字段后接入"}),
-    )
-    .unwrap();
-    f.call(Some("engineering"),json!({"kind":"handoff","item_id":item,"executor_id":"engineering","target_id":"technical","assignment_version":1,"text":"接口已完成，待复测"})).unwrap();
-    f.call(
-        Some("technical"),
-        json!({"kind":"claim","item_id":item,"executor_id":"engineering","assignment_version":2}),
-    )
-    .unwrap();
-    let submit = |v: &str| {
-        f.call(Some("technical"),json!({"kind":"submit","version":v,"text":"验收包","item_id":item,"document_id":doc["id"],"document_version":1})).unwrap()["activity_id"].clone()
-    };
-    let first = submit("build-1");
-    let state = f.get(json!({"kind":"overview"}));
-    assert_eq!(state["counts"]["blocked"], 1);
-    assert_eq!(state["counts"]["review"], 1);
-    task_items::append_from_session(&f.db, task, item, "Mac 通过，Windows 待核对", "quality")
-        .unwrap();
-    let accept = |id: &Value, approve: bool| {
-        f.call(
-            None,
-            json!({"kind":"review","item_id":item,"submission_id":id,"approved":approve,
-        "text":if approve{"两端通过"}else{"退回"},"remaining":if approve{""}else{"Windows"}}),
-        )
-    };
-    accept(&first, false).unwrap();
-    let second = submit("build-2");
-    assert!(accept(&first, true).is_err());
-    accept(&second, true).unwrap();
-    f.call(Some("design"), json!({"kind":"resume","item_id":ux}))
-        .unwrap();
-    let submitted = f
-        .call(
-            Some("design"),
-            json!({"kind":"submit","version":"ui-2","text":"已联调","item_id":ux}),
-        )
-        .unwrap();
-    f.call(None,json!({"kind":"review","item_id":ux,"submission_id":submitted["activity_id"],"approved":true,"text":"通过"})).unwrap();
-    let done = f.get(json!({"kind":"overview"}));
-    assert_eq!(done["counts"]["completed"], 2);
-    assert_eq!(done["status"], "active");
-    f.call(
-        None,
-        json!({"kind":"configure","status":"completed","text":"确认验收"}),
-    )
-    .unwrap();
-    assert_eq!(f.get(json!({"kind":"overview"}))["status"], "completed");
 }
 
 #[test]
@@ -289,245 +226,202 @@ fn paging_documents_keeps_unique_ids_and_freezes_search_across_edits() {
     assert_eq!(f.get(json!({"kind":"documents"}))["items"][0]["title"], "E");
 }
 
-#[test]
-fn paused_and_superseded_assignments_keep_mail_without_waking_stale_executors() {
-    let f = Space::new();
-    let invite = |target: &str, version: i64| {
-        f.call(
-            None,
-            json!({"kind":"invite","target_id":target,
-        "assignment_version":version,"item_id":f.item,"executor_id":null}),
-        )
-        .unwrap()
-    };
-    let reminders = |actor: &str| f.db.mailbox_unread_ids(actor).unwrap().len();
-    invite("engineering", 0);
-    assert_eq!(reminders("engineering"), 1);
-    f.call(None, json!({"kind":"configure","status":"paused"}))
-        .unwrap();
-    assert_eq!(reminders("engineering"), 0);
-    f.call(None, json!({"kind":"configure","status":"active"}))
-        .unwrap();
-    assert_eq!(reminders("engineering"), 1);
-    invite("design", 1);
-    assert_eq!(reminders("engineering"), 0);
-    assert_eq!(reminders("design"), 1);
-    f.call(
-        Some("design"),
-        json!({"kind":"claim","assignment_version":2,"executor_id":null,"item_id":f.item}),
+fn start(f: &Space) -> (String, String, String, Value) {
+    let (first, second, _) = f.leads();
+    let a = json!({"title":"验收","description":"检查工作区互联","project_ids":["p"]});
+    let id = new_id();
+    let t = write(&f.db, Some(&first), "task_create", &a, &id).unwrap();
+    assert_eq!(
+        t,
+        write(&f.db, Some(&first), "task_create", &a, &id).unwrap()
+    );
+    assert!(write(
+        &f.db,
+        Some(&first),
+        "task_create",
+        &json!({"title":"异参"}),
+        &id
+    )
+    .is_err());
+    let task = t["task_id"].as_str().unwrap().to_string();
+    let item = write(
+        &f.db,
+        Some(&first),
+        "item_create",
+        &json!({"task_id":task,"title":"验收结果"}),
+        &new_id(),
     )
     .unwrap();
-    assert_eq!(reminders("design"), 0);
-    assert_eq!(f.db.mailbox_unread("engineering").unwrap(), 1);
-    assert_eq!(f.db.mailbox_unread("design").unwrap(), 1);
+    let v = read(&f.db, Some(&first), "task_get", &json!({"task_id":task})).unwrap();
+    let order = json!({"task_id":task,"version":1,"item_id":item["item_id"],"revision":1,"target_session_id":"technical","workspace_id":v["workspace_id"],"instruction":"secret-instruction\n\n中文 ‘验收’"});
+    (first, second, task, order)
 }
-
 #[test]
-fn only_the_explicit_current_manager_session_receives_task_updates() {
-    use crate::{domain::AgentTool, workspace::wiring::WorkspaceLayer};
+fn only_shared_data_survives_projection_and_revocation_denies_receipt_replay() {
     let f = Space::new();
-    let base = f._root.path();
-    let roots = crate::skills::Roots {
-        home: base.into(),
-        codex: base.join("codex"),
-        claude: base.join("claude"),
-        pi: base.join("pi"),
-        dsh: base.join("dsh"),
-    };
-    let profile = agent::create_profile_with_roots(
-        &f.db,
-        &f.home,
-        &WorkspaceLayer::new(&f.home),
-        agent::AgentCreate {
-            name: "负责".into(),
-            soul_md: None,
-            template: None,
-        },
-        &roots,
-    )
-    .unwrap();
-    let path =
-        f.db.list_workspace_paths_for_project(&profile.id)
-            .unwrap()
-            .remove(0);
-    let make = |native| {
-        f.db.upsert_logical_session_unchecked(
-            AgentTool::Codex,
-            native,
-            None,
-            Some(&path.canonical_path),
-            Some(&path.id),
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .0
-    };
-    let first = make("first");
-    let second = make("second");
-    let agent_id = agent::session_agent_id(&f.db, &first).unwrap().unwrap();
-    let team = || {
-        agent::list_teams(&f.db, &f.home)
-            .unwrap()
-            .teams
-            .pop()
-            .unwrap()
-    };
-    let position_id = team()
-        .positions
-        .iter()
-        .find(|p| p.target_id.as_ref() == Some(&f.task))
-        .unwrap()
-        .role
-        .version
-        .id
-        .parse()
+    let (lead, peer, id, order) = start(&f);
+    let w = |s: &str, name: &str, a: &Value| write(&f.db, Some(s), name, a, &new_id());
+    let q = json!({"task_id":id});
+    assert!(read(&f.db, Some("quality"), "task_get", &q).is_err());
+    assert!(w("technical", "dispatch_create", &order).is_err());
+    assert!(w(&peer, "dispatch_create", &order).is_err());
+    let result = w(&lead, "dispatch_create", &order).unwrap();
+    let d = dispatch::next(&f.db).unwrap().unwrap();
+    assert_eq!(d.id, result["dispatch_id"]);
+    assert!(f.db.mailbox_read("technical", &d.message_id).is_err());
+    assert!(f
+        .db
+        .mailbox_reply_local("technical", &d.message_id, "too early")
+        .is_err());
+    dispatch::claim(&f.db, &d, false).unwrap();
+    dispatch::finish(&f.db, &d.id, "delivered", "mock-ack").unwrap();
+    assert!(f
+        .db
+        .mailbox_reply_local("design", &d.message_id, "wrong")
+        .is_err());
+    f.db.mailbox_reply_local("technical", &d.message_id, "secret-reply")
         .unwrap();
-    let lead = |id: &str| json!({"kind":"configure","lead_session_id":id});
-    let current = || f.get(json!({"kind":"overview"}));
-    let links = || {
-        let t = team();
-        lead_sessions(&f.db.read(), &t, agent_id, &f.home).unwrap()
-    };
-    let inbox = |id: &str| f.db.mailbox_list(id, "unread", None, 10).unwrap().total;
-    assert!(f.call(None, lead(&first)).is_err());
-    agent::change_team(
-        &f.db,
-        &f.home,
-        team().version,
-        agent::TeamEdit::Appoint {
-            agent_id,
-            position_id,
-        },
-    )
-    .unwrap();
-    assert!(f.call(None, lead("engineering")).is_err());
-    assert!(f.call(Some("engineering"), lead(&first)).is_err());
-    let candidates = json!({"kind":"lead_candidates"});
-    assert_eq!(
-        f.get(candidates.clone())["sessions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert!(read(&f.db, &f.home, &f.task, &candidates, Some(&first), true).is_err());
-    let claim = json!({"kind":"claim","item_id":f.item,"executor_id":null,"assignment_version":0});
-    assert_eq!(
-        f.call(Some("engineering"), claim).unwrap()["notification"],
-        "no_contact"
-    );
-    f.call(None, lead(&first)).unwrap();
-    f.call(None, lead(&second)).unwrap();
-    f.call(None, json!({"kind":"configure","criteria":"保留负责会话"}))
-        .unwrap();
-    assert_eq!(current()["lead_session_id"], second);
-    assert_eq!(
-        current()["lead_session_label"],
-        format!("负责 · Codex · {:.8}", second)
-    );
-    let via_api = read(
-        &f.db,
-        &f.home,
-        &f.task,
-        &json!({"kind":"overview"}),
-        Some("engineering"),
-        false,
-    )
-    .unwrap();
-    assert_eq!(via_api["lead_session_id"], second);
-    assert!(via_api.get("lead_session_label").is_none());
-    assert_eq!(links(), [(f.task.clone(), second.clone())]);
-    let block = || {
-        f.call(
-            Some("engineering"),
-            json!({"kind":"block","item_id":f.item,"text":"待确认","next_step":"复测"}),
-        )
-        .unwrap()
-    };
-    let resume = || {
-        f.call(
-            Some("engineering"),
-            json!({"kind":"resume","item_id":f.item}),
-        )
-        .unwrap()
-    };
-    assert_eq!(block()["notification"], "sent");
-    assert_eq!((inbox(&first), inbox(&second)), (0, 1));
-    let pending = || f.db.mailbox_unread_ids(&second).unwrap().len();
-    assert_eq!(pending(), 1);
-    f.call(None, lead(&first)).unwrap();
-    assert_eq!(pending(), 0);
-    f.call(None, lead(&second)).unwrap();
-    assert_eq!(pending(), 0);
-    assert_eq!(resume()["notification"], "sent");
-    assert_eq!(pending(), 1);
-    f.call(None, json!({"kind":"configure","lead_session_id":null}))
-        .unwrap();
-    assert!(links().is_empty());
-    assert_eq!(pending(), 0);
-    assert_eq!(block()["notification"], "no_contact");
-    f.call(None, lead(&first)).unwrap();
-    f.db.write()
-        .execute(
-            "UPDATE sessions SET archived_at='2026-12-21' WHERE id=?1",
-            [&first],
-        )
-        .unwrap();
-    assert!(links().is_empty());
-    assert_eq!(resume()["notification"], "unavailable");
-    f.call(None, lead(&second)).unwrap();
-    assert_eq!(block()["notification"], "sent");
-    assert_eq!(pending(), 1);
-    f.db.write()
-        .execute(
-            "UPDATE sessions SET cwd='/unrelated' WHERE id=?1",
-            [&second],
-        )
-        .unwrap();
-    assert_eq!(pending(), 0);
-    assert!(f.call(None, lead(&second)).is_err());
-    f.db.write()
-        .execute(
-            "UPDATE sessions SET cwd=?1 WHERE id=?2",
-            [&path.canonical_path, &second],
-        )
-        .unwrap();
-    assert_eq!(pending(), 1);
-    #[cfg(unix)]
-    {
-        let profiles = agent::directory(&f.home);
-        let moved = base.join("other-profiles");
-        std::fs::rename(&profiles, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &profiles).unwrap();
-        assert_eq!(pending(), 0);
-        assert!(!agent::valid_contact_directory(&f.db.read(), &f.home, &second).unwrap());
-        std::fs::remove_file(&profiles).unwrap();
-        std::fs::rename(moved, profiles).unwrap();
+    let user = read(&f.db, None, "task_get", &q).unwrap();
+    assert_eq!(user["dispatches"][0]["replies"][0]["body"], "secret-reply");
+    for session in [&*lead, &*peer, "technical", "design"] {
+        let t = read(&f.db, Some(session), "task_get", &q).unwrap();
+        assert_eq!(t["dispatches"][0]["feedback"], "replied");
+        assert_eq!(t["items"][0]["status"], "active");
+        assert!(!t.to_string().contains("secret-"));
+        assert!(!t.to_string().contains("mock-ack"));
     }
-    agent::change_team(
-        &f.db,
-        &f.home,
-        team().version,
-        agent::TeamEdit::Dismiss {
-            agent_id,
-            position_id,
-        },
+    let end = json!({"task_id":id,"dispatch_id":d.id,"reason":"核实本轮"});
+    assert!(w(&lead, "dispatch_cancel", &end).is_err());
+    let mut end = end;
+    end["verified_stop"] = json!("secret-stop");
+    let receipt = w(&lead, "dispatch_cancel", &end).unwrap();
+    assert!(!receipt.to_string().contains("secret-"));
+    for (name, args) in [
+        ("task_get", q.clone()),
+        ("dispatch_get", json!({"task_id":id,"dispatch_id":d.id})),
+    ] {
+        let shared = read(&f.db, Some(&peer), name, &args).unwrap();
+        assert!(!shared.to_string().contains("secret-"));
+        let round = if name == "dispatch_get" {
+            &shared
+        } else {
+            &shared["dispatches"][0]
+        };
+        assert_eq!(round["stop_verified"], true);
+        assert!(round.get("verified_stop").is_none());
+    }
+    let document = json!({"task_id":id,"title":"分享","body":"共享正文"});
+    let req = new_id();
+    let save = || write(&f.db, Some("design"), "document_save", &document, &req);
+    let saved = save().unwrap();
+    assert_eq!(saved, save().unwrap());
+    w(
+        &lead,
+        "task_update",
+        &json!({"task_id":id,"version":1,"project_ids":[]}),
     )
     .unwrap();
-    assert!(current()["lead_session_id"].is_null());
-    assert_eq!(current()["lead_unavailable"], true);
-    assert!(links().is_empty());
-    assert_eq!(resume()["notification"], "unavailable");
-    assert_eq!(pending(), 0);
-    assert_eq!((inbox(&first), inbox(&second)), (0, 3));
-    // A draft composed before an archive or reassignment may not be delivered
-    // under the stale profile. Contacting a session does not require an office.
-    let send = |owner, id: &str| f.db.mailbox_send_contact(&f.home, owner, id, "联系");
-    assert!(send(agent_id, &first).is_err());
-    assert!(send(uuid::Uuid::new_v4(), &second).is_err());
-    assert_eq!((inbox(&first), inbox(&second)), (0, 3));
-    send(agent_id, &second).unwrap();
-    assert_eq!(inbox(&second), 4);
+    assert!(save().is_err());
+    assert!(read(&f.db, Some("design"), "task_get", &q).is_err());
+    assert!(read(
+        &f.db,
+        Some("design"),
+        "document_get",
+        &json!({"task_id":id,"id":saved["id"]})
+    )
+    .is_err());
+    let l = read(&f.db, Some("design"), "task_list", &json!({})).unwrap();
+    assert!(!l["items"].as_array().unwrap().iter().any(|v| v["id"] == id));
+}
+#[test]
+fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
+    for change in ["pause", "takeover", "item", "scope"] {
+        let f = Space::new();
+        let (lead, peer, id, a) = start(&f);
+        let w = |s: &str, name: &str, v: Value| write(&f.db, Some(s), name, &v, &new_id());
+        let order = w(&lead, "dispatch_create", a.clone()).unwrap();
+        let d = dispatch::next(&f.db).unwrap().unwrap();
+        match change {
+            "pause" => {
+                for (i, status) in ["paused", "active"].iter().enumerate() {
+                    w(
+                        &lead,
+                        "task_update",
+                        json!({"task_id":id,"version":i+1,"status":status}),
+                    )
+                    .unwrap();
+                }
+            }
+            "takeover" => {
+                let takeover = |v| json!({"task_id":id,"version":v,"action":"takeover","text":"接续并核实旧轮"});
+                w(&peer, "task_transfer", takeover(1)).unwrap();
+                assert!(w(
+                    &lead,
+                    "task_update",
+                    json!({"task_id":id,"version":2,"status":"paused"})
+                )
+                .is_err());
+                assert!(w(&lead, "task_transfer", takeover(1)).is_err());
+                w(&lead, "task_transfer", takeover(2)).unwrap();
+            }
+            "item" => {
+                w(&lead,"item_update",json!({"task_id":id,"item_id":a["item_id"],"revision":order["revision"],"criteria":"新条件"})).unwrap();
+            }
+            _ => {
+                w(
+                    &lead,
+                    "task_update",
+                    json!({"task_id":id,"version":1,"scope":"新的范围"}),
+                )
+                .unwrap();
+            }
+        }
+        assert!(dispatch::next(&f.db).unwrap().is_none());
+        assert!(dispatch::claim(&f.db, &d, false).is_err());
+        let get = read(
+            &f.db,
+            Some(&lead),
+            "dispatch_get",
+            &json!({"task_id":id,"dispatch_id":d.id}),
+        )
+        .unwrap();
+        assert_eq!(get["delivery"], "revoked");
+    }
+}
+#[test]
+fn exact_result_and_conclusion_are_required_for_delivery() {
+    let f = Space::new();
+    let (lead, _, task, a) = start(&f);
+    let w = |name: &str, mut args: Value| {
+        args["task_id"] = json!(task);
+        if name.starts_with("item_") {
+            args["item_id"] = a["item_id"].clone()
+        }
+        write(&f.db, Some(&lead), name, &args, &new_id())
+    };
+    assert!(w("item_update", json!({"revision":1,"status":"completed"})).is_err());
+    let submit = |r, v| {
+        w(
+            "item_update",
+            json!({"revision":r,"status":"review","result_version":v,"evidence":"fixture@1"}),
+        )
+    };
+    let review = |r, v, ok| {
+        w(
+            "item_review",
+            json!({"revision":r,"result_version":v,"approved":ok,"text":"复核"}),
+        )
+    };
+    let close = || w("task_close", json!({"version":1,"conclusion":"已验收"}));
+    submit(1, "A").unwrap();
+    assert!(close().is_err());
+    review(2, "A", false).unwrap();
+    submit(3, "B").unwrap();
+    assert!(review(4, "A", true).is_err());
+    assert!(review(2, "B", true).is_err());
+    review(4, "B", true).unwrap();
+    close().unwrap();
+    let t = read(&f.db, Some(&lead), "task_get", &json!({"task_id":task})).unwrap();
+    assert_eq!(t["status"], "completed");
+    assert_eq!(t["counts"]["completed"], 1);
 }

@@ -13,7 +13,6 @@ use crate::error::{other, Result};
 use crate::storage::Db;
 
 pub mod agent;
-pub mod collaboration;
 pub mod ingestion;
 pub mod packages;
 pub mod project;
@@ -1277,13 +1276,16 @@ pub(crate) async fn send_summary_delegation(
     target: String,
     mode: crate::context::interactive::Mode,
     recipient: String,
+    request_id: String,
 ) -> Result<()> {
     let db = state.db.clone();
-    run_on_blocking_worker(move || {
-        crate::context::delegation::send(&db, &kind, &target, mode, &recipient)
+    let created = run_on_blocking_worker(move || {
+        crate::context::delegation::send(&db, &kind, &target, mode, &recipient, &request_id)
     })
     .await??;
-    notify_mailbox_changed(&app);
+    if created {
+        notify_mailbox_changed(&app);
+    }
     Ok(())
 }
 
@@ -1313,14 +1315,16 @@ pub fn mailbox_send(
     session: String,
     body: String,
     expected_agent_id: Option<uuid::Uuid>,
+    request_id: String,
 ) -> Result<crate::storage::mailbox::MailboxMessage> {
-    let m = if let Some(id) = expected_agent_id {
-        let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
-        state.db.mailbox_send_contact(&home, id, &session, &body)?
-    } else {
-        state.db.mailbox_send(&session, None, &body)?
-    };
-    notify_mailbox_changed(&app);
+    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
+    let (m, created) =
+        state
+            .db
+            .mailbox_send_user(&home, expected_agent_id, &session, &body, &request_id)?;
+    if created {
+        notify_mailbox_changed(&app);
+    }
     Ok(m)
 }
 #[tauri::command]

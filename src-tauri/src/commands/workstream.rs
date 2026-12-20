@@ -22,29 +22,6 @@ use super::{with_db, AppState};
 
 // ---------------- Workstreams ----------------
 
-#[tauri::command]
-pub fn create_workstream(
-    state: State<AppState>,
-    title: String,
-    description: String,
-    project_ids: Vec<String>,
-) -> Result<Workstream> {
-    with_db(&state, |db| {
-        workstream::create_workstream(db, &title, &description, &project_ids)
-    })
-}
-
-#[tauri::command]
-pub fn set_workstream_projects(
-    state: State<AppState>,
-    workstream_id: String,
-    project_ids: Vec<String>,
-) -> Result<()> {
-    with_db(&state, |db| {
-        workstream::set_workstream_projects(db, &workstream_id, &project_ids)
-    })
-}
-
 /// Read-only probe for the path picker's feedback line: what would happen if
 /// this string were attached as a working path, and which Project it would
 /// project onto. Advisory only — the attacher decides at create time.
@@ -86,40 +63,6 @@ pub fn list_recent_workspace_paths(
     })
 }
 
-#[tauri::command]
-pub fn update_workstream(
-    state: State<AppState>,
-    workstream: Workstream,
-    project_ids: Option<Vec<String>>,
-) -> Result<()> {
-    with_db(&state, |db| {
-        workstream::update_with_associations(db, &workstream, project_ids.as_deref())
-    })
-}
-
-// ---------------- archive state ----------------
-
-/// Archive the task. Absolute: archiving an archived Workstream is a
-/// no-op, never a restore (the old toggle lost that distinction).
-#[tauri::command]
-pub fn archive_workstream(state: State<AppState>, workstream_id: String) -> Result<Workstream> {
-    with_db(&state, |db| {
-        workstream::archive_workstream(db, &workstream_id)
-    })
-}
-
-/// Move out of the recycle bin. Project memberships and Context are
-/// exactly what the user left, so no state has to be remembered to restore it.
-#[tauri::command]
-pub fn restore_workstream(state: State<AppState>, workstream_id: String) -> Result<Workstream> {
-    with_db(&state, |db| {
-        workstream::restore_workstream(db, &workstream_id)
-    })
-}
-
-/// The irreversible one, and only legal from the recycle bin. Deletes the
-/// Workstream and everything only it owned; every Session it referenced
-/// survives with its events.
 #[tauri::command]
 pub fn delete_workstream_permanently(state: State<AppState>, workstream_id: String) -> Result<()> {
     with_db(&state, |db| {
@@ -218,81 +161,23 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
 }
 
 #[tauri::command]
-pub fn list_task_items(
+pub fn task_read(
     state: State<AppState>,
-    task_id: String,
-) -> Result<Vec<crate::workspace::task_items::TaskItem>> {
-    with_db(&state, |db| {
-        crate::workspace::task_items::editable(&db.read(), &task_id)
-    })
-}
-#[tauri::command]
-pub fn create_task_item(
-    state: State<AppState>,
-    task_id: String,
-    content: crate::workspace::task_items::CreateItem,
-) -> Result<crate::workspace::task_items::TaskItem> {
-    with_db(&state, |db| {
-        crate::workspace::task_items::create(db, &task_id, content)
-    })
-}
-#[tauri::command]
-pub fn update_task_item(
-    state: State<AppState>,
-    task_id: String,
-    item_id: String,
-    revision: i64,
-    patch: crate::workspace::task_items::ItemPatch,
-) -> Result<crate::workspace::task_items::TaskItem> {
-    with_db(&state, |db| {
-        crate::workspace::task_items::update(db, &task_id, &item_id, revision, patch)
-    })
-}
-#[tauri::command]
-pub fn delete_task_item(
-    state: State<AppState>,
-    task_id: String,
-    item_id: String,
-    revision: i64,
-) -> Result<()> {
-    with_db(&state, |db| {
-        crate::workspace::task_items::delete(db, &task_id, &item_id, revision)
-    })
-}
-
-#[tauri::command(async)]
-pub fn task_space_read(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    task_id: String,
-    query: serde_json::Value,
+    name: String,
+    args: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let home =
-        super::noending_home(&app).ok_or_else(|| crate::error::other("NoEnding Home 未初始化"))?;
-    crate::workspace::task_space::read(&state.db, &home, &task_id, &query, None, true)
+    crate::workspace::task_space::read(&state.db, None, &name, &args)
 }
-
-#[tauri::command(async)]
-pub fn task_space_write(
+#[tauri::command]
+pub fn task_write(
     app: tauri::AppHandle,
     state: State<AppState>,
-    task_id: String,
-    action: serde_json::Value,
+    name: String,
+    args: serde_json::Value,
     request_id: String,
 ) -> Result<serde_json::Value> {
-    let home =
-        super::noending_home(&app).ok_or_else(|| crate::error::other("NoEnding Home 未初始化"))?;
-    let result = crate::workspace::task_space::write(
-        &state.db,
-        &task_id,
-        &action,
-        None,
-        true,
-        &request_id,
-        &home,
-    )?;
-    if result["notification"] == "sent" {
-        super::notify_mailbox_changed(&app);
-    }
+    use tauri::Emitter;
+    let result = crate::workspace::task_space::write(&state.db, None, &name, &args, &request_id)?;
+    let _ = app.emit("tasks-changed", ());
     Ok(result)
 }

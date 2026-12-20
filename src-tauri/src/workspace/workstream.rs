@@ -44,16 +44,6 @@ pub fn create_workstream(
     create(db, title, description, project_ids, None)
 }
 
-pub(crate) fn create_workstream_from_session(
-    db: &Db,
-    title: &str,
-    description: &str,
-    project_ids: &[String],
-    session: &str,
-) -> Result<Workstream> {
-    create(db, title, description, project_ids, Some(session))
-}
-
 fn create(
     db: &Db,
     title: &str,
@@ -90,15 +80,6 @@ pub fn set_workstream_projects(db: &Db, id: &str, projects: &[String]) -> Result
     set_projects(db, id, projects, None)
 }
 
-pub(crate) fn set_workstream_projects_from_session(
-    db: &Db,
-    id: &str,
-    projects: &[String],
-    session: &str,
-) -> Result<()> {
-    set_projects(db, id, projects, Some(session))
-}
-
 fn set_projects(db: &Db, id: &str, projects: &[String], session: Option<&str>) -> Result<()> {
     db.tx(|tx| {
         task_flow::writable(tx, id)?;
@@ -118,7 +99,6 @@ fn set_projects(db: &Db, id: &str, projects: &[String], session: Option<&str>) -
 // Archive state
 
 /// Archive preserves projects and summary.
-/// Any active collaboration is stopped.
 ///
 /// Absolute, not a toggle: a retry or double click must not quietly
 /// un-archive the Workstream.
@@ -126,17 +106,7 @@ pub fn archive_workstream(db: &Db, workstream_id: &str) -> Result<Workstream> {
     archive(db, workstream_id, None)
 }
 
-pub(crate) fn archive_workstream_from_session(
-    db: &Db,
-    workstream_id: &str,
-    session: &str,
-) -> Result<Workstream> {
-    archive(db, workstream_id, Some(session))
-}
-
 fn archive(db: &Db, workstream_id: &str, session: Option<&str>) -> Result<Workstream> {
-    // The visibility flip and the collaboration terminations commit together:
-    // an archived task never leaves an in-flight run behind.
     let task = db.tx(|tx| {
         let mut w = crate::storage::get_workstream_conn(tx, workstream_id)?
             .ok_or_else(|| other("任务不存在"))?;
@@ -146,7 +116,6 @@ fn archive(db: &Db, workstream_id: &str, session: Option<&str>) -> Result<Workst
         w.visibility = workstream_visibility::ARCHIVED.into();
         w.updated_at = now();
         crate::storage::upsert_workstream_conn(tx, &w)?;
-        crate::storage::collaboration::stop_runs_for_archived_task_conn(tx, workstream_id)?;
         task_flow::record_at(
             tx,
             workstream_id,
@@ -165,16 +134,6 @@ fn archive(db: &Db, workstream_id: &str, session: Option<&str>) -> Result<Workst
 pub fn restore_workstream(db: &Db, id: &str) -> Result<Workstream> {
     edit_fields(db, id, None, None, true, None)
 }
-pub(crate) fn restore_workstream_from_session(
-    db: &Db,
-    id: &str,
-    session: &str,
-) -> Result<Workstream> {
-    edit_fields(db, id, None, None, true, Some(session))
-}
-
-/// Partial edits preserve every field not explicitly supplied, including
-/// archive state. Read, write, revision and search updates share a transaction.
 pub fn update_workstream_fields(
     db: &Db,
     id: &str,
@@ -182,16 +141,6 @@ pub fn update_workstream_fields(
     description: Option<&str>,
 ) -> Result<Workstream> {
     update(db, id, title, description, None)
-}
-
-pub(crate) fn update_workstream_fields_from_session(
-    db: &Db,
-    id: &str,
-    title: Option<&str>,
-    description: Option<&str>,
-    session: &str,
-) -> Result<Workstream> {
-    update(db, id, title, description, Some(session))
 }
 
 fn update(

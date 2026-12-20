@@ -84,13 +84,16 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
     assert_eq!(integrity, "ok");
     let mailbox_tables = db
         .read()
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%mailbox%'")
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%mailbox%' ORDER BY name")
         .unwrap()
         .query_map([], |row| row.get::<_, String>(0))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
-    assert_eq!(mailbox_tables, ["mailbox_messages"]);
+    assert_eq!(
+        mailbox_tables,
+        ["mailbox_delivery_receipts", "mailbox_messages"]
+    );
     let columns = db
         .read()
         .prepare("SELECT name FROM pragma_table_info('task_items') ORDER BY cid")
@@ -106,6 +109,14 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "task_id",
             "title",
             "description",
+            "status",
+            "progress",
+            "blocker",
+            "next_step",
+            "criteria",
+            "result_version",
+            "evidence",
+            "review",
             "details",
             "revision",
             "created_at",

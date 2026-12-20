@@ -138,7 +138,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `item_update` | `{task_id,item_id,revision,...}` 更新 `progress,blocker,next_step,status`，送验时传 `status:"review",result_version,evidence` |
 | `item_review` | `{task_id,item_id,revision,result_version,approved,text}` 验收当前版本，退回保留证据和理由 |
 | `dispatch_create` | `{task_id,item_id,version,revision,workspace_id,target_session_id,instruction}` 指定当前工作区关联项目会话或本人其他分身 |
-| `dispatch_cancel` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递未反馈时，须用 `verified_stop` 记录原会话已停止的依据 |
+| `dispatch_cancel` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
 | `task_close` | `{task_id,version,conclusion}` 事项验收与调度处理完毕后记录整体验收结论 |
 
 任务的 `status` 支持 `draft`、`active`、`paused`、`cancelled`，交付后为 `completed`。归档单独使用 `visibility:"archived"`。更新期限传 RFC 3339 时间，清空用 `due_at:null`。
@@ -319,3 +319,8 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 提取期间新增消息留待下次处理。上下文有效期 24 小时，冲突或过期需重新查询。详见[摘要提交协议](../../src-tauri/skills/noending/references/extraction.md#摘要提交协议)。
 
 摘要接口的 `kind=task` 用于任务摘要，只读取授权范围内的共享活动。提取不改变事项状态、投递记录、验收结论或信箱已读位置。
+
+
+## 信件标识
+
+操作信件时使用本工作区的完整 36 位 UUID。界面只显示前 8 位，点击可复制完整编号。同一前缀可能对应多封信。来源取自已核验的投递记录，回信引用原信并单独编号。阅读、标读和回信均不接受短码。重试沿用请求号和全部原参数，另发相同内容时使用新请求号。

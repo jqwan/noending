@@ -1,0 +1,335 @@
+//! The caller holds an immediate transaction through receipt insertion.
+use super::*;
+fn validate_projects(c: &Connection, id: &str, a: &Value) -> Result<()> {
+    if let Some(raw) = a.get("project_ids") {
+        let ids: Vec<String> = serde_json::from_value(raw.clone())?;
+        for p in &ids {
+            if p=="noending-system" || !c.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND visibility='normal' AND id NOT IN (SELECT project_id FROM project_agents))",[p],|r|r.get::<_,bool>(0))?{return Err(denied())}
+        }
+        set_projects_conn(c, id, &ids)?;
+    }
+    Ok(())
+}
+fn check_pair(c: &Connection, owner: Option<&str>, lead: Option<&str>) -> Result<()> {
+    let Some(lead) = lead else {
+        return Err(denied());
+    };
+    if owner.is_none() || local_agent(c, lead)?.as_deref() != owner {
+        return Err(denied());
+    }
+    Ok(())
+}
+fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value> {
+    let own = match s {
+        Some(who) => Some(local_agent(c, who)?.ok_or_else(denied)?),
+        None => None,
+    };
+    let owner = a["owner_agent_id"].as_str().or(own.as_deref());
+    let lead = a["lead_session_id"].as_str().or(s);
+    if s.is_some() && (lead != s || owner != own.as_deref()) {
+        return Err(denied());
+    }
+    if owner.is_some() || lead.is_some() {
+        check_pair(c, owner, lead)?
+    }
+    let status = if lead.is_some() { "active" } else { "draft" };
+    let title = field(a, "title")?.trim();
+    let description = a["description"].as_str().unwrap_or("");
+    c.execute("INSERT INTO workstreams(id,title,description,owner_agent_id,lead_session_id,scope,goal,criteria,status,created_at,updated_at)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",params![id,title,description,owner,lead,a["scope"].as_str().unwrap_or(""),a["goal"].as_str().unwrap_or(""),a["criteria"].as_str().unwrap_or(""),status,now()])?;
+    crate::storage::context_repo::ensure_workstream_state_conn(c, id)?;
+    validate_projects(c, id, a)?;
+    Ok(json!({"id":id,"version":1,"status":status}))
+}
+// A queued native submission may already have crossed the process boundary.
+fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
+    c.execute("UPDATE dispatches SET active=0,reason=?2,updated_at=?3,
+ delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END,
+ feedback='superseded' WHERE task_id=?1 AND active=1 AND delivery IN ('queued','sending')",params![id,reason,now()])?;
+    Ok(())
+}
+struct Task {
+    owner: Option<String>,
+    lead: Option<String>,
+    transfer: Option<String>,
+    version: i64,
+    status: String,
+    visibility: String,
+}
+impl Task {
+    fn load(c: &Connection, id: &str) -> Result<Self> {
+        c.query_row("SELECT owner_agent_id,lead_session_id,transfer_agent_id,version,status,visibility FROM workstreams WHERE id=?",[id],|r|Ok(Self{owner:r.get(0)?,lead:r.get(1)?,transfer:r.get(2)?,version:r.get(3)?,status:r.get(4)?,visibility:r.get(5)?})).optional()?.ok_or_else(denied)
+    }
+    fn transfer(
+        &self,
+        c: &Connection,
+        id: &str,
+        s: Option<&str>,
+        a: &Value,
+        manage: bool,
+    ) -> Result<()> {
+        field(a, "text")?;
+        let action = field(a, "action")?;
+        let owner = a["owner_agent_id"].as_str();
+        let (target, lead) = match action {
+            "force" if s.is_none() => (owner, a["lead_session_id"].as_str()),
+            "request" if manage => {
+                let to = field(a, "owner_agent_id")?;
+                if Some(to) == self.owner.as_deref()
+                    || !agent::active_agent(c, uuid::Uuid::parse_str(to).map_err(|_| denied())?)?
+                {
+                    return Err(denied());
+                }
+                c.execute(
+                    "UPDATE workstreams SET transfer_agent_id=? WHERE id=?",
+                    params![to, id],
+                )?;
+                return Ok(());
+            }
+            "accept" if s.is_some() => (self.transfer.as_deref(), s),
+            "takeover" if s.is_some() && s != self.lead.as_deref() => {
+                check_pair(c, self.owner.as_deref(), self.lead.as_deref())?;
+                (self.owner.as_deref(), s)
+            }
+            _ => return Err(denied()),
+        };
+        if owner.is_some() && owner != target
+            || a["lead_session_id"]
+                .as_str()
+                .is_some_and(|v| Some(v) != lead)
+        {
+            return Err(denied());
+        }
+        check_pair(c, target, lead)?;
+        revoke(c, id, "负责人变更，请核实原会话")?;
+        c.execute("UPDATE workstreams SET owner_agent_id=?,lead_session_id=?,transfer_agent_id=NULL WHERE id=?",params![target,lead,id])?;
+        Ok(())
+    }
+    fn update(&self, c: &Connection, id: &str, name: &str, a: &Value) -> Result<()> {
+        let status = a["status"].as_str().unwrap_or(&self.status);
+        let visibility = a["visibility"].as_str().unwrap_or(&self.visibility);
+        if !matches!(visibility, "normal" | "archived") {
+            return Err(invalid());
+        }
+        if name == "task_close" {
+            let conclusion = field(a, "conclusion")?;
+            if self.status!="active" || !c.query_row("SELECT
+    EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status='completed') AND
+    NOT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status NOT IN ('completed','cancelled')) AND
+    NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery='uncertain' AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
+            c.execute(
+                "UPDATE workstreams SET status='completed',conclusion=? WHERE id=?",
+                params![conclusion, id],
+            )?;
+            return Ok(());
+        }
+        if status != self.status
+            && !matches!(
+                (self.status.as_str(), status),
+                ("draft" | "paused" | "completed" | "cancelled", "active")
+                    | ("active", "paused")
+                    | ("draft" | "active" | "paused", "cancelled")
+            )
+        {
+            return Err(invalid());
+        }
+        if status == "active" && visibility == "normal" {
+            check_pair(c, self.owner.as_deref(), self.lead.as_deref())?
+        }
+        if matches!(self.status.as_str(), "completed" | "cancelled")
+            && status == self.status
+            && visibility == self.visibility
+        {
+            return Err(invalid());
+        }
+        if a.get("title").is_some() {
+            field(a, "title")?;
+        }
+        if let Some(date) = a["due_at"].as_str() {
+            chrono::DateTime::parse_from_rfc3339(date).map_err(|_| other("期限需为有效时间"))?;
+        }
+        validate_projects(c, id, a)?;
+        if status != "active"
+            || visibility != "normal"
+            || [
+                "project_ids",
+                "scope",
+                "goal",
+                "criteria",
+                "description",
+                "title",
+            ]
+            .iter()
+            .any(|key| a.get(key).is_some())
+        {
+            revoke(c, id, "任务状态或项目关联已变化")?
+        }
+        c.execute("UPDATE workstreams SET status=?2,visibility=?3,
+   title=coalesce(json_extract(?4,'$.title'),title),description=coalesce(json_extract(?4,'$.description'),description),
+   scope=coalesce(json_extract(?4,'$.scope'),scope),goal=coalesce(json_extract(?4,'$.goal'),goal),
+   criteria=coalesce(json_extract(?4,'$.criteria'),criteria),priority=coalesce(json_extract(?4,'$.priority'),priority),
+   due_at=CASE WHEN json_type(?4,'$.due_at') IS NULL THEN due_at ELSE json_extract(?4,'$.due_at') END
+   WHERE id=?1",params![id,status,visibility,a.to_string()])?;
+        Ok(())
+    }
+}
+fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
+    if name == "item_create" {
+        let id = new_id();
+        c.execute("INSERT INTO task_items(id,task_id,title,description,criteria,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
+  params![id,task,field(a,"title")?.trim(),a["description"].as_str().unwrap_or(""),a["criteria"].as_str().unwrap_or(""),now()])?;
+        return Ok(json!({"id":id,"item_id":id,"revision":1}));
+    }
+    let id = field(a, "item_id")?;
+    let (status,revision,version,evidence):(String,i64,Option<String>,String)=c.query_row("SELECT status,revision,result_version,evidence FROM task_items WHERE id=? AND task_id=?",params![id,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or_else(denied)?;
+    if a["revision"] != revision {
+        return Err(stale());
+    }
+    let active=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery='uncertain' AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?;
+    let next = if name == "item_review" {
+        let result = field(a, "result_version")?;
+        if status != "review" || version.as_deref() != Some(result) {
+            return Err(stale());
+        }
+        let approved = a["approved"].as_bool().ok_or_else(invalid)?;
+        let text = field(a, "text")?;
+        let next = if approved { "completed" } else { "active" };
+        let review =
+            json!({"approved":approved,"text":text,"result_version":result,"evidence":evidence});
+        c.execute(
+            "UPDATE task_items SET status=?,review=?,revision=revision+1,updated_at=? WHERE id=?",
+            params![next, review.to_string(), now(), id],
+        )?;
+        next
+    } else {
+        if active
+            && ["title", "description", "criteria"]
+                .iter()
+                .any(|key| a.get(key).is_some())
+        {
+            c.execute("UPDATE dispatches SET active=0,feedback='superseded',reason='事项要求已变更',updated_at=?2,
+   delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END
+   WHERE item_id=?1 AND active=1 AND delivery IN ('queued','sending')",params![id,now()])?;
+            if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery='uncertain' AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(other("请先核实并结束当前调度"))}
+        }
+        let next = a["status"].as_str().unwrap_or(&status);
+        if next == "completed"
+            || (matches!(status.as_str(), "cancelled" | "completed") && next != "active")
+        {
+            return Err(invalid());
+        }
+        if next == "blocked" {
+            field(a, "blocker")?;
+        }
+        if matches!(next, "review" | "cancelled") && active {
+            return Err(other("invalid_state: 请先核实并结束当前调度"));
+        }
+        if next == "cancelled"
+            && a["text"]
+                .as_str()
+                .or(a["progress"].as_str())
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            return Err(other("请说明取消原因"));
+        }
+        if next == "review" {
+            let result = field(a, "result_version")?;
+            field(a, "evidence")?;
+            if version.as_deref() == Some(result) {
+                return Err(stale());
+            }
+        }
+        if a.get("title").is_some() {
+            field(a, "title")?;
+        }
+        c.execute("UPDATE task_items SET status=?2,revision=revision+1,updated_at=?3,
+   title=coalesce(json_extract(?4,'$.title'),title),description=coalesce(json_extract(?4,'$.description'),description),
+   criteria=coalesce(json_extract(?4,'$.criteria'),criteria),progress=coalesce(json_extract(?4,'$.progress'),progress),
+   blocker=CASE WHEN ?2='blocked' THEN json_extract(?4,'$.blocker') ELSE '' END,
+   next_step=coalesce(json_extract(?4,'$.next_step'),next_step),
+   result_version=CASE WHEN ?2='review' THEN json_extract(?4,'$.result_version') ELSE result_version END,
+   evidence=CASE WHEN ?2='review' THEN json_extract(?4,'$.evidence') ELSE evidence END,
+   review=CASE WHEN ?2='review' THEN NULL ELSE review END WHERE id=?1",params![id,next,now(),a.to_string()])?;
+        next
+    };
+    Ok(json!({"item_id":id,"revision":revision+1,"status":next}))
+}
+pub(super) fn apply(
+    c: &Connection,
+    id: &str,
+    s: Option<&str>,
+    name: &str,
+    a: &Value,
+) -> Result<Value> {
+    let mut data = a.clone();
+    let mut out = if name == "task_create" {
+        create(c, id, s, a)?
+    } else {
+        if let Some(who) = s {
+            if !can_read_task_conn(c, who, id)? {
+                return Err(denied());
+            }
+        }
+        let t = Task::load(c, id)?;
+        let manage = match s {
+            None => true,
+            Some(who) => can_manage_task_conn(c, who, id)?,
+        };
+        if t.visibility != "normal"
+            && !(s.is_none()
+                && name == "task_update"
+                && a["visibility"] == "normal"
+                && a.as_object().is_some_and(|m| m.len() == 3))
+        {
+            return Err(invalid());
+        }
+        if matches!(name, "document_save" | "document_restore") {
+            let args = doc_args(
+                a,
+                if name == "document_save" {
+                    "save_document"
+                } else {
+                    "restore_document"
+                },
+            )?;
+            return documents::write(c, id, &args, s, true);
+        }
+        if !manage && name != "task_transfer" {
+            return Err(denied());
+        }
+        if name.starts_with("task_") {
+            if a["version"] != t.version {
+                return Err(stale());
+            }
+            match name {
+                "task_transfer" => t.transfer(c, id, s, a, manage)?,
+                "task_update" | "task_close" => t.update(c, id, name, a)?,
+                _ => return Err(invalid()),
+            }
+            c.execute("UPDATE workstreams SET version=version+1 WHERE id=?", [id])?;
+            json!({"version":t.version+1})
+        } else if name == "dispatch_cancel" || (name == "dispatch_create" && t.status == "active") {
+            let mut d = dispatch::change(c, s.ok_or_else(denied)?, name, a)?;
+            let item = field(&d, "item_id")?;
+            c.execute("UPDATE task_items SET revision=revision+1,status=CASE WHEN ?2 THEN 'active' ELSE status END,updated_at=?3 WHERE id=?1",params![item,name=="dispatch_create",now()])?;
+            let revision =
+                c.query_row("SELECT revision FROM task_items WHERE id=?", [item], |r| {
+                    r.get::<_, i64>(0)
+                })?;
+            d["revision"] = revision.into();
+            data = json!({"dispatch_id":d["dispatch_id"],"delivery":d["delivery"],"reason":a["reason"]});
+            d
+        } else if matches!(name, "item_create" | "item_update" | "item_review")
+            && (t.status == "active" || (name == "item_create" && t.status == "draft"))
+        {
+            item(c, id, name, a)?
+        } else {
+            return Err(invalid());
+        }
+    };
+    let activity = task_flow::record(c, id, out["item_id"].as_str(), s, name, &data)?;
+    out["activity_id"] = activity.into();
+    Ok(out)
+}

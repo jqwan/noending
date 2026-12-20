@@ -13,7 +13,6 @@ use crate::error::{other, Result};
 // The WorkspacePath registry, explicit task/project memberships and Session→path
 // attach each live in their own impl file rather than growing this monolith.
 pub mod agent_profiles;
-pub mod collaboration;
 pub mod context_repo;
 pub mod freshness;
 pub mod mailbox;
@@ -134,7 +133,7 @@ pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathB
     storage_home_root(std::path::Path::new(conn.path()?)).map(|root| root.join("terminal-state"))
 }
 
-fn storage_home_root(path: &std::path::Path) -> Option<&std::path::Path> {
+pub(crate) fn storage_home_root(path: &std::path::Path) -> Option<&std::path::Path> {
     let data = path.parent()?;
     if path.file_name()? != crate::workspace::home::DB_FILE_NAME
         || data.file_name()? != crate::workspace::home::DATA_DIR_NAME
