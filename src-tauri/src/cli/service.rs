@@ -77,6 +77,7 @@ pub(crate) enum Command {
     SessionPermissions(super::authority::Permissions),
     TeamUpdate(super::team::TeamUpdate),
     TeamUpdatePosition(super::team::PositionUpdate),
+    TeamSelf,
     TeamShow,
     TeamAddMember(super::team::Membership),
     TeamRemoveMember(super::team::Membership),
@@ -553,14 +554,14 @@ impl Service {
                 crate::remote::peers::routes(&self.db, &self.home, &session)
             }
             Command::MailboxList(p) => {
-                let session = self.verified_session(Some(&p.session))?;
+                let session = self.verified_session(p.session.as_deref())?;
                 Ok(serde_json::to_value(
                     self.db
                         .mailbox_list(&session, &p.state, p.cursor, p.limit)?,
                 )?)
             }
             Command::MailboxRead(p) => {
-                let session = self.verified_session(Some(&p.session))?;
+                let session = self.verified_session(p.session.as_deref())?;
                 crate::mailbox::read_with_context(&self.db, &self.home, &session, &p.message_id)
             }
             Command::MailboxSend(p) => {
@@ -572,8 +573,8 @@ impl Service {
                 crate::mailbox::mark_as(&self.db, &self.home, &session, p, None)
             }
             Command::MailboxWait(p) => {
-                let session = p.session.clone();
-                crate::mailbox::wait(&self.db, p, || {
+                let session = self.verified_session(p.session.as_deref())?;
+                crate::mailbox::wait(&self.db, &session, p, || {
                     self.verified_session(Some(&session)).map(|_| ())
                 })
             }
@@ -621,6 +622,9 @@ impl Service {
             }
             Command::SessionPermissions(p) => {
                 super::authority::permissions(&self.db, &self.access()?, p)
+            }
+            Command::TeamSelf => {
+                super::team::personal(&self.db, &self.home, &self.verified_session(None)?)
             }
             Command::TeamShow => {
                 super::team::show(&self.db, &self.home, &self.verified_session(None)?)
@@ -1398,7 +1402,7 @@ impl Service {
                     OR (?3='unarchived' AND s.archived_at IS NULL))
                 AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
                 AND (?5 IS NULL OR COALESCE(wp.canonical_path,s.cwd)=?5 COLLATE NOCASE)",
-            Kind::Task => "SELECT s.id FROM workstreams s
+            Kind::Task => "SELECT s.id, s.title, s.updated_at FROM workstreams s
                 WHERE (?1 IS NULL OR EXISTS(
                     SELECT 1 FROM workstream_projects p WHERE p.workstream_id=s.id AND p.project_id=?1))
                 AND (?3='all' OR (?3='archived' AND s.visibility='archived')
@@ -1482,19 +1486,32 @@ impl Service {
         let ids = {
             let conn = self.db.read();
             let mut st = conn.prepare(&format!("{sql} AND s.id>?7 ORDER BY s.id LIMIT ?8"))?;
-            let rows = st.query_map(
-                params![
-                    filters.project,
-                    filters.tool,
-                    filters.scope,
-                    filters.title,
-                    filters.path,
-                    allowed,
-                    cursor.as_deref().unwrap_or(""),
-                    (limit + 1) as i64
-                ],
-                |r| r.get::<_, String>(0),
-            )?;
+            let params = params![
+                filters.project,
+                filters.tool,
+                filters.scope,
+                filters.title,
+                filters.path,
+                allowed,
+                cursor.as_deref().unwrap_or(""),
+                (limit + 1) as i64
+            ];
+            if filters.kind == Kind::Task {
+                let mut tasks = st
+                    .query_map(params, |row| {
+                        Ok(json!({
+                            "id": row.get::<_, String>(0)?,
+                            "title": row.get::<_, String>(1)?,
+                            "updated_at": row.get::<_, String>(2)?,
+                        }))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let more = tasks.len() > limit;
+                tasks.truncate(limit);
+                let next = more.then(|| &tasks[limit - 1]["id"]);
+                return Ok(json!({"items":tasks, "next_cursor":next, "end":!more}));
+            }
+            let rows = st.query_map(params, |r| r.get::<_, String>(0))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
         let more = ids.len() > limit;
@@ -1506,11 +1523,7 @@ impl Service {
                         items.push(session_value(&session));
                     }
                 }
-                Kind::Task => {
-                    if let Some(task) = self.db.get_workstream(id)? {
-                        items.push(json!(task));
-                    }
-                }
+                Kind::Task => unreachable!("task rows are already projected"),
                 Kind::Project => {
                     if let Some(project) = self.db.get_project(id)? {
                         items.push(json!(project));

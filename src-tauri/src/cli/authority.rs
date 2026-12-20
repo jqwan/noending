@@ -150,6 +150,7 @@ impl Service {
             Status
             | RuntimeList
             | AgentSelf
+            | TeamSelf
             | SessionControl {
                 command: ControlCommand::Identity { .. },
             } => return Ok(()),

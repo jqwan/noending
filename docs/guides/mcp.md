@@ -39,7 +39,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 2. 用 `workspace_tools {name}` 查看指定工具的说明、`arguments_schema` 和 `via`。发现工具不会授予操作权限。
 3. 按 `via` 调用 `workspace_read {name, arguments}` 或 `workspace_write {name, arguments, request_id}`。业务参数放在 `arguments` 中。写入的 `request_id` 放在最外层，省略时自动生成。重试使用原编号和原参数，切换到专用工具后仍可复用回执。
 
-后台按原会话、当前职位和目标范围逐次校验，拒绝跨身份访问、读写混用和嵌套调用。已有专用工具返回 `direct_tool_required`，请沿用专用入口。若宿主已禁用该工具，请尊重设置。后台进程控制、内部命令和未开放的操作不在补充目录里。若需要同名工具的新参数，仍须刷新宿主的工具列表。
+后台按原会话、当前职位和目标范围逐次校验，拒绝跨身份访问、读写混用和嵌套调用。已有专用工具返回 `direct_tool_required`，请沿用专用入口。若宿主已禁用该工具，请尊重设置。后台进程控制、内部命令和未开放的操作不在补充目录里。v16 后台会给旧连接器补充可省略本人 ID 的 `mailbox_list`、`mailbox_read` 和 `mailbox_mark`。其他同名工具的新参数仍须刷新宿主的工具列表。
 
 ## 工具
 
@@ -55,7 +55,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 对象查询 | `object_list`、`object_count`、`object_get` |
 | 工具可用性 | `runtime_list` |
 | 智能体身份 | `agent_create`、`agent_list`、`agent_get`、`agent_self`、`agent_publish`、`agent_rename` |
-| 团队调度和任免 | `team_show`、`team_add_member`、`team_remove_member`、`agent_session_start`、`team_appoint`、`team_dismiss`、`team_transfer` |
+| 团队调度和任免 | `team_self`、`team_show`、`team_add_member`、`team_remove_member`、`agent_session_start`、`team_appoint`、`team_dismiss`、`team_transfer` |
 | 会话信箱 | `mailbox_peers`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_mark`、`mailbox_wait` |
 | 本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 会话控制（需后台运行） | `session_terminals`、`session_start`、`session_resume` |
@@ -75,7 +75,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
-- `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `assigned:true` 按本人现任项目和任务负责人分工筛选。有权查阅完整任务详情时，`responsible_agent` 返回唯一现任负责人。列表只读取元数据。
+- `object_list` 的 `kind` 为 `session`、`task` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选；任务支持项目筛选，也可以用 `assigned:true` 按本人现任项目和任务负责人分工筛选。任务列表每项只含 `id`、`title` 和 `updated_at`。用 `object_get {kind:"task",id}` 查看任务说明。有权查阅完整任务详情时，`responsible_agent` 返回唯一现任负责人。
 - `object_count` 沿用 `object_list` 的对象类型和筛选条件，一次返回 `kind`、`scope` 和 `count`。项目总数包含智能体项目，`agent_count` 返回相同范围内的智能体项目数。
 - 优先通过 `summary_search`、`summary_get` 获取事项；需要核对原始依据时，使用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 读取完整内容和前后讨论。
 - `session_messages` 使用当前 Home 中的 NoEnding 会话 ID，默认返回最近 8 条已同步消息，`limit` 按消息计数。每页从旧到新排列。提供 `from` 或 `to` 可从旧到新读取包含端点的编号范围，提供 `query` 可查找本会话中的命中片段。后续页只传 `id` 和 `cursor`（取上一页的 `next_cursor`）。消息的 `truncated` 为 true 时，用 `id` 和 `content_cursor`（取该条的 `next_content_cursor`）继续读正文。
@@ -149,18 +149,18 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。已授权桌面会话通过宿主连接器调用 `session_identity` 核验当前会话。信箱使用经过桌面授权的连接。
 
-普通会话和智能体档案会话使用相同的信箱校验。查信时需要同一 Home 的后台，受管外部连接器可自动唤醒，窗口可以关闭。查阅、标记和等待仅作用于已验证会话自己的信箱。受管外部连接器可查信、读信、标记和发信，未提供 `mailbox_wait`。
+普通会话和智能体档案会话使用相同的信箱校验。查信时需要同一 Home 的后台，受管外部连接器可自动唤醒，窗口可以关闭。查阅、标记和等待默认使用已验证会话自己的信箱。若传入 `session`，必须与已验证身份一致。受管外部连接器可查信、读信、标记和发信，未提供 `mailbox_wait`。
 
 从 v11 起，受管外部 MCP 连接器可以在查询团队、项目、任务等操作成功时，附上一条固定的查信提示。提示单独放在文本内容中，原来的结构化结果保持不变。提示不含信件正文，也不会标记已读。宿主只读取结构化结果、会话没有调用这些工具，或仍使用 v10 连接器时，可能看不到这条提示。仍可使用原有信箱工具查信。
 
 | 工具 | 参数与语义 |
 | --- | --- |
-| `mailbox_list` | `{session,state?:"unread"|"read"|"all",cursor?,limit?}`，分页读取，不自动标记 |
-| `mailbox_read` | `{session,message_id}`，返回正文、发件会话、sender_authority、服务端时间、read_at 和 revision |
+| `mailbox_list` | `{session?,state?:"unread"|"read"|"all",cursor?,limit?}`，分页读取，不自动标记 |
+| `mailbox_read` | `{session?,message_id}`，返回正文、发件会话、sender_authority、服务端时间、read_at 和 revision |
 | `mailbox_peers` | `{}`，查询当前会话的[工作区互联](workspace-links.md)地址和投递记录 |
 | `mailbox_send` | `{session,message}`，收件人可用本地会话 ID 或 `mailbox_peers` 返回的完整地址。NoEnding 按验证结果填写发件人。远程发送成功时先进入本地队列 |
-| `mailbox_mark` | `{session,message_id,revision,state:"read"|"unread"}`，只能标记自己的信箱 |
-| `mailbox_wait` | `{session,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。返回时重新验证身份，已读状态由显式标记操作修改。宿主工具有超时时可用 `timeout_seconds` 对齐 |
+| `mailbox_mark` | `{session?,message_id,revision,state:"read"|"unread"}`，只能标记自己的信箱 |
+| `mailbox_wait` | `{session?,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。返回时重新验证身份，已读状态由显式标记操作修改。宿主工具有超时时可用 `timeout_seconds` 对齐 |
 
 `sender_session_id` 有值时记录实际发件会话。单条读取的 `sender_authority.kind` 区分工作区投递（`workspace`）、普通会话（`session`）、智能体会话（`agent`）和暂时无法确认的任命（`unavailable`）。工作区投递包括用户界面发信和协作通知。智能体身份附当前职责和所属项目或任务，以读取时的任命为准。收件方结合用户指令、职责和明确委托判断是否接手。写入回执按已验证会话隔离。
 
@@ -208,7 +208,7 @@ ZCode、DeepSeek Harness、Antigravity 和 WorkBuddy 需要与实际安装内容
 
 macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。若现有连接缺少进程管理工具，请重新加载 MCP。后台停止后，使用新连接器查信或核验身份会静默启动同一工作区，旧连接器须重新加载后才能按需唤醒。写入结果不确定时先查回执，重试时复用原请求编号。
 
-- `session_identity {}` 返回当前会话的 NoEnding ID，用它查阅和标记自己的信箱。
+- `session_identity {}` 返回当前会话的 NoEnding ID。查自己的信箱可直接调用 `mailbox_list {}`。
 - `mailbox_send {session,message,task_id?,item_id?,request_id?}` 里的 `session` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
 - `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_self` 核对公开身份。
 
@@ -243,7 +243,7 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 总负责人使用 `agent_create` 按用户要求在当前 Home 创建智能体，仅需 `name`。可传入性格 `soul_md`、单行职业专长 `specialty`（最多 80 字）和最多 200 字的公开介绍 `intro`。返回公开 ID 和名称。
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、职业专长 `specialty`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，团队任命用 `team_show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、职业专长 `specialty`、简介 `intro`、当前可见的 `positions`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_self` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案从本地文件读取，本人任命用 `team_self` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 | 工具 | 参数 |
 | --- | --- |
@@ -266,6 +266,7 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 | 工具 | 用法 |
 | --- | --- |
+| `team_self` | 已核验的活跃档案会话查本人 `agent_id`、`member`、`positions` 和 `guidelines`。未入队时任命为空、约定为 `null` |
 | `team_show` | 查询工作区团队、`member_ids`、`labels`、团队版本 `revision`、协作约定和可见职位。用 `kind`、`target_id` 和 `members` 核对现任者。 |
 | `team_update` | 总负责人经用户授权修改团队文字。必传 `revision`。可选 `name`、`description`（简介）、`guidelines`、`user_label`、`chief_label`、`member_label`、`project_lead_label`、`task_lead_label`、`request_id`。 |
 | `team_update_position` | 总负责人经用户授权修改职位文字，传 `position_id`、`revision` 和要改的 `description` 或 `prompt`，可带 `request_id`。 |

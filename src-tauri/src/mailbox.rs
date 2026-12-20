@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct List {
-    pub session: String,
+    /// Optional assertion. Must match the verified session if supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     #[serde(default = "unread")]
     pub state: String,
     pub cursor: Option<i64>,
@@ -26,7 +28,9 @@ fn limit() -> usize {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
-    pub session: String,
+    /// Optional assertion. Must match the verified session if supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub message_id: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -45,7 +49,9 @@ pub struct Send {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Mark {
-    pub session: String,
+    /// Optional assertion. Must match the verified session if supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub message_id: String,
     pub revision: i64,
     pub state: String,
@@ -53,7 +59,9 @@ pub struct Mark {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Wait {
-    pub session: String,
+    /// Optional assertion. Must match the verified session if supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Server-side wait bound in seconds; omit to keep waiting until unread
     /// mail, cancellation or a real error. Client tool timeouts stay the
     /// caller's responsibility — pass a bound that fits the host and call again.
@@ -330,10 +338,14 @@ pub(crate) fn mark_as(
     db: &Db,
     home: &NoEndingHome,
     current: &str,
-    p: Mark,
+    mut p: Mark,
     request_id: Option<&str>,
 ) -> CliResult<serde_json::Value> {
-    require_session(current, &p.session)?;
+    if let Some(claim) = p.session.as_deref() {
+        require_session(current, claim)?;
+    }
+    // The same request must replay across explicit and implicit session IDs.
+    p.session = Some(current.into());
     let read = match p.state.as_str() {
         "read" => true,
         "unread" => false,
@@ -358,10 +370,10 @@ pub(crate) fn mark_as(
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 pub(crate) fn wait(
     db: &Db,
+    session: &str,
     p: Wait,
     authorize: impl Fn() -> CliResult<()>,
 ) -> CliResult<serde_json::Value> {
-    authorize()?;
     if !(1..=100).contains(&p.limit) {
         return Err(CliError::new("invalid_arguments", "limit 需在 1～100 之间"));
     }
@@ -375,10 +387,10 @@ pub(crate) fn wait(
         .transpose()?;
     let mut fetch = || {
         authorize()?;
-        db.mailbox_list(&p.session, "unread", None, p.limit)
+        db.mailbox_list(session, "unread", None, p.limit)
             .map_err(CliError::from)
     };
-    wait_loop(db, &p.session, deadline, &mut fetch)
+    wait_loop(db, session, deadline, &mut fetch)
 }
 fn wait_loop(
     db: &Db,

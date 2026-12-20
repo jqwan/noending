@@ -405,6 +405,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 })
             }
             "agent" if action == "show" => Command::AgentGet { id: id(&words)? },
+            "team" if action == "self" && words.len() == 2 => Command::TeamSelf,
             "team" if action == "show" && words.len() == 2 => Command::TeamShow,
             "team" if matches!(action, "add-member" | "remove-member") => {
                 let input = super::team::Membership {
@@ -445,7 +446,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             "mailbox" if action == "peers" && words.len() == 2 => Command::MailboxPeers,
             "mailbox" if action == "list" && words.len() == 2 => {
                 Command::MailboxList(crate::mailbox::List {
-                    session: options.required("session")?,
+                    session: options.take("session"),
                     state: options.take("state").unwrap_or_else(|| "unread".into()),
                     cursor: options
                         .take("cursor")
@@ -456,7 +457,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             }
             "mailbox" if action == "read" && words.len() == 2 => {
                 Command::MailboxRead(crate::mailbox::Read {
-                    session: options.required("session")?,
+                    session: options.take("session"),
                     message_id: options.required("message-id")?,
                 })
             }
@@ -472,7 +473,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             }
             "mailbox" if action == "mark" && words.len() == 2 => {
                 Command::MailboxMark(crate::mailbox::Mark {
-                    session: options.required("session")?,
+                    session: options.take("session"),
                     message_id: options.required("message-id")?,
                     revision: options.number("revision", -1)?,
                     state: options.required("state")?,
@@ -538,7 +539,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             },
             "mailbox" if action == "wait" && words.len() == 2 => {
                 Command::MailboxWait(crate::mailbox::Wait {
-                    session: options.required("session")?,
+                    session: options.take("session"),
                     timeout_seconds: options
                         .take("timeout")
                         .map(|s| s.parse().map_err(|_| invalid("--timeout 无效")))
@@ -839,9 +840,9 @@ fn help_for(resource: Option<&str>) -> CliResult<Value> {
         None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne sync --help", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne team --help", "ne source list", "ne search --help", "ne session/task/project --help", "ne summary --help", "ne path --help", "ne request --help", "ne cli install --dir <PATH目录>"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("room") => vec!["ne room resolve --task TASK", "ne room show ROOM", "ne room messages ROOM [--run RUN] [--cursor CURSOR] [--limit 50]", "ne room join ROOM --run RUN", "ne room wait ROOM --run RUN [--timeout SECONDS] [--limit 50]", "ne room ack ROOM --run RUN --through-seq N", "ne room send ROOM --run RUN --message TEXT (or --file FILE)", "ne room leave ROOM --run RUN", "ne room stop ROOM --run RUN"],
-        Some("team") => vec!["ne team show", "ne team update --revision REV [--name NAME] [--description TEXT] [--guidelines TEXT] [--user-label TEXT] [--chief-label TEXT] [--member-label TEXT] [--project-lead-label TEXT] [--task-lead-label TEXT]", "ne team update-position ID --revision REV [--description TEXT] [--prompt TEXT]", "ne team add-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team remove-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
+        Some("team") => vec!["ne team self", "ne team show", "ne team update --revision REV [--name NAME] [--description TEXT] [--guidelines TEXT] [--user-label TEXT] [--chief-label TEXT] [--member-label TEXT] [--project-lead-label TEXT] [--task-lead-label TEXT]", "ne team update-position ID --revision REV [--description TEXT] [--prompt TEXT]", "ne team add-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team remove-member AGENT_ID --revision TEAM_REV [--request-id ID]", "ne team appoint POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team dismiss POSITION --agent AGENT --revision TEAM_REV [--request-id ID]", "ne team transfer TO_POSITION --from-position FROM_POSITION ... --agent AGENT --revision TEAM_REV [--request-id ID]"],
         Some("agent") => vec!["ne agent create (--name NAME | --file PROFILE.json) [--request-id ID]", "ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent rename AGENT_ID --name NAME --revision CARD_REV [--request-id ID]", "ne agent self", "ne agent templates", "ne agent health ID", "ne agent session-status REQUEST_ID", "ne agent publish --file CARD.json [--request-id ID]"],
-        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list --session ID [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read --session ID --message-id ID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE) [--task ID [--item ID]]", "ne mailbox mark --session ID --message-id ID --revision N --state read|unread", "ne mailbox wait --session ID [--timeout SECONDS] [--limit 50]"],
+        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id ID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE) [--task ID [--item ID]]", "ne mailbox mark [--session ID] --message-id ID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
         Some("schedule") => vec![
             "仅当前核验会话的普通指令。写入可带 --request-id，重试时保持不变。",
             "ne schedule list", "ne schedule get ID",

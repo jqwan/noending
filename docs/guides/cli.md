@@ -217,15 +217,17 @@ ne schedule delete ID --revision REV
 ne session resolve --tool codex --native-id NATIVE_ID
 ne mailbox peers
 ne mailbox send --session RECIPIENT --file message.txt --request-id unique-id
-ne mailbox list --session SELF --state unread --limit 50
-ne mailbox read --session SELF --message-id MESSAGE_ID
-ne mailbox mark --session SELF --message-id MESSAGE_ID --revision N --state read
-ne mailbox wait --session SELF [--timeout SECONDS] [--limit 50]
+ne mailbox list
+ne mailbox read --message-id MESSAGE_ID
+ne mailbox mark --message-id MESSAGE_ID --revision N --state read
+ne mailbox wait [--timeout SECONDS] [--limit 50]
 ```
 
 在[工作区互联](workspace-links.md)中共享本会话后，`ne mailbox peers` 返回可用地址 `contacts` 和投递记录 `sent`。将 `contacts[].address` 原样传给 `--session`。跨工作区发信返回 `queued`，可凭消息 ID 在 `sent` 中查看投递状态。对方职位不在本地生效。
 
-`list` 可用 `unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
+查、读、标记和等待默认使用已核验会话，显式传入的 `--session` 必须与之相符。发信必须指定收件人。
+
+`list` 默认查未读，可用 `--state unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 
 `wait` 在没有未读时由服务端持续等待。调用时已有未读立即返回 `status=messages`，否则等到新消息、取消、会话删除（`not_found`）或可选 `--timeout` 到期（`status=timeout`）。返回体与 `list` 的未读分页同构。等待、返回和取消都不改动已读状态，继续分页用 `list --cursor`，随后显式标记。等待期间后台服务需保持运行，返回消息前会重新验证身份。其他进程仍可写信。预计马上收到回信时，可以传入 `--timeout` 短时等待。时限需适配宿主的单次调用限制，收到所需回信或本轮总时限到期即结束。用户明确要求持续查收时，按指定的时长或结束条件继续。
 
@@ -288,11 +290,13 @@ ne agent publish --file card.json --request-id publish-card
 {"revision":"名片版本","intro":"负责验收。","contacts":[{"session_id":"会话 ID","label":"交付复验","responsibility":"核对验收记录","is_default":true}]}
 ```
 
-`ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，团队任命用 `ne team show` 查询。见[智能体档案、团队与职位](agent-roles.md)。
+`ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取，本人任命用 `ne team self` 查询。见[智能体档案、团队与职位](agent-roles.md)。
 
 智能体项目的重命名、归档和恢复由桌面端执行。联系智能体时，选择它的具体会话并使用[会话信箱](#会话信箱)。
 
 ## 工作区团队与任免
+
+`ne team self` 返回当前有效档案会话的智能体 ID、在队状态、本人任命和协作约定。成员可以没有职位。未入队时 `member=false`，任命为空，协作约定为 `null`。
 
 `ne team show` 返回 `member_ids`、`labels`、协作约定、当前可见席位和团队版本 `revision`。职位的 `members` 含零个或一个智能体 ID，项目与任务席位的 `target_id` 是对应对象 ID。称呼只影响显示。
 
@@ -352,6 +356,8 @@ ne project summary <id> --item 1 --revision 2
 桌面后台提取的总运行上限为单会话 30 分钟，协作摘要与项目摘要 90 分钟。增量更新与重新生成使用相同上限，项目的上限包含关联会话摘要的处理。
 
 ## 任务事项
+
+`ne task list` 只返回每项任务的 `id`、`title`、`updated_at`。用 `ne task show ID` 查说明，按原筛选条件和 `next_cursor` 续页。
 
 任务描述仍为一个可由用户编辑的文本字段，按“目标：”“现状：”两段组织，每段通常一两句，整体建议不超过 300 字符。目标说明问题和预期结果，必要的范围与验收要求融入其中；现状说明已核实的整体阶段、主要缺口或关键阻碍。会话按用户明确要求调整目标，在重要阶段变化时融合更新现状，保留用户确定的要求，不逐轮追加。任务事项保存实际进展、验证结果和待解决的问题。协作摘要保存该任务协作室的重要共识、原因、依赖和交接背景。任务事项仅作提取背景，保持独立存储，摘要提取不会改变它们或成员已读位置。需要长期稳定保留的执行要求写入描述或任务事项。
 

@@ -10,10 +10,8 @@ import { apply } from "./session-bridge.mjs";
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
-test("DSH renders the separate mail hint only on the query that received it", async () => {
+function mockConnector(tools, data) {
   readFile.mockResolvedValue(JSON.stringify({ executable: resolve("fixture-ne"), home: resolve("fixture-home") }));
-  const notice = "【来信提醒】查收未读来信";
-  const data = { name: "团队", mailbox_hint: true };
   const calls = [];
   spawn.mockImplementation(() => {
     const child = new EventEmitter();
@@ -25,17 +23,24 @@ test("DSH renders the separate mail hint only on the query that received it", as
       if (!id) return;
       let result = {};
       if (method === "tools/list") {
-        result.tools = [{ name: "team_show", inputSchema: { type: "object" } }];
+        result.tools = tools;
       } else if (method === "tools/call") {
-        calls.push(params._meta.sessionId);
+        calls.push(params);
         result.structuredContent = { ok: true, data };
         result.content = [{ type: "text", text: JSON.stringify(result.structuredContent) }];
-        if (calls.length === 1) result.content.push({ type: "text", text: notice });
+        if (params.name === "team_show" && calls.length === 1) result.content.push({ type: "text", text: notice });
       }
       child.stdout.write(JSON.stringify({ id, result }) + "\n");
     });
     return child;
   });
+  return calls;
+}
+
+const notice = "【来信提醒】查收未读来信";
+test("DSH renders the separate mail hint only on the query that received it", async () => {
+  const data = { name: "团队", mailbox_hint: true };
+  const calls = mockConnector([{ name: "team_show", inputSchema: { type: "object" } }], data);
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[tool]] = register.mock.calls;
@@ -45,5 +50,20 @@ test("DSH renders the separate mail hint only on the query that received it", as
   }
   expect(await query()).toEqual({ ...data, noending_mail_notice: notice });
   expect(await query()).toEqual(data);
-  expect(calls).toEqual(["fixture", "fixture"]);
+  expect(calls.map(c => c._meta.sessionId)).toEqual(["fixture", "fixture"]);
+});
+
+test.each([true, false])("DSH fetches identity only for legacy mail schema (legacy=%s)", async legacy => {
+  const calls = mockConnector([{
+    name: "mailbox_list",
+    inputSchema: { properties: { session: { type: "string" } }, required: legacy ? ["session"] : [] },
+  }], { session_id: "verified" });
+  const register = vi.fn();
+  await apply({ tools: { register } });
+  const [[tool]] = register.mock.calls;
+  expect(tool.parameters.properties).not.toHaveProperty("session");
+  await tool.execute({}, { agent: { session: { id: "host" } } });
+  expect(calls.map(c => c.name)).toEqual(legacy ? ["session_identity", "mailbox_list"] : ["mailbox_list"]);
+  expect(calls.at(-1).arguments).toEqual(legacy ? { session: "verified" } : {});
+  expect(calls.at(-1)._meta.sessionId).toBe("host");
 });

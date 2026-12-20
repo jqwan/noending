@@ -34,9 +34,9 @@ CLI 使用 [access.json](access.json) 中绑定 NoEnding Home 的绝对入口。
 
 ## 新增工具
 
-已有专用工具就直接使用。缺少工具时，在原会话用 `workspace_tools {}` 查新版后台新增的工作区工具，可能唤醒后台。用 `workspace_tools {name}` 看说明和 `arguments_schema`，按 `via` 调用 `workspace_read {name, arguments}` 或 `workspace_write {name, arguments, request_id}`。写请求编号只放在最外层。DeepSeek Harness 的三个入口带 `noending_` 前缀，目标名照抄查询结果。
+优先用专用工具。缺少工具或旧信箱工具仍要求本人 `session` 时，在原会话用 `workspace_tools {}` 查新版后台新增的工作区工具，可能唤醒后台。用 `workspace_tools {name}` 看说明和 `arguments_schema`，按 `via` 调用 `workspace_read {name, arguments}` 或 `workspace_write {name, arguments, request_id}`。写请求编号只放在最外层。DeepSeek Harness 的三个入口带 `noending_` 前缀，目标名照抄查询结果。
 
-身份和权限仍逐次核验。遇到权限拒绝或宿主禁用工具时停止，不改用其他入口。连接器没有 `workspace_tools` 或同名工具缺少新参数时，确认新版已在本 Home 启动，再由原宿主刷新连接并复核身份。
+身份和权限仍逐次核验。遇到权限拒绝或宿主禁用工具时停止，不改用其他入口。旧版信箱仍需本人 ID 时，用 `session_identity {}` 的 `session_id`，换会话重查。其他接口缺失时，确认新版已在本 Home 启动，再由原宿主刷新连接并复核身份。
 
 ## 业务查询与回执
 

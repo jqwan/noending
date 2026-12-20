@@ -74,6 +74,31 @@ fn position_view(position: &agent::TeamPosition) -> Value {
     })
 }
 
+/// Use the same live team snapshot as the effective role checks.
+pub(crate) fn personal(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
+    let actor = db.get_session(session)?.ok_or_else(super::access::denied)?;
+    let authority = agent::session_authority(db, home, &actor)?;
+    let id = authority
+        .agent_id
+        .filter(|_| authority.active_agent)
+        .ok_or_else(super::access::denied)?;
+    let member = authority.member_guidelines.is_some();
+    let positions = authority
+        .positions
+        .iter()
+        .filter(|_| member)
+        .map(|seat| {
+            json!({
+                "kind": seat.kind, "target_id": seat.target_id, "name": seat.role.content.name,
+                "description": seat.role.content.description, "prompt": seat.role.content.prompt,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"agent_id": id, "member": member, "positions": positions, "guidelines": authority.member_guidelines}),
+    )
+}
+
 pub(crate) fn show(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
     let access = super::access::Access::load(db, home, session)?;
     let team = team(db, home)?;

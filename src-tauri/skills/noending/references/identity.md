@@ -1,6 +1,6 @@
 # 会话、智能体与团队身份
 
-用实际目录的绝对路径调用 `ne project resolve --path PATH` / `project_resolve {path}`。不要用 MCP 启动目录或同名项目代替，未登记时不自动注册。档案目录返回的 `agent.id` 是长期身份，`agent.archive_directory` 是档案路径。查关联任务用项目 ID，收信或进协作室用本次会话 ID。
+用实际目录的绝对路径调用 `ne project resolve --path PATH` / `project_resolve {path}`。不要用 MCP 启动目录或同名项目代替，未登记时不自动注册。档案目录返回的 `agent.id` 是长期身份，`agent.archive_directory` 是档案路径。查关联任务用项目 ID。查信自动使用当前会话。
 
 ## 本次对话的身份
 
@@ -20,14 +20,14 @@ Home 不明时先[核对入口](access.md)。查询当前身份时，从响应�
 
 日常对话无需查团队。[来信核验](mailbox.md#核验交办范围)已有完整身份和范围时，直接据此处理。普通项目会话按项目和具体委托判断。
 
-要确认本人是否在队，在已核验的档案会话调用 `agent_self {}`（`ne agent self`），取智能体 `id`。在同一 Home 调用 `team_show {}`（`ne team show`）。
+已核验的档案会话调用 `team_self {}`（`ne team self`），一次取得 `agent_id`、`member`、`positions` 和 `guidelines`。
 
-- `member_ids` 包含本人 ID 时，读取 `guidelines` 和下方任命。成员可以没有职位。
-- 完整名单不含本人时，团队分工按邀请处理。接受邀请不会入队。身份或名单不明时不推定在队。用户明确委托仍然有效。
+- `member:true` 时，读取 `guidelines` 和下方任命。成员可以没有职位。
+- `member:false` 时，团队分工按邀请处理。接受邀请不会入队。身份或名单不明时不推定在队。用户明确委托仍然有效。
 
 ## 核对团队任命
 
-用同一份 `team_show` 的 `positions[].members` 匹配智能体 ID。按 `kind` 区分总负责人 `chief`、项目负责人 `project_lead` 和任务负责人 `task_lead`。后两者的 `target_id` 对应项目或任务。只返回可见任命，成员或职位变化后重新核对。按[当前任命查任务](task.md#从当前任命接手任务)。
+`team_self` 只列本人任命。查他人任命或编辑前用 `team_show {}`（`ne team show`）。按 `kind` 区分总负责人 `chief`、项目负责人 `project_lead` 和任务负责人 `task_lead`。后两者的 `target_id` 对应项目或任务。只返回可见任命，成员或职位变化后重新核对。按[当前任命查任务](task.md#从当前任命接手任务)。
 
 已知项目或任务 ID，查负责人可直接用 `object_get {kind,id}`（`ne project show ID` 或 `ne task show ID`）。`responsible_agent` 为现任者的 ID 和名称，`null` 表示空缺。跨范围任务可能只返回说明，省略字段不能推断为空缺。
 

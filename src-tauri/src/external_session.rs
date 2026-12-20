@@ -35,7 +35,7 @@ use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
 // Revision 12 shipped distinct catalogs on Windows and macOS.
-pub(crate) const TOOL_REVISION: u32 = 15;
+pub(crate) const TOOL_REVISION: u32 = 16;
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1098,7 +1098,8 @@ impl ExternalSessions {
         // status probes, identity checks, extraction, or mailbox operations.
         let notify = matches!(
             &command,
-            Command::TeamShow
+            Command::TeamSelf
+                | Command::TeamShow
                 | Command::TaskItems { .. }
                 | Command::List { .. }
                 | Command::Count { .. }
@@ -1129,7 +1130,9 @@ impl ExternalSessions {
             }
             Command::MailboxPeers => crate::remote::peers::routes(db, home, &session),
             Command::MailboxList(input) => {
-                mailbox::require_session(&session, &input.session)?;
+                if let Some(claim) = input.session.as_deref() {
+                    mailbox::require_session(&session, claim)?;
+                }
                 Ok(serde_json::to_value(db.mailbox_list(
                     &session,
                     &input.state,
@@ -1138,9 +1141,12 @@ impl ExternalSessions {
                 )?)?)
             }
             Command::MailboxRead(input) => {
-                mailbox::require_session(&session, &input.session)?;
+                if let Some(claim) = input.session.as_deref() {
+                    mailbox::require_session(&session, claim)?;
+                }
                 mailbox::read_with_context(db, home, &session, &input.message_id)
             }
+            Command::TeamSelf => crate::cli::team::personal(db, home, &session),
             Command::TeamShow => crate::cli::team::show(db, home, &session),
             command @ (Command::TeamAppoint(_)
             | Command::TeamDismiss(_)
@@ -1346,12 +1352,30 @@ mod tests {
         // This connection predates the membership and permissions operations.
         let legacy = |operation: Value| -> Command {
             serde_json::from_value(json!({"action":"mcp","request":{
-                "connector_revision":10, "direct":["team_show"], "operation":operation
+                "connector_revision":10, "direct":["team_show","mailbox_list"], "operation":operation
             }}))
             .unwrap()
         };
         let permissions =
             || legacy(json!({"kind":"read","name":"session_permissions","arguments":{}}));
+        let mine = call(
+            "chief",
+            legacy(json!({"kind":"read","name":"team_self"})),
+            None,
+        )
+        .unwrap();
+        assert_eq!(mine, call("chief", Command::TeamSelf, None).unwrap());
+        assert_eq!(mine["member"], true);
+        let list = |arguments: Value| {
+            legacy(json!({"kind":"read","name":"mailbox_list","arguments":arguments}))
+        };
+        assert!(call("chief", list(json!({})), None).unwrap()["items"].is_array());
+        assert_eq!(
+            call("chief", list(json!({"session":"other"})), None)
+                .unwrap_err()
+                .code,
+            "identity_mismatch"
+        );
         let discover = legacy(json!({"kind":"discover","name":"team_remove_member"}));
         let info = call("chief", discover, None).unwrap();
         assert_eq!(info["tool"]["via"], "workspace_write");

@@ -4,7 +4,7 @@ macOS 上默认开启桌面会话授权。首次从 NoEnding 的「在桌面应�
 
 NoEnding 在桌面 profile 中安装 `session-bridge.mjs`，并在 `profiles/desktop/cordis.patch.yml` 登记插件。旁边的 `noending-connector.json` 只记录 NoEnding Home 和连接器路径。切换到同一 Home 的兼容正式版或开发版后，下次工具调用会找到当前桌面服务。
 
-Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEnding 核验官方桌面应用、后台进程、连接器及其通信两端，再按当前会话的权限执行操作。查阅和标记时，插件自动填入核验后的会话 ID。发信只需提供收件人的 NoEnding 会话 ID 和正文。旧版曾关闭的桌面会话授权会自动启用，已单独撤权的会话仍会被拒绝。
+Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEnding 核验官方桌面应用、后台进程、连接器及其通信两端，再按当前会话的权限执行操作。查阅和标记直接使用当前会话。只有旧接口要求时，插件才额外查询并填入本人 ID。发信只需提供收件人的 NoEnding 会话 ID 和正文。旧版曾关闭的桌面会话授权会自动启用，已单独撤权的会话仍会被拒绝。
 
 当前会话有新来信时，部分只读查询的结果会附带 `noending_mail_notice`。同一桌面进程内，该会话再次查询不会重复提示同一批来信。提示不含信件正文，也不会自动标记已读。
 
@@ -16,6 +16,7 @@ Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEn
 | `noending_mailbox_mark` | 标记已读或未读 |
 | `noending_mailbox_send` | 向 NoEnding 会话发信 |
 | `noending_request_get` | 查看本会话的写入回执 |
+| `noending_team_self` | 查看本人在队状态、任命和协作约定 |
 | `noending_team_show` | 查看工作区团队、职位和协作规则 |
 | `noending_team_appoint` | 给一个空缺职位任命一人 |
 | `noending_team_dismiss` | 解除指定现任者的单项任命 |

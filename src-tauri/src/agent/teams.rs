@@ -926,6 +926,7 @@ pub(crate) struct SessionAuthority {
     pub agent_id: Option<Uuid>,
     pub active_agent: bool,
     pub labels: TeamLabels,
+    pub member_guidelines: Option<String>,
     pub positions: Vec<TeamPosition>,
 }
 
@@ -954,6 +955,10 @@ pub(crate) fn session_authority(
             .pop()
             .ok_or_else(|| other("工作区团队不存在"))?;
         authority.labels = team.content.labels;
+        authority.member_guidelines = team
+            .member_ids
+            .contains(&id)
+            .then_some(team.content.guidelines);
         authority.positions = team
             .positions
             .into_iter()

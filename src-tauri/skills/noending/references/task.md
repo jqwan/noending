@@ -17,7 +17,7 @@ T 是任务 ID，I 是事项 ID。已接手或完成的工作不重复启动。�
 ## 从当前任命接手任务
 
 1. 要按职责找工作时，在档案会话[核对成员和任命](identity.md#确认团队成员身份)。已核验的具体交办直接按[交办范围](mailbox.md#核验交办范围)处理。
-2. 用 `object_list {kind:"task",assigned:true}` 或 `ne task list --assigned` 查本人负责的任务及所负责普通项目的关联任务。默认只列未归档任务，同一任务只列一次。单个项目用 `project` 或 `--project ID`，含归档用 `scope:"all"` 或 `--scope all`。任免或关联变化后重新查。
+2. 用 `object_list {kind:"task",assigned:true}` 或 `ne task list --assigned` 查本人负责的任务及所负责普通项目的关联任务。默认只列未归档任务的 `id`、`title`、`updated_at`，同一任务只列一次。需要说明时用 `object_get {kind:"task",id}` 或 `ne task show ID`。单个项目用 `project` 或 `--project ID`，含归档用 `scope:"all"` 或 `--scope all`。任免或关联变化后重新查。
 3. 任务席位的 `target_id` 可直接用于上表。跨项目结果按任务 ID 去重，由任务负责人统筹，各项目负责人协调各自贡献。席位空缺时沿用已有分工。总负责人按本次约定的项目范围跟进，无任命时只按明确委托或已接受的事项跟进。
 
 ## 任务事项

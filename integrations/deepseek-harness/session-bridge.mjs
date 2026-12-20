@@ -23,6 +23,7 @@ export async function apply(ctx) {
   for (const tool of catalog.tools) {
     const ownMailbox = ["mailbox_list", "mailbox_read", "mailbox_mark"].includes(tool.name);
     const parameters = structuredClone(tool.inputSchema);
+    const needsSession = ownMailbox && parameters.required?.includes("session");
     if (ownMailbox) {
       delete parameters.properties.session;
       parameters.required = (parameters.required ?? []).filter(field => field !== "session");
@@ -56,7 +57,7 @@ export async function apply(ctx) {
             }
             return result.data;
           }
-          if (ownMailbox) {
+          if (needsSession) {
             const { session_id } = await call("session_identity", {});
             if (!session_id) throw new Error("NoEnding did not return the verified session ID");
             return call(tool.name, { ...args, session: session_id });

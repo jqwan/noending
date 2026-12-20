@@ -111,7 +111,12 @@ impl BridgeRequest {
         if write != request_id.is_some() {
             return Err(CliError::new("invalid_arguments", "仅写入操作需要请求编号"));
         }
-        let known = |name: &str| self.direct.iter().any(|n| n == name);
+        let known = |name: &str| {
+            // Before v16 these direct schemas required a redundant session ID.
+            let old_mailbox = self.connector_revision < 16
+                && matches!(name, "mailbox_list" | "mailbox_read" | "mailbox_mark");
+            !old_mailbox && self.direct.iter().any(|n| n == name)
+        };
         let find = |name: &str| {
             if known(name) {
                 return Err(CliError::new(
@@ -187,11 +192,39 @@ mod tests {
             };
             assert_eq!(index["connector_revision"], 12);
             assert!(index["api_revision"].as_u64().unwrap() > 12);
-            assert_eq!(
-                index["tools"],
-                json!([{"name": missing, "via": "workspace_write"}])
-            );
+            let tools = index["tools"].as_array().unwrap();
+            assert!(tools.contains(&json!({"name": missing, "via": "workspace_write"})));
+            for (name, via) in [
+                ("mailbox_list", "workspace_read"),
+                ("mailbox_read", "workspace_read"),
+                ("mailbox_mark", "workspace_write"),
+            ] {
+                assert!(tools.contains(&json!({"name":name,"via":via})));
+            }
+            assert_eq!(tools.len(), 4);
         }
+    }
+
+    #[test]
+    fn only_legacy_mailbox_schemas_can_use_the_bridge_to_omit_the_session() {
+        let list = |revision| {
+            BridgeRequest {
+                connector_revision: revision,
+                direct: vec!["mailbox_list".into()],
+                operation: Operation::Read(Invocation {
+                    name: "mailbox_list".into(),
+                    arguments: Map::new(),
+                }),
+            }
+            .resolve(None)
+        };
+        assert!(
+            matches!(list(15).unwrap(), Resolution::Operation(Command::MailboxList(p)) if p.session.is_none() && p.state == "unread")
+        );
+        assert_eq!(
+            list(TOOL_REVISION).err().unwrap().code,
+            "direct_tool_required"
+        );
     }
 
     #[test]

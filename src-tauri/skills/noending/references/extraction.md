@@ -15,7 +15,7 @@
 
 KIND 为 `session`、`task` 或 `project`。默认增量更新。用户要求重新生成时使用 `regenerate`。单会话及协作摘要重读完整历史。项目重新生成时仍先补齐待更新的会话摘要，再从会话摘要重新汇总项目，项目旧摘要只供核对事项 ID。
 
-桌面委托来信带有委托编号。最终提交时，CLI 使用信中给出的 `--delegation LETTER --from-session SELF`，MCP 在 `summary_submit` 中同时传入 `delegation` 和 `from_session`。项目中间的子会话提交省略这两个参数。确实无法完成时，在有效上下文中带上委托编号提交 `reply: {"status":"failed","error":"具体原因"}` 和空的 `results`，原摘要卡会显示原因。
+桌面委托来信带有委托编号。`SELF` 是本次会话的 NoEnding ID，未知时用 `session_identity {}` 查询。最终提交时，CLI 使用信中给出的 `--delegation LETTER --from-session SELF`，MCP 在 `summary_submit` 中同时传入 `delegation` 和 `from_session`。项目中间的子会话提交省略这两个参数。确实无法完成时，在有效上下文中带上委托编号提交 `reply: {"status":"failed","error":"具体原因"}` 和空的 `results`，原摘要卡会显示原因。
 
 ## 阅读、提取和保存
 

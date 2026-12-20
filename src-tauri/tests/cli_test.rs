@@ -1352,7 +1352,15 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
     let (ok, rejected) = f.run_as(&exe, &old_mark, Some("target"));
     assert!(!ok);
     assert_eq!(rejected["error"]["code"], "invalid_arguments");
-    let (ok, marked) = f.run_as(&exe, &mark, Some("target"));
+    let (ok, implicit) = f.run_as(
+        &exe,
+        &["mailbox", "read", "--message-id", mid],
+        Some("target"),
+    );
+    assert!(ok, "{implicit}");
+    assert_eq!(implicit, read);
+    let implicit_mark = [&mark[..2], &mark[4..]].concat();
+    let (ok, marked) = f.run_as(&exe, &implicit_mark, Some("target"));
     assert!(ok, "{marked}");
     let (ok, page) = f.run_as(
         &exe,
@@ -1362,6 +1370,7 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
     assert!(ok, "{page}");
     assert_eq!(page["data"]["unread"], 0);
     assert_eq!(page["data"]["total"], 1);
+    assert_eq!(f.run_as(&exe, &["mailbox", "list"], Some("target")).1, page);
 }
 
 fn mailbox_wait_fixture() -> (Fixture, PathBuf, noending::session_control::DesktopHost) {
@@ -1557,7 +1566,7 @@ fn mailbox_wait_returns_existing_unread_immediately_and_leaves_them_unread() {
     let started = std::time::Instant::now();
     let (ok, waited) = f.run_as(
         &exe,
-        &["mailbox", "wait", "--session", "target", "--timeout", "30"],
+        &["mailbox", "wait", "--timeout", "30"],
         Some("target"),
     );
     assert!(ok, "{waited}");
@@ -1843,7 +1852,10 @@ fn progress_note_cli_appends_literal_text_and_replays_without_overwriting_existi
     );
     let (ok, list) = f.run(exe, &["task", "list", "--scope", "all"]);
     assert!(ok, "{list}");
-    assert_eq!(list["data"]["items"][0]["id"], task.id);
+    assert_eq!(
+        list["data"]["items"][0],
+        serde_json::json!({"id":task.id,"title":task.title,"updated_at":task.updated_at})
+    );
     let (ok, summary) = f.run(exe, &["task", "summary", &task.id]);
     assert!(ok, "{summary}");
     assert_eq!(summary["data"]["id"], task.id);

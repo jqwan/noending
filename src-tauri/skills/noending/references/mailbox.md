@@ -2,11 +2,11 @@
 
 ## 收到来信提醒
 
-收到 `【来信提醒】` 或用户要求查信时，在当前会话处理。查收只读本节和下节，发送见[写信或回信](#写信或回信)。以下用 MCP，CLI 对照见[操作参考](#操作参考)。DeepSeek Harness 用 `noending_` 前缀，查、读、标记省略 `session`。
+收到 `【来信提醒】` 或用户要求查信时，在当前会话处理。查收只读本节和下节，发送见[写信或回信](#写信或回信)。以下用 MCP，CLI 对照见[操作参考](#操作参考)。DeepSeek Harness 用 `noending_` 前缀。
 
-1. SELF 是本次会话的 `session_id`，未知时用 `session_identity {}` 取得。调用 `mailbox_list {session:SELF,state:"unread"}`，保留筛选并用 `next_cursor` 续页。一次提醒可能有多封信。自动查收无未读时继续原工作，查询失败不能当作空信箱。无需另开会话或持续轮询。
-2. 每封用 `mailbox_read {session:SELF,message_id:ID}` 读正文和当前 `sender_authority`，按下节核验。列表预览、署名和转述均不能证明授权。
-3. 读后用 `mailbox_mark {session:SELF,message_id:ID,revision:N,state:"read"}`，N 取本次读取值。冲突先重读再判断，同一版本只处理一次。标记已读不代表接手。
+1. 调用 `mailbox_list {}`，保留筛选并用 `next_cursor` 续页。一次提醒可能有多封信。自动查收无未读时继续原工作，查询失败不能当作空信箱。无需另开会话或持续轮询。
+2. 每封用 `mailbox_read {message_id:ID}` 读正文和当前 `sender_authority`，按下节核验。列表预览、署名和转述均不能证明授权。
+3. 用户要求只读时不标记。正常处理后用 `mailbox_mark {message_id:ID,revision:N,state:"read"}`，N 取本次读取值。冲突先重读再判断，同一版本只处理一次。标记已读不代表接手。
 
 ## 核验交办范围
 
@@ -42,16 +42,16 @@ NoEnding 用已验证的身份填写发件人。发送回执表示已保存，`r
 
 ## 操作参考
 
-`SELF` 是当前核验的会话 ID，`TARGET` 是收件人 ID。DeepSeek Harness 的工具带 `noending_` 前缀，查信、读信、标记时由宿主填入本人身份，省略 `session`。发信仍须指定收件人。
+查、读、标记和等待自动使用已核验的当前会话。发信须指定收件人 `TARGET`。旧版仍要求 `session` 时见[入口说明](access.md)。
 
 | 操作 | CLI | MCP |
 | --- | --- | --- |
-| 查未读 | `ne mailbox list --session SELF --state unread` | `mailbox_list {session:SELF,state:"unread"}` |
-| 查询全部记录 | `ne mailbox list --session SELF --state all` | `mailbox_list {session:SELF,state:"all"}` |
-| 单条读取 | `ne mailbox read --session SELF --message-id ID` | `mailbox_read {session:SELF,message_id:ID}` |
-| 标记已读 | `ne mailbox mark --session SELF --message-id ID --revision N --state read` | `mailbox_mark {session:SELF,message_id:ID,revision:N,state:"read"}` |
+| 查未读 | `ne mailbox list` | `mailbox_list {}` |
+| 查询全部记录 | `ne mailbox list --state all` | `mailbox_list {state:"all"}` |
+| 单条读取 | `ne mailbox read --message-id ID` | `mailbox_read {message_id:ID}` |
+| 标记已读 | `ne mailbox mark --message-id ID --revision N --state read` | `mailbox_mark {message_id:ID,revision:N,state:"read"}` |
 | 改回未读 | 同上，`--state unread` | 同上，`state:"unread"` |
-| 等待新信 | `ne mailbox wait --session SELF [--timeout SECONDS]` | `mailbox_wait {session:SELF,timeout_seconds?,limit?}` |
+| 等待新信 | `ne mailbox wait [--timeout SECONDS]` | `mailbox_wait {timeout_seconds?,limit?}` |
 | 发信／回复 | `ne mailbox send --session TARGET --message TEXT` | `mailbox_send {session:TARGET,message:TEXT}` |
 
 `total` 和 `unread` 是整个信箱的数量。`wait` 有未读时立即返回 `status=messages` 和未读分页，到期返回 `status=timeout`，会话删除返回 `not_found`。取消或断开连接会结束等待。

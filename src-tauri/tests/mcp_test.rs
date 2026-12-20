@@ -136,6 +136,20 @@ fn restricted_terminal_contract(program: &std::ffi::OsStr, legacy_revision: Opti
         assert!(additional["api_revision"].as_u64().unwrap() > old);
     } else {
         assert_eq!(additional["tools"], json!([]));
+        for name in [
+            "mailbox_list",
+            "mailbox_read",
+            "mailbox_mark",
+            "mailbox_wait",
+        ] {
+            let schema = &entry(name)["inputSchema"];
+            assert!(schema["properties"]["session"].is_object());
+            assert!(!schema["required"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|k| k == "session")));
+        }
+        assert_eq!(chief.ok("team_self", json!({}))["member"], true);
+        assert_eq!(chief.ok("mailbox_list", json!({}))["unread"], 0);
         assert_eq!(additional["api_revision"], additional["connector_revision"]);
     }
     assert_eq!(
@@ -1053,6 +1067,9 @@ fn active_sessions_can_list_tasks_and_read_summaries_without_management_or_room_
         );
         let listed = worker.ok("object_list", json!({"kind":"task","title":"验收"}));
         assert_eq!(listed["items"][0]["id"], id);
+        let row = &listed["items"][0];
+        assert_eq!(row.as_object().unwrap().len(), 3);
+        assert!(row["title"].is_string() && row["updated_at"].is_string());
         assert!(!listed.to_string().contains("Private project"));
         assert_eq!(
             worker.ok("object_list", json!({"kind":"task","assigned":true}))["items"],
@@ -1584,7 +1601,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
     );
     assert_eq!(
         client.ok("object_list", json!({"kind":"task","assigned":true}))["items"],
-        json!([cross["task"]])
+        json!([listed_task(&cross["task"])])
     );
     let local = client.ok("task_create", create);
     let local_id = local["task"]["id"].as_str().unwrap();
@@ -1654,6 +1671,15 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         json!({"kind":"task","assigned":true,"limit":1}),
     );
     let cursor = first["next_cursor"].as_str().unwrap();
+    assert_eq!(first["items"][0]["id"], cursor);
+    let second = client.ok(
+        "object_list",
+        json!({"kind":"task","assigned":true,"limit":1,"cursor":cursor}),
+    );
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_ne!(second["items"][0]["id"], cursor);
+    assert!(second["next_cursor"].is_null());
+    assert_eq!(second["end"], true);
     change("project_lead", Some(&own.project_id), false);
     assert_eq!(
         client.ok(
@@ -1697,6 +1723,10 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
 }
 
 /// A chief appoints a different member to existing task seats.
+fn listed_task(task: &Value) -> Value {
+    json!({"id":task["id"],"title":task["title"],"updated_at":task["updated_at"]})
+}
+
 fn chief_and_seats(db: &Db, f: &Fixture, session: &str) -> (String, String, String) {
     use noending_lib::{agent, workspace::workstream::create_workstream};
     support::workspace_manager(db, &f.home, session);
@@ -1744,6 +1774,28 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
     let mut other = f.start_as(&peer);
     let mut public = f.start();
     let team = authorized.ok("team_show", json!({}));
+    let mine = authorized.ok("team_self", json!({}));
+    assert_eq!(mine["member"], true);
+    assert_eq!(
+        mine["agent_id"],
+        authorized.ok("agent_self", json!({}))["id"]
+    );
+    assert_eq!(mine["guidelines"], team["guidelines"]);
+    assert_eq!(mine["positions"].as_array().unwrap().len(), 1);
+    assert_eq!(mine["positions"][0]["kind"], "chief");
+    assert!(mine.get("member_ids").is_none());
+    assert_eq!(
+        other.call("team_self", json!({}))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        public.call("team_self", json!({}))["error"]["code"],
+        "session_access_required"
+    );
+    assert_eq!(
+        authorized.call("team_self", json!({"agent_id":member}))["error"]["code"],
+        "invalid_arguments"
+    );
     assert!(team["positions"]
         .as_array()
         .unwrap()
@@ -1769,6 +1821,7 @@ fn role_appointments_bind_the_verified_session_and_replay_across_cli_and_mcp() {
         let response = command.output().unwrap();
         serde_json::from_slice::<Value>(&response.stdout).unwrap()
     };
+    assert_eq!(cli(&["self"])["data"], mine);
     assert_eq!(
         cli(&["appoint", &from, "--agent", &member])["error"]["code"],
         "invalid_arguments"
@@ -1968,6 +2021,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
             json!({"session":"target","message":"omitted sender"}),
         ),
         ("mailbox_peers", json!({})),
+        ("mailbox_list", json!({})),
         ("mailbox_list", json!({"session":"target"})),
         (
             "mailbox_read",
@@ -2059,7 +2113,23 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         sender.call("mailbox_read", read.clone())["error"]["code"],
         "identity_mismatch"
     );
+    assert_eq!(
+        recipient.ok("mailbox_list", json!({})),
+        recipient.ok("mailbox_list", json!({"session":"target","state":"unread"}))
+    );
+    assert_eq!(
+        sender.call("mailbox_list", json!({"session":"target"}))["error"]["code"],
+        "identity_mismatch"
+    );
+    assert_eq!(
+        sender.call("mailbox_send", json!({"message":"missing recipient"}))["error"]["code"],
+        "invalid_arguments"
+    );
     let mail = recipient.ok("mailbox_read", read.clone());
+    assert_eq!(
+        mail,
+        recipient.ok("mailbox_read", json!({"message_id":mid}))
+    );
     assert_eq!(mail["sender_session_id"], "sender");
     assert_eq!(mail["sender_authority"]["kind"], "session");
     assert_eq!(mail["sender_authority"]["session_id"], "sender");
@@ -2077,7 +2147,14 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         recipient.call("mailbox_mark", old_mark)["error"]["code"],
         "invalid_arguments"
     );
-    recipient.ok("mailbox_mark", mark);
+    let mut explicit = mark;
+    explicit["request_id"] = json!("mark-once");
+    let mut implicit = explicit.clone();
+    implicit.as_object_mut().unwrap().remove("session");
+    assert_eq!(
+        recipient.ok("mailbox_mark", implicit),
+        recipient.ok("mailbox_mark", explicit)
+    );
     assert_eq!(
         recipient.ok("mailbox_list", json!({"session":"target"}))["unread"],
         0
@@ -2108,10 +2185,14 @@ fn mailbox_wait_returns_unread_immediately_and_reports_server_timeout_without_ma
         "mailbox_send",
         json!({"session":"target","message":"等待后返回"}),
     );
-    let waited = c.ok(
-        "mailbox_wait",
-        json!({"session":"target","timeout_seconds":30}),
+    assert_eq!(
+        sender.call(
+            "mailbox_wait",
+            json!({"session":"target","timeout_seconds":0})
+        )["error"]["code"],
+        "identity_mismatch"
     );
+    let waited = c.ok("mailbox_wait", json!({"timeout_seconds":30}));
     assert_eq!(waited["status"], "messages");
     assert_eq!(waited["items"][0]["id"], sent["message_id"]);
     assert_eq!(waited["items"][0]["body"], "等待后返回");
@@ -3719,7 +3800,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     assert_eq!(assigned["responsible_agent"]["id"], sender_agent);
     assert_eq!(
         sender_client.ok("object_list", mine.clone())["items"],
-        json!([task["task"]])
+        json!([listed_task(&task["task"])])
     );
     assert_eq!(manager_client.ok("object_count", mine.clone())["count"], 0);
     let cli_task = |args: &[&str]| {
@@ -3737,7 +3818,7 @@ fn agent_self_returns_only_public_identity_and_receipts_follow_the_bound_session
     assert_eq!(cli_task(&["count", "--assigned"])["data"]["count"], 1);
     assert_eq!(
         cli_task(&["list", "--assigned", "--title", "复核"])["data"]["items"],
-        json!([task["task"]])
+        json!([listed_task(&task["task"])])
     );
     for args in [
         vec!["follow", id],

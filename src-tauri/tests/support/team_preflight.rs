@@ -270,7 +270,20 @@ fn project_and_task_leads_to_invited_member() {
             .unwrap()
             .iter()
             .all(|position| !position["members"].as_array().unwrap().contains(&id)));
-        team["member_ids"].as_array().unwrap().contains(&id)
+        let member = team["member_ids"].as_array().unwrap().contains(&id);
+        let mine = client.ok("team_self", json!({}));
+        assert_eq!(mine["agent_id"], id);
+        assert_eq!(mine["member"], member);
+        assert_eq!(mine["positions"], json!([]));
+        assert_eq!(
+            mine["guidelines"],
+            if member {
+                team["guidelines"].clone()
+            } else {
+                Value::Null
+            }
+        );
+        member
     };
     assert!(is_member(&mut review));
     let team = chief.ok("team_show", json!({}));
@@ -285,6 +298,9 @@ fn project_and_task_leads_to_invited_member() {
         "team_appoint",
         json!({"position_id":seat,"agent_id":lead,"revision":team["revision"]}),
     );
+    let mine = pl.ok("team_self", json!({}));
+    assert_eq!(mine["positions"].as_array().unwrap().len(), 1);
+    assert_eq!(mine["positions"][0]["target_id"], "p");
     let task =
         pl.ok("task_create", json!({"title":"Review","projects":["p"]}))["task"]["id"].clone();
     let rename = json!({"id":member,"name":"越权","revision":"unused"});
@@ -385,6 +401,9 @@ fn project_and_task_leads_to_invited_member() {
         "team_appoint",
         json!({"agent_id":lead,"revision":team["revision"],"position_id":tl}),
     );
+    let mine = pl.ok("team_self", json!({}));
+    assert_eq!(mine["positions"].as_array().unwrap().len(), 1);
+    assert_eq!(mine["positions"][0]["target_id"], task);
     assert_eq!(
         read(&mut review),
         json!({"task_id":task,"item_id":item,"role":"task_lead","scope":"task"})
