@@ -7,6 +7,8 @@
 - `task_list {project_id?,mine?,status?,after?,limit?}` 取 `items`，保留筛选用 `next_cursor` 作为 `after` 续页。智能体用 `mine:true` 查本人负责的任务。
 - `task_get {task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。核对目标、范围、验收标准、关联项目、事项、活动和调度。`owner_agent_id` 与 `lead_session_id` 确定负责人和负责会话。按 `can_manage`、`can_edit_documents`、`needs_takeover` 判断当前操作范围。
 
+心跳只跟进本人担任负责会话的进行中任务。比较 `activity_cursor` 和 `reviewed_through`，有新活动时结合待核实、未反馈、受阻、待验收与期限检查。完成本次核对后单独提交 `task_update {task_id,version,reviewed_through}`，传本次已核实的活动游标。发现新变化先重读。没有变化也要留意期限和仍未反馈的工作，不重复派工。
+
 ## 共享文档
 
 `document_list {task_id,search?,item_id?,limit?,offset?,snapshot?}` 查目录，翻页沿用首屏快照。`document_get {task_id,id,version?,section?}` 读指定版或 Markdown 章节。
@@ -27,6 +29,8 @@
 `dispatch_create {task_id,item_id,version,revision,workspace_id,target_session_id,instruction}` 用 `task_get` 返回的 `workspace_id`、当前任务版本及事项版本。目标仅本工作区关联普通项目会话或本人其他分身。一次一条完整指令，由系统附原信和回报方式。不要另发同一封信。
 
 `dispatch_get {task_id,dispatch_id}` 核实 `delivery` 和 `feedback`。排队、投递中都未确认送达。待核实 `uncertain` 时核对原会话和证据，禁止自动重发。未反馈先查证，不能代造回复。仅通信、手动接管或有草稿时尊重现状，不抢占或换目标。
+
+负责会话检查 `task_get` 的 `reconcile_pending`。若回信已到但关联失败，逐条用 `task_update {task_id,version,reconcile_message_id}`，传待核对条目的完整 `message_id`。此操作仅补原轮次的关联，不发新信。已失效轮次的反馈仅留历史，已送达的事实和停止核实要求仍保留。
 
 每个事项至多一轮有效。已送达的工作可能仍在继续，先联系原会话确认收尾。用 `dispatch_cancel {task_id,dispatch_id,reason,verified_stop?}` 结束原轮次。已收反馈时写明 `reason`。投递中、待核实、已尝试发送但仍在排队、已投递（含已反馈）时，须先确认原会话已停止，再用 `verified_stop` 记录依据。改派或返工另开一轮。迟到反馈归原轮次，不能替换最新成果。
 

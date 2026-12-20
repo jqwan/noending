@@ -794,6 +794,7 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                         "delivery",
                         "feedback",
                         "active",
+                        "stop_verified",
                         "created_at",
                         "updated_at",
                     ],
@@ -887,6 +888,8 @@ mod tests {
         assert_eq!(summary["counts"]["blocked"], 1);
         assert_eq!(summary["items"][0]["next_step"], "远程测试");
         assert_eq!(summary["dispatches"][0]["delivery"], "queued");
+        assert_eq!(summary["dispatches"][0]["stop_verified"], false);
+        assert!(summary["dispatches"][0].get("verified_stop").is_none());
         let list = tasks(&db, None).unwrap();
         let listed = list
             .as_array()

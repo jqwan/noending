@@ -44,11 +44,20 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
 }
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     let mut t=rows(c,"SELECT w.id,w.title,w.description,w.scope,w.goal,w.criteria,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.owner_agent_id,w.lead_session_id,w.transfer_agent_id,w.version,p.name AS owner_name,
- (SELECT count(*) FROM dispatches WHERE task_id=w.id AND (active=1 OR (delivery='uncertain' AND verified_stop=''))) AS pending_count
+ (SELECT coalesce(max(id),0) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed') AS activity_cursor,
+ (SELECT coalesce(max(json_extract(data,'$.reviewed_through')),0) FROM task_activities WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed') AS reviewed_through,
+ (SELECT count(*) FROM dispatches WHERE task_id=w.id AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))) AS pending_count
  FROM workstreams w LEFT JOIN project_agents a ON a.agent_id=w.owner_agent_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
     let projects=rows(c,"SELECT p.id,p.name FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=? ORDER BY p.id",[id])?;
     t["project_ids"] = Value::Array(projects.iter().map(|p| p["id"].clone()).collect());
     t["projects"] = Value::Array(projects);
+    t["overdue"] = json!(
+        t["status"] == "active"
+            && t["due_at"]
+                .as_str()
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .is_some_and(|due| due < chrono::Utc::now())
+    );
     t["counts"] = card(c, id)?.0.counts;
     let lead = t["lead_session_id"].as_str();
     t["needs_takeover"] = json!(match lead {
@@ -62,11 +71,11 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
 }
 fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Vec<Value>> {
     let private = if user {
-        ",instruction,message_id,proof,verified_stop"
+        ",instruction,message_id,proof,verified_stop,reason"
     } else {
         ""
     };
-    let mut rounds=rows(c,&format!("SELECT id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,delivery,feedback,active,reason,verified_stop!='' AS stop_verified,created_at,updated_at,attempted_at,confirmed_at{private} FROM dispatches WHERE task_id=?1 AND (?2 IS NULL OR id=?2) ORDER BY created_at,round"),params![id,only])?;
+    let mut rounds=rows(c,&format!("SELECT id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,delivery,feedback,active,verified_stop!='' AS stop_verified,created_at,updated_at,attempted_at,confirmed_at{private} FROM dispatches WHERE task_id=?1 AND (?2 IS NULL OR id=?2) ORDER BY created_at,round"),params![id,only])?;
     for d in &mut rounds {
         let fields = if user { ",r.message_id,m.body" } else { "" };
         let sql=format!("SELECT r.created_at,r.late{fields} FROM dispatch_replies r LEFT JOIN mailbox_messages m ON m.id=r.message_id WHERE r.dispatch_id=? ORDER BY r.created_at");
@@ -158,6 +167,15 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 Some(s) => can_manage_task_conn(c, s, id)?,
             });
             t["can_edit_documents"] = json!(t["visibility"] == "normal");
+            if t["can_manage"] == true {
+                t["reconcile_pending"] = Value::Array(rows(
+                    c,
+                    "SELECT f.message_id,d.id AS dispatch_id,f.created_at FROM dispatch_reconcile f
+                     JOIN dispatches d ON f.original_id=d.message_id
+                     WHERE d.task_id=? ORDER BY f.created_at,f.message_id",
+                    [id],
+                )?);
+            }
             let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100);
             let mut activities=rows(c,"SELECT id,task_id,item_id,session_id AS actor,kind,created_at,data FROM task_activities WHERE task_id=?1 AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",params![id,args["before"].as_i64(),limit+1])?;
             if activities.len() > limit as usize {

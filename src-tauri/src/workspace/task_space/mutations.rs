@@ -44,8 +44,8 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
 // A queued native submission may already have crossed the process boundary.
 fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
     c.execute("UPDATE dispatches SET active=0,reason=?2,updated_at=?3,
- delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END,
- feedback='superseded' WHERE task_id=?1 AND active=1 AND delivery IN ('queued','sending')",params![id,reason,now()])?;
+ delivery=CASE WHEN delivery='delivered' THEN delivery WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END,
+ feedback='superseded' WHERE task_id=?1 AND active=1",params![id,reason,now()])?;
     Ok(())
 }
 struct Task {
@@ -116,7 +116,7 @@ impl Task {
             if self.status!="active" || !c.query_row("SELECT
     EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status='completed') AND
     NOT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status NOT IN ('completed','cancelled')) AND
-    NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery='uncertain' AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
+    NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
             c.execute(
                 "UPDATE workstreams SET status='completed',conclusion=? WHERE id=?",
                 params![conclusion, id],
@@ -148,20 +148,26 @@ impl Task {
         if let Some(date) = a["due_at"].as_str() {
             chrono::DateTime::parse_from_rfc3339(date).map_err(|_| other("期限需为有效时间"))?;
         }
-        validate_projects(c, id, a)?;
-        if status != "active"
-            || visibility != "normal"
-            || [
-                "project_ids",
-                "scope",
-                "goal",
-                "criteria",
-                "description",
-                "title",
-            ]
-            .iter()
-            .any(|key| a.get(key).is_some())
-        {
+        let fields_changed = c.query_row(
+            "SELECT title IS NOT coalesce(json_extract(?2,'$.title'),title)
+              OR description IS NOT coalesce(json_extract(?2,'$.description'),description)
+              OR scope IS NOT coalesce(json_extract(?2,'$.scope'),scope)
+              OR goal IS NOT coalesce(json_extract(?2,'$.goal'),goal)
+              OR criteria IS NOT coalesce(json_extract(?2,'$.criteria'),criteria)
+             FROM workstreams WHERE id=?1",
+            params![id, a.to_string()],
+            |r| r.get::<_, bool>(0),
+        )?;
+        let mut projects_changed = false;
+        if a.get("project_ids").is_some() {
+            let projects =
+                || crate::storage::workstream_projects::project_ids_for_workstream(c, id);
+            let before = projects()?;
+            validate_projects(c, id, a)?;
+            let after = projects()?;
+            projects_changed = before != after;
+        }
+        if status != "active" || visibility != "normal" || fields_changed || projects_changed {
             revoke(c, id, "任务状态或项目关联已变化")?
         }
         c.execute("UPDATE workstreams SET status=?2,visibility=?3,
@@ -185,7 +191,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
     if a["revision"] != revision {
         return Err(stale());
     }
-    let active=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery='uncertain' AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?;
+    let active=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?;
     let next = if name == "item_review" {
         let result = field(a, "result_version")?;
         if status != "review" || version.as_deref() != Some(result) {
@@ -210,7 +216,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
             c.execute("UPDATE dispatches SET active=0,feedback='superseded',reason='事项要求已变更',updated_at=?2,
    delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END
    WHERE item_id=?1 AND active=1 AND delivery IN ('queued','sending')",params![id,now()])?;
-            if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery='uncertain' AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(other("请先核实并结束当前调度"))}
+            if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(other("请先核实并结束当前调度"))}
         }
         let next = a["status"].as_str().unwrap_or(&status);
         if next == "completed"
@@ -303,6 +309,51 @@ pub(super) fn apply(
             if a["version"] != t.version {
                 return Err(stale());
             }
+            if name == "task_update" && a.get("reconcile_message_id").is_some() {
+                let who = s.ok_or_else(denied)?;
+                if a.as_object().is_none_or(|o| o.len() != 3) {
+                    return Err(invalid());
+                }
+                let message = field(a, "reconcile_message_id")?;
+                let dispatch_id:String=c.query_row(
+                    "SELECT d.id FROM dispatches d JOIN dispatch_reconcile r ON r.original_id=d.message_id
+                     WHERE d.task_id=?1 AND r.message_id=?2
+                     UNION SELECT d.id FROM dispatches d JOIN dispatch_replies r ON d.id=r.dispatch_id
+                     WHERE d.task_id=?1 AND r.message_id=?2",params![id,message],|r|r.get(0))
+                     .optional()?.ok_or_else(denied)?;
+                dispatch::reconcile(c, who, id, &dispatch_id, message)?;
+                return Ok(
+                    json!({"reconciled":true,"dispatch_id":dispatch_id,"version":t.version}),
+                );
+            }
+            // A heartbeat acknowledges only the exact snapshot the current lead inspected.
+            // The acknowledgement itself must not become the next pending change.
+            if name == "task_update" && a.get("reviewed_through").is_some() {
+                let who = s.ok_or_else(denied)?;
+                if t.status != "active" || a.as_object().is_none_or(|o| o.len() != 3) {
+                    return Err(invalid());
+                }
+                let cursor = a["reviewed_through"].as_i64().ok_or_else(invalid)?;
+                let current = c.query_row(
+                    "SELECT max(id) FROM task_activities WHERE task_id=? AND kind!='task_reviewed'",
+                    [id],
+                    |r| r.get::<_, Option<i64>>(0),
+                )?;
+                if current != Some(cursor) {
+                    return Err(stale());
+                }
+                let previous=c.query_row("SELECT id FROM task_activities WHERE task_id=? AND kind='task_reviewed' AND session_id=? AND json_extract(data,'$.reviewed_through')=?",params![id,who,cursor],|r|r.get::<_,i64>(0)).optional()?;
+                let activity = match previous {
+                    Some(id) => id,
+                    None => {
+                        c.execute("INSERT INTO task_activities(task_id,session_id,kind,data,created_at) VALUES(?,?,'task_reviewed',?,?)",params![id,who,json!({"reviewed_through":cursor}).to_string(),now()])?;
+                        c.last_insert_rowid()
+                    }
+                };
+                return Ok(
+                    json!({"activity_id":activity,"reviewed_through":cursor,"version":t.version}),
+                );
+            }
             match name {
                 "task_transfer" => t.transfer(c, id, s, a, manage)?,
                 "task_update" | "task_close" => t.update(c, id, name, a)?,
@@ -319,7 +370,7 @@ pub(super) fn apply(
                     r.get::<_, i64>(0)
                 })?;
             d["revision"] = revision.into();
-            data = json!({"dispatch_id":d["dispatch_id"],"delivery":d["delivery"],"reason":a["reason"]});
+            data = json!({"dispatch_id":d["dispatch_id"],"delivery":d["delivery"]});
             d
         } else if matches!(name, "item_create" | "item_update" | "item_review")
             && (t.status == "active" || (name == "item_create" && t.status == "draft"))

@@ -498,9 +498,9 @@ fn revoke_project_queue(conn: &Connection, project: &str) -> Result<()> {
     let stamp = now();
     let mut query = conn.prepare(
         "UPDATE dispatches SET active=0,feedback='superseded',reason=?2,updated_at=?3,
-            delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL
+            delivery=CASE WHEN delivery='delivered' THEN delivery WHEN delivery='sending' OR attempted_at IS NOT NULL
                 THEN 'uncertain' ELSE 'revoked' END
-         WHERE active=1 AND delivery IN ('queued','sending') AND (project_id=?1 OR EXISTS(
+         WHERE active=1 AND (project_id=?1 OR EXISTS(
             SELECT 1 FROM project_session_membership m
             WHERE m.project_id=?1 AND m.session_id=dispatches.sender_session_id))
          RETURNING id,task_id,item_id,delivery",

@@ -425,3 +425,154 @@ fn exact_result_and_conclusion_are_required_for_delivery() {
     assert_eq!(t["status"], "completed");
     assert_eq!(t["counts"]["completed"], 1);
 }
+
+#[test]
+fn heartbeat_acknowledges_only_the_current_leads_exact_snapshot() {
+    let f = Space::new();
+    let (first, second, id, _) = start(&f);
+    let read_task = || read(&f.db, Some(&first), "task_get", &json!({"task_id":id})).unwrap();
+    let cursor = read_task()["activity_cursor"].clone();
+    let ack = |s: &str| {
+        write(
+            &f.db,
+            Some(s),
+            "task_update",
+            &json!({"task_id":id,"version":1,"reviewed_through":cursor}),
+            &new_id(),
+        )
+    };
+    assert!(ack(&second).is_err());
+    let first_record = ack(&first).unwrap();
+    assert_eq!(first_record, ack(&first).unwrap());
+    assert_eq!(read_task()["activity_cursor"], cursor);
+    assert_eq!(read_task()["reviewed_through"], cursor);
+    write(
+        &f.db,
+        Some("technical"),
+        "document_save",
+        &json!({"task_id":id,"title":"更新","body":"记录"}),
+        &new_id(),
+    )
+    .unwrap();
+    assert!(ack(&first).is_err());
+    assert_ne!(read_task()["activity_cursor"], cursor);
+}
+
+#[test]
+fn changed_scope_keeps_delivery_but_invalidates_feedback_until_verified_stop() {
+    for change in ["scope", "project", "takeover", "priority"] {
+        let f = Space::new();
+        let (lead, peer, id, mut a) = start(&f);
+        let w = |who: &str, name: &str, v: Value| write(&f.db, Some(who), name, &v, &new_id());
+        let out = w(&lead, "dispatch_create", a.clone()).unwrap();
+        let d = dispatch::next(&f.db).unwrap().unwrap();
+        dispatch::claim(&f.db, &d, false).unwrap();
+        dispatch::finish(&f.db, &d.id, "delivered", "transcript").unwrap();
+        let mut version = 2;
+        match change {
+            "takeover" => {
+                for (n, s) in [&peer, &lead].iter().enumerate() {
+                    w(
+                        s,
+                        "task_transfer",
+                        json!({"task_id":id,"version":n+1,"action":"takeover","text":"接续"}),
+                    )
+                    .unwrap();
+                }
+                version = 3;
+            }
+            "project" => {
+                for (n, projects) in [json!([]), json!(["p"])].iter().enumerate() {
+                    w(
+                        &lead,
+                        "task_update",
+                        json!({"task_id":id,"version":n+1,"project_ids":projects}),
+                    )
+                    .unwrap();
+                }
+                version = 3;
+            }
+            "scope" => {
+                w(
+                    &lead,
+                    "task_update",
+                    json!({"task_id":id,"version":1,"scope":"B"}),
+                )
+                .unwrap();
+            }
+            _ => {
+                w(&lead,"task_update",json!({"task_id":id,"version":1,"priority":"high","project_ids":["p"],"scope":""})).unwrap();
+            }
+        }
+        f.db.mailbox_reply_local("technical", &d.message_id, "old")
+            .unwrap();
+        let t = read(&f.db, Some(&lead), "task_get", &json!({"task_id":id})).unwrap();
+        let r = &t["dispatches"][0];
+        assert_eq!(r["delivery"], "delivered");
+        assert_eq!(t["pending_count"], 1);
+        let stale = change != "priority";
+        assert_eq!(r["active"], !stale);
+        assert_eq!(r["feedback"], if stale { "superseded" } else { "replied" });
+        assert_eq!(r["replies"][0]["late"], stale);
+        a["version"] = version.into();
+        a["revision"] = out["revision"].clone();
+        assert!(w(&lead, "dispatch_create", a.clone()).is_err());
+        let mut end = json!({"task_id":id,"dispatch_id":d.id,"reason":"核对"});
+        assert!(w(&lead, "dispatch_cancel", end.clone()).is_err());
+        end["verified_stop"] = "原会话已停止".into();
+        a["revision"] = w(&lead, "dispatch_cancel", end).unwrap()["revision"].clone();
+        assert_eq!(w(&lead, "dispatch_create", a).unwrap()["round"], 2);
+    }
+}
+#[test]
+fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_letter() {
+    let f = Space::new();
+    let (lead, peer, id, a) = start(&f);
+    write(&f.db, Some(&lead), "dispatch_create", &a, &new_id()).unwrap();
+    let d = dispatch::next(&f.db).unwrap().unwrap();
+    dispatch::claim(&f.db, &d, false).unwrap();
+    dispatch::finish(&f.db, &d.id, "delivered", "transcript").unwrap();
+    f.db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'fail'); END;").unwrap();
+    let reply =
+        f.db.mailbox_reply_local("technical", &d.message_id, "private-feedback")
+            .unwrap();
+    let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
+    assert_eq!(task(&lead)["reconcile_pending"][0]["message_id"], reply.id);
+    for who in [&*lead, &*peer, "technical"] {
+        let t = task(who);
+        assert!(!t.to_string().contains("private-feedback"));
+        if who != lead {
+            assert!(!t.to_string().contains(&reply.id));
+        }
+    }
+    let reconcile = |s: &str, mid: &str| {
+        write(
+            &f.db,
+            Some(s),
+            "task_update",
+            &json!({"task_id":id,"version":1,"reconcile_message_id":mid}),
+            &new_id(),
+        )
+    };
+    assert!(reconcile(&peer, &reply.id).is_err());
+    assert!(reconcile(&lead, &reply.id[..8]).is_err());
+    assert!(reconcile(&lead, &reply.id).is_err());
+    f.db.write()
+        .execute_batch("DROP TRIGGER fail_link;")
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(reconcile(&lead, &reply.id).unwrap()["reconciled"], true);
+    }
+    let t = task(&lead);
+    assert_eq!(t["reconcile_pending"], json!([]));
+    assert_eq!(t["dispatches"][0]["feedback"], "replied");
+    assert_eq!(t["dispatches"][0]["replies"].as_array().unwrap().len(), 1);
+    assert!(!t.to_string().contains(&reply.id));
+    assert_eq!(
+        f.db.read()
+            .query_row("SELECT count(*) FROM mailbox_messages", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
