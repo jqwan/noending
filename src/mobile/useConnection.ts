@@ -13,7 +13,7 @@ function describe(error: unknown): string {
 
 // Only status checks are replaceable. A write that lost its response must
 // still be resolved by the original receipt in useIntent.
-export function useConnection(api: MobileApi, verified: (status: Status) => void) {
+export function useConnection(api: MobileApi, verified: (status: Status) => void, directory?: { grant?: string }) {
   const [connection, setConnection] = useState<"checking" | "online" | "offline">("checking");
   const [error, setError] = useState("");
   const [epoch, setEpoch] = useState(0);
@@ -35,10 +35,16 @@ export function useConnection(api: MobileApi, verified: (status: Status) => void
       if (suspended || document.hidden || pending) return;
       const attempt = new AbortController();
       pending = attempt;
+      const before = directory?.grant;
       try {
         const next = await api.status(attempt.signal);
         // Desktop IPC can complete even after cancellation.
         if (attempt.signal.aborted) return;
+        // A newer directory result may already have replaced or cleared this grant.
+        if (directory && before !== directory.grant && directory.grant !== next.device_id) {
+          timer = window.setTimeout(check, 0);
+          return;
+        }
         verified(next);
         setConnection("online");
         setError("");
@@ -47,6 +53,10 @@ export function useConnection(api: MobileApi, verified: (status: Status) => void
         timer = window.setTimeout(check, 3000);
       } catch (failure) {
         if (attempt.signal.aborted) return;
+        if (directory && failure instanceof MobileError && [401, 403].includes(failure.status)
+          && before === directory.grant) {
+          verified({ authorized: false, pairing_state: "denied", device_name: null });
+        }
         setConnection("offline");
         setError(describe(failure));
         timer = window.setTimeout(check, retry);
@@ -105,7 +115,7 @@ export function useConnection(api: MobileApi, verified: (status: Status) => void
       window.removeEventListener("offline", offline);
       network?.removeEventListener("change", changed);
     };
-  }, [api, verified]);
+  }, [api, verified, directory]);
 
   return { connection, error, epoch, reconnect };
 }

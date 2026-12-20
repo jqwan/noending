@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ConversationMessage, HistoryPage, MobileApi } from "./contracts";
 import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
@@ -25,8 +25,7 @@ export function sessionTimeLabel(time?: string | null) {
 
 export function dateLabel(time?: string | null) { return time ? new Date(time).toLocaleString() : ""; }
 
-export default function History({ api, id, epoch, onError, online, hidden, renderMessage }: {
-  renderMessage?: (message: ConversationMessage) => ReactNode;
+export default function History({ api, id, epoch, onError, online, hidden }: {
   api: MobileApi; id: string; epoch: number; onError: (e: unknown) => void; online: boolean; hidden: boolean;
 }) {
   const [windowValue, setWindow] = useState<Window>();
@@ -111,14 +110,14 @@ export default function History({ api, id, epoch, onError, online, hidden, rende
       if (active.current) { setLoadingOlder(false); if (dirty.current && online) void refresh(); }
     }
   }
-  return <div className={renderMessage ? "conversation-scroll" : "mobile-history"} hidden={!online || hidden} ref={scroller} tabIndex={0} aria-label="会话历史" onScroll={() => {
+  return <div className="mobile-history" hidden={!online || hidden} ref={scroller} tabIndex={0} aria-label="会话历史" onScroll={() => {
     const el = scroller.current; if (el && !el.hidden && el.scrollHeight - el.scrollTop - el.clientHeight < 64) setNewCount(0);
   }}>
     {error && <Notice>{error}<button className="btn small" onClick={() => void refresh()}>重试</button></Notice>}
     {windowValue?.older != null && <button className="btn mobile-older" disabled={loadingOlder || !online} onClick={() => void older()}>{loadingOlder ? "读取中…" : "更早的消息"}</button>}
     {!windowValue && !error && <p className="muted">正在读取历史…</p>}
     {windowValue && !windowValue.messages.length && <EmptyState title="暂无已摄入的回复" hint="电脑上的新消息摄入后将在这里显示。" />}
-    {windowValue?.messages.map(message => renderMessage ? renderMessage(message) : <article key={message.ordinal} className={`mobile-message ${message.role === "user" ? "user-message" : ""}`}>
+    {windowValue?.messages.map(message => <article key={message.ordinal} className={`mobile-message ${message.role === "user" ? "user-message" : ""}`}>
       <div className="mobile-message-meta"><strong>{message.role === "user" ? "你" : message.role === "assistant" ? "智能体" : message.role}</strong><span>{dateLabel(message.ts)}</span></div>
       <div className="mobile-message-content">{message.content}</div>
     </article>)}

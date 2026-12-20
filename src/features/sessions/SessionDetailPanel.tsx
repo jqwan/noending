@@ -32,10 +32,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
     [projects],
   );
 
-  const title = sessionDisplayTitle(session.title);
-  const untitled = title === UNTITLED_SESSION;
   const cwd = (session.cwd ?? "").trim();
-  const archived = session.archived_at !== null;
   const workspacePath = detail.workspace_path;
   const projectIdOnlyCell = projectCellFor(session, projectNameById);
   const derivedProjectName = workspacePath && workspacePath.project_name.trim() !== ""
@@ -55,20 +52,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
   };
 
   return <>
-<DetailSection sectionId="properties" label="会话信息" title={<>
-    <Icon name="info" />
-    <span>会话信息</span>
-  </>}>
-
-  {(untitled || archived) && (
-    <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-      {untitled && <span className="badge" title="原始转录里没有可用的标题">无标题</span>}
-      {archived && <span className="badge warn">已归档</span>}
-    </div>
-  )}
-
-  {/* 执行事实：一次会话「在什么时候、哪个目录、源在哪里」。值可整段选中并复制。 */}
-  <DetailFields>
+<SessionProperties session={session}>
     <Field label="运行工具">
       <span className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <button
@@ -163,26 +147,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
         <span className="muted">{NO_CWD}（无目录记录）</span>
       )}
     </Field>
-    <Field label="开始时间">
-      {session.started_at
-        ? <span title={session.started_at}>{formatDateTime(session.started_at)}</span>
-        : <span className="muted">未知</span>}
-    </Field>
-    <Field label="最近活动">
-      {session.last_activity_at ? (
-        <span title={session.last_activity_at}>
-          {timeAgo(session.last_activity_at)}
-          <span className="muted small"> · {formatDateTime(session.last_activity_at)}</span>
-        </span>
-      ) : <span className="muted">未知</span>}
-    </Field>
-    {archived && session.archived_at && (
-      <Field label="归档时间">
-        <span title={session.archived_at}>{formatDateTime(session.archived_at)}</span>
-      </Field>
-    )}
-  </DetailFields>
-</DetailSection>
+</SessionProperties>
 <SessionPermissionsSection detail={detail} navigate={navigate} />
 <DetailIdentifiers label="标识与统计">
     <Field label="会话统计">
@@ -273,4 +238,47 @@ export default function SessionDetailPanel({ detail, navigate }: {
     )}
 </DetailIdentifiers>
   </>;
+}
+
+export function SessionProperties({ session, children }: {
+  session: { title: string | null; started_at?: string | null; last_activity_at: string | null; archived_at: string | null };
+  children: React.ReactNode;
+}) {
+  const untitled = sessionDisplayTitle(session.title) === UNTITLED_SESSION;
+  const archived = !!session.archived_at;
+  return <DetailSection sectionId="properties" label="会话信息" title={<>
+    <Icon name="info" />
+    <span>会话信息</span>
+  </>}>
+
+  {(untitled || archived) && (
+    <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      {untitled && <span className="badge" title="原始转录里没有可用的标题">无标题</span>}
+      {archived && <span className="badge warn">已归档</span>}
+    </div>
+  )}
+
+  {/* 执行事实：一次会话「在什么时候、哪个目录、源在哪里」。值可整段选中并复制。 */}
+  <DetailFields>
+    {children}
+    <Field label="开始时间">
+      {session.started_at
+        ? <span title={session.started_at}>{formatDateTime(session.started_at)}</span>
+        : <span className="muted">未知</span>}
+    </Field>
+    <Field label="最近活动">
+      {session.last_activity_at ? (
+        <span title={session.last_activity_at}>
+          {timeAgo(session.last_activity_at)}
+          <span className="muted small"> · {formatDateTime(session.last_activity_at)}</span>
+        </span>
+      ) : <span className="muted">未知</span>}
+    </Field>
+    {archived && session.archived_at && (
+      <Field label="归档时间">
+        <span title={session.archived_at}>{formatDateTime(session.archived_at)}</span>
+      </Field>
+    )}
+  </DetailFields>
+</DetailSection>;
 }

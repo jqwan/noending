@@ -112,22 +112,17 @@ export default function SessionSubpageTabs({ sessionId, entry, terminalId, termi
       : (current + (e.key === "ArrowDown" ? 1 : current < 0 ? 0 : -1) + items.length) % items.length;
     items[next].focus();
   }}>
-    <div className="settings-seg icon-seg" role="group" aria-label="会话子页">
-      <button className={!terminalId && entry === "conversation" ? "on" : ""} aria-pressed={!terminalId && entry === "conversation"}
-        aria-label="历史消息" title="历史消息" disabled={!sessionId}
-        onClick={() => sessionId && navigate({ view: "session", sessionId, entry: "conversation", initialTitle: title, initialTool: agent })}><Icon name="chatLines" /></button>
-      <button className={!terminalId && entry === undefined ? "on" : ""} aria-pressed={!terminalId && entry === undefined}
-        aria-label="会话详情" title="会话详情" disabled={!sessionId}
-        onClick={() => sessionId && navigate({ view: "session", sessionId, initialTitle: title, initialTool: agent })}><Icon name="info" /></button>
-      {canTerminal && <>
-        <button className={`${terminalId ? "on " : ""}${connecting ? "terminal-connecting" : live === true ? "terminal-running" : live === false ? "terminal-exited" : ""}`}
-          aria-pressed={!!terminalId} aria-label={terminalLabel} title={terminalTitle}
-          aria-busy={connecting} disabled={launching || terminalBusy || connecting || loading || availability.disabled}
-          onClick={() => void openTerminal()}><Icon name={connecting ? "refresh" : "terminal"} /></button>
+    <SessionPageButtons page={terminalId ? "terminal" : entry === "conversation" ? "conversation" : "detail"}
+      disabled={!sessionId} onConversation={() => sessionId && navigate({ view: "session", sessionId, entry: "conversation", initialTitle: title, initialTool: agent })}
+      onDetail={() => sessionId && navigate({ view: "session", sessionId, initialTitle: title, initialTool: agent })}
+      terminal={canTerminal ? {
+        label: terminalLabel, title: terminalTitle, connecting, live,
+        disabled: launching || terminalBusy || connecting || loading || availability.disabled,
+        open: () => void openTerminal(),
+      } : undefined}>
         {peers.length > 1 && <button className="terminal-dropdown" aria-label="切换终端" title="切换终端"
           aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(value => !value)}><Icon name="chevronDown" /></button>}
-      </>}
-    </div>
+    </SessionPageButtons>
     {open && <PopupMenu className="continue-split-menu terminal-menu" role="menu" aria-label="会话终端" onDismiss={() => setOpen(false)}>
       {peers.map(t => <PopupMenuItem selected={t.terminal_id === (terminalId ?? selected?.terminal_id)} key={t.terminal_id} className="continue-menu-item" role="menuitemradio"
         aria-checked={t.terminal_id === (terminalId ?? selected?.terminal_id)}
@@ -138,5 +133,27 @@ export default function SessionSubpageTabs({ sessionId, entry, terminalId, termi
 
       </PopupMenuItem>)}
     </PopupMenu>}
+  </div>;
+}
+
+/** A remote session supplies its own actions and never consults the local PTY registry. */
+export function SessionPageButtons({ page, disabled, onConversation, onDetail, terminal, children }: {
+  page: "conversation" | "detail" | "terminal";
+  disabled?: boolean;
+  onConversation: () => void;
+  onDetail: () => void;
+  terminal?: { label: string; title: string; connecting: boolean; live?: boolean; disabled: boolean; open: () => void };
+  children?: React.ReactNode;
+}) {
+  return <div className="settings-seg icon-seg" role="group" aria-label="会话子页">
+    <button className={page === "conversation" ? "on" : ""} aria-pressed={page === "conversation"}
+      aria-label="历史消息" title="历史消息" disabled={disabled} onClick={onConversation}><Icon name="chatLines" /></button>
+    <button className={page === "detail" ? "on" : ""} aria-pressed={page === "detail"}
+      aria-label="会话详情" title="会话详情" disabled={disabled} onClick={onDetail}><Icon name="info" /></button>
+    {terminal && <button className={`${page === "terminal" ? "on " : ""}${terminal.connecting ? "terminal-connecting" : terminal.live === true ? "terminal-running" : terminal.live === false ? "terminal-exited" : ""}`}
+      aria-pressed={page === "terminal"} aria-label={terminal.label} title={terminal.title}
+      aria-busy={terminal.connecting} disabled={terminal.disabled} onClick={terminal.open}>
+      <Icon name={terminal.connecting ? "refresh" : "terminal"} /></button>}
+    {children}
   </div>;
 }

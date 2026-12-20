@@ -757,7 +757,7 @@ function TurnBlock({ turn, finalTs, expansion, agent, onToggle }: {
  * 提问」的目录，不是滚动条的替身。所以刻度永不重叠、不需要合并，阶梯高过上限时也是轨道
  * 自己滚。滚动监听留在这里，滚动只重渲染这几根刻度，不牵动上面几百条消息。
  */
-function ConversationNav({ scrollerRef, marks, ordinalBySeq, busyMark, onJump }: {
+export function ConversationNav({ scrollerRef, marks, ordinalBySeq, busyMark, onJump }: {
   scrollerRef: React.RefObject<HTMLDivElement | null>;
   marks: SessionMessageMark[];
   /** 已加载消息的 序号 → 投影序号。 */

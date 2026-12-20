@@ -4,7 +4,7 @@ import CustomSelect from "../../components/CustomSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
-import type { MailboxMessage } from "../../types";
+import type { MailboxMessage, MailboxPage } from "../../types";
 import Icon from "../../components/Icon";
 import { copyToClipboard, Modal } from "../../components/common";
 import { formatDateTime } from "./SessionTable";
@@ -53,13 +53,13 @@ function LocalUserLabel() {
   return <bdi className="mailbox-sender-name">{value?.teams[0]?.labels?.user ?? "用户"}</bdi>;
 }
 
-function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
+function MailboxMetadata({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const senderId = message.sender_session_id;
   const origin = remoteOrigin(message);
   const mail = useWorkspaceMail();
   const contact = mail?.data?.contacts.find(item => item.address === senderId);
   const sender = message.sender;
-  const title = sender ? sessionDisplayTitle(sender.title) : `已删除会话 ${senderId?.slice(0, 8)}`;
+  const title = sender ? sessionDisplayTitle(sender.title) : `${linked ? "会话" : "已删除会话"} ${senderId?.slice(0, 8)}`;
   const copySender = async () => {
     if (senderId) showToast(await copyToClipboard(`NoEnding ID：${senderId}`) ? "已复制会话 ID" : "复制失败");
   };
@@ -68,7 +68,7 @@ function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navig
       {origin ? <>
         <span className="badge">{origin}</span>
         {contact && <bdi className="mailbox-sender-name" title={`${contactLabel(contact)}\n${contact.address}`}>{contact.workspace} · {sessionDisplayTitle(contact.title)}</bdi>}
-      </> : !senderId ? (message.id.startsWith("collaboration-invite:") ? <span>协作室</span> : <LocalUserLabel />) : <>
+      </> : !senderId ? (message.id.startsWith("collaboration-invite:") ? <span>协作室</span> : linked ? <bdi className="mailbox-sender-name">用户</bdi> : <LocalUserLabel />) : <>
         {sender ? <button type="button" className="link mailbox-sender-name" title={`${title}\nNoEnding ID：${senderId}`}
           aria-label={`打开发件会话：${title}`} onClick={() => navigate({ view: "session", sessionId: senderId, initialTitle: title, initialTool: sender.agent })}>{title}</button>
           : <span className="mailbox-sender-name" title={`NoEnding ID：${senderId}`}>{title}</span>}
@@ -82,36 +82,36 @@ function MailboxMetadata({ message, navigate }: { message: MailboxMessage; navig
   </span>;
 }
 
-export function MailboxMessagePreview({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
+export function MailboxMessagePreview({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const [open, setOpen] = useState(false);
   const characters = Array.from(message.body.replace(/\s+/g, " ").trim());
   const preview = characters.slice(0, 120).join("") + (characters.length > 120 ? "…" : "");
   const openSender = (route: Route) => { setOpen(false); navigate(route); };
   return <>
     <div className="mailbox-message-item">
-      <MailboxMetadata message={message} navigate={openSender} />
+      <MailboxMetadata linked={linked} message={message} navigate={openSender} />
       <button type="button" className="mailbox-message-preview" aria-label={`查看来信：${preview}`} aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <span className="mailbox-preview-line"><span className="mailbox-preview-text">{preview}</span><Icon name="chevronRight" /></span>
       </button>
     </div>
-    {open && <Modal title="来信" onClose={() => setOpen(false)}><MailboxMessageDetail message={message} navigate={openSender} /></Modal>}
+    {open && <Modal title="来信" onClose={() => setOpen(false)}><MailboxMessageDetail linked={linked} message={message} navigate={openSender} /></Modal>}
   </>;
 }
 
-export function MailboxMessageDetail({ message, navigate }: { message: MailboxMessage; navigate: (route: Route) => void }) {
+export function MailboxMessageDetail({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const remote = remoteOrigin(message);
   const [replying, setReplying] = useState(false);
   const mail = useWorkspaceMail(!!remote && !replying);
   const address = message.sender_session_id;
   const contact = mail?.data?.contacts.find(item => item.address === address);
   return <div className="mailbox-message-detail">
-    <MailboxMetadata message={message} navigate={navigate} />
+    <MailboxMetadata linked={linked} message={message} navigate={navigate} />
     <div className="mailbox-body">{message.body}</div>
     <div className="mailbox-message-ids small muted">
       {address && <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>}
       <div>来信 ID：<span className="mono">{message.id}</span></div>
     </div>
-    {remote && <div className="mailbox-reply">
+    {remote && !linked && <div className="mailbox-reply">
       {mail?.session !== message.recipient_session_id ? <span className="small muted">收件会话尚未确认，暂时无法回信。</span>
         : mail.error ? <Notice>{mail.error}</Notice> : !mail.data ? <span className="small muted">正在核对回信地址…</span>
         : !contact ? <span className="small muted">回信地址已不可用，请检查工作区配对和双方的共享会话。</span>
@@ -211,9 +211,16 @@ function MailboxWriteAction({ sessionId, disabled, onSent }: { sessionId: string
 function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
   const { page, error, more, refresh } = useMailboxMessages(sessionId, "all");
   return <WorkspaceMailProvider session={sessionId} latest={page?.items[0]?.id}>
-    <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={<>
-    <MailboxWriteButton sessionId={sessionId} onSent={() => void refresh()} />
-  </>} status={<>
+    <MailboxList sessionId={sessionId} page={page} error={error} more={more} navigate={navigate}
+      actions={<MailboxWriteButton sessionId={sessionId} onSent={() => void refresh()} />} />
+  </WorkspaceMailProvider>;
+}
+
+export function MailboxList({ sessionId, page, error, more, navigate, actions, linked, disabled }: MailboxHistoryProps & {
+  page?: MailboxPage | null; error: string; more: () => void; actions: React.ReactNode;
+  linked?: boolean; disabled?: boolean;
+}) {
+  return <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={actions} status={<>
       {error && <div role="alert" className="badge warn mailbox-history-error">{error}</div>}
     </>}>
 
@@ -221,11 +228,10 @@ function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
     {!page && !error && <DetailLoading>正在读取信箱…</DetailLoading>}
     <div className="mailbox-history-list detail-scroll" role="region" aria-label="来信列表" tabIndex={0}>
       {page?.items.map(m => <article className="mailbox-history-entry" key={`${sessionId}:${m.id}`}>
-        <MailboxMessagePreview message={m} navigate={navigate} />
+        <MailboxMessagePreview linked={linked} message={m} navigate={navigate} />
       </article>)}
       {page?.items.length === 0 && <div className="l1-none">暂无来信</div>}
-      {page?.next_cursor != null && <div className="mailbox-history-footer"><button className="btn small ghost" onClick={() => void more()}>加载更多</button></div>}
+      {page?.next_cursor != null && <div className="mailbox-history-footer"><button className="btn small ghost" disabled={disabled} onClick={() => void more()}>加载更多</button></div>}
     </div>
-    </DetailSection>
-  </WorkspaceMailProvider>;
+    </DetailSection>;
 }

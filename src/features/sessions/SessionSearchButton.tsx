@@ -13,7 +13,7 @@ import { remoteOrigin } from "./mailboxOrigin";
 
 type Props = { sessionId: string; navigate: (route: Route) => void };
 
-export default function SessionSearchButton({ sessionId, navigate }: Props) {
+export default function SessionSearchButton({ sessionId, navigate, origin }: Props & { origin?: string }) {
   const button = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [mailId, setMailId] = useState<string | null>(null);
@@ -26,7 +26,8 @@ export default function SessionSearchButton({ sessionId, navigate }: Props) {
         setSearchOpen(true);
       }}><Icon name="search" /></button>
     {searchOpen && createPortal(<CommandPalette onClose={() => setSearchOpen(false)} navigate={navigate}
-      session={{ id: sessionId, openMail: setMailId }} />, portal)}
+      linkedSession={origin ? { origin, id: sessionId } : undefined}
+      session={origin ? undefined : { id: sessionId, openMail: setMailId }} />, portal)}
     {mailId && createPortal(<MailboxSearchResult key={mailId} sessionId={sessionId} messageId={mailId}
       onClose={() => setMailId(null)} navigate={navigate} />, portal)}
   </>;
