@@ -33,6 +33,10 @@ pub(in crate::terminal) struct Delivery {
     // user closes it or changes identity. Process recovery rechecks dispatch.
     #[serde(skip)]
     pub(super) attached: HashSet<String>,
+    // Park only cold starts. The original IDs stay in durable pending, so
+    // an attached terminal or an authenticated hook can still pick them up.
+    #[serde(skip)]
+    waiting_for_directory: HashSet<String>,
 }
 
 impl Delivery {
@@ -132,6 +136,15 @@ impl Delivery {
         saved.extend(ids);
     }
 
+    pub(in crate::terminal) fn can_start(&self, ids: &[String]) -> bool {
+        ids.iter()
+            .any(|id| !self.waiting_for_directory.contains(id))
+    }
+
+    pub(in crate::terminal) fn park_for_directory(&mut self, ids: &[String]) {
+        self.waiting_for_directory.extend(ids.iter().cloned());
+    }
+
     fn remove_pending(&mut self, session: &str, delivered: &[String]) -> bool {
         let Some(ids) = self.pending.get_mut(session) else {
             return false;
@@ -139,6 +152,7 @@ impl Delivery {
         let done: HashSet<_> = delivered.iter().collect();
         for id in delivered {
             self.attached.remove(id);
+            self.waiting_for_directory.remove(id);
         }
         let before = ids.len();
         ids.retain(|id| !done.contains(id));
@@ -216,7 +230,14 @@ impl TerminalRegistry {
                 let _pass = registry.mailbox_pass.lock().unwrap();
                 // This includes unknown queue outcomes: retrying could start a
                 // second turn. Leave the letter unread and expose the error.
-                if let Err(error) = registry.finish_mail(&state.db, &session, &ids) {
+                if matches!(
+                    result,
+                    Err(crate::error::AppError::DirectoryConfirmationRequired)
+                ) {
+                    // No process or external queue received input. Avoid a
+                    // busy loop while waiting for the desktop confirmation.
+                    registry.delivery.lock().unwrap().park_for_directory(&ids);
+                } else if let Err(error) = registry.finish_mail(&state.db, &session, &ids) {
                     eprintln!("[mailbox] {error}");
                 }
                 if let Err(error) = result {

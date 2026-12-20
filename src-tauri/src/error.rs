@@ -18,6 +18,8 @@ pub enum AppError {
     Other(String),
     #[error("终端正在等待首次会话核验。请先在原终端手动发送一条消息，完成核验后再试。")]
     TerminalAwaitingIdentity,
+    #[error("请先在本机 NoEnding 打开此目录的内嵌终端并确认信任。")]
+    DirectoryConfirmationRequired,
     /// Ownership changed before spawn or input. Rediscovery is safe.
     #[error("{0}")]
     SessionOccupied(&'static str),

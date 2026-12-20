@@ -479,6 +479,9 @@ impl TerminalRegistry {
                             .into_iter()
                             .partition(|id| delivery.attached.contains(id));
                         delivery.dismiss(db, &session, &attached)?;
+                        if !new.is_empty() && !delivery.can_start(&new) {
+                            continue;
+                        }
                         live = new;
                     }
                     let adapter = crate::adapters::adapter_for(s.agent);

@@ -599,6 +599,42 @@ fn workspace_trust_preserves_nested_refusals_and_pi_default() {
 }
 
 #[test]
+fn registered_agent_directories_wake_after_reopening_without_native_trust() {
+    use crate::{
+        agent, terminal::directory_confirmation::approved, workspace::wiring::WorkspaceLayer,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let home = NoEndingHome::new(root.join("workspace").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &host).unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let db = Db::open(&home.db_path).unwrap();
+        for member in ["ned", "iris", "quinn", "tet"] {
+            let id = db
+                .get_setting(&format!("agent.preset.{member}.id"))
+                .unwrap()
+                .unwrap();
+            let cwd = agent::directory(&home).join(&id);
+            let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
+            assert_eq!(scope.agent.unwrap().to_string(), id);
+            for tool in [
+                AgentTool::Codex,
+                AgentTool::ClaudeCode,
+                AgentTool::Antigravity,
+                AgentTool::Pi,
+            ] {
+                assert!(approved(&db, &host, tool, &scope.cwd).unwrap());
+            }
+        }
+        assert!(!host.codex.join("config.toml").exists());
+    }
+}
+
+#[test]
 #[ignore = "requires installed NE_TEST_CODEX; synthetic resume with a loopback-only test provider"]
 fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
     use crate::adapters::{adapter_for, ExecOptions};
@@ -643,6 +679,15 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
     .unwrap();
     assert!(FileScope::resolve(&db, &home, &host.home, None, false).is_err());
     let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
+    assert!(
+        crate::terminal::directory_confirmation::approved(&db, &host, agent, &scope.cwd).is_err()
+    );
+    crate::storage::workspace::insert_workspace_path_conn(
+        &db.write(),
+        cwd.to_str().unwrap(),
+        "worktree",
+    )
+    .unwrap();
     for (case, prompt) in [
         (
             "mail",
@@ -662,6 +707,10 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             .find_session_by_root_native_id(agent, &id)
             .unwrap()
             .unwrap();
+        assert!(
+            crate::terminal::directory_confirmation::approved(&db, &host, agent, &scope.cwd)
+                .unwrap()
+        );
         let state = native_launch(&db, &home, &host, &scope, agent, Some(&stored.id)).unwrap();
         assert_eq!(
             state.store.as_ref().unwrap().selected(),
@@ -750,6 +799,13 @@ fn installed_codex_starts_a_fresh_member_session_with_verified_origin() {
             );
             let scope = FileScope::resolve(&db, &home, cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), target);
+            assert!(crate::terminal::directory_confirmation::approved(
+                &db,
+                &host,
+                AgentTool::Codex,
+                &scope.cwd
+            )
+            .unwrap());
             let state = native_launch(&db, &home, &host, &scope, AgentTool::Codex, None).unwrap();
             let install = AgentToolInstallation {
                 agent: AgentTool::Codex,

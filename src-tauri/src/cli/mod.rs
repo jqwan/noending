@@ -62,6 +62,7 @@ impl From<crate::error::AppError> for CliError {
             AppError::Io(error) if error.kind() == std::io::ErrorKind::Interrupted => "cancelled",
             AppError::Io(_) => "io_error",
             AppError::Json(_) => "invalid_json",
+            AppError::DirectoryConfirmationRequired => "directory_confirmation_required",
             AppError::ContextUpdateFailed(_)
             | AppError::Other(_)
             | AppError::SessionOccupied(_)

@@ -1,10 +1,10 @@
 //! A directory decision never grants file access or changes command approval.
-//! Only the local desktop can persist a cross-tool confirmation. Never import
-//! decisions from a terminal's writable staging directory.
+//! FileScope validates access first. Only the desktop can override a reset.
+//! The automatic default is live registry membership, never a global tool grant.
 use super::isolation::FileScope;
 use crate::{
     domain::AgentTool,
-    error::{other, Result},
+    error::{other, AppError, Result},
     skills::Roots,
     storage::Db,
 };
@@ -54,6 +54,58 @@ pub(super) fn shared(db: &Db, cwd: &Path) -> Result<Option<bool>> {
     })
 }
 
+// Match the actual working directory, never an ancestor or another directory
+// of the same project. Windows normalizes verbatim paths in path_identity_of.
+fn registered_path(db: &Db, cwd: &Path) -> Result<Option<String>> {
+    use crate::storage::workspace::{get_project_conn, get_workspace_path_conn};
+    let conn = db.read();
+    let lookup = |path: &Path| -> Result<Option<String>> {
+        let Some(id) = path.to_str().and_then(crate::workspace::path_identity_of) else {
+            return Ok(None);
+        };
+        let Some(row) = get_workspace_path_conn(&conn, &id)? else {
+            return Ok(None);
+        };
+        if !get_project_conn(&conn, &row.project_id)?.is_some_and(|p| p.visibility == "normal")
+            || Path::new(&row.canonical_path)
+                .canonicalize()
+                .ok()
+                .as_deref()
+                != Some(cwd)
+        {
+            return Ok(None);
+        }
+        Ok(Some(id))
+    };
+    if let Some(id) = lookup(cwd)? {
+        return Ok(Some(id));
+    }
+    #[cfg(target_os = "macos")]
+    for alias in ["tmp", "var", "etc"] {
+        let root = Path::new("/private").join(alias);
+        if let Ok(rest) = cwd.strip_prefix(&root) {
+            return lookup(&Path::new("/").join(alias).join(rest));
+        }
+    }
+    Ok(None)
+}
+
+// Keep the first physical identity independently of manual confirmations.
+// Removing a registration removes eligibility; replacing a path requires
+// confirmation. Concurrent first launches must agree on the same directory.
+fn matches_registered_directory(db: &Db, path_id: &str, cwd: &Path) -> Result<bool> {
+    let slot = format!("terminal.discovered.{path_id}");
+    let physical = key(cwd)?;
+    if let Some(saved) = db.get_setting(&slot)? {
+        return Ok(saved == physical);
+    }
+    db.write().execute(
+        "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,?2)",
+        rusqlite::params![slot, physical],
+    )?;
+    Ok(db.get_setting(&slot)? == Some(physical))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Decision {
     Ask,
@@ -68,6 +120,13 @@ fn decision(db: &Db, roots: &Roots, agent: AgentTool, cwd: &Path) -> Result<Deci
     }
     if let Some(accepted) = shared(db, cwd)? {
         return Ok(if accepted {
+            Decision::Approved
+        } else {
+            Decision::Ask
+        });
+    }
+    if let Some(id) = registered_path(db, cwd)? {
+        return Ok(if matches_registered_directory(db, &id, cwd)? {
             Decision::Approved
         } else {
             Decision::Ask
@@ -93,9 +152,7 @@ pub(super) fn approved(db: &Db, roots: &Roots, agent: AgentTool, cwd: &Path) -> 
     match decision(db, roots, agent, cwd)? {
         Decision::Approved => Ok(true),
         Decision::Refused => Ok(false),
-        Decision::Ask => Err(other(
-            "请先在本机 NoEnding 打开此目录的内嵌终端并确认信任。",
-        )),
+        Decision::Ask => Err(AppError::DirectoryConfirmationRequired),
     }
 }
 
@@ -154,12 +211,92 @@ pub(crate) fn confirm_desktop(
     db.set_setting(&id, "confirmed")
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
 
+    #[test]
+    fn automatic_trust_tracks_registered_directories_across_reopen_and_respects_reset() {
+        use crate::{domain::Project, storage::workspace};
+        use AgentTool::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let roots = Roots {
+            codex: base.join(".codex"),
+            claude: base.join(".claude"),
+            pi: base.join(".pi/agent"),
+            dsh: base.join(".dsh"),
+            home: base.clone(),
+        };
+        let cwd = base.join("ordinary project");
+        let child = cwd.join("nested");
+        let sibling = base.join("worktree");
+        for dir in [
+            &roots.codex,
+            &roots.claude,
+            &roots.pi,
+            &base.join(".gemini/antigravity-cli"),
+            &child,
+            &sibling,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let file = base.join("project.sqlite");
+        let db = Db::open(&file).unwrap();
+        assert!(matches!(
+            approved(&db, &roots, Codex, &cwd),
+            Err(AppError::DirectoryConfirmationRequired)
+        ));
+        db.upsert_project(&Project {
+            id: "ordinary".into(),
+            name: "sample".into(),
+            name_customized: false,
+            git_id: None,
+            visibility: "normal".into(),
+            created_at: "2026-01-01".into(),
+            updated_at: "2026-01-01".into(),
+        })
+        .unwrap();
+        for path in [&cwd, &sibling] {
+            let name = crate::workspace::normalize_path(path.to_str().unwrap()).unwrap();
+            workspace::insert_workspace_path_conn(&db.write(), &name, "ordinary").unwrap();
+            for tool in [Codex, ClaudeCode, Pi, Antigravity] {
+                assert!(approved(&db, &roots, tool, path).unwrap());
+            }
+        }
+        drop(db);
+        let db = Db::open(&file).unwrap();
+        assert!(approved(&db, &roots, Codex, &cwd).unwrap());
+        assert!(matches!(
+            approved(&db, &roots, Codex, &child),
+            Err(AppError::DirectoryConfirmationRequired)
+        ));
+        let path_id = crate::workspace::path_identity_of(cwd.to_str().unwrap()).unwrap();
+        reset(&db, &path_id).unwrap();
+        assert!(matches!(
+            approved(&db, &roots, Codex, &cwd),
+            Err(AppError::DirectoryConfirmationRequired)
+        ));
+        assert!(approved(&db, &roots, Codex, &sibling).unwrap());
+        db.set_setting(&key(&cwd).unwrap(), "confirmed").unwrap();
+        assert!(approved(&db, &roots, Codex, &cwd).unwrap());
+        fs::write(
+            roots.pi.join("trust.json"),
+            json!({(sibling.to_str().unwrap()):false}).to_string(),
+        )
+        .unwrap();
+        assert!(!approved(&db, &roots, Pi, &sibling).unwrap());
+        fs::rename(&sibling, base.join("retired")).unwrap();
+        fs::create_dir(&sibling).unwrap();
+        assert!(matches!(
+            approved(&db, &roots, Codex, &sibling),
+            Err(AppError::DirectoryConfirmationRequired)
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn four_tools_share_exact_decisions_but_never_override_a_refusal() {
         use AgentTool::*;

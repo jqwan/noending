@@ -4125,9 +4125,16 @@ mod tests {
         let a = db.mailbox_send(&session, None, "first").unwrap();
         let batch = state.collect(&db).unwrap().remove(&session).unwrap();
         assert_eq!(batch, [a.id.clone()]);
+        state.park_for_directory(&batch);
+        assert!(!state.can_start(&batch));
+        assert_eq!(state.collect(&db).unwrap()[&session], batch);
+        assert!(notifications::hint_candidates(&db, &session)
+            .unwrap()
+            .contains(&a.id));
         drop(state);
         let b = db.mailbox_send(&session, None, "during restart").unwrap();
         let mut state = Delivery::open(&db).unwrap();
+        assert!(state.can_start(&batch));
         assert_eq!(state.collect(&db).unwrap()[&session], [a.id, b.id.clone()]);
         state.finish(&db, &session, &batch).unwrap();
         let mut state = Delivery::open(&db).unwrap();
