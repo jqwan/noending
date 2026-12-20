@@ -1,43 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { showToast } from "../../components/Toast";
+import { useWriteIntent } from "../../hooks/useWriteIntent";
+import { useCallback, useEffect, useState } from "react";
+import type { WorkstreamCardData } from "../../types";
+import type { TaskWrite } from "../../api";
 import { api } from "../../api";
 import { notifyDataChanged } from "../../app/routes";
 import { useRefreshSignal } from "../../components/common";
 import { createReadResource } from "../../hooks/readResource";
 
-export const taskStatus = { pending: "待开始", active: "进行中", paused: "已暂停", completed: "已完成", cancelled: "已取消" };
-export const itemStatus = { pending: "待接手", active: "进行中", blocked: "受阻", review: "待验收", completed: "已完成", cancelled: "已取消" };
-export const priorityLabels = { low: "低", normal: "普通", high: "高", urgent: "紧急" };
+import { taskStatus, itemStatus, priorityLabels, deliveries, feedback } from "../../taskLabels";
+export { taskStatus, itemStatus, priorityLabels };
 export type TaskStatus = keyof typeof taskStatus;
 export type Priority = keyof typeof priorityLabels;
 export const options = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
 
 export interface Activity {
-  id: number;
-  item_id: string | null;
-  kind: string;
-  session_id: string | null;
-  session_name?: string | null;
-  created_at: string;
-  data: {
-    text?: string; next_step?: string; version?: string; evidence?: string; approved?: boolean; remaining?: string;
-    document_id?: string; document_version?: number; title?: string; criteria?: string; status?: TaskStatus;
-    priority?: Priority; due_at?: string | null; lead_session_id?: string | null; previous_executor_id?: string | null;
-    message_seq?: number; target_id?: string; executor_id?: string; assignment_version?: number; pinned?: boolean;
-  };
+  id: number; item_id?: string; kind: string; actor: string; created_at: string;
+  data: {text?: string; result_version?: string; evidence?: string; status?: string; progress?: string; title?: string};
 }
-
+export interface Dispatch {
+  id:string; item_id:string; round:number; sender_session_id:string; target_session_id:string;
+  project_id?:string; instruction?:string; message_id?:string; delivery:keyof typeof deliveries;
+  feedback:keyof typeof feedback; reason?:string; proof?:string; verified_stop?:string; confirmed_at?:string; active:boolean; created_at:string;
+  replies?: {message_id:string; late:boolean; created_at:string; body?:string}[];
+}
+export function unresolved(d: Dispatch) {
+  return d.active || (["uncertain","delivered"].includes(d.delivery) && !d.verified_stop);
+}
 export interface FlowItem {
   id: string; title: string; description: string; status: keyof typeof itemStatus;
-  executor_id: string | null; executor_name: string | null; invitee_id: string | null; invitee_name?: string | null;
-  assignment_version: number; claimed_at: string | null; progress: string; next_step: string;
-  criteria: string; blocker: string; pinned: boolean; submission: Activity | null; review: Activity | null;
-  revision: number;
+  progress: string; next_step: string; criteria: string; blocker: string;
+  result_version: string; evidence: string; review: string; revision: number;
 }
-export interface Overview {
-  task_id: string; status: TaskStatus; priority: Priority; criteria: string; due_at: string | null; updated_at: string;
-  lead_session_id?: string | null; lead_session_label?: string | null; lead_unavailable?: boolean;
-  counts: Record<keyof typeof itemStatus | "total", number>;
+export interface Overview extends WorkstreamCardData {
+  version:number; status:TaskStatus; priority:Priority; criteria:string;
+  can_manage:boolean; can_edit_documents:boolean; transfer_agent_id?:string;
+  next_cursor?:number; activities:Activity[]; dispatches:Dispatch[];
   items: FlowItem[];
 }
 export interface Doc {
@@ -49,9 +46,9 @@ export interface DocumentView extends Doc {
   versions: { version: number; author: string | null; summary: string; created_at: string }[];
 }
 export type DocumentPage = {items: Doc[]; more: boolean; snapshot: number};
-export type OpenDoc = (id: string, version?: number) => void;
 
-export const taskOverview = createReadResource(id => api.taskSpaceRead<Overview>(id, { kind: "overview" }));
+
+export const taskOverview = createReadResource(id => api.taskRead<Overview>("task_get", {task_id:id}));
 
 export function useOverview(id: string) {
   const data = taskOverview.useValue(id);
@@ -72,33 +69,30 @@ export function useOverview(id: string) {
 
 // One id per intent, including a retry after a lost response.
 export function useTaskWrite(taskId: string) {
-  const last = useRef<{key: string; id: string} | undefined>(undefined);
-  return async (action: Record<string, unknown>) => {
-    const key = JSON.stringify([taskId, action]);
-    if (last.current?.key !== key) last.current = {key, id: crypto.randomUUID()};
-    const result = await api.taskSpaceWrite(taskId, action, last.current.id);
-    last.current = undefined;
-    if (result.notification === "no_contact") showToast("已保存。未指定负责会话，未发送通知。");
-    if (result.notification === "unavailable") showToast("已保存。收件会话不可用，未发送通知。");
-    void taskOverview.refresh(taskId).catch(() => {});
+  const send = useWriteIntent();
+  return async ({kind, ...action}: {kind:TaskWrite} & Record<string, unknown>) => {
+    const args = {...action, ...(taskId && {task_id:taskId})};
+    const result = await send([kind,args], id=>api.taskWrite(kind,args,id));
+    if (taskId) void taskOverview.refresh(taskId).catch(() => {});
     notifyDataChanged([]);
     return result;
   };
 }
 
-export function useSpaceQuery<T>(taskId: string, query: Record<string, unknown>, refreshKey?: string | number) {
+export function useSpaceQuery<T>(taskId: string, query: {kind:"task_get"|"document_get"|"document_list"} & Record<string, unknown>, refreshKey?: string | number, enabled=true) {
   const [retry, setRetry] = useState(0);
   const key = JSON.stringify([taskId, query]);
   const [state, setState] = useState<{key: string; value?: T; error?: string}>();
   useEffect(() => {
     let current = true;
-    const [id, args] = JSON.parse(key);
-    api.taskSpaceRead<T>(id, args).then(value => {
+    if (!enabled) return;
+    const [id, {kind, ...args}] = JSON.parse(key);
+    api.taskRead<T>(kind, {task_id:id,...args}).then(value => {
       if (current) setState({key, value});
     }, error => {
       if (current) setState({key, error: String(error)});
     });
     return () => { current = false; };
-  }, [key, retry, refreshKey]);
+  }, [key, retry, refreshKey, enabled]);
   return { ...(state?.key === key ? state : {}), retry: () => setRetry(n => n + 1) };
 }

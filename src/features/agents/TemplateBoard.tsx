@@ -1,77 +1,46 @@
 import { useState } from "react";
 import { api } from "../../api";
-import type { Route, TeamRolesTab } from "../../app/routes";
+import type { Route, TemplateTab } from "../../app/routes";
 import BoardLoading from "../../components/BoardLoading";
 import CustomSelect from "../../components/CustomSelect";
-import { DetailPanelProvider } from "../../components/DetailLayout";
 import BoardToolbar from "../../components/BoardToolbar";
 import EmptyState from "../../components/EmptyState";
-import Icon, { type IconName } from "../../components/Icon";
+import Icon from "../../components/Icon";
 import { useViewPreference, useViewScroll, useViewState } from "../../hooks/useViewState";
 import PageHeader from "../../layout/PageHeader";
-import { FileWarnings } from "./RoleControls";
 import ScheduleTemplatesBoard from "../schedules/ScheduleTemplatesBoard";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
-import { useTeamAgents, useWorkspaceTeam } from "./teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
-import { DetailLoading } from "../../components/DetailSection";
-import { TeamActions, TeamOverview } from "./TeamDetailView";
 import AgentTemplateForm from "../agents/AgentTemplateForm";
 import { agentDocuments, agentTemplateCatalog, changeAgentTemplateCatalog } from "../agents/agentTemplates";
 
 type BoardEntry = { id: string; name: string; description: string; meta?: string; category: string; search: string[]; route: Route };
 type BoardMode = "cards" | "list";
-const boardTabs: { tab: TeamRolesTab; label: string; icon: IconName }[] = [
-  { tab: "teams", label: "团队", icon: "team" },
-  { tab: "schedule-templates", label: "指令模板", icon: "clock" },
-  { tab: "agent-templates", label: "智能体模板", icon: "spark" },
-];
 
 const documentFilters = [
   { value: "all", label: "全部" }, { value: "written", label: "已填写" }, { value: "blank", label: "未填写" },
 ];
 
-export default function TeamsRolesView({ tab = "teams", navigate }: {
-  tab?: TeamRolesTab; navigate: (route: Route) => void;
-}) {
-  const [creatingTab, setCreatingTab] = useState<TeamRolesTab | null>(null);
-  const creating = creatingTab === tab && tab !== "teams";
-  const closeCreate = () => setCreatingTab(null);
-  const teams = tab === "teams";
-  const schedules = tab === "schedule-templates";
+
+export default function TemplateBoard({ tab, navigate }: {tab: TemplateTab; navigate: (route: Route) => void}) {
+  const [creating,setCreating] = useState(false);
   const agents = tab === "agent-templates";
-  const team = useWorkspaceTeam(teams);
-  const roster = useTeamAgents(teams && Boolean(team.team));
-  const action = schedules ? "新建指令模板" : "新建智能体模板";
-  const content = <div className={teams ? "main detail-page" : "main board-page"}>
-    <PageHeader title={(teams && team.team?.name) || "团队与模板"} icon={<Icon name="team" />} navigation={
-      <div className="settings-seg icon-seg" role="group" aria-label="团队与模板子页">
-        {boardTabs.map(item => <button key={item.tab} type="button" className={item.tab === tab ? "on" : ""}
-          aria-pressed={item.tab === tab} aria-label={item.label} title={item.label}
-          onClick={() => navigate({ view: "team-roles", tab: item.tab === "teams" ? undefined : item.tab })}>
-          <Icon name={item.icon} />
-        </button>)}
-      </div>
-    } actions={teams ? team.team && <TeamActions team={team.team} retry={() => { team.retry(); roster.retry(); }} /> : <button type="button" className="btn ghost icon-button" aria-label={action} title={action}
-      onClick={() => setCreatingTab(tab)}><Icon name="plus" /></button>} />
-    {teams && <>
-      {team.error && <ReadFailure message={`读取团队失败。${team.error}`} retry={team.retry} />}
-      <FileWarnings failures={team.value?.unreadable_teams ?? []} message="读取团队配置时发现问题。" />
-      {!team.value && !team.error && <DetailLoading>正在读取团队…</DetailLoading>}
-      {team.value && !team.team && <EmptyState title="当前团队不可用。" />}
-      {team.team && <TeamOverview team={team.team} agents={roster} navigate={navigate} />}
-    </>}
-    {schedules && <ScheduleTemplatesBoard navigate={navigate} creating={creating} onCloseCreate={closeCreate} />}
-    {agents && <AgentTemplatesBoard navigate={navigate} />}
-    {creating && agents && <ActionDialog wide title={action} onClose={closeCreate}>
+  const label = agents ? "智能体模板" : "指令模板";
+  const close = () => setCreating(false);
+  return <div className="main board-page">
+    <PageHeader title={label} icon={<Icon name={agents ? "spark" : "clock"}/>} actions={
+      <button className="btn ghost icon-button" aria-label={"新建"+label} title={"新建"+label}
+        onClick={() => setCreating(true)}><Icon name="plus"/></button>}/>
+    {agents ? <AgentTemplatesBoard navigate={navigate}/> :
+      <ScheduleTemplatesBoard navigate={navigate} creating={creating} onCloseCreate={close}/>}
+    {creating && agents && <ActionDialog wide title="新建智能体模板" onClose={close}>
       {({ busy, onCancel, run }) => <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {
         const template = await api.saveAgentTemplate(input);
         changeAgentTemplateCatalog(template.id, template);
         navigate({ view: "agent-template", templateId: template.id, initialTitle: template.name });
-      })} />}
+      })}/>}
     </ActionDialog>}
   </div>;
-  return <DetailPanelProvider kind="team" enabled={teams && Boolean(team.team)}>{content}</DetailPanelProvider>;
 }
 
 function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
@@ -86,7 +55,7 @@ function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void })
       route: { view: "agent-template", templateId: template.id, initialTitle: template.name },
     };
   });
-  const key = "team-roles.agent-templates";
+  const key = "agent-templates";
   const [query, setQuery] = useViewState(`${key}.query`, "");
   const [mode, setMode] = useViewPreference<BoardMode>(`${key}.mode`, "cards", (value): value is BoardMode => value === "cards" || value === "list");
   const scrollRef = useViewScroll(`${key}.scroll`, entries !== undefined);
@@ -119,7 +88,7 @@ function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void })
       </div>
     </BoardToolbar>
     {error && <ReadFailure message={`读取智能体模板失败。${error}`} retry={retry} />}
-    <FileWarnings failures={value?.unreadable_templates ?? []} message="以下智能体模板无法读取。" />
+    {!!value?.unreadable_templates.length && <p role="alert">模板读取失败 {value.unreadable_templates.join("、")}</p>}
     <BoardLoading loading={entries === undefined && !error} viewMode={mode} />
     {rows?.length === 0 && <EmptyState title={filtered ? "没有匹配的智能体模板" : "还没有智能体模板。"} />}
     {!!rows?.length && <section key={mode} className={mode === "cards" ? "ws-grid board-grid" : "board-list"} aria-label="智能体模板列表">

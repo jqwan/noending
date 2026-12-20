@@ -1,5 +1,5 @@
 import { createElement, Suspense, type ComponentType } from "react";
-import { workstreamDetailCache } from "../features/workstreams/workstreamDetailCache";
+
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
 import NewSessionView from "../features/sessions/NewSessionView";
@@ -38,8 +38,7 @@ const modules = {
   "conversation": deferredRoute(() => import("../features/sessions/SessionConversationView")),
   "terminal": deferredRoute(() => import("../features/sessions/SessionTerminalView")),
   "projects": deferredRoute(() => import("../features/projects/ProjectsView")),
-  "team-roles": deferredRoute(() => import("../features/teams/TeamsRolesView")),
-  "team": deferredRoute(() => import("../features/teams/TeamDetailView")),
+  "templates": deferredRoute(() => import("../features/agents/TemplateBoard")),
   "schedule-template": deferredRoute(() => import("../features/schedules/ScheduleTemplateDetailView")),
   "agent-template": deferredRoute(() => import("../features/agents/AgentTemplateDetailView")),
   "project": deferredRoute(() => import("../features/projects/ProjectDetail")),
@@ -58,8 +57,7 @@ const SessionDetailView = modules["session"].View;
 const SessionConversationView = modules["conversation"].View;
 const SessionTerminalView = modules["terminal"].View;
 const ProjectsView = modules["projects"].View;
-const TeamsRolesView = modules["team-roles"].View;
-const TeamDetailView = modules.team.View;
+const TemplateBoard = modules["templates"].View;
 const ProjectDetail = modules["project"].View;
 const SettingsView = modules["settings"].View;
 const AgentToolsView = modules["agent-tools"].View;
@@ -120,8 +118,8 @@ function renderRoute(
       return (
         <WorkstreamDetailView
           key={route.workstreamId}
-          initialTitle={route.initialTitle ?? workstreamDetailCache.get(route.workstreamId)?.ctx.workstream.title}
-          workstreamId={route.workstreamId}
+          initialTitle={route.initialTitle}
+          workstreamId={route.workstreamId} itemId={route.itemId}
           entry={route.entry}
           navigate={navigate}
           goBack={goBack}
@@ -167,10 +165,8 @@ function renderRoute(
       );
     case "projects":
       return <ProjectsView key={route.agentOnly ? "agents" : "projects"} navigate={navigate} scope={route.scope} agentOnly={route.agentOnly} />;
-    case "team-roles":
-      return <TeamsRolesView tab={route.tab} navigate={navigate} />;
-    case "team":
-      return <TeamDetailView key={route.teamId} teamId={route.teamId} initialTitle={route.initialTitle} navigate={navigate} />;
+    case "templates":
+      return <TemplateBoard tab={route.tab} navigate={navigate} />;
     case "schedule-template": {
       const View = modules["schedule-template"].View;
       return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;

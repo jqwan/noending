@@ -13,7 +13,7 @@ import { useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useRefreshSignal } from "../components/common";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
-import { workstreamDetailCache } from "../features/workstreams/workstreamDetailCache";
+import { taskOverview } from "../features/workstreams/taskSpace";
 import { skillDetailCache, clearSkillDetailCache } from "../features/skills/skillDetailCache";
 import { clearProjectCardsCache } from "../features/projects/projectCardsCache";
 import { clearWorkstreamCardsCache } from "../features/workstreams/useWorkstreamCards";
@@ -36,9 +36,9 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("../api", () => ({ api: {
-  desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), getSessionContext: vi.fn(), collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(),
+  desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), getSessionContext: vi.fn(), taskRead: vi.fn(),
   listProjectCards: vi.fn(), listWorkstreamCards: vi.fn(), getDefaultTool: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
-  listSkillCatalog: vi.fn(), listPackages: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(), mailboxList: vi.fn(), getOperationStatus: vi.fn(),
+  listSkillCatalog: vi.fn(), listPackages: vi.fn(),  getWorkstreamContextState: vi.fn(), mailboxList: vi.fn(), getOperationStatus: vi.fn(),
   getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), getProjectContextState: vi.fn(),
 } }));
 // 导航用例默认 运行工具 数据已预热，首次读取的等待由下面的独立用例覆盖。
@@ -74,20 +74,17 @@ beforeEach(() => {
   vi.mocked(api.listSkillCatalog).mockReset().mockResolvedValue({ resources: [], locations: [], warnings: [] });
   vi.mocked(api.listPackages).mockReset().mockResolvedValue({ packages: [], warnings: [] });
   vi.mocked(api.getDefaultTool).mockReset().mockResolvedValue(null);
-  vi.mocked(api.listTaskItems).mockReset().mockResolvedValue([]);
   vi.mocked(api.getWorkstreamContextState).mockReset().mockResolvedValue(null as never);
   vi.mocked(api.mailboxList).mockReset().mockResolvedValue({ items: [], unread: 0, total: 0, next_cursor: null });
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
   vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.getWorkspaceSettings).mockReset().mockResolvedValue({} as never);
   vi.mocked(api.getProjectContextState).mockReset().mockResolvedValue(null as never);
-  vi.mocked(api.collaborationRoomGet).mockReset().mockResolvedValue({ task_id: "task", title: "任务", room: null, run: null, members: [] });
-  vi.mocked(api.collaborationCandidates).mockReset().mockResolvedValue({ items: [], next_cursor: null });
   Object.values(removedTargets).forEach(ids => ids.clear());
   vi.mocked(listen).mockClear();
   sessionDetailCache.clear();
   sessionContextCache.clear();
-  projectDetailCache.clear(); workstreamDetailCache.clear(); skillDetailCache.clear();
+  projectDetailCache.clear(); taskOverview.clear(); skillDetailCache.clear();
   modulePreparation.mockReset();
   vi.mocked(api.getSessionDetail).mockReset();
   vi.mocked(api.getSessionContext).mockReset().mockImplementation(async session_id => ({
@@ -111,17 +108,15 @@ it("keeps the current page until AgentTool header prerequisites are ready", asyn
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("agent-tools");
 });
 
-it("prepares collaboration status before navigation and leaves candidate reads to the dialog", async () => {
-  workstreamDetailCache.set("task", { ctx: { workstream: { id: "task", title: "协作任务" } } } as never);
-  let finish!: (room: Awaited<ReturnType<typeof api.collaborationRoomGet>>) => void;
-  vi.mocked(api.collaborationRoomGet).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+it("prepares task detail before navigation and leaves candidate reads to the dialog", async () => {
+  let finish!: (room: Awaited<ReturnType<typeof api.taskRead>>) => void;
+  vi.mocked(api.taskRead).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   render(<AppShell />);
-  await act(async () => { pageNavigation.navigate!({ view: "workstream", workstreamId: "task", entry: "collaboration" }); });
+  await act(async () => { pageNavigation.navigate!({ view: "workstream", workstreamId: "task", entry: "documents" }); });
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
-  await act(async () => { finish({ task_id: "task", title: "协作任务", room: null, run: null, members: [] }); });
+  await act(async () => { finish({ task_id: "task", title: "协作任务", items: [], dispatches: [] }); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("workstream");
-  expect(api.collaborationCandidates).not.toHaveBeenCalled();
 });
 
 it("refreshes visible data when a CLI business operation completes", async () => {
@@ -340,7 +335,7 @@ it.each([
   { route: { view: "terminal", terminalId: "deleted", initialSessionId: "s" }, targets: { terminalIds: ["deleted"] }, replacement: { view: "session", sessionId: "s", initialTitle: "S", initialTool: "codex" }, section: "会话" },
 ] as const)("removes invalid $route.view routes from back/forward and section memory", async ({ route, targets, replacement, section }) => {
   if (route.view === "session") sessionDetailCache.set(route.sessionId, { session: { id: route.sessionId, title: route.initialTitle, agent: route.initialTool } } as never);
-  if (route.view === "workstream") workstreamDetailCache.set(route.workstreamId, { ctx: { workstream: { title: route.initialTitle } } } as never);
+  if (route.view === "workstream") taskOverview.set(route.workstreamId, { title: route.initialTitle } as never);
   if (route.view === "project") projectDetailCache.set(route.projectId, { project: { name: route.initialTitle } } as never);
   if (route.view === "skill") skillDetailCache.set(route.resourceId, {} as never);
   if (replacement.view === "session") sessionDetailCache.set(replacement.sessionId, { session: { id: replacement.sessionId, title: replacement.initialTitle, agent: replacement.initialTool } } as never);

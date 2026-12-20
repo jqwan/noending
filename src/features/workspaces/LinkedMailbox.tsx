@@ -60,9 +60,9 @@ export function LinkedMailbox(props: Props & {
     const total = page.total, unread = page.unread;
     for (let n = 1; ; n++) {
       for (const letter of page.items) {
-        const sender = source.sessions.find(s => s.id === letter.sender_session_id);
+        const sender = letter.origin==="local" && source.sessions.find(s => s.id === letter.sender_session_id);
         items.set(letter.id, { ...letter, recipient_session_id: id,
-          sender: sender && { title: sender.title, agent: sender.agent as AgentTool } });
+          sender: sender ? { title: sender.title, agent: sender.agent as AgentTool } : undefined });
       }
       if (n >= depth || page.next_cursor == null) break;
       page = await api.mailbox(id, page.next_cursor);

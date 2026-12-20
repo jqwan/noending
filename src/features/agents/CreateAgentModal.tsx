@@ -76,7 +76,7 @@ export default function CreateAgentModal({
             options={[{ value: "", label: "空模板" }, ...templates.map(item => ({ value: item.id, label: item.name }))]} />
           {templatesError && <ReadFailure message={templatesError} retry={retry} />}
           {!value && !templatesError && <span className="muted small">正在读取智能体模板…</span>}
-          {value && !templates.length && <span className="muted small">可在「团队与模板」中创建智能体模板。</span>}
+          {value && !templates.length && <span className="muted small">可在「智能体 → 智能体模板」中新建模板。</span>}
           {template?.documents.specialty && <span className="agent-card-duty small">职业专长　{template.documents.specialty}</span>}
           {!!documentNames.length && <span className="muted small">写入 {documentNames.join("、")}</span>}
           {template && !documentNames.length && !template.documents.specialty &&
@@ -84,6 +84,7 @@ export default function CreateAgentModal({
           {templateId && !template && <span className="muted small">此模板已移除，请重新选择。</span>}
         </div>
 
+        <p className="small muted">智能体可查阅全部普通项目的会话、摘要和任务，并读写普通项目目录。其他智能体的私人档案不开放。</p>
         <DialogActions>
           <button
             type="button"

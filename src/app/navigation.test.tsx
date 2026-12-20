@@ -5,10 +5,8 @@ import { prepareNavigation } from "./navigation";
 import { clearReadResources } from "../hooks/readResource";
 import { viewState } from "../hooks/useViewState";
 import { clearProjectCardsCache } from "../features/projects/projectCardsCache";
-import { clearWorkstreamDetailCache } from "../features/workstreams/workstreamDetailCache";
 import { clearProjectSummaryCache } from "../features/projects/projectSummaryCache";
 import { clearProjectDetailCache } from "../features/projects/projectDetailCache";
-import TargetAppointmentSection from "../features/teams/TargetAppointmentSection";
 import SessionSchedules from "../features/schedules/SessionSchedules";
 import AgentHeartbeats from "../features/agents/AgentHeartbeats";
 import SummaryDelegationStatus from "../features/sessions/SummaryDelegationStatus";
@@ -17,7 +15,7 @@ import ProjectsView from "../features/projects/ProjectsView";
 import WorkstreamDetailView from "../features/workstreams/WorkstreamDetailView";
 import SettingsView from "../features/settings/SettingsView";
 import PackagesView from "../features/packages/PackagesView";
-import TeamsRolesView from "../features/teams/TeamsRolesView";
+import TemplateBoard from "../features/agents/TemplateBoard";
 import { sessionContextCache, sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import SessionPermissionsSection from "../features/sessions/SessionPermissionsSection";
 import { DetailLayout, DetailPanelProvider } from "../components/DetailLayout";
@@ -30,47 +28,26 @@ vi.mock("../api", () => ({ api: {
   getProjectDetail: vi.fn(), getProjectContextState: vi.fn(), listAgentHeartbeats: vi.fn(), listSessionSchedules: vi.fn(),
   getSessionTerminalStates: vi.fn(), latestSummaryDelegation: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
   getToolStatus: vi.fn(), listIngestSources: vi.fn(), getIngestionStatus: vi.fn(), getSessionCountsByTool: vi.fn(), getToolLatestActivities: vi.fn(),
-  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), getWorkstreamContext: vi.fn(), taskSpaceRead: vi.fn(), listTaskItems: vi.fn(), getWorkstreamContextState: vi.fn(),
-  collaborationRoomGet: vi.fn(), collaborationCandidates: vi.fn(), getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
-  listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listTeams: vi.fn(), listTeamAgents: vi.fn(), listAgentBoardProfiles: vi.fn(),
+  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(), getWorkstreamContextState: vi.fn(),
+  getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
+  listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listAgentBoardProfiles: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
 const task = { id: "task", title: "统一首屏加载", description: "目标：稳定首屏。\n现状：已接入公共导航。", visibility: "normal" as const, created_at: "2026-11-08", updated_at: "2026-11-08" };
 
 beforeEach(() => {
-  cleanup(); vi.resetAllMocks(); clearReadResources(); clearProjectCardsCache(); clearWorkstreamDetailCache(); clearProjectSummaryCache(); viewState.clear(); localStorage.clear();
+  cleanup(); vi.resetAllMocks(); clearReadResources(); clearProjectCardsCache(); clearProjectSummaryCache(); viewState.clear(); localStorage.clear();
   sessionDetailCache.clear(); sessionContextCache.clear(); clearProjectDetailCache(); clearAgentToolsCache();
   vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
-  vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listSessionSchedules).mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
   setPackageCatalogCache(null);
   vi.mocked(api.getDefaultTool).mockResolvedValue(null);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
-  vi.mocked(api.listTeamAgents).mockResolvedValue([]);
   vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
-  vi.mocked(api.getWorkstreamContext).mockResolvedValue({ workstream: task, projects: [] });
-  vi.mocked(api.collaborationRoomGet).mockResolvedValue({ task_id: "task", title: task.title, room: null, run: null, members: [] });
-  vi.mocked(api.collaborationCandidates).mockResolvedValue({ items: [], next_cursor: null });
-  vi.mocked(api.listTaskItems).mockResolvedValue([{ id: "work", task_id: "task", revision: 1, title: "接入公共加载流程", description: "", details: [], created_at: "2026-11-08", updated_at: "2026-11-08" }]);
+  vi.mocked(api.taskRead).mockResolvedValue({...task,projects:[],status:"active",can_manage:true,items:[{id:"one",title:"接入公共加载流程",status:"pending"}],dispatches:[],activities:[]});
   vi.mocked(api.getWorkstreamContextState).mockResolvedValue({ summary: { items: [{ id: "summary", title: "首屏约定", description: "先预备，再切换。", details: [] }] } } as never);
-});
-
-it.each(["project", "workstream", "collaboration"])("prepares assigned names before the first %s frame", async page => {
-  const kind = page === "project" ? "project_lead" : "task_lead";
-  vi.mocked(api.getProjectDetail).mockResolvedValue({ project: { id: "target", name: "项目" } } as never);
-  vi.mocked(api.listTeams).mockResolvedValue({ teams: [{ positions: [
-    { id: "role", target_id: "target", kind, name: "负责审核", members: ["agent-id"], description: "", prompt: "" },
-  ] }] } as never);
-  vi.mocked(api.listTeamAgents).mockResolvedValue([{ id: "agent-id", name: "审核员" }] as never);
-  await prepareNavigation(page === "project" ? { view: "project", projectId: "target" }
-    : { view: "workstream", workstreamId: "target", entry: page === "collaboration" ? "collaboration" : undefined });
-  vi.mocked(api.listTeams).mockImplementation(pending);
-  vi.mocked(api.listTeamAgents).mockImplementation(pending);
-  render(<TargetAppointmentSection kind={kind} targetId="target" navigate={vi.fn()} />);
-  expect(screen.getByText("审核员")).toBeTruthy();
-  expect(screen.queryByText("agent-id")).toBeNull();
 });
 
 it("prepares agent heartbeats without reading unrelated project seats or blocking on terminal availability", async () => {
@@ -79,11 +56,11 @@ it("prepares agent heartbeats without reading unrelated project seats or blockin
   vi.mocked(api.getSessionTerminalStates).mockImplementation(pending);
   vi.mocked(api.listAgentHeartbeats).mockResolvedValue([]);
   await prepareNavigation({ view: "project", projectId: "p", entry: "agent" });
-  expect(api.listTeams).not.toHaveBeenCalled();
   expect(api.getSessionTerminalStates).toHaveBeenCalledWith(["s"]);
   vi.mocked(api.listAgentHeartbeats).mockImplementation(pending);
   render(<AgentHeartbeats agentId="iris" archived={false} sessions={[]} />);
   expect(screen.getByText("尚未设置心跳。")).toBeTruthy();
+  await act(async () => {});
 });
 
 it.each(["session", "terminal"])("prepares %s schedules and preserves the first available action", async page => {
@@ -105,7 +82,6 @@ it("keeps hidden panels and non-terminal sessions out of first-frame preparation
   await prepareNavigation({ view: "project", projectId: "p" });
   await prepareNavigation({ view: "session", sessionId: "s" });
   await prepareNavigation({ view: "terminal", terminalId: "t", initialSessionId: "reading" });
-  expect(api.listTeams).not.toHaveBeenCalled();
   expect(api.listSessionSchedules).not.toHaveBeenCalled();
 });
 
@@ -144,7 +120,7 @@ it("renders expanded permissions on the first frame of each session while refres
     if (reads.has(id)) return pending();
     reads.add(id);
     return { session_id: id, agent_id: "agent-" + id, project_id: null, history_scope: "self",
-      project_name: null, task_execution: true, positions: [] };
+      project_name: null, file_scope: "none", task_scope: "none", can_dispatch:false, can_edit_documents:false, managed_task_ids:[], mailbox_scope:"self" };
   });
   for (const entry of [undefined, "conversation"] as const) {
     const sessionId = entry ?? "overview";
@@ -162,7 +138,7 @@ it("allows navigation and retries when the initial permission read fails", async
   viewState.set("details.session.sections.session-permissions", true);
   vi.mocked(api.getSessionDetail).mockResolvedValue({ session: { id: "retry", agent: "codex" } } as never);
   vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("暂不可用")).mockResolvedValue({
-    session_id: "retry", agent_id: "recovered", project_id: null, history_scope: "self", project_name: null, task_execution: true, positions: [],
+    session_id: "retry", agent_id: "recovered", project_id: null, history_scope: "self", project_name: null, file_scope: "none", task_scope: "none", can_dispatch:false, can_edit_documents:false, managed_task_ids:[], mailbox_scope:"self",
   });
   await prepareNavigation({ view: "session", sessionId: "retry" });
   expect(api.getSessionPermissions).toHaveBeenCalledTimes(1);
@@ -224,58 +200,53 @@ it("renders a cold project board with real content on its first commit while bac
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
 });
 
-it("prepares the agent template board without reading inactive team tabs", async () => {
+it("prepares the agent template board without reading inactive tabs", async () => {
   vi.mocked(api.listAgentTemplates).mockResolvedValue({
     templates: [{ id: "template", revision: "version", name: "通用审阅",
       documents: { agents: null, soul: null, heartbeat: null, user: null } }],
     unreadable_templates: [],
   });
-  await prepareNavigation({ view: "team-roles", tab: "agent-templates" });
-  expect(api.listTeams).not.toHaveBeenCalled();
-  expect(api.listTeamAgents).not.toHaveBeenCalled();
+  await prepareNavigation({ view: "templates", tab: "agent-templates" });
   expect(api.listScheduleTemplates).not.toHaveBeenCalled();
   vi.mocked(api.listAgentTemplates).mockImplementation(pending);
-  render(<TeamsRolesView tab="agent-templates" navigate={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "团队与模板" })).toBeTruthy();
+  render(<TemplateBoard tab="agent-templates" navigate={vi.fn()} />);
+  expect(screen.getByRole("heading", { name: "智能体模板" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "通用审阅" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
 });
 
-it("preloads instruction templates under the team board without reading tasks or other tabs", async () => {
+it("preloads instruction templates under the template board without reading tasks or other tabs", async () => {
   vi.mocked(api.listScheduleTemplates).mockResolvedValue([
     { id: "template", definition: { name: "每日回顾", description: "整理今天的进展", frequency: { kind: "daily", time: "17:00" } } },
   ]);
-  await prepareNavigation({ view: "team-roles", tab: "schedule-templates" });
-  expect(api.listTeams).not.toHaveBeenCalled();
+  await prepareNavigation({ view: "templates", tab: "schedule-templates" });
   expect(api.listAgentTemplates).not.toHaveBeenCalled();
   expect(api.listWorkstreamCards).not.toHaveBeenCalled();
   vi.mocked(api.listScheduleTemplates).mockImplementation(pending);
-  render(<TeamsRolesView tab="schedule-templates" navigate={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
+  render(<TemplateBoard tab="schedule-templates" navigate={vi.fn()} />);
+  expect(screen.getByRole("heading", { name: "指令模板" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "每日回顾" })).toBeTruthy();
 });
 
-it("prepares task items, summary controls and the collaboration status for the first task detail frame", async () => {
+it("prepares task items, summary controls and the current status for the first task detail frame", async () => {
   await prepareNavigation({ view: "workstream", workstreamId: "task" });
-  vi.mocked(api.getWorkstreamContext).mockImplementation(pending);
-  vi.mocked(api.listTaskItems).mockImplementation(pending);
+  vi.mocked(api.taskRead).mockImplementation(pending);
   vi.mocked(api.getWorkstreamContextState).mockImplementation(pending);
-  vi.mocked(api.collaborationRoomGet).mockImplementation(pending);
   render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "接入公共加载流程" })).toBeTruthy();
+  expect(screen.getByText("接入公共加载流程")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "首屏约定" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "复制摘要" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "新增事项" })).toHaveProperty("disabled", false);
-  expect(screen.getByRole("group", { name: "本次协作" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "新建事项" })).toHaveProperty("disabled", false);
+  await act(async () => {});
 });
 
 it("keeps auxiliary read failures recoverable inside the destination rather than preventing navigation", async () => {
   vi.mocked(api.getWorkstreamContextState).mockRejectedValue(new Error("摘要暂不可读"));
   await expect(prepareNavigation({ view: "workstream", workstreamId: "task" })).resolves.toMatchObject({ view: "workstream", workstreamId: "task" });
   render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "任务描述" })).toBeTruthy();
+  expect(screen.getByText("需求与验收标准")).toBeTruthy();
   const retry = await screen.findByRole("button", { name: "重试读取" });
-  expect(screen.getByRole("heading", { name: "接入公共加载流程" })).toBeTruthy();
+  expect(screen.getByText("接入公共加载流程")).toBeTruthy();
   vi.mocked(api.getWorkstreamContextState).mockResolvedValue({ summary: { items: [{ id: "summary", title: "恢复读取的摘要", description: "", details: [] }] } } as never);
   fireEvent.click(retry);
   await screen.findByRole("heading", { name: "恢复读取的摘要" });

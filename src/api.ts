@@ -14,9 +14,12 @@ import type {
   Session, SessionListItem, SessionContextView, SessionDetail, SessionPermissions,
   SessionMessageMark, SessionMessageWindow, TurnIntermediates,
   SessionUpdateOutcome,
-  Workstream, WorkstreamCardData, WorkstreamContext, WorkstreamContextView,
+  WorkstreamCardData, WorkstreamContextView,
   WorkstreamUpdateOutcome,
 } from "./types";
+
+export type TaskWrite = "task_create" | "task_update" | "task_transfer" | "task_close"
+  | "item_create" | "item_update" | "item_review" | "document_save" | "document_restore";
 
 export const api = {
   getOperationStatus: () => invoke<import("./types").OperationStatus[]>("get_operation_status"),
@@ -105,9 +108,21 @@ export const api = {
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */
   openContextExtractionLogs: () => invoke<void>("open_context_extraction_logs"),
-  listWorkstreamCards: () => invoke<WorkstreamCardData[]>("list_workstream_cards"),
-  createWorkstream: (title: string, description: string, projectIds: string[] = []) =>
-    invoke<Workstream>("create_workstream", { title, description, projectIds }),
+  taskRead: <T,>(name: "task_get" | "task_list" | "document_list" | "document_get" | "dispatch_get", args: Record<string, unknown>) =>
+    invoke<T>("task_read", {name, args}),
+  taskWrite: (name: TaskWrite, args: Record<string, unknown>, requestId: string) =>
+    invoke<{id?: string; task_id?: string; version?: number}>("task_write", {name, args, requestId}),
+  async listWorkstreamCards(): Promise<WorkstreamCardData[]> {
+    const rows: WorkstreamCardData[] = [];
+    let after: string | number | undefined;
+    do {
+      const page = await api.taskRead<{items:WorkstreamCardData[]; next_cursor?: string | number}>("task_list", {after, limit:100});
+      rows.push(...page.items.map(t=>({...t,last_activity_at:t.updated_at})));
+      if (after != null && after === page.next_cursor) throw new Error("任务列表游标未前进");
+      after = page.next_cursor;
+    } while (after != null);
+    return rows;
+  },
   /** 路径选择器的只读预览：这个字符串若作为工作路径会怎样、会投到哪个 Project。
    *  仅供建议——真正决定发生在 create 时。 */
   probeWorkspacePath: (path: string) =>
@@ -116,23 +131,12 @@ export const api = {
    *  recent activity. Pure reads. */
   listRecentWorkspacePaths: (limit = 8) =>
     invoke<RecentWorkspacePath[]>("list_recent_workspace_paths", { limit }),
-  updateWorkstream: (workstream: Workstream, projectIds?: string[]) =>
-    invoke<void>("update_workstream", { workstream, projectIds }),
-  setWorkstreamProjects: (workstreamId: string,projectIds: string[]) =>
-    invoke<void>("set_workstream_projects",{workstreamId,projectIds}),
-  /** Archive blocks new sessions and preserves task data. */
-  archiveWorkstream: (workstreamId: string) =>
-    invoke<Workstream>("archive_workstream", { workstreamId }),
-  restoreWorkstream: (workstreamId: string) =>
-    invoke<Workstream>("restore_workstream", { workstreamId }),
   /** Only reachable for an archived Workstream; Sessions survive it. */
   deleteWorkstreamPermanently: async (workstreamId: string) => {
     await invoke<void>("delete_workstream_permanently", { workstreamId });
     invalidateTargets({ workstreamIds: [workstreamId], replacement: { view: "workstreams", scope: "archived" } });
   },
 
-  getWorkstreamContext: (workstreamId: string) =>
-    invoke<WorkstreamContext>("get_workstream_context", { workstreamId }),
   listSessions: (projectId?: string, agent?: AgentTool, scope?: "unarchived" | "archived" | "all", limit?: number) =>
     invoke<SessionListItem[]>("list_sessions", {
       projectId: projectId ?? null,
@@ -207,18 +211,6 @@ export const api = {
   /** Session 摘要 + 待更新状态。纯读取，不摄入、不调用模型。 */
   getSessionContext: (sessionId: string) =>
     invoke<SessionContextView>("get_session_context", { sessionId }),
-  /** Workstream 当前 Context + revision + 待更新状态。纯读取。 */
-  taskSpaceRead: <T,>(taskId: string, query: Record<string, unknown>) =>
-    invoke<T>("task_space_read", { taskId, query }),
-  taskSpaceWrite: (taskId: string, action: Record<string, unknown>, requestId: string) =>
-    invoke<{id?: string; version?: number; activity_id?: number; notification?: "sent" | "no_contact" | "unavailable"}>("task_space_write", { taskId, action, requestId }),
-  listTaskItems: (taskId: string) => invoke<import("./types").TaskItem[]>("list_task_items", { taskId }),
-  createTaskItem: (taskId: string, content: import("./types").TaskItemCreate) =>
-    invoke<import("./types").TaskItem>("create_task_item", { taskId, content }),
-  updateTaskItem: (taskId: string, itemId: string, revision: number, patch: import("./types").TaskItemPatch) =>
-    invoke<import("./types").TaskItem>("update_task_item", { taskId, itemId, revision, patch }),
-  deleteTaskItem: (taskId: string, itemId: string, revision: number) =>
-    invoke<void>("delete_task_item", { taskId, itemId, revision }),
   getWorkstreamContextState: (workstreamId: string) =>
     invoke<WorkstreamContextView>("get_workstream_context_state", { workstreamId }),
   /** 当前摘要与增量消息整合，最多启动一次 AgentTool。 */
@@ -299,46 +291,14 @@ export const api = {
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
-  sendSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string, mode: "update" | "regenerate", recipient: string) =>
-    invoke<void>("send_summary_delegation", { kind, target, mode, recipient }),
+  sendSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string, mode: "update" | "regenerate", recipient: string, requestId: string) =>
+    invoke<void>("send_summary_delegation", { kind, target, mode, recipient, requestId }),
   latestSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string) =>
     invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { kind, target }),
-  mailboxSend: (session: string, body: string, expectedAgentId?: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, expectedAgentId }),
+  mailboxSend: (session: string, body: string, requestId:string, expectedAgentId?: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId, expectedAgentId }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
-  // 协作室：读取不隐式创建房间；首次开启前 room=null。
-  collaborationRoomGet: (taskId: string) =>
-    invoke<import("./types").CollaborationRoomView>("collaboration_room_get", { taskId }),
-  collaborationCandidates: (taskId: string, cursor: string | null = null, limit = 20, projectId: string | null = null, query: string | null = null, agentId: string | null = null) =>
-    invoke<import("./types").CollaborationCandidatePage>("collaboration_candidates", { taskId, cursor, limit, projectId, query, agentId }),
-  collaborationRoomStart: (
-    taskId: string,
-    members: import("./types").CollaborationStartedMember[],
-    expectedRevision: number,
-    requestId: string,
-    coordinatorSessionId: string | null = null,
-    initialMessage: string | null = null,
-  ) => invoke<import("./types").CollaborationRoomView>("collaboration_room_start", {
-    taskId, members, coordinatorSessionId, expectedRevision, initialMessage, requestId,
-  }),
-  collaborationRoomStop: (roomId: string, runId: string, expectedRevision: number, requestId: string) =>
-    invoke<import("./types").CollaborationRoomView>("collaboration_room_stop", { roomId, runId, expectedRevision, requestId }),
-  collaborationRoomCoordinator: (
-    roomId: string,
-    runId: string,
-    sessionId: string | null,
-    expectedRevision: number,
-    requestId: string,
-  ) => invoke<import("./types").CollaborationRoomView>("collaboration_room_coordinator", {
-    roomId, runId, sessionId, expectedRevision, requestId,
-  }),
-  collaborationRoomSend: (roomId: string, runId: string, body: string, requestId: string) =>
-    invoke<import("./types").CollaborationMessage>("collaboration_room_send", { roomId, runId, body, requestId }),
-  collaborationMemberWake: (roomId: string, runId: string, sessionId: string, requestId: string) =>
-    invoke<import("./types").CollaborationMemberState>("collaboration_member_wake", { roomId, runId, sessionId, requestId }),
-  collaborationRoomMessages: (roomId: string, runId: string | null = null, cursor: string | null = null, limit = 30) =>
-    invoke<import("./types").CollaborationMessagePage>("collaboration_room_messages", { roomId, runId, cursor, limit }),
   terminalCacheImage: (terminalId: string, image: { mime: string; data_base64: string }) =>
     invoke<string>("terminal_cache_image", { terminalId, image }),
   terminalAcknowledgeOutput: (terminalId: string, offset: number, consumerId: string) =>
@@ -411,12 +371,7 @@ export const api = {
     invoke<import("./types").AgentTemplate>("save_agent_template", { input, version: version ?? null }),
   deleteAgentTemplate: (version: import("./types").AgentTemplateVersion) =>
     invoke<void>("delete_agent_template", { version }),
-  listTeams: () => invoke<import("./types").TeamCatalog>("list_teams"),
   listAgentBoardProfiles: () => invoke<import("./types").AgentBoardProfile[]>("list_agent_board_profiles"),
-  listTeamAgents: () => invoke<import("./types").TeamAgent[]>("list_team_agents"),
-  getTeam: (id: string) => invoke<import("./types").Team | null>("get_team", { id }),
-  changeTeam: (version: import("./types").RoleVersion, edit: import("./types").TeamEdit) =>
-    invoke<import("./types").Team>("change_team", { version, edit }),
 };
 
 export type { AgentTool };

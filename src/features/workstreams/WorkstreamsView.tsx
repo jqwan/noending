@@ -36,6 +36,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const { cards, refresh, loadError } = useWorkstreamCards();
   const [query, setQuery] = useViewState("workstreams.query", "");
   const [sort, setSort] = useViewPreference<SortKey>("workstreams.sort", "recent", preferenceValues("recent", "created", "name"));
+  const [owner,setOwner] = useViewState("tasks.owner","all");
   const [status, setStatus] = useViewState("workstreams.status", "all");
   const [projectId, setProjectId] = useViewState("workstreams.projectId", "all");
   const [viewMode, setViewMode] = useViewPreference<"cards" | "list">("workstreams.viewMode", "cards", preferenceValues("cards", "list"));
@@ -63,16 +64,20 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     return [...projects.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-Hans"));
   }, [cards, archivedMode, remoteProjects]);
 
-  const filtersActive =
+  const directory = useLinkedItems("workstream");
+  const owners = new Map<string,string>();
+  for (const task of cards ?? []) if (task.owner_agent_id) owners.set(task.owner_agent_id, task.owner_name || task.owner_agent_id);
+  for (const item of directory) if (item.task?.owner_agent_id) owners.set(JSON.stringify([item.route.origin,item.task.owner_agent_id]), (item.task.owner_name || item.task.owner_agent_id)+" · "+item.name);
+  const filtersActive = owner !== "all" ||
     query.trim() !== "" || status !== "all" || projectId !== "all";
 
   const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
-      .filter(c => status === "all" || c.status === status)
-      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status]);
-  const directory = useLinkedItems("workstream");
+      .filter(c => (owner==="all" || owner===(c.owner_agent_id || "none")) && (status==="blocked" || status==="review" ? !!c.counts?.[status] : status==="all" || c.status===status))
+      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status, owner]);
   const linked = archivedMode ? [] : directory.filter(item =>
     (projectId === "all" || (projectId === "none" ? item.projects?.length === 0 : item.projects?.includes(projectId))) &&
-    (status === "all" || item.status === status) && matchesLinked(item, query));
+    (owner==="all" || owner===(item.task?.owner_agent_id ? JSON.stringify([item.route.origin,item.task.owner_agent_id]) : "none")) &&
+    (status==="blocked" || status==="review" ? !!item.task?.counts?.[status] : status === "all" || item.status === status) && matchesLinked(item, query));
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("workstream", query, cards, candidateIds);
   const list = useMemo(() => {
@@ -88,7 +93,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     if (taskActionId) return;
     setTaskActionId(task.id);
     try {
-      await api.archiveWorkstream(task.id);
+      await api.taskWrite("task_update",{task_id:task.id,version:task.version,visibility:"archived"},crypto.randomUUID());
       showToast(`已归档「${task.title}」`);
       refresh();
     } catch (e) { showToast(`归档失败：${String(e)}`); }
@@ -124,7 +129,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     if (taskActionId) return;
     setTaskActionId(task.id);
     try {
-      await api.restoreWorkstream(task.id);
+      await api.taskWrite("task_update",{task_id:task.id,version:task.version,visibility:"normal"},crypto.randomUUID());
       showToast(`已恢复「${task.title}」`);
       refresh();
     } catch (e) {
@@ -153,6 +158,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const clearFilters = () => {
     setQuery("");
     setProjectId("all");
+    setOwner("all");
     setStatus("all");
   };
 
@@ -218,7 +224,12 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
               <div className="ws-control">
                 <span className="muted small">状态</span>
                 <CustomSelect value={status} onChange={setStatus} ariaLabel="筛选状态"
-                  options={[{ value: "all", label: "全部状态" }, ...options(taskStatus)]} />
+                  options={[{ value: "all", label: "全部状态" }, ...options(taskStatus),{value:"blocked",label:"受阻"},{value:"review",label:"待验收"}]} />
+              </div>
+              <div className="ws-control">
+                <span className="muted small">负责人</span>
+                <CustomSelect value={owner} onChange={setOwner} ariaLabel="筛选负责人"
+                  options={[{value:"all",label:"全部"},{value:"none",label:"无负责人"},...[...owners].map(([value,label])=>({value,label}))]} />
               </div>
               <div className="ws-control">
                 <span className="muted small">排序</span>
@@ -354,7 +365,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
         <Modal title="永久删除这项任务？" onClose={() => { if (!taskActionId) setPurgeTarget(null); }}>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>不可撤销</div>
           <p style={{ margin: "0 0 12px", maxWidth: "72ch" }}>
-            确定要永久删除 <b>{purgeTarget.title}</b> 吗？任务本身、项目关联、事项、活动记录、文档及所有版本、协作数据会被删除，会话及其历史会保留。
+            确定要永久删除 <b>{purgeTarget.title}</b> 吗？任务本身、项目关联、事项、活动记录、文档及所有版本、调度记录会被删除，会话及其历史会保留。
           </p>
           <DialogActions>
             <button className="btn" onClick={() => setPurgeTarget(null)} disabled={Boolean(taskActionId)}>取消</button>
@@ -374,7 +385,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
             确定要永久删除已归档的 <b>{archivedTasks.length} 个任务</b> 吗？
           </p>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>
-            此操作不可撤销，任务、项目关联、事项、活动记录、文档及所有版本、协作室和摘要将被删除。
+            此操作不可撤销，任务、项目关联、事项、活动记录、文档及所有版本、调度记录和摘要将被删除。
           </div>
           <p className="small" style={{ margin: "0 0 14px", maxWidth: "72ch" }}>
             工作路径、项目、会话及会话事件历史会保留。某个任务删除失败时，其他任务仍会继续处理，失败的任务会留在已归档。

@@ -1,3 +1,4 @@
+import MailId from "../../components/MailId";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import { AGENT_TOOL_LABELS, type WorkspaceContact, type WorkspaceMailbox, type WorkspaceQueued, type WorkspaceReceipt } from "../../types";
@@ -118,7 +119,7 @@ export function WorkspaceReceipts() {
         {sent.map(item => <DetailListRow key={item.message_id} icon={<Icon name="inbox" />}
           title={<bdi>{item.workspace} · {sessionDisplayTitle(item.title)}</bdi>}
           titleHint={`${item.workspace} · ${sessionDisplayTitle(item.title)}\n${item.address}\n${item.message_id}`}
-          description={`${formatDateTime(item.created_at)} · ${item.message_id}`}
+          description={<>{formatDateTime(item.created_at)} · <MailId id={item.message_id} label="投递信件 ID"/></>}
           meta={<span className={`badge${item.status === "rejected" ? " warn" : item.status === "read" ? " success" : ""}`}>{statuses[item.status]}</span>} />)}
       </DetailList> : <p className="small muted">暂无可显示的投递记录。</p>}
     </Modal>}

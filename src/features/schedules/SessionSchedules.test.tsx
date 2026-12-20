@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SessionSchedules from "./SessionSchedules";
-import TeamsRolesView from "../teams/TeamsRolesView";
+import TemplateBoard from "../agents/TemplateBoard";
 import Router, { prepareRouteModule } from "../../app/Router";
 import { viewState } from "../../hooks/useViewState";
 import { api } from "../../api";
@@ -142,7 +142,7 @@ it("toggles an instruction before its delete button without opening the editor",
 it("sets a custom monthly template with visual controls and previews it before saving", async () => {
   vi.mocked(api.previewSchedule).mockRejectedValueOnce("无法识别规则").mockResolvedValue(2000000000);
   const navigate = vi.fn();
-  const board = render(<TeamsRolesView tab="schedule-templates" navigate={navigate} />);
+  const board = render(<TemplateBoard tab="schedule-templates" navigate={navigate} />);
   fireEvent.click(await screen.findByRole("button", { name: "NoEnding 心跳" }));
   const route = { view: "schedule-template", templateId: "template", initialTitle: draft.name } as const;
   expect(navigate).toHaveBeenCalledWith(route);
@@ -247,7 +247,7 @@ it("filters templates by frequency and supports name sorting in list view", asyn
     { id: "a", definition: { ...draft, name: "Alpha" } },
     { id: "once", definition: { ...draft, name: "Alpha once", frequency: { kind: "once", at: 2000000000 } } },
   ]);
-  render(<TeamsRolesView tab="schedule-templates" navigate={vi.fn()} />);
+  render(<TemplateBoard tab="schedule-templates" navigate={vi.fn()} />);
   await screen.findByRole("button", { name: "Zulu" });
   fireEvent.click(screen.getByRole("button", { name: /触发方式/ }));
   fireEvent.click(screen.getByRole("option", { name: "固定间隔" }));

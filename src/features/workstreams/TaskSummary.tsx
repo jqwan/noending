@@ -10,8 +10,8 @@ import { refreshOperationStatus, useOperationState } from "../../hooks/useOperat
 import SummaryContent, { summaryMarkdown, SummaryControls, useSummaryExpansion } from "../sessions/SummaryContent";
 import { taskSummaryResource } from "../workstreams/taskResources";
 
-/** 任务详情展示协作摘要，阅读和折叠不改变成员的消息阅读位置。 */
-export default function CollaborationSummary({ taskId }: { taskId: string }) {
+/** 任务详情展示任务摘要。 */
+export default function TaskSummary({ taskId }: { taskId: string }) {
   const view = taskSummaryResource.useValue(taskId);
   const [busy, setBusy] = useState<"update" | "regenerate" | null>(null);
   const [error, setError] = useState<ReturnType<typeof contextUpdateErrorDetails> | null>(null);
@@ -31,14 +31,14 @@ export default function CollaborationSummary({ taskId }: { taskId: string }) {
     try {
       const out = await (regenerate ? api.regenerateWorkstreamContext(taskId) : api.updateWorkstreamContext(taskId));
       if (!live.current) return;
-      showToast(out.status === "no_change" ? "摘要无变化" : out.status === "skipped" ? "没有新的摘要内容" : "已更新协作摘要");
+      showToast(out.status === "no_change" ? "摘要无变化" : out.status === "skipped" ? "没有新的摘要内容" : "已更新任务摘要");
       refresh();
     } catch (e) { if (live.current) setError(contextUpdateErrorDetails(e)); }
     finally { await refreshOperationStatus(true); busyRef.current = false; if (live.current) setBusy(null); }
   };
   const disabled = !view || busy !== null || operation.busy || operation.checking;
-  return <DetailSection sectionId="summary" label="协作摘要" className="collaboration-summary" title={<>
-      <Icon name="spark" /><span>协作摘要{view?.summary ? `（${view.summary.items.length}）` : ""}</span>
+  return <DetailSection sectionId="summary" label="任务摘要" className="task-summary" title={<>
+      <Icon name="spark" /><span>任务摘要{view?.summary ? `（${view.summary.items.length}）` : ""}</span>
 
     </>} actions={<>
       <SummaryControls expansion={expansion} />
@@ -49,13 +49,13 @@ export default function CollaborationSummary({ taskId }: { taskId: string }) {
         disabled={disabled} statusError={operation.error} busy={busy} running={operation.busy} onBackground={update} />
     </>} status={<>
       <SummaryDelegationStatus key={taskId} kind="task" id={taskId} onSaved={refresh} />
-      {view?.pending_messages ? <p className="muted small" role="status">有 {view.pending_messages} 条协作消息待整理</p> : null}
+      {view?.pending_messages ? <p className="muted small" role="status">有 {view.pending_messages} 条任务动态待整理</p> : null}
       {error && <div role="alert"><p>{error.message}</p><button type="button" className="btn small ghost" onClick={() => { setError(null); refresh(); }}>重试读取</button><button type="button" className="btn small ghost" onClick={async () => { await copyToClipboard(contextUpdateErrorCopyText(error)); }}>复制错误详情</button></div>}
     </>}>
 
 
-      {view?.summary ? <DetailContent label="协作摘要内容" className="md-body"><SummaryContent expansion={expansion}>{view.summary}</SummaryContent></DetailContent>
-        : view ? <p className="detail-empty">尚无协作摘要；有协作消息后可提取。</p>
+      {view?.summary ? <DetailContent label="任务摘要内容" className="md-body"><SummaryContent expansion={expansion}>{view.summary}</SummaryContent></DetailContent>
+        : view ? <p className="detail-empty">尚无任务摘要。</p>
         : !error && <DetailLoading>正在读取摘要…</DetailLoading>}
       {view?.updated_at && <p className="muted small" title={view.updated_at}>更新于 {timeAgo(view.updated_at)}</p>}
 

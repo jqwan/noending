@@ -160,7 +160,7 @@ it("searches only this session from its header and opens the original unread mai
   vi.mocked(api.searchSessionMailbox).mockResolvedValue({ items: [
     { id: "old-mail", session_id: "me", title: "用户", timestamp: "2026-11-20T12:00:00Z", snippet: "「交接」…" },
   ], has_more: false });
-  vi.mocked(api.getSessionMailboxMessage).mockResolvedValue({ id: "old-mail", recipient_session_id: "me", sender_session_id: null,
+  vi.mocked(api.getSessionMailboxMessage).mockResolvedValue({ id: "old-mail", origin: "user", recipient_session_id: "me", sender_session_id: null,
     body: "交接内容的全文", created_at: "2026-11-20T12:00:00Z", read_at: null, revision: 0 });
   await renderConversation();
   const trigger = screen.getByRole("button", { name: "搜索当前会话" });

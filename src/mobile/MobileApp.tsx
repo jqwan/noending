@@ -1,3 +1,5 @@
+import MailId from "../components/MailId";
+import {itemRank,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -108,8 +110,16 @@ function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (
 }
 function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
   const { data, error } = useRead(() => api.tasks(), epoch, onError);
+  const [filter,setFilter] = useState("");
+  const shown = data?.filter(t => !filter || (filter==="unowned" ? !t.owner_agent_id :
+    filter==="blocked" || filter==="review" ? !!t.counts?.[filter] : t.status===filter));
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
-    {data?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
+    {!!data?.length && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选任务">
+      {[["","全部"],["blocked","受阻"],["review","待验收"],["unowned","无负责人"]].map(([key,label])=>
+        <button className="btn ghost small" key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</button>)}
+    </div>}
+    {!!data?.length && !shown?.length && <EmptyState title="没有符合条件的任务"/>}
+    {shown?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
 }
 function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewProps & { memory: WorkspaceMemory; files?: boolean; id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
@@ -128,14 +138,10 @@ function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewPro
     </>}
   </>;
 }
-const stages: Record<string, string> = {
-  pending: "待开始", active: "进行中", paused: "已暂停", completed: "已完成",
-  cancelled: "已取消", blocked: "受阻", review: "待验收",
-};
-function taskCaption({ description, flow }: Task) {
-  if (!flow) return description;
+function taskCaption(flow: Task) {
+  if (!flow.counts) return flow.description;
   const { total, completed, blocked, review } = flow.counts;
-  return [stages[flow.status], total && `${completed}/${total} 完成`, blocked && `${blocked} 受阻`, review && `${review} 待验收`]
+  return [flow.owner_name || "无负责人", flow.status && taskStatus[flow.status], total && `${completed}/${total} 完成`, blocked && `${blocked} 受阻`, review && `${review} 待验收`]
     .filter(Boolean).join(" · ");
 }
 
@@ -149,36 +155,36 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
   const [filter, setFilter] = useState("");
   const [opened, setOpened] = useState("");
   if (!data || error) return <Loading loaded={false} error={error} />;
-  const shown = data.items.filter(i => !filter || i.status === filter);
+  const shown = data.items.filter(i => !filter || i.status === filter).sort((a,b)=>itemRank(a)-itemRank(b));
   return <>
     <h2 className="mobile-detail-heading">{data.title}</h2>
-    {data.status && <p className="mobile-list-caption">{[stages[data.status],
+    {data.status && <p className="mobile-list-caption">{[taskStatus[data.status], data.owner_name || "无负责人",
       data.priority === "urgent" ? "紧急" : data.priority === "high" ? "高优先级" : "",
       data.due_at && `截止 ${taskDate(data.due_at)}`].filter(Boolean).join(" · ")}</p>}
-    {data.description.length + (data.criteria?.length ?? 0) > 140
-      ? <details className="mobile-document"><summary>说明与验收标准</summary>
-          {data.description}{data.criteria && <p>验收标准 · {data.criteria}</p>}
-        </details>
-      : <article className="mobile-document">{data.description || "暂无说明"}
-          {data.criteria && <p>验收标准 · {data.criteria}</p>}
-        </article>}
+    {data.goal && <p className="mobile-document">{data.goal}</p>}
+    {data.conclusion && <p className="mobile-document">交付结论 · {data.conclusion}</p>}
+    <details className="mobile-document"><summary>说明与验收标准</summary>
+      {data.lead_session_id && <p>负责会话 · {data.lead_session_id}</p>}
+      {data.description}{data.scope && <p>范围 · {data.scope}</p>}{data.criteria && <p>验收标准 · {data.criteria}</p>}
+    </details>
     {!data.counts && <h3>任务事项 · {data.items.length}</h3>}
     {data.counts && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选事项">
       {([["", "全部", data.counts.total], ["blocked", "受阻", data.counts.blocked], ["review", "待验收", data.counts.review]] as const)
         .map(([key, name, count]) => <button className="btn ghost small" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
     </div>}
     {shown.map(item => <article className="mobile-document" key={item.id}>
-      {item.status && <div className="mobile-task-meta">{[item.pinned && "置顶", item.status === "pending" ? "待接手" : stages[item.status], item.executor_name].filter(Boolean).join(" · ")}</div>}
-      <strong>{item.title}</strong>
+      <strong>{item.title}</strong> {item.status && itemStatus[item.status]}
       {item.blocker && <p>阻碍 · {item.blocker}</p>}
       {item.progress && <p>{item.progress}</p>}
       {item.next_step && <p>下一步 · {item.next_step}</p>}
-      {item.version && <p>交付版本 · {item.version}</p>}
-      {item.review && <p>验收 · {item.review}</p>}
-      {item.remaining && <p>待复测 · {item.remaining}</p>}
+      {item.result_version && <p>交付版本 · {item.result_version}</p>}
+      <details><summary>成果与调度</summary>
+      {item.evidence && <p>证据 · {item.evidence}</p>}
+      {item.review && <p>验收 · {reviewText(item.review)}</p>}
+      {data.dispatches?.filter(d=>d.item_id===item.id).map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}{d.stop_verified && " · 已核实停止"}</p>)}
       {item.description && <p>{item.description}</p>}
       {item.criteria && <p>验收标准 · {item.criteria}</p>}
-      {!!item.details?.length && <ul>{item.details.map((detail, i) => <li key={i}>{detail}</li>)}</ul>}
+      </details>
     </article>)}
     {!shown.length && <EmptyState title={filter ? "没有符合条件的事项" : "暂无事项"} />}
     {api.taskDocument && !!data.documents?.length && <>
@@ -222,8 +228,9 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
       <div className="mobile-message-meta"><strong>{letter.remote_contact?.personal && remoteOrigin(letter) === "远程会话"
           ? letter.remote_contact.agent_name || letter.remote_contact.title
-          : remoteOrigin(letter) ?? (letter.sender_session_id ? "会话" : "用户")}来信</strong>
-        <span>{letter.read_at ? "已查阅" : "未查阅"}</span></div>
+          : remoteOrigin(letter) ?? (letter.origin==="user" ? "用户" : letter.origin==="local" ? "会话" : "未知来源")}来信</strong>
+        <MailId id={letter.id}/><span>{letter.read_at ? "已查阅" : "未查阅"}</span></div>
+      {letter.dispatch_id && <span className="badge">{letter.reply_to ? "工作回信" : "工作指令"}</span>}
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
@@ -329,13 +336,17 @@ function AgentDetail({ api, id, epoch, onError, open }: ViewProps & { id: string
   const { data, error } = useRead(async () => {
     const agent: Agent | undefined = (await api.agents()).find(a => a.id === id);
     if (!agent) throw new Error("智能体已不可用");
-    return { agent, sessions: agent.project_id ? await api.sessions(agent.project_id) : [] };
+    const [sessions,tasks] = await Promise.all([agent.project_id ? api.sessions(agent.project_id) : [],
+      agent.task_ids?.length ? api.tasks() : []]);
+    return {agent,sessions,tasks:tasks.filter(t=>agent.task_ids?.includes(t.id))};
   }, epoch, onError);
   return <><Loading loaded={!!data} error={error} />
     {data && <>
       <h3>最近会话</h3>
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
+      {!!data.tasks.length && <><h3>负责的任务</h3>{data.tasks.map(t=><Row key={t.id} icon="tasks" title={t.title}
+        subtitle={taskCaption(t)} onClick={()=>open({kind:"task",id:t.id,title:t.title})}/>)}</>}
       {data.agent.specialty && <details className="mobile-agent-specialty">
         <summary>职业专长</summary><p>{data.agent.specialty}</p>
       </details>}

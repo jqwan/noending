@@ -1,3 +1,4 @@
+import { taskStatus } from "../../taskLabels";
 import { useMemo } from "react";
 import type { LinkedRoute, Route } from "../../app/routes";
 import Icon from "../../components/Icon";
@@ -63,9 +64,9 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
         });
       }
       if (!kind || kind === "workstream") for (const t of tasks) {
-        const counts = t.flow?.counts;
+        const counts = t.counts;
         const progress = counts ? counts.completed + " / " + counts.total + " 已完成" : "";
-        items.push({ ...entry("task", t.id, t.title, [progress, t.description].filter(Boolean).join(" · ")), task: t, status: t.flow?.status,
+        items.push({ ...entry("task", t.id, t.title, [progress, t.description].filter(Boolean).join(" · ")), task: t, status: t.status,
           date: t.updated_at, created: t.created_at, projects: t.project_ids?.map(id => linkedKey(origin, id)) });
       }
     }
@@ -113,13 +114,15 @@ export function LinkedEntry({ item, navigate, mode }: {
   const time = <span className="muted small">{timeAgo(item.date)}</span>;
   const projectLabel = project && <span className={mode === "list" ? "session-list-tag" : "session-card-prop"}>
     <Icon name="project" /><span className="truncate">{project.name}</span></span>;
-  const counts = task?.flow?.counts;
+  const counts = task?.counts;
   const stats = session ? <>
     {session.latest_message_seq != null
       ? <span title="历史消息"><Icon name="chatLines" />{session.latest_message_seq}<span>消息</span></span>
       : <span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>}
     {session.live && <span className="terminal-running"><Icon name="terminal" />运行中</span>}
   </> : task ? <>
+    <span>{task.owner_name || "无负责人"}</span>
+    {task.status && <span>{taskStatus[task.status]}</span>}
     {counts && <span><Icon name="tasksExpanded" />{counts.completed}/{counts.total}</span>}
     {!!counts?.blocked && <span className="flow-warn">{counts.blocked} 受阻</span>}
     {!!task.project_ids?.length && <span><Icon name="project" />{task.project_ids.length} 个项目</span>}

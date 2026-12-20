@@ -1,5 +1,3 @@
-import { useWorkspaceTeam } from "../teams/teamResources";
-import { teamLabels } from "../teams/positionRules";
 import { useId, useState } from "react";
 import DialogActions from "../../components/DialogActions";
 import type { AgentTemplateDocuments, AgentTemplateInput } from "../../types";
@@ -13,8 +11,6 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
   onSave: (input: AgentTemplateInput) => void;
 }) {
   const id = useId();
-  const { team } = useWorkspaceTeam();
-  const [shared, setShared] = useState(initial?.allow_team_create ?? false);
   const [name, setName] = useState(initial?.name ?? "");
   const [documents, setDocuments] = useState<AgentTemplateDocuments>(initial?.documents ?? {
     agents: null, soul: null, heartbeat: null, user: null, peers: null,
@@ -23,7 +19,7 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
 
   return <form className="ui-form" onSubmit={event => {
     event.preventDefault();
-    if (!busy && valid) onSave({ allow_team_create: shared, name: name.trim(), documents: { ...documents, specialty: documents.specialty?.trim() || null } });
+    if (!busy && valid) onSave({ name: name.trim(), documents: { ...documents, specialty: documents.specialty?.trim() || null } });
   }}>
     <div className="dialog-form-columns">
       <div className="dialog-field">
@@ -45,14 +41,6 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
             }} />
         </div>
       ))}
-    </div>
-    <div className="dialog-field">
-      <label className="row gap-2">
-        <input type="checkbox" checked={shared} disabled={busy} aria-describedby={`${id}-sharing`}
-          onChange={event => setShared(event.target.checked)} />
-        允许{teamLabels(team).chief}使用此模板创建智能体
-      </label>
-      <span id={`${id}-sharing`} className="small muted">仅套用选填的 SOUL 和职业专长。执行指南和心跳使用默认内容，不复制印象记录。</span>
     </div>
     <DialogActions>
       <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>取消</button>

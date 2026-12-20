@@ -8,7 +8,7 @@ import ProjectDetail from "./ProjectDetail";
 import { clearProjectDetailCache } from "./projectDetailCache";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import { api } from "../../api";
-import type { AgentHeartbeat, SkillInventory, ProjectDetailData, OperationStatus, Team, TeamPosition } from "../../types";
+import type { AgentHeartbeat, SkillInventory, ProjectDetailData, OperationStatus } from "../../types";
 
 vi.mock("../../api", () => ({
   api: {
@@ -28,12 +28,10 @@ vi.mock("../../api", () => ({
     enableSkillProjects: vi.fn(),
     disableSkillProjects: vi.fn(),
     listProjectCards: vi.fn(),
-    listTeams: vi.fn(),
-    listTeamAgents: vi.fn(),
-    changeTeam: vi.fn(),
     listSessions: vi.fn(),
     sendSummaryDelegation: vi.fn(),
-    createWorkstream: vi.fn(),
+    taskWrite: vi.fn(),
+    taskRead: vi.fn(),
     renameProject: vi.fn(),
     cleanMissingProjectPaths: vi.fn(),
     getProjectContextState: vi.fn(),
@@ -102,10 +100,7 @@ beforeEach(() => {
   vi.mocked(api.archiveProject).mockReset();
   vi.mocked(api.deleteProjectPermanently).mockReset();
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([]);
-  vi.mocked(api.listTeams).mockReset().mockResolvedValue({ teams: [], unreadable_teams: [] });
-  vi.mocked(api.listTeamAgents).mockReset().mockResolvedValue([]);
-  vi.mocked(api.changeTeam).mockReset();
-  vi.mocked(api.createWorkstream).mockReset();
+  vi.mocked(api.taskWrite).mockReset();
   vi.mocked(api.cleanMissingProjectPaths).mockReset();
   vi.mocked(api.getToolStatus).mockResolvedValue({
     codex: {
@@ -127,66 +122,6 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("edits project lead duties, assigns one agent and clears the same seat", async () => {
-  const seat: TeamPosition = {
-    id: "project-lead", kind: "project_lead", target_id: "p1", name: "Test Project", revision: "1",
-    description: "", prompt: "", members: [],
-  };
-  let team: Team = {
-    id: "release", name: "发布组", revision: "1", description: "", guidelines: "", member_ids: ["other"],
-    positions: [{ ...seat, id: "other-lead", target_id: "p2", name: "其他项目", members: ["other"] }, seat],
-  };
-  vi.mocked(api.listTeams).mockImplementation(async () => ({ teams: [team], unreadable_teams: [] }));
-  vi.mocked(api.listTeamAgents).mockResolvedValue([
-    { id: "one", name: "小诺", project_id: "a1", archived: false },
-    { id: "two", name: "小安", project_id: "a2", archived: false },
-  ]);
-  vi.mocked(api.changeTeam).mockImplementation(async (version, edit) => {
-    if (edit.action !== "appoint" && edit.action !== "dismiss" && edit.action !== "update_position") throw Error("预期更新负责人");
-    const update = edit.action === "update_position" ? edit.input : { members: edit.action === "appoint" ? [edit.agent_id] : [] };
-    team = {
-      ...team, revision: String(Number(version.revision) + 1),
-      positions: team.positions.map(position => position.id === edit.position_id ? { ...position, ...update } : position),
-    };
-    return team;
-  });
-  vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-  render(<ProjectDetail projectId="p1" navigate={navigate} />);
-  const list = within(await screen.findByRole("region", { name: "项目负责人席位" }));
-  expect(list.getByText("空缺")).toBeTruthy();
-  expect(list.queryByText("其他项目")).toBeNull();
-
-  expect(screen.queryByRole("region", { name: "权限配置" })).toBeNull();
-
-  fireEvent.click(list.getByRole("button", { name: "编辑职位 Test Project" }));
-  const editor = within(screen.getByRole("dialog", { name: "编辑职位" }));
-  expect(editor.getByRole("textbox", { name: "职位名称" })).toHaveProperty("readOnly", true);
-  fireEvent.change(editor.getByRole("textbox", { name: "简介（可选）" }), { target: { value: "复核项目交付" } });
-  fireEvent.click(editor.getByRole("button", { name: "保存职位" }));
-  await list.findByText("复核项目交付");
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "1" }, {
-    action: "update_position", position_id: seat.id, input: { name: seat.name, description: "复核项目交付", prompt: "" },
-  });
-
-  const appoint = list.getByRole("button", { name: "任命智能体到 Test Project" });
-  fireEvent.click(appoint);
-  fireEvent.click(await screen.findByRole("radio", { name: "小诺" }));
-  fireEvent.click(screen.getByRole("radio", { name: "小安" }));
-  expect(screen.getByRole("radio", { name: "小诺", checked: false })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "确认任命" }));
-  await list.findByText("小安");
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "2" }, {
-    action: "appoint", position_id: seat.id, agent_id: "two",
-  });
-
-  expect(list.queryByRole("button", { name: "任命智能体到 Test Project" })).toBeNull();
-  fireEvent.click(list.getByRole("button", { name: "罢免 Test Project 的现任智能体" }));
-  fireEvent.click(screen.getByRole("button", { name: "确认罢免" }));
-  await list.findByText("空缺");
-  expect(api.changeTeam).toHaveBeenLastCalledWith({ id: team.id, revision: "3" }, {
-    action: "dismiss", position_id: seat.id, agent_id: "two",
-  });
-});
 
 function mockDetail(): ProjectDetailData {
   return {
@@ -266,6 +201,19 @@ describe("ProjectDetail", () => {
     render(<ProjectDetail projectId="p1" entry="agent" navigate={navigate} />);
 
     const list = within(await screen.findByRole("region", { name: "负责的任务列表" }));
+    vi.mocked(api.taskRead).mockResolvedValueOnce({
+      ...assigned, owner_agent_id: detail.agent.id, items: [{ id: "i", title: "待复核成果" }],
+      dispatches: [
+        { id: "old", item_id: "i", round: 1, feedback: "replied", active: false },
+        { id: "current", item_id: "i", round: 2, feedback: "replied", active: true, target_session_id: "session" },
+      ],
+    });
+    fireEvent.click(list.getByRole("button", { name: "待处理回信" }));
+    const pending = within(await screen.findByRole("region", { name: "待处理轮次" }));
+    expect(pending.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(pending.getByRole("button", { name: /待复核成果.*第 2 轮/ }));
+    expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: assigned.id, itemId: "i" });
+    fireEvent.keyDown(document, { key: "Escape" });
     fireEvent.click(list.getByRole("button", { name: assigned.title }));
     expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: assigned.id, initialTitle: assigned.title });
     expect(screen.queryByText("仅关联档案项目的任务")).toBeNull();
@@ -273,7 +221,7 @@ describe("ProjectDetail", () => {
 
     vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent_workstreams: [] });
     act(() => notifyDataChanged([]));
-    expect(await screen.findByText("暂无分工范围内的任务。")).toBeTruthy();
+    expect(await screen.findByText("暂无负责的任务。")).toBeTruthy();
   });
 
   it.each(["Macintosh", "Windows NT"])("resets embedded trust only for the selected directory on %s", async platform => {
@@ -392,7 +340,7 @@ describe("ProjectDetail", () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     vi.mocked(api.updateAgentProfile).mockImplementationOnce(async () => {
       const agent = { ...detail.agent, card: { ...detail.agent.card, revision: "second" },
-        specialty, positions: ["任务负责人 · 合并验收"], identity: `# Test Project\n\n- 职业专长：${specialty}` };
+        specialty, identity: `# Test Project\n\n- 职业专长：${specialty}` };
       vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent });
       return agent;
     });
@@ -410,7 +358,7 @@ describe("ProjectDetail", () => {
     fireEvent.click(submit);
     expect(await card.findByText(specialty)).toBeTruthy();
     expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "first", { file: "card", specialty });
-    expect(card.getByText("任务负责人 · 合并验收")).toBeTruthy();
+    expect(card.queryByText(/负责人/)).toBeNull();
     expect(card.queryByText("档案会话")).toBeNull();
     fireEvent.click(card.getByRole("button", { name: "查看 IDENTITY.md" }));
     expect(card.getByText(/职业专长：跨平台回归/)).toBeTruthy();
@@ -434,7 +382,7 @@ describe("ProjectDetail", () => {
     expect(compose.getByText("same-title")).toBeTruthy();
     fireEvent.change(compose.getByLabelText("信件正文"), { target: { value: "请复测" } });
     fireEvent.click(compose.getByRole("button", { name: "发信" }));
-    await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("same-title", "请复测", detail.agent.id));
+    await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("same-title", "请复测", expect.any(String), detail.agent.id));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
 
     fireEvent.click(list.getByTitle("给档案会话写信 · archive-session"));
@@ -778,7 +726,7 @@ describe("ProjectDetail", () => {
       last_activity_at: null, updated_at: "",
     }]);
     vi.mocked(api.getProjectDetail).mockImplementation(async () => ({ ...d }));
-    vi.mocked(api.createWorkstream).mockImplementation(async () => {
+    vi.mocked(api.taskWrite).mockImplementation(async () => {
       const task = { id: "task-created", title: "从项目新建的任务", description: "",
         visibility: "normal" as const, created_at: "", updated_at: "" };
       d.workstreams = [{ workstream: task }];
@@ -790,7 +738,7 @@ describe("ProjectDetail", () => {
     await screen.findByRole("button", { name: "移除项目 Test Project" });
     fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "从项目新建的任务" } });
     fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
-    await waitFor(() => expect(api.createWorkstream).toHaveBeenCalledWith("从项目新建的任务", "", ["p1"]));
+    await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"从项目新建的任务",project_ids:["p1"]}),expect.any(String)));
     const taskLink = await screen.findByRole("button", { name: "从项目新建的任务" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("heading", { name: "关联任务（1）" })).toBeTruthy();
@@ -918,7 +866,9 @@ describe("ProjectDetail", () => {
     await screen.findByText("投递失败");
     fireEvent.click(send);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(api.sendSummaryDelegation).toHaveBeenCalledWith("project", "p1", "regenerate", "p2-recipient");
+    expect(api.sendSummaryDelegation).toHaveBeenCalledWith("project", "p1", "regenerate", "p2-recipient", expect.any(String));
+    const attempts = vi.mocked(api.sendSummaryDelegation).mock.calls;
+    expect(attempts[1][4]).toEqual(attempts[0][4]);
     const status = await screen.findByText(/已读，待提交/);
     expect(status.textContent).toContain("p2 对话");
     vi.mocked(api.latestSummaryDelegation).mockResolvedValue({

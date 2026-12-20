@@ -262,6 +262,7 @@ export default function SessionsView({ navigate, scope }: {
               </button>
             </div>}
         actions={<>
+          <button className="btn ghost small" onClick={() => navigate({view:"templates",tab:"schedule-templates"})}>指令模板</button>
             {archivedMode ? (
               <button
                 className="btn ghost icon-button danger"

@@ -220,7 +220,7 @@ export interface ProjectDetailData {
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
-  /** Tasks assigned directly or through ordinary projects the agent leads. */
+  /** Tasks owned by this agent. */
   agent_workstreams?: ProjectWorkstreamRow[];
   sessions: SessionListItem[];
   /** 链接仓库的远程 URL（origin 优先），随 git 身份的最近一次观察刷新；
@@ -242,6 +242,22 @@ export interface WorkstreamProject {
 }
 
 export interface Workstream {
+  version?: number;
+  goal?: string;
+  scope?: string;
+  criteria?: string;
+  owner_agent_id?: string | null;
+  owner_name?: string | null;
+  lead_session_id?: string | null;
+  priority?: import("./features/workstreams/taskSpace").Priority;
+  due_at?: string | null;
+  status?: import("./features/workstreams/taskSpace").TaskStatus;
+  pending_count?: number;
+  progress?: string;
+  blocker?: string;
+  next_step?: string;
+  conclusion?: string;
+  needs_takeover?: boolean;
   id: string;
   title: string;
   description: string;
@@ -250,26 +266,16 @@ export interface Workstream {
   updated_at: string;
 }
 
-/** Card view for Home / Workstreams pages (backend: list_workstream_cards). */
-export interface WorkstreamCardData {
-  status?: import("./features/workstreams/taskSpace").TaskStatus;
-  priority?: import("./features/workstreams/taskSpace").Priority;
-  due_at?: string | null;
+export interface WorkstreamCardData extends Workstream {
   counts?: {total: number; completed: number; blocked: number; review: number};
-  id: string;
   projects: WorkstreamProject[];
-  title: string;
-  description: string;
-  visibility: WorkstreamVisibility;
-  created_at: string;
-  updated_at: string;
   last_activity_at: string | null;
 }
 
 /** Global lookup opens existing objects; it never returns message/summary content. */
 export interface NavigationItem {
   kind: "project" | "workstream" | "session" | "agent_tool" | "skill"
-    | "agent" | "team" | "schedule_template" | "package";
+    | "agent" | "schedule_template" | "package";
   ref_id: string;
   title: string;
   hint: string;
@@ -390,28 +396,12 @@ export interface IngestSource {
   exists: boolean;
 }
 
-export interface WorkstreamContext {
-  workstream: Workstream;
-  projects: WorkstreamProject[];
-}
 
 // Explicit Context update (read + one-click update)
 //
 // 两个显式 AI 更新入口：Session 摘要与 Workstream 状态。读命令纯读取
 // （不摄入、不调用模型）；更新命令每次用户动作最多启动一次 AgentTool。
 
-export interface TaskItem {
-  id: string;
-  task_id: string;
-  title: string;
-  description: string;
-  details: string[];
-  revision: number;
-  created_at: string;
-  updated_at: string;
-}
-export interface TaskItemCreate { title: string; description?: string }
-export interface TaskItemPatch { title?: string; description?: string; details?: string[] }
 
 export interface SummaryItem {
   id: string;
@@ -499,7 +489,7 @@ export interface WorkstreamUpdateOutcome {
   status: ContextUpdateStatus;
   context_revision: number;
   processed_through_seq: number;
-  /** 尚未纳入协作摘要的消息数。 */
+  /** 尚未纳入任务摘要的动态数。 */
   remaining_pending: number;
 }
 
@@ -550,14 +540,17 @@ export interface SessionDetail {
 }
 
 export interface SessionPermissions {
-  labels?: TeamLabels;
   session_id: string;
   agent_id: string | null;
   project_id: string | null;
-  positions: Pick<TeamPosition, "id" | "kind" | "name" | "target_id">[];
   project_name: string | null;
+  file_scope: "self" | "none" | "project" | "ordinary_projects";
+  task_scope: "none" | "project" | "workspace";
+  can_dispatch: boolean;
+  can_edit_documents: boolean;
+  managed_task_ids: string[];
+  mailbox_scope: "self";
   history_scope: "ordinary_projects" | "profile" | "project" | "self";
-  task_execution: boolean;
 }
 
 /** 会话消息 + 它在当前会话里的投影序号。会话的顺序就是这个序号：读取方按它排序、
@@ -813,6 +806,9 @@ export interface WorkspaceQueued {
 }
 
 export interface MailboxMessage {
+  origin: import("./features/sessions/mailboxOrigin").MailOrigin;
+  dispatch_id?: string | null;
+  reply_to?: string | null;
   remote_contact?: WorkspaceContact;
   id: string;
   recipient_session_id: string;
@@ -850,105 +846,9 @@ export interface OperationStatus {
   project_summary_progress?: { processed: number; remaining: number; summary_saved: boolean };
 }
 
-// 协作室：一个任务最多一个协作室，一次开启一个 run。
+
 // 字段名与后端一致（snake_case）；首次开启时房间尚不存在，room=null。
 
-export type CollaborationRunStatus = "starting" | "active" | "stopped";
-type CollaborationConnectionState = "pending" | "connected" | "disconnected" | "left";
-/** 处理阶段与连接状态独立：有心跳只说明参与通道活着。 */
-type CollaborationPhase = "listening" | "processing";
-type CollaborationWakeStatus = "pending" | "opened" | "failed";
-export type CollaborationWakeMethod = "terminal" | "desktop";
-type CollaborationMessageKind = "text" | "start" | "stop";
-
-export interface CollaborationMessage {
-  id: string;
-  room_id: string;
-  run_id: string;
-  /** 房间内单份消息序列，升序即时间序。 */
-  seq: number;
-  /** null = 用户本人；通知消息保存真实发起者。 */
-  sender_session_id: string | null;
-  sender_title: string | null;
-  body: string;
-  kind: CollaborationMessageKind;
-  created_at: string;
-}
-
-export interface CollaborationMemberState {
-  session_id: string;
-  title: string | null;
-  agent: AgentTool | null;
-  project_id: string | null;
-  /** Public UUID of the agent whose archive owns the session. */
-  agent_id: string | null;
-  wake_method: CollaborationWakeMethod;
-  wake_status: CollaborationWakeStatus;
-  connection_state: CollaborationConnectionState;
-  phase: CollaborationPhase | null;
-  phase_since: string | null;
-  last_heartbeat_at: string | null;
-  last_read_at: string | null;
-  last_read_seq: number | null;
-  /** 最早一条未查收的他人消息时间；null = 没有待查收。必填：缺字段等于契约没实现。 */
-  awaiting_since: string | null;
-  unread_count: number;
-  error: string | null;
-}
-
-interface CollaborationRunView {
-  id: string;
-  status: CollaborationRunStatus;
-  started_at: string;
-  stopped_at: string | null;
-}
-
-/** 房间配置：成员选择与负责人属于配置，与某次运行的参与状态分开。 */
-interface CollaborationRoomConfig {
-  id: string;
-  revision: number;
-  /** 保存唤醒方式：停止后再次开启沿用原选择，不用重新推断能力。 */
-  selected_members: CollaborationStartedMember[];
-  coordinator_session_id: string | null;
-}
-
-export interface CollaborationRoomView {
-  task_id: string;
-  title: string;
-  room: CollaborationRoomConfig | null;
-  run: CollaborationRunView | null;
-  members: CollaborationMemberState[];
-}
-
-export interface CollaborationCandidate {
-  session_id: string;
-  project_id: string | null;
-  /** Public UUID of the agent whose archive owns the session. */
-  agent_id: string | null;
-  title: string | null;
-  agent: AgentTool | null;
-  /** 该会话实际支持的唤醒方式，不由前端假定都有 CLI。 */
-  wake_modes: CollaborationWakeMethod[];
-  /** 非空表示不可加入：仅展示原因，不能勾选。 */
-  unavailable_reason: string | null;
-}
-
-export interface CollaborationCandidatePage {
-  items: CollaborationCandidate[];
-  next_cursor: string | null;
-}
-
-export interface CollaborationMessagePage {
-  items: CollaborationMessage[];
-  /** 方向由后端 opaque cursor 表达；前端只回传，不自行推算。 */
-  next_cursor: string | null;
-  latest_seq: number;
-}
-
-export interface CollaborationStartedMember {
-  session_id: string;
-  wake_method: CollaborationWakeMethod;
-}
 
 export interface AgentFile {
   content: string;
@@ -964,7 +864,7 @@ export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, str
   specialty?: string | null;
 };
 export type AgentTemplateVersion = { id: string; revision: string };
-export type AgentTemplateInput = { allow_team_create?: boolean; name: string; documents: AgentTemplateDocuments };
+export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };
 export type AgentTemplate = AgentTemplateVersion & AgentTemplateInput;
 export type AgentTemplateCatalog = { templates: AgentTemplate[]; unreadable_templates: string[] };
 
@@ -977,41 +877,14 @@ export interface ProjectAgent {
   card: Pick<AgentFile, "revision" | "state">;
   specialty?: string;
   identity?: string;
-  positions?: string[];
 }
 
-export interface RoleContent {
-  name: string;
-  description: string;
-  prompt: string;
-}
-
-export interface RoleVersion { id: string; revision: string }
-
-export type TeamLabels = Record<TeamPositionKind | "user" | "member", string>;
-export interface TeamInput { name: string; description: string; guidelines: string; labels?: TeamLabels }
 export interface AgentBoardProfile {
   id: string;
   project_id: string;
   specialty?: string;
   warning: string | null;
 }
-export interface TeamAgent { id: string; name: string; project_id: string; archived: boolean; specialty?: string }
-export type TeamPositionKind = "chief" | "project_lead" | "task_lead";
-export type TargetTeamPositionKind = Extract<TeamPositionKind, "project_lead" | "task_lead">;
-export interface TeamPosition extends RoleContent, RoleVersion {
-  kind: TeamPositionKind;
-  target_id: string | null;
-  members: string[];
-}
-export interface Team extends TeamInput, RoleVersion { member_ids: string[]; positions: TeamPosition[] }
-export interface TeamCatalog { teams: Team[]; unreadable_teams: string[] }
-export type TeamEdit =
-  | { action: "update"; input: TeamInput }
-  | { action: "add_member" | "remove_member"; agent_id: string }
-  | { action: "update_position"; position_id: string; input: RoleContent }
-  | { action: "appoint" | "dismiss"; position_id: string; agent_id: string }
-  | { action: "transfer"; agent_id: string; from_position_ids: string[]; to_position_id: string };
 
 export type ScheduleFrequency =
   | { kind: "custom"; rule: string; start: number }

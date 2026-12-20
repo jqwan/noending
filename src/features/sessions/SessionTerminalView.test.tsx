@@ -1211,7 +1211,7 @@ it("preserves an unsent terminal draft when its Session gets a replacement termi
 it("keeps the unread mailbox and its focus when returning before notification state arrives", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ id: "mail-1", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
+    items: [{ id: "mail-1", origin: "user", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
     total: 1, unread: 1, next_cursor: null,
   });
   const first = renderView();

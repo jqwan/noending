@@ -26,7 +26,7 @@ function mock(initial = authorized) {
     projects: vi.fn(async () => [{ id: "p", name: "测试项目" }]),
     project: vi.fn(async () => ({ id: "p", name: "测试项目" })),
     tasks: vi.fn(async () => [{ id: "t", title: "测试任务", description: "任务说明" }]),
-    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", details: ["事项进度"] }] })),
+    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", progress: "事项进度" }] })),
   };
   return { api, setStatus: (next: Status) => { status = next; } };
 }
@@ -146,6 +146,32 @@ it("retries only the original intent after a missing receipt and manual confirma
   expect(vi.mocked(api.sendMessage).mock.calls[2][0].delivery).toBe("queue");
 });
 
+it("keeps the mail request ID until receipt recovery and renews it for a second letter with the same text", async () => {
+  const { api } = mock();
+  vi.mocked(api.send).mockRejectedValueOnce(new MobileError("响应丢失", 0));
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  const compose = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "写信" }));
+    fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "同一封信" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "发信" })); });
+  };
+  await compose();
+  online();
+  const retry = await screen.findByRole("button", { name: "重试原请求" });
+  expect(api.send).toHaveBeenCalledTimes(1);
+  const calls = vi.mocked(api.send).mock.calls;
+  expect(calls[0][0].request_id).toHaveLength(36);
+  expect(screen.getByLabelText("信件正文")).toHaveProperty("value", "同一封信");
+  await act(async () => { fireEvent.click(retry); });
+  await compose();
+  await waitFor(() => expect(api.send).toHaveBeenCalledTimes(3));
+  await screen.findByRole("button", { name: "写信" });
+  expect(calls[1]).toEqual(calls[0]);
+  expect(calls[2][0].request_id).not.toBe(calls[0][0].request_id);
+});
+
 it("queries pending metadata on reload without persisting or reconstructing a private draft", async () => {
   const { api } = mock();
   localStorage.setItem("noending.mobile.pending.v1", JSON.stringify({
@@ -197,13 +223,27 @@ it("labels remote workspace users and sessions separately from local senders wit
   const { api } = mock();
   const base = { body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
   vi.mocked(api.mailbox).mockResolvedValue({ unread: 4, next_cursor: null, items: [
-    { ...base, id: "peer:user:pair:1:mail" }, { ...base, id: "peer:pair:2:mail" },
-    { ...base, id: "local", sender_session_id: "local-session" }, { ...base, id: "user", sender_session_id: null },
+    { ...base, id: "a6c5d2ff-3d61-48d6-bdf1-dd1264fabb70",origin:"remote_user" },
+    { ...base, id: "a6c5d2ff-144f-4035-8084-dbaa40cc5b47",origin:"remote_session" },
+    { ...base, id: "local", origin:"local", sender_session_id: "local-session" }, { ...base, id: "user", origin:"user", sender_session_id: null },
   ] });
   render(<MobileApp api={api} />);
   await openSession();
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
   await screen.findByText("远程用户来信");
+  const write = vi.fn().mockResolvedValue(undefined);
+  const original = Object.getOwnPropertyDescriptor(navigator,"clipboard");
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:write}});
+  try {
+    const buttons = screen.getAllByRole("button",{name:"复制完整来信 ID a6c5d2ff"});
+    expect(buttons.map(b=>b.textContent)).toEqual(["a6c5d2ff","a6c5d2ff"]);
+    fireEvent.click(buttons[1]); fireEvent.click(buttons[0]);
+    await waitFor(()=>expect(screen.getAllByText("已复制")).toHaveLength(2));
+    expect(write.mock.calls).toEqual([["a6c5d2ff-144f-4035-8084-dbaa40cc5b47"],["a6c5d2ff-3d61-48d6-bdf1-dd1264fabb70"]]);
+  } finally {
+    if(original) Object.defineProperty(navigator,"clipboard",original);
+    else Reflect.deleteProperty(navigator,"clipboard");
+  }
   for (const label of ["远程会话来信", "会话来信", "用户来信"]) expect(screen.getByText(label)).toBeTruthy();
   expect(api.send).not.toHaveBeenCalled();
   expect(api.sendMessage).not.toHaveBeenCalled();
@@ -392,8 +432,8 @@ it("filters task status and reads only the selected version of a shared document
     id: "t", title: "联测", description: "", status: "active",
     counts: { total: 2, blocked: 1, review: 1, completed: 0 },
     items: [
-      { id: "i", title: "验证跨端", description: "", details: [], status: "blocked", blocker: "缺少设备", executor_name: "Quinn" },
-      { id: "j", title: "接口", description: "", details: [], status: "review", version: "build-2" },
+      { id: "i", title: "验证跨端", description: "", status: "blocked", blocker: "缺少设备", next_step:"检查设备" },
+      { id: "j", title: "接口", description: "", status: "review", result_version: "build-2" },
     ],
     documents: [{ id: "report", title: "复测报告", version: 2 }],
   });

@@ -1,7 +1,8 @@
-/** A remote return address must never be resolved as a local session, even
- * after revocation or if a caller no longer has access to the contact. */
-export function remoteOrigin(message: { id: string; sender_session_id: string | null }) {
-  if (message.id.startsWith("peer:user:")) return "远程用户";
-  if (message.id.startsWith("peer:") || message.sender_session_id?.startsWith("peer:")) return "远程会话";
+export type MailOrigin = "local" | "user" | "remote_session" | "remote_user";
+
+// An address may outlive its contact. Only the verified channel identifies the sender.
+export function remoteOrigin(message: {origin: MailOrigin}) {
+  if (message.origin === "remote_user") return "远程用户";
+  if (message.origin === "remote_session") return "远程会话";
   return null;
 }

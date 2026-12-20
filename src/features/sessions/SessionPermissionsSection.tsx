@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { useState } from "react";
 import type { Route } from "../../app/routes";
 import { ReadFailure } from "../../components/ActionDialog";
 import { useDetailPanel } from "../../components/DetailLayout";
@@ -7,7 +7,6 @@ import Icon from "../../components/Icon";
 import { Field, useRefreshSignal } from "../../components/common";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { SessionDetail, SessionPermissions } from "../../types";
-import { teamLabels } from "../teams/positionRules";
 import { sessionPermissionsResource } from "./sessionDetailCache";
 import "./sessions.css";
 
@@ -36,58 +35,17 @@ function PermissionDetails({ id, navigate }: { id: string; navigate: Navigate })
 }
 
 function PermissionFields({ permissions: p, navigate }: { permissions: SessionPermissions; navigate: Navigate }) {
-  const labels = teamLabels(p);
-  const chief = p.positions.some(role => role.kind === "chief");
-  const targets = (kind: "project_lead" | "task_lead") => p.positions.flatMap(role =>
-    role.kind === kind && role.target_id ? [{ id: role.target_id, name: role.name }] : []);
-  const projects = targets("project_lead");
-  const tasks = targets("task_lead");
-  const roles = [...new Set(p.positions.map(role => labels[role.kind]))];
-  const projectLink = (id: string, name: string) => <button type="button" className="link"
-    onClick={() => navigate({ view: "project", projectId: id, initialTitle: name })}>{name}</button>;
-  const projectScope = chief ? "全部普通项目" : join(projects.map(role => projectLink(role.id, role.name)));
-  const taskScope = tasks.map(role => <button type="button" className="link"
-    onClick={() => navigate({ view: "workstream", workstreamId: role.id, initialTitle: role.name })}>{role.name}</button>);
-  const projectName = projects.length === 1 ? `「${projects[0].name}」` : "负责的项目";
-  const covered = projects.length === 1 ? `仅关联${projectName}的任务`
-    : projects.length > 1 ? "全部关联项目均由本人负责的任务" : null;
-  const appointmentScope = projects.length === 1 ? `任务仅关联${projectName}` : "任务的全部关联项目均由本人负责";
-  const allTasks = "普通项目关联任务及独立任务";
-  const history = {
-    ordinary_projects: "本人档案和全部普通项目",
-    profile: "本人档案",
-    project: p.project_id && projectLink(p.project_id, p.project_name || "所属项目"),
-    self: "仅本会话",
-  }[p.history_scope];
-
+  const agent = p.history_scope === "ordinary_projects";
+  const project = p.history_scope === "project" && !!p.project_id;
+  const scope = agent ? "全部普通项目与本人档案" : project ? "本项目" : "仅本会话";
   return <DetailFields>
-    <Field label="身份" copyValue={p.agent_id} copyTitle="复制智能体 ID">
-      {p.agent_id ? p.project_name || p.agent_id : p.history_scope === "project" ? "普通项目会话" : "独立会话"}
-      {roles.length > 0 && <> · <button className="link" type="button"
-        onClick={() => navigate({ view: "team-roles" })}>{roles.join("、")}</button></>}
-    </Field>
-    <Field label="原文与摘要">{history}</Field>
-    {p.task_execution && <Field label="任务查阅">全部任务的列表、说明、事项和摘要，含已归档任务</Field>}
-    <Field label="摘要更新">{join([
-      p.agent_id ? "本人档案" : "本会话", projects.length > 0 && "负责的项目及其会话",
-      chief ? allTasks : tasks.length > 0 && "负责的任务",
-    ])}</Field>
-    {p.history_scope === "ordinary_projects" && <Field label="名片编辑">本人的职业专长</Field>}
-    {p.task_execution && <Field label="任务执行">向未归档任务的已有事项追加署名进展</Field>}
-    {(chief || projects.length > 0) && <>
-      <Field label="项目管理">{projectScope}</Field>
-      <Field label="会话调度">{chief ? `新建或续接普通项目会话，为其他${labels.member}新建会话` : "在负责的项目中新建或续接会话"}</Field>
-    </>}
-    {(chief || covered || tasks.length > 0) && <Field label="任务管理">
-      {chief ? allTasks : join([...taskScope, covered])}（可归档和恢复）
-    </Field>}
-    {chief && <Field label="团队管理">编辑团队和职位，创建智能体，管理{labels.member}</Field>}
-    {(chief || covered) && <Field label="职位任免">
-      {chief ? `${labels.project_lead}、${labels.task_lead}` : `${labels.task_lead}（${appointmentScope}）`}，须{labels.user}授权
-    </Field>}
+    <Field label="身份" copyValue={p.agent_id} copyTitle="复制智能体 ID">{p.agent_id ? p.project_name || p.agent_id : project ? "普通项目会话" : "独立会话"}</Field>
+    <Field label="原文与摘要">{project && p.project_id ? <button className="link" onClick={() => navigate({view:"project",projectId:p.project_id!})}>{p.project_name || scope}</button> : scope}</Field>
+    <Field label="可写目录">{({ordinary_projects:"普通项目关联目录和本人档案",project:"本项目关联目录",self:"本人目录",none:"无项目目录"})[p.file_scope]}</Field>
+    <Field label="任务查阅">{p.task_scope === "workspace" ? "全部共享任务" : p.task_scope === "project" ? "本项目关联任务" : "无"}</Field>
+    <Field label="共享文档">{p.can_edit_documents ? "可维护能查阅的未归档任务文档" : "无"}</Field>
+    <Field label="任务管理">{agent ? <>本人负责的任务，其他分身须先接续{p.managed_task_ids.map(id => <button key={id} className="link" onClick={() => navigate({view:"workstream",workstreamId:id})}>{id}</button>)}</> : "无"}</Field>
+    <Field label="会话调度">{p.can_dispatch ? "关联普通项目会话和本人分身" : "不可调度"}</Field>
+    <Field label="信箱">仅本会话</Field>
   </DetailFields>;
-}
-
-function join(values: ReactNode[]) {
-  return values.filter(Boolean).map((value, index) => <Fragment key={index}>{index > 0 && "、"}{value}</Fragment>);
 }

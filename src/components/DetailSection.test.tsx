@@ -56,9 +56,6 @@ it("restores preferences for the same page and card types across objects and res
   expect(screen.getByText("乙的摘要")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "摘要" }));
   second.unmount();
-  const collaboration = render(<Page kind="collaboration" object="丙" />);
-  expect(screen.getByRole("button", { name: "摘要" }).getAttribute("aria-expanded")).toBe("true");
-  collaboration.unmount();
   render(<Page kind="project" object="丁" />);
   expect(screen.getByRole("button", { name: "摘要" }).getAttribute("aria-expanded")).toBe("true");
 });
@@ -90,7 +87,7 @@ it("reveals the card when expanding details but leaves a collapsed card closed w
 });
 
 
-it.each([["task", "collaboration", "project"], ["session", "terminal", "task"]])(
+it.each([["session", "terminal", "task"]])(
   "shares %s right-hand card preferences with %s while preserving independent main sections and other page groups",
   (firstKind, siblingKind, otherKind) => {
     function SharedPage({ kind }: { kind: string }) {

@@ -8,7 +8,7 @@ import type { WorkstreamCardData } from "../../types";
 
 const state = vi.hoisted(() => ({ cards: [] as WorkstreamCardData[], refresh: vi.fn() }));
 vi.mock("./useWorkstreamCards", () => ({ useWorkstreamCards: () => ({ cards: state.cards, refresh: state.refresh, loadError: "" }) }));
-vi.mock("../../api", () => ({ api: { matchObjects: vi.fn().mockResolvedValue([]), listWorkstreamCards: vi.fn(), archiveWorkstream: vi.fn(), restoreWorkstream: vi.fn(), deleteWorkstreamPermanently: vi.fn() } }));
+vi.mock("../../api", () => ({ api: { matchObjects: vi.fn().mockResolvedValue([]), listWorkstreamCards: vi.fn(), taskWrite: vi.fn(), deleteWorkstreamPermanently: vi.fn() } }));
 vi.mock("../../components/Toast", () => ({ showToast: vi.fn() }));
 const card = (id: string, visibility: WorkstreamCardData["visibility"] = "normal"): WorkstreamCardData => ({ id, projects: [], title: id, description: "", visibility,  created_at: "", updated_at: "",  last_activity_at: null });
 beforeEach(() => { Object.values(removedTargets).forEach(ids => ids.clear()); vi.clearAllMocks(); viewState.clear(); localStorage.clear(); state.cards = [card("普通任务"), card("归档甲", "archived"), card("归档乙", "archived")]; });
@@ -56,7 +56,7 @@ it("keeps card and list views available in both archive scopes", async () => {
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
   expect(screen.getByRole("button", { name: "列表视图" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "归档普通任务" }));
-  await waitFor(() => expect(api.archiveWorkstream).toHaveBeenCalledWith("普通任务"));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",expect.objectContaining({task_id:"普通任务",visibility:"archived"}),expect.any(String)));
   rerender(<WorkstreamsView navigate={navigate} scope="archived" actionSeq={0} />);
   expect(screen.getByRole("button", { name: "列表视图" }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();

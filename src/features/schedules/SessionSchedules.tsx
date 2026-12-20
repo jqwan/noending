@@ -152,7 +152,7 @@ function TemplatePicker({ onClose, onPick }: { onClose: () => void; onPick: (sou
             {error && <ReadFailure message={error} retry={retry} />}
             {!value && !error && <DetailLoading>正在读取模板…</DetailLoading>}
             {rows?.length === 0 && <p className="detail-empty">
-              {term ? "没有匹配的模板。" : "可在「团队与模板 → 指令模板」新建模板。"}
+              {term ? "没有匹配的模板。" : "可在「会话 → 指令模板」新建模板。"}
             </p>}
             {!!rows?.length && <div className="dialog-picker-list" role="radiogroup" aria-label="可用指令模板" tabIndex={0}>
               {rows.map(row => <DialogChoice key={row.id} name={row.definition.name} type="radio"

@@ -47,18 +47,15 @@ it("queries active operation presence without submitting work", async () => {
   expect(vi.mocked(invoke).mock.calls).toEqual([["get_operation_status"]]);
 });
 
-it("uses independent task work item IDs and revisions over IPC", async () => {
-  vi.mocked(invoke).mockResolvedValue(undefined);
-  await api.listTaskItems("task");
-  await api.createTaskItem("task", { title: "验收", description: "已有数据完整" });
-  await api.updateTaskItem("task", "work", 3, { details: ["回归通过"] });
-  await api.deleteTaskItem("task", "work", 4);
+it("uses trusted user commands with independent task and item revisions", async () => {
+  const args = {task_id:"task",item_id:"work",revision:3,result_version:"42",approved:true,text:"通过"};
+  await api.taskRead("task_get",{task_id:"task"});
+  await api.taskWrite("item_review",args,"request");
   expect(vi.mocked(invoke).mock.calls).toEqual([
-    ["list_task_items", { taskId: "task" }],
-    ["create_task_item", { taskId: "task", content: { title: "验收", description: "已有数据完整" } }],
-    ["update_task_item", { taskId: "task", itemId: "work", revision: 3, patch: { details: ["回归通过"] } }],
-    ["delete_task_item", { taskId: "task", itemId: "work", revision: 4 }],
+    ["task_read",{name:"task_get",args:{task_id:"task"}}],
+    ["task_write",{name:"item_review",args,requestId:"request"}],
   ]);
+  vi.mocked(invoke).mockResolvedValue(undefined);
 });
 
 it("cleans directory registrations without invalidating the surviving project", async () => {

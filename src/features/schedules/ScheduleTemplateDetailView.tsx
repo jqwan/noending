@@ -84,7 +84,7 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
                   await api.deleteScheduleTemplate(id);
                   sessionSchedules.clear();
                   updateCatalog((scheduleTemplates.get("catalog") ?? []).filter(row => row.id !== id));
-                  invalidateTargets({ scheduleTemplateIds: [id], replacement: { view: "team-roles", tab: "schedule-templates" } });
+                  invalidateTargets({ scheduleTemplateIds: [id], replacement: { view: "templates", tab: "schedule-templates" } });
                 } else {
                   const count = await api.applyScheduleTemplate(id);
                   sessionSchedules.clear();

@@ -987,10 +987,8 @@ button.sidebar-pinned-header,
 .detail-panel-scroll > * { flex-shrink: 0; }
 .detail-panel .detail-scroll { max-height: none; overflow: visible; padding-inline-end: 0; margin-inline-end: 0; scrollbar-gutter: auto; }
 .detail-main-terminal,
-.detail-main-conversation,
-.detail-main-collaboration { padding: 0; gap: 0; overflow: hidden; }
-.detail-main-conversation,
-.detail-main-collaboration { position: relative; background: var(--bg-app); }
+.detail-main-conversation { padding: 0; gap: 0; overflow: hidden; }
+.detail-main-conversation { position: relative; background: var(--bg-app); }
 .detail-main-terminal { background: var(--bg-app); }
 .agent-detail-page .agents-content,
 .agent-detail-wrapper { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }

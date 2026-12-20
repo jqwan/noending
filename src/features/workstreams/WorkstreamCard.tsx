@@ -8,6 +8,9 @@ import { type WorkstreamCardData } from "../../types";
 export function TaskStats({ card }: { card: WorkstreamCardData }) {
   const n = card.counts;
   return <>
+    <span>{card.owner_name || (card.owner_agent_id ? card.owner_agent_id : "无负责人")}</span>
+    {card.owner_agent_id && card.needs_takeover && <span className="flow-warn">需要接续</span>}
+    {!!card.pending_count && <span>{card.pending_count} 轮待处理</span>}
     {card.status && <span>{taskStatus[card.status]}</span>}
     {card.priority && card.priority !== "normal" && <span className={card.priority === "urgent" ? "flow-urgent" : ""}>{priorityLabels[card.priority]}优先级</span>}
     {n && n.total > 0 && <span title="已完成事项"><Icon name="tasksExpanded" />{n.completed}/{n.total}</span>}
@@ -17,14 +20,14 @@ export function TaskStats({ card }: { card: WorkstreamCardData }) {
   </>;
 }
 
-/** 卡片概览：显示任务描述（用户描述），不显示协作摘要。 */
+/** 卡片概览：优先展示实际进展。 */
 export function cardSummaryLine(card: WorkstreamCardData): string {
-  return card.description || "";
+  return [card.blocker,card.progress,card.next_step].filter(Boolean).join(" · ") || card.conclusion || card.goal || card.description || "";
 }
 
 /**
- * Workstream 卡片：卡片体 → Detail；新建进入预选当前任务的新会话页面。
- * 卡片提供归档、取消归档和永久删除；未归档任务可新建会话。
+ * 点击卡片进入任务详情。
+ * 卡片提供归档、取消归档和永久删除。
  */
 export default function WorkstreamCard({ card, mode, navigate, onArchive, onRestore, onDelete, busy = false }: {
   card: WorkstreamCardData;

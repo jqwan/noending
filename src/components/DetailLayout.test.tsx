@@ -34,7 +34,7 @@ it("closes from Escape, restores focus and preserves both panes' input", () => {
   expect((screen.getByRole("textbox", { name: "右栏草稿" }) as HTMLInputElement).value).toBe("保留右栏草稿");
 });
 
-it.each([["task", "collaboration", "session"], ["session", "terminal", "task"]])(
+it.each([["session", "terminal", "task"]])(
   "shares panel width and visibility between %s and %s while keeping %s independent",
   (detail, subpage, other) => {
     const page = render(<Page kind={detail} />);

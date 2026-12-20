@@ -23,18 +23,6 @@ function Preview({ body }: {body: string}) {
   </DetailContent>;
 }
 
-export function LockedEvidence({taskId, id, version}: {taskId:string; id:string; version:number}) {
-  const result = useSpaceQuery<DocumentView>(taskId, {kind:"document", id, version});
-  const doc = result.value;
-  if (result.error) return <ReadFailure message={result.error} retry={result.retry}/>;
-  if (!doc) return <DetailLoading>读取证据…</DetailLoading>;
-  return <div className="flow-fields">
-    <div className="flow-meta"><b>{doc.title}</b><span>提交时 v{doc.version}</span>
-      {doc.version !== doc.current_version && <span>最新 v{doc.current_version}</span>}</div>
-    <Preview body={doc.body}/>
-  </div>;
-}
-
 export default function TaskDocuments(props: Props) {
   const { taskId, task, archived } = props;
   const [target, setTarget] = useViewState<DocTarget | null>("task.doc." + taskId, null);
@@ -43,7 +31,7 @@ export default function TaskDocuments(props: Props) {
   const [search, setSearch] = useState("");
   const [{ offset, snapshot }, setPage] = useState<{offset: number; snapshot?: number}>({offset: 0});
   const limit = 20;
-  const docs = useSpaceQuery<DocumentPage>(taskId, {kind:"documents", search:search.trim(), limit, offset, snapshot}, task?.updated_at + "-" + saved);
+  const docs = useSpaceQuery<DocumentPage>(taskId, {kind:"document_list", search:search.trim(), limit, offset, snapshot}, task?.updated_at + "-" + saved);
 
   const openSaved = (id: string) => {
     setTarget({id});
@@ -86,7 +74,7 @@ function Reader({taskId, task, archived, target, setTarget, edit, onSaved, saved
 }) {
   const write = useTaskWrite(taskId);
   const [restore, setRestore] = useState<DocumentView>();
-  const result = useSpaceQuery<DocumentView>(taskId, {kind:"document", ...target}, task?.updated_at + "-" + saved);
+  const result = useSpaceQuery<DocumentView>(taskId, {kind:"document_get", ...target}, task?.updated_at + "-" + saved);
   const doc = result.value;
   if (result.error) return <ReadFailure message={result.error} retry={result.retry}/>;
   if (!doc) return <DetailLoading>正在读取正文…</DetailLoading>;
@@ -111,7 +99,7 @@ function Reader({taskId, task, archived, target, setTarget, edit, onSaved, saved
       <p>将 v{restore.version} 的正文和事项关联保存为新版，保留所有历史版本。</p>
       <DialogActions><button className="btn" disabled={busy} onClick={onCancel}>取消</button>
         <button className="btn primary" disabled={busy} onClick={() => run(async () => {
-          await write({kind:"restore_document",id:restore.id,version:restore.version,base_version:restore.current_version});
+          await write({kind:"document_restore",id:restore.id,version:restore.version,base_version:restore.current_version});
           onSaved(restore.id);
         })}>确认恢复</button>
       </DialogActions>
@@ -120,7 +108,7 @@ function Reader({taskId, task, archived, target, setTarget, edit, onSaved, saved
 }
 
 function Compare({taskId, doc}: {taskId: string; doc: DocumentView}) {
-  const latest = useSpaceQuery<DocumentView>(taskId,{kind:"document",id:doc.id,version:doc.current_version});
+  const latest = useSpaceQuery<DocumentView>(taskId,{kind:"document_get",id:doc.id,version:doc.current_version});
   return <div className="flow-compare">
     <div><p className="small muted">选中版本 · v{doc.version}</p><Preview body={doc.body}/></div>
     <div><p className="small muted">最新版本 · v{doc.current_version}</p>
@@ -143,7 +131,7 @@ function Editor({ taskId, task, doc, onClose, onSaved }: {
     <form className="ui-form" onSubmit={e => {
       e.preventDefault();
       run(async () => {
-        const result = await write({ kind:"save_document", ...(doc && {id:doc.id,base_version:doc.version}),
+        const result = await write({ kind:"document_save", ...(doc && {id:doc.id,base_version:doc.version}),
           title:title.trim(), body, summary:summary.trim(), item_ids:links });
         onSaved(result.id!);
       });

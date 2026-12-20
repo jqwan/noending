@@ -36,7 +36,6 @@ const KINDS: Record<NavigationItem["kind"], { label: string; icon: IconName }> =
   agent_tool: { label: "运行工具", icon: "agent" },
   skill: { label: "技能", icon: "skill" },
   agent: { label: "智能体", icon: "spark" },
-  team: { label: "团队", icon: "team" },
   schedule_template: { label: "指令模板", icon: "clock" },
   package: { label: "插件包", icon: "puzzle" },
 };
@@ -66,7 +65,6 @@ function destination(item: NavigationItem): Route | null {
     case "session": return { view: "session", sessionId: item.ref_id, initialTitle: item.title, initialTool: item.agent ?? undefined };
     case "agent_tool": return item.agent ? { view: "agent-tools", agent: item.agent } : null;
     case "agent": return { view: "project", projectId: item.ref_id, initialTitle: item.title, entry: "agent", fromAgents: true };
-    case "team": return { view: "team", teamId: item.ref_id, initialTitle: item.title };
     case "schedule_template": return { view: "schedule-template", templateId: item.ref_id, initialTitle: item.title };
     case "package": return { view: "package", packageId: item.ref_id, initialTitle: item.title };
     case "skill": return { view: "skill", resourceId: item.ref_id, initialTitle: item.title };

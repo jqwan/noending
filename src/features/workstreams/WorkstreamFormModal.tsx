@@ -1,4 +1,5 @@
 import "./workstreams.css";
+import {useTaskWrite} from "./taskSpace";
 import DialogActions from "../../components/DialogActions";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
@@ -9,9 +10,13 @@ import type { ProjectCardData, Workstream, WorkstreamProject } from "../../types
 
 /** Projects are explicit memberships; editing a task never expands directories. */
 export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstream,projects: initialProjects=[],initialProjectId }: {
-  onClose: () => void; onCreated?: (w:Workstream)=>void; onSaved?:()=>void;
+  onClose: () => void; onCreated?: (w:Pick<Workstream,"id"|"title">)=>void; onSaved?:()=>void;
   workstream?:Workstream; projects?:WorkstreamProject[]; initialProjectId?:string;
 }) {
+  const write = useTaskWrite(workstream?.id ?? "");
+  const [goal,setGoal] = useState(workstream?.goal ?? "");
+  const [scope,setScope] = useState(workstream?.scope ?? "");
+  const [criteria,setCriteria] = useState(workstream?.criteria ?? "");
   const [title,setTitle]=useState(workstream?.title ?? "");
   const [description,setDescription]=useState(workstream?.description ?? "");
   const [projects,setProjects]=useState<ProjectCardData[]>([]);
@@ -25,7 +30,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     let active = true;
     api.listProjectCards()
       .then((p) => {
-        if (active) setProjects(p);
+        if (active) setProjects(p.filter(row=>!row.is_agent));
       })
       .catch((e) => {
         if (active) setError(String(e));
@@ -49,12 +54,15 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     try {
       if (workstream) {
         const projectsChanged = selected.length !== baselineProjects.length || selected.some(id => !baselineProjects.includes(id));
-        await api.updateWorkstream({ ...workstream, title: title.trim(), description: description.trim() },
-          projectsChanged ? selected : undefined);
+        const fields = {title:title.trim(),description:description.trim(),goal,scope,criteria};
+        const changes = Object.entries(fields).filter(([key,value]) => (workstream[key as keyof typeof fields] ?? "")!==value);
+        if (changes.length || projectsChanged) await write({kind:"task_update",version:workstream.version,
+          ...Object.fromEntries(changes),...(projectsChanged && {project_ids:selected})});
         onSaved?.();
       } else {
-        const created = await api.createWorkstream(title.trim(), description.trim(), selected);
-        onCreated?.(created);
+        const created = await write({kind:"task_create",title:title.trim(),description:description.trim(),goal,scope,criteria,project_ids:selected});
+        const id = created.id || created.task_id;
+        if (id) onCreated?.({id,title:title.trim()});
       }
       onClose();
     } catch (e) {
@@ -89,6 +97,11 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             placeholder={"目标：要解决的问题、希望达到的结果\n\n现状：当前已做到哪里、主要还缺什么"}
           />
         </label>
+        <label className="field">目标<input disabled={busy} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+        <label className="field">已确认范围<textarea rows={2} disabled={busy} value={scope} onChange={e=>setScope(e.target.value)}/></label>
+        <label className="field">验收标准<textarea rows={2} disabled={busy} value={criteria} onChange={e=>setCriteria(e.target.value)}/></label>
+        {!!workstream?.pending_count && <p className="small flow-warn">变更要求或关联项目会撤销尚未投递的调度，请先核实。</p>}
+        {!workstream && <p className="small muted">先保存为草稿，在任务详情指定负责会话后开始执行。</p>}
         <div className="field workstream-projects-field">
           <div className="row between" style={{ marginBottom: 6, alignItems: "center" }}>
             <div className="row" style={{ alignItems: "center", gap: 6 }}>

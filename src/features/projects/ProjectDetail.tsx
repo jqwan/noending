@@ -23,8 +23,8 @@ import { MailboxComposer } from "../sessions/MailboxMessages";
 import { sessionDisplayTitle } from "../sessions/sessionDisplay";
 import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
+import AgentTaskReplies from "../agents/AgentTaskReplies";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
-import TargetAppointmentSection from "../teams/TargetAppointmentSection";
 import { clearWorkstreamCardsCache } from "../workstreams/useWorkstreamCards";
 import { notifyDataChanged } from "../../app/routes";
 import { httpsRemoteUrl } from "./remoteUrl";
@@ -151,7 +151,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     setData(current => {
       if (!current?.agent) return current;
       const next = { ...current, agent: { ...current.agent, [file]: updated[file],
-        ...(file === "card" ? { specialty: updated.specialty, identity: updated.identity, positions: updated.positions } : {}),
+        ...(file === "card" ? { specialty: updated.specialty, identity: updated.identity } : {}),
       } };
       projectDetailCache.set(projectId, next);
       return next;
@@ -403,7 +403,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailFields>
           </DetailSection>
         )}
-        {!agent && <TargetAppointmentSection key={projectId} kind="project_lead" targetId={projectId} navigate={navigate} />}
         {agentView && agent ? (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
             actions={canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
@@ -481,13 +480,15 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 <Icon name="plus" />
               </button>}>
             {relatedTasks.length === 0 ? (
-              <div className="detail-empty">{agentView ? "暂无分工范围内的任务。" : "未关联任何任务"}</div>
+              <div className="detail-empty">{agentView ? "暂无负责的任务。" : "未关联任何任务"}</div>
             ) : (
               <DetailList label={`${taskSectionTitle}列表`}>
                 {recentFirst(relatedTasks, row => row.workstream.updated_at).map(({ workstream: w }) => (
                   <DetailListRow key={w.id} icon={<Icon name="tasks" />}
                     title={w.title} titleHint={w.title}
                     onOpen={() => navigate({ view: "workstream", workstreamId: w.id, initialTitle: w.title })}
+                    actions={agentView && agent && w.visibility === "normal" &&
+                      <AgentTaskReplies taskId={w.id} agentId={agent.id} navigate={navigate} />}
                     meta={w.visibility === "archived" && <span className="badge warn">已归档</span>}
                   />
                 ))}

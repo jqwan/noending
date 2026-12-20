@@ -56,8 +56,6 @@ export default function AgentPublicCard({ agent, projectId, name, archived, onSa
       : source ? <DetailContent label="IDENTITY.md"><pre className="agent-card-source mono">{agent.identity}</pre></DetailContent>
       : <>
         <div className="agent-card-name"><strong>{name}</strong><CopyId id={agent.id} label="智能体 ID" /></div>
-        {!!agent.positions?.length && <div className="row detail-field-badges">{agent.positions.map((title, i) =>
-          <span className="badge accent" key={i}>{title}</span>)}</div>}
         {agent.specialty && <DetailFields><Field label="职业专长">{agent.specialty}</Field></DetailFields>}
       </>}
     {edit && editable && <CardEditor profile={edit} changed={edit.card.revision !== revision}

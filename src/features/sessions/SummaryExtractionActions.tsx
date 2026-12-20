@@ -1,3 +1,4 @@
+import { useWriteIntent } from "../../hooks/useWriteIntent";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { notifyDataChanged } from "../../app/routes";
@@ -12,7 +13,7 @@ import { AGENT_TOOL_LABELS } from "../../types";
 import { sessionDisplayTitle } from "./sessionDisplay";
 import "./summaryExtraction.css";
 
-const summaryNames = { project: "项目摘要", session: "会话摘要", task: "协作摘要" };
+const summaryNames = { project: "项目摘要", session: "会话摘要", task: "任务摘要" };
 type Kind = keyof typeof summaryNames;
 type Mode = "update" | "regenerate";
 
@@ -67,6 +68,7 @@ function ExtractionDialog({ kind, id, mode, disabled, onClose, onBackground }: {
   const [sendError, setSendError] = useState("");
   const [sending, setSending] = useState(false);
   const pending = useRef(false);
+  const sendIntent = useWriteIntent();
   const methodId = useId();
   const settings = useDialogRead("settings", api.getExtractionSettings);
   const tool = settings.data?.tool;
@@ -97,7 +99,7 @@ function ExtractionDialog({ kind, id, mode, disabled, onClose, onBackground }: {
     setSending(true);
     setSendError("");
     try {
-      await api.sendSummaryDelegation(kind, id, mode, recipient.value);
+      await sendIntent([kind,id,mode,recipient.value], requestId => api.sendSummaryDelegation(kind,id,mode,recipient.value,requestId));
       notifyDataChanged([]);
       showToast(`提取请求已发至「${recipient.label}」的信箱`);
       onClose();

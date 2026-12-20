@@ -538,7 +538,7 @@ button.btn.ghost.terminal-exited,
 .mailbox-history-sender > :first-child { flex-shrink: 0; }
 .mailbox-history-sender > .mailbox-sender-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mailbox-message-item { padding: var(--space-sm) var(--space-xs); }
-.mailbox-history-status { display: flex; align-items: center; gap: var(--space-sm); flex-shrink: 0; }
+.mailbox-history-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
 .mailbox-message-preview { display: flex; flex-direction: column; gap: var(--space-xs); width: 100%; padding: var(--space-xs) 0; border: 0; border-radius: var(--radius-md); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mailbox-message-preview:hover { background: var(--bg-hover); }
 .mailbox-preview-line { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }

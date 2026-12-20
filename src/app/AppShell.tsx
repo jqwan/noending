@@ -28,7 +28,7 @@ import { clearSessionsCache } from "../features/sessions/sessionsCache";
 import { clearProjectDetailCache } from "../features/projects/projectDetailCache";
 import { clearProjectCardsCache } from "../features/projects/projectCardsCache";
 import { clearWorkstreamCardsCache } from "../features/workstreams/useWorkstreamCards";
-import { clearWorkstreamDetailCache } from "../features/workstreams/workstreamDetailCache";
+
 
 
 type NavigationState = { entries: Route[]; index: number };
@@ -45,10 +45,9 @@ function sameRoute(a: Route, b: Route): boolean {
   if (left.view === "workstreams" && right.view === "workstreams") {
     return (left.scope ?? "active") === (right.scope ?? "active");
   }
-  if (left.view === "team-roles" && right.view === "team-roles") {
-    return (left.tab ?? "teams") === (right.tab ?? "teams");
+  if (left.view === "templates" && right.view === "templates") {
+    return left.tab === right.tab;
   }
-  if (left.view === "team" && right.view === "team") return left.teamId === right.teamId;
   if (left.view === "schedule-template" && right.view === "schedule-template") return left.templateId === right.templateId;
   if (left.view === "agent-template" && right.view === "agent-template") return left.templateId === right.templateId;
   if (left.view === "session" && right.view === "session") {
@@ -59,7 +58,7 @@ function sameRoute(a: Route, b: Route): boolean {
     return left.projectId === right.projectId && left.entry === right.entry
       && Boolean(left.fromAgents) === Boolean(right.fromAgents);
   }
-  if (left.view === "workstream" && right.view === "workstream") return left.workstreamId === right.workstreamId;
+  if (left.view === "workstream" && right.view === "workstream") return left.workstreamId === right.workstreamId && left.entry === right.entry && left.itemId === right.itemId;
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
@@ -220,7 +219,7 @@ function LocalShell({ picker, connection }: {
       }
       if (targets.sessionIds?.length) clearSessionsCache();
       if (targets.projectIds?.length) { clearProjectDetailCache(); clearProjectCardsCache(); }
-      if (targets.workstreamIds?.length) { clearWorkstreamDetailCache(); clearWorkstreamCardsCache(); }
+      if (targets.workstreamIds?.length) { clearWorkstreamCardsCache(); }
       const replacement: Route = targets.replacement && !isRemovedRoute(targets.replacement)
         ? targets.replacement : { view: "sessions" };
       if (isRemovedRoute(lastSessionRoute.current)) lastSessionRoute.current = isSessionRoute(replacement)
@@ -298,6 +297,7 @@ function LocalShell({ picker, connection }: {
     // 后台摄入的唯一完成事件（commands/ingestion.rs）。
     const un1 = listen("ingestion-completed", () => emitSynced());
     const un2 = listen("workspace-reconcile-completed", () => emitSynced());
+    const unTasks = listen("tasks-changed", () => emitSynced());
     const unCli = listen("cli-data-changed", () => emitSynced());
     const unMailboxError = listen<{ session_id: string; error: string }>("mailbox-notification-error", ({ payload }) => {
       showToast(`来信已保存，提醒可能未送达。${payload.error}`);
@@ -314,6 +314,7 @@ function LocalShell({ picker, connection }: {
       unActivity.then(f => f());
       un1.then((f) => f());
       un2.then((f) => f());
+      unTasks.then(f => f());
       unCli.then((f) => f());
       unMailboxError.then(f => f());
       un3.then((f) => f());

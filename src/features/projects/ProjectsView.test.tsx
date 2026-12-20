@@ -14,7 +14,7 @@ import type { ProjectCardData } from "../../types";
 
 vi.mock("../../api", () => ({
   api: { matchObjects: vi.fn().mockResolvedValue([]),
-    listProjectCards: vi.fn(), listTeams: vi.fn(), listAgentBoardProfiles: vi.fn(),
+    listProjectCards: vi.fn(), listAgentBoardProfiles: vi.fn(),
     getProjectDetail: vi.fn(),
     addProjectPath: vi.fn(),
     archiveProject: vi.fn(),
@@ -43,7 +43,6 @@ beforeEach(() => {
   vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.matchObjects).mockReset().mockResolvedValue([]);
   clearReadResources();
-  vi.mocked(api.listTeams).mockResolvedValue({ teams: [], unreadable_teams: [] });
   vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
   clearProjectCardsCache();
   viewState.clear(); localStorage.clear();
@@ -100,7 +99,7 @@ describe("Projects Board", () => {
     }
   });
 
-  it("filters agents by team membership using archive IDs and ignores old project filters", async () => {
+  it("filters agents by specialty and ignores old project filters", async () => {
     viewState.set("agents.kindFilter", "directory_group");
     viewState.set("agents.filter", "missing");
     viewState.set("agents.sort", "paths");
@@ -111,32 +110,8 @@ describe("Projects Board", () => {
       { id: "archive-a", project_id: "one", specialty: "质量验证", warning: null },
       { id: "archive-b", project_id: "two", warning: null },
     ]);
-    vi.mocked(api.listTeams).mockResolvedValue({ teams: [{
-      id: "team", name: "发布组", revision: "1", description: "", guidelines: "",
-      member_ids: ["archive-a"], positions: [],
-    }], unreadable_teams: [] });
     render(<ProjectsView navigate={navigate} agentOnly />);
     await screen.findByText("验收员");
-    for (const view of ["卡片视图", "列表视图"]) {
-      fireEvent.click(screen.getByRole("button", { name: view }));
-      const agent = within((await screen.findByText("质量验证")).closest("article")!);
-      expect(agent.getByText("质量验证")).toBeTruthy();
-      expect(agent.getByText("发布组")).toBeTruthy();
-      expect(agent.queryByText(/目录|3 任务/)).toBeNull();
-    }
-    expect(screen.queryByRole("button", { name: /^项目类型：/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "排序：最近活动" })).toBeTruthy();
-    const select = screen.getByRole("button", { name: /^所属团队：/ });
-    await waitFor(() => expect(select).toHaveProperty("disabled", false));
-    fireEvent.click(select);
-    fireEvent.click(screen.getByRole("option", { name: "发布组" }));
-    expect(screen.getByText("验收员")).toBeTruthy();
-    expect(screen.queryByText("记录员")).toBeNull();
-    fireEvent.click(select);
-    fireEvent.click(screen.getByRole("option", { name: "未加入团队" }));
-    expect(screen.getByText("记录员")).toBeTruthy();
-    expect(screen.queryByText("验收员")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
     expect(screen.getByText("共 2 项")).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "质量" } });
     expect(await screen.findByText("验收员")).toBeTruthy();

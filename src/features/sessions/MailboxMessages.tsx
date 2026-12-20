@@ -1,3 +1,5 @@
+import MailId from "../../components/MailId";
+import { useWriteIntent } from "../../hooks/useWriteIntent";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import Notice from "../../components/Notice";
 import CustomSelect from "../../components/CustomSelect";
@@ -14,8 +16,6 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
-import { teamCatalogResource } from "../teams/teamResources";
-import { useResourceRead } from "../../hooks/useResourceRead";
 import { remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, recipientOptions, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
@@ -50,8 +50,7 @@ export function useMailboxMessages(session: string | null, filter: "all" | "unre
   return { page, error, refresh, more };
 }
 function LocalUserLabel() {
-  const { value } = useResourceRead(teamCatalogResource, "catalog");
-  return <bdi className="mailbox-sender-name">{value?.teams[0]?.labels?.user ?? "用户"}</bdi>;
+  return <bdi className="mailbox-sender-name">用户</bdi>;
 }
 
 function MailboxMetadata({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
@@ -75,7 +74,7 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       </> : origin ? <>
         <span className="badge">{origin}</span>
         {contact && <bdi className="mailbox-sender-name" title={`${contactLabel(contact)}\n${contact.address}`}>{contact.workspace} · {sessionDisplayTitle(contact.title)}</bdi>}
-      </> : !senderId ? (message.id.startsWith("collaboration-invite:") ? <span>协作室</span> : linked ? <bdi className="mailbox-sender-name">用户</bdi> : <LocalUserLabel />) : <>
+      </> : message.origin==="user" ? <LocalUserLabel /> : !senderId || message.origin!=="local" ? <span>发件人不可用</span> : <>
         {sender ? <button type="button" className="link mailbox-sender-name" title={`${title}\nNoEnding ID：${senderId}`}
           aria-label={`打开发件会话：${title}`} onClick={() => navigate({ view: "session", sessionId: senderId, initialTitle: title, initialTool: sender.agent })}>{title}</button>
           : <span className="mailbox-sender-name" title={`NoEnding ID：${senderId}`}>{title}</span>}
@@ -83,6 +82,8 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       </>}
     </span>
     <span className="mailbox-history-status">
+      {message.dispatch_id && <span className="badge">{message.reply_to ? "工作回信" : "工作指令"}</span>}
+      <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
       <span className={`badge${message.read_at ? "" : " accent"}`}>{message.read_at ? "已读" : "未读"}</span>
     </span>
@@ -105,20 +106,46 @@ export function MailboxMessagePreview({ message, navigate, linked = false }: { l
   </>;
 }
 
+function DispatchLink({id,navigate}: {id:string;navigate:(route:Route)=>void}) {
+  const [busy,setBusy] = useState(false);
+  const active = useRef(true);
+  useEffect(()=>{ active.current=true; return ()=>{ active.current=false; }; },[]);
+  async function open() {
+    setBusy(true);
+    try {
+      const {items} = await api.taskRead<{items:{id:string}[]}>("task_list",{dispatch_id:id,limit:2});
+      if (items.length!==1) throw new Error("找不到可访问的关联任务");
+      const task_id = items[0].id;
+      const round = await api.taskRead<{id:string;item_id:string}>("dispatch_get",{task_id,dispatch_id:id});
+      if (round.id!==id || !round.item_id) throw new Error("无法核对调度记录");
+      if (active.current) navigate({view:"workstream",workstreamId:task_id,itemId:round.item_id});
+    } catch (e) {
+      if (active.current) showToast(String(e));
+    } finally { if (active.current) setBusy(false); }
+  }
+  return <button className="btn small" disabled={busy} onClick={open}>查看关联事项</button>;
+}
+
 export function MailboxMessageDetail({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const remote = remoteOrigin(message);
   const [replying, setReplying] = useState(false);
-  const mail = useWorkspaceMail(!!remote && !replying);
   const address = message.sender_session_id;
+  const mail = useWorkspaceMail(!!remote && !!address && !linked && !replying);
   const contact = mail?.data?.contacts.find(item => item.address === address);
   return <div className="mailbox-message-detail">
     <MailboxMetadata linked={linked} message={message} navigate={navigate} />
     <div className="mailbox-body">{message.body}</div>
+    {message.dispatch_id && <div className="flow-wrap small">
+      调度 ID · {message.dispatch_id}
+      {!linked && !remote && <DispatchLink key={message.dispatch_id} id={message.dispatch_id} navigate={navigate}/>}
+      {message.reply_to ? <p>原信 ID · <MailId id={message.reply_to} label="原信 ID"/></p> : <p>请在收件会话中按此原信回报，普通发信不会关联本轮调度。</p>}
+      {!linked && !remote && <button className="btn small" onClick={()=>navigate({view:"session",sessionId:message.recipient_session_id,entry:"conversation"})}>前往收件会话</button>}
+    </div>}
     <div className="mailbox-message-ids small muted">
       {address && <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>}
-      <div>来信 ID：<span className="mono">{message.id}</span></div>
+
     </div>
-    {remote && !linked && <div className="mailbox-reply">
+    {remote && address && !linked && <div className="mailbox-reply">
       {mail?.session !== message.recipient_session_id ? <span className="small muted">收件会话尚未确认，暂时无法回信。</span>
         : mail.error ? <Notice>{mail.error}</Notice> : !mail.data ? <span className="small muted">正在核对回信地址…</span>
         : !contact ? <span className="small muted">回信地址已不可用，请检查对方是否在线、会话是否可用。</span>
@@ -152,6 +179,7 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const sendIntent = useWriteIntent();
   const sending = useRef(false);
   const active = useRef(true);
   const oversize = !!address && new TextEncoder().encode(body).length > 16384;
@@ -169,8 +197,8 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
         mail.queued(queued, contact);
         showToast("已加入待投递队列，可在投递记录中查看回执。");
       } else {
-        if (expectedAgentId) await api.mailboxSend(sessionId, body, expectedAgentId);
-        else await api.mailboxSend(sessionId, body);
+        await sendIntent([sessionId,body,expectedAgentId], requestId =>
+          api.mailboxSend(sessionId,body,requestId,expectedAgentId));
       }
       if (active.current) onSent();
     } catch (e) {

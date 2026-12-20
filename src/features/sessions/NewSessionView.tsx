@@ -30,7 +30,7 @@ import PageHeader from "../../layout/PageHeader";
 export type NewSessionViewProps = {
   /** 单次指定 运行工具，不修改全局默认设置。 */
   agent?: AgentTool | null;
-  /** 预置选中的项目 ID；省略时恢复手动选择，首次使用选择预置智能体的档案目录。 */
+  /** 预置选中的项目 ID；省略时恢复手动选择，首次使用选择有默认会话目录的项目。 */
   projectId?: string | null;
   /** 将入口项目的档案目录作为本次默认选择。 */
   preferArchive?: boolean;

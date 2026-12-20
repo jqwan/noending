@@ -6,21 +6,19 @@ export type Project = {
   id: string; name: string; kind?: string; last_activity_at?: string;
   path_count?: number; missing_path_count?: number;
 };
-type TaskSummary = {
-  status: string;
-  priority: string;
-  due_at?: string | null;
-  counts: { total: number; completed: number; review: number; blocked: number };
+export type Task = {
+  id:string; title:string; description:string; created_at?:string; updated_at?:string; project_ids?:string[];
+  goal?:string; scope?:string; criteria?:string; conclusion?:string;
+  status?:keyof typeof import("../taskLabels").taskStatus; priority?:string; due_at?:string|null;
+  owner_agent_id?:string|null; owner_name?:string|null; lead_session_id?:string|null;
+  counts?:{total:number;completed:number;review:number;blocked:number};
 };
-export type Task = { id: string; title: string; description: string; created_at?: string; updated_at?: string; project_ids?: string[]; flow?: TaskSummary };
-export type TaskDetail = Task & Partial<TaskSummary> & {
-  criteria?: string;
-  documents?: { id: string; title: string; version: number }[];
-  items: {
-    id: string; title: string; description: string; details: string[]; status?: string;
-    executor_name?: string; progress?: string; next_step?: string; blocker?: string; pinned?: boolean;
-    version?: string; review?: string; remaining?: string; criteria?: string;
-  }[];
+export type TaskDetail = Task & {
+  documents?: {id:string; title:string; version:number}[];
+  dispatches?: {id:string;item_id:string;round:number;target_session_id:string;active:boolean;stop_verified?:boolean;
+    delivery:keyof typeof import("../taskLabels").deliveries; feedback:keyof typeof import("../taskLabels").feedback}[];
+  items: {id:string;title:string;description:string;status?:keyof typeof import("../taskLabels").itemStatus;
+    progress?:string;next_step?:string;blocker?:string;result_version?:string;review?:string;criteria?:string;evidence?:string}[];
 };
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;
@@ -36,6 +34,8 @@ export type HistoryPage = {
   tail_ordinal: number; remaining: number; next_before_ordinal: number | null;
 };
 export type Letter = {
+  origin: import("../features/sessions/mailboxOrigin").MailOrigin;
+  dispatch_id?:string|null; reply_to?:string|null;
   remote_contact?: import("../types").WorkspaceContact;
   id: string; body: string; created_at: string; read_at: string | null;
   sender_session_id: string | null; revision: number;

@@ -13,8 +13,6 @@ import { api } from "../../api";
 
 import PageHeader from "../../layout/PageHeader";
 import AgentBoardSummary, { type AgentBoardDetails } from "../agents/AgentBoardSummary";
-import { positionLabel } from "../teams/positionRules";
-import { teamCatalogResource } from "../teams/teamResources";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import { ReadFailure } from "../../components/ActionDialog";
 import CreateAgentModal from "../agents/CreateAgentModal";
@@ -59,65 +57,14 @@ export default function ProjectsView(props: BoardProps) {
 }
 
 function AgentsBoard(props: BoardProps) {
-  const teams = useResourceRead(teamCatalogResource, "catalog");
   const agents = useResourceRead(agentBoardProfilesResource, "agents");
-  const [choice, setChoice] = useViewPreference("agents.team", "all", (value): value is string => typeof value === "string");
-  const retry = () => { teams.retry(); agents.retry(); };
-  useRefreshSignal(retry);
-  const options = [
-    { value: "all", label: "全部团队" },
-    { value: "none", label: "未加入团队", disabled: Boolean(teams.value?.unreadable_teams.length) },
-    ...(teams.value?.teams ?? []).map(team => ({ value: team.id, label: team.name })),
-  ];
-  const selected = teams.value && !options.some(option => option.value === choice && !option.disabled) ? "all" : choice;
-  const details = useMemo(() => {
-    const byAgent = new Map<string, AgentBoardDetails>();
-    const byProject = new Map<string, AgentBoardDetails>();
-    for (const profile of agents.value ?? []) {
-      const detail = { profile, teams: [] };
-      byAgent.set(profile.id, detail);
-      byProject.set(profile.project_id, detail);
-    }
-    for (const team of teams.value?.teams ?? []) {
-      const positions = new Map<string, string[]>(team.member_ids.map(id => [id, []]));
-      for (const position of team.positions) {
-        for (const member of position.members) {
-          const names = positions.get(member);
-          if (names) names.push(positionLabel(position, team));
-        }
-      }
-      for (const [member, names] of positions) {
-        byAgent.get(member)?.teams.push({ id: team.id, label: [team.name, ...names].join(" · ") });
-      }
-    }
-    return byProject;
-  }, [agents.value, teams.value]);
-  const projectIds = useMemo(() => {
-    if (selected === "all") return undefined;
-    if (!teams.value || !agents.value) return null;
-    return new Set([...details].filter(([, detail]) => selected === "none"
-      ? detail.teams.length === 0 : detail.teams.some(team => team.id === selected)).map(([id]) => id));
-  }, [selected, teams.value, agents.value, details]);
-  return <ProjectsBoard {...props} agentDetails={details} teamProjects={projectIds} clearTeam={() => setChoice("all")}
-    teamControl={<div className="ws-control">
-      <span className="muted small">所属团队</span>
-      <CustomSelect ariaLabel="所属团队" value={selected} options={options} onChange={setChoice}
-        placeholder="正在读取…" disabled={!teams.value || !agents.value} />
-    </div>}
-    teamFeedback={<>
-      {projectIds === null && !teams.error && !agents.error && <p className="small muted" role="status">正在读取团队成员…</p>}
-      {(teams.error || agents.error) && <ReadFailure message={`读取智能体档案或团队失败。${teams.error || agents.error}`}
-        retry={retry} />}
-      {!!teams.value?.unreadable_teams.length && <p className="muted small">部分团队无法读取，暂时无法筛选未加入团队的智能体。</p>}
-    </>} />;
+  const details = useMemo(() => new Map(agents.value?.map(profile => [profile.project_id, {profile}])), [agents.value]);
+  return <ProjectsBoard {...props} agentDetails={details} feedback={agents.error && <ReadFailure message={agents.error} retry={agents.retry}/>} />;
 }
 
-function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamProjects, teamControl, teamFeedback, clearTeam }: BoardProps & {
+function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedback }: BoardProps & {
+  feedback?: React.ReactNode;
   agentDetails?: Map<string, AgentBoardDetails>;
-  teamProjects?: Set<string> | null;
-  teamControl?: React.ReactNode;
-  teamFeedback?: React.ReactNode;
-  clearTeam?: () => void;
 }) {
   const archivedMode = scope === "archived";
   const label = agentOnly ? "智能体" : "项目";
@@ -136,7 +83,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
   const [query, setQuery] = useViewState(`${board}.query`, "");
   const [filter, setFilter] = useViewPreference<FilterKey>("projects.filter", "all", preferenceValues("all", "ok", "missing"));
   const [kindFilter, setKindFilter] = useViewPreference<ProjectKindFilter>("projects.kindFilter", "all", preferenceValues("all", "git", "single_directory", "directory_group"));
-  const hasFilters = Boolean(query) || (agentOnly ? teamProjects !== undefined : filter !== "all" || kindFilter !== "all");
+  const hasFilters = Boolean(query) || (!agentOnly && ( filter !== "all" || kindFilter !== "all"));
   const [sort, setSort] = useViewPreference<SortKey>(`${board}.sort`, "recent", agentOnly ? preferenceValues("recent", "name") : preferenceValues("recent", "name", "paths"));
   const [viewMode, setViewMode] = useViewPreference<"cards" | "list">(`${board}.viewMode`, "cards", preferenceValues("cards", "list"));
 
@@ -192,12 +139,12 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
   const scopedCards = useMemo(() => cards?.filter(c => c.visibility === (archivedMode ? "archived" : "normal")
     && (!agentOnly || c.is_agent)) ?? null, [cards, archivedMode, agentOnly]);
   const candidates = useMemo(() => {
-    if (!scopedCards || teamProjects === null) return null;
-    if (agentOnly) return teamProjects ? scopedCards.filter(card => teamProjects.has(card.id)) : scopedCards;
+    if (!scopedCards) return null;
+    if (agentOnly) return scopedCards;
     return scopedCards.filter(card => FILTERS[filter](card) && (kindFilter === "all" || card.kind === kindFilter));
-  }, [scopedCards, agentOnly, teamProjects, filter, kindFilter]);
+  }, [scopedCards, agentOnly, filter, kindFilter]);
   const directory = useLinkedItems(agentOnly ? "agent" : "project");
-  const linked = archivedMode || (agentOnly && teamProjects !== undefined) ? [] : directory.filter(item => {
+  const linked = archivedMode ? [] : directory.filter(item => {
     if (!agentOnly) {
       if (kindFilter !== "all" && item.project?.kind !== kindFilter) return false;
       const missing = item.project?.missing_path_count;
@@ -247,6 +194,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
                 onClick={() => navigate(scopeRoute("archived"))}><Icon name="archive" /></button>
             </div>}
         actions={<>
+            {agentOnly && <button className="btn ghost small" onClick={() => navigate({view:"templates",tab:"agent-templates"})}>智能体模板</button>}
             {archivedMode ? (
               <BulkProjectDeleteAction projects={scopedCards ?? []} label={agentOnly ? "智能体项目" : "项目"}
                 replacement={agentOnly ? scopeRoute("archived") : undefined} />
@@ -267,7 +215,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
         <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "专长、档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
-            {agentOnly ? teamControl : <>
+            {!agentOnly && <>
               <div className="ws-control">
                 <span className="muted small">筛选</span>
                 <CustomSelect
@@ -315,8 +263,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
                 className={agentOnly ? "btn small ghost icon-button" : "btn small ghost"} aria-label="清除筛选" title="清除筛选"
                 onClick={() => {
                   setQuery("");
-                  if (agentOnly) clearTeam?.();
-                  else { setFilter("all"); setKindFilter("all"); }
+                  { setFilter("all"); setKindFilter("all"); }
                 }}
               >
                 {agentOnly ? <Icon name="close" /> : "清除筛选"}
@@ -357,7 +304,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
 
         </BoardToolbar>
 
-        {teamFeedback}
+        {feedback}
         <ObjectSearchFeedback search={search} />
         <BoardLoading loading={cards === null && !listError} viewMode={viewMode} />
         {listError !== "" && (

@@ -67,7 +67,7 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
           return <ConfirmAction busy={busy} onCancel={onCancel} label="确认删除模板" danger onConfirm={() => run(async () => {
             await api.deleteAgentTemplate(version);
             changeAgentTemplateCatalog(id);
-            invalidateTargets({ agentTemplateIds: [id], replacement: { view: "team-roles", tab: "agent-templates" } });
+            invalidateTargets({ agentTemplateIds: [id], replacement: { view: "templates", tab: "agent-templates" } });
           })}>删除「{name}」？已经写入智能体的文档会保留。</ConfirmAction>;
         }}
       </ActionDialog>}

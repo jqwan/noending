@@ -56,7 +56,7 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   kind: string; children: ReactNode; hint?: string; enabled?: boolean; fileContext?: FilePanel | null; fileRequest?: ProjectFileOpenRequest | null;
 }) {
   // 同组子页共用右栏及其卡片偏好，主区卡片仍使用各自页面类型。
-  const group = kind === "collaboration" ? "task" : kind === "terminal" ? "session" : kind;
+  const group = kind === "terminal" ? "session" : kind;
   const [splitOpen, setSplitOpen] = useViewPreference(...detailPanelPreference(group));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [detailWidth, setDetailWidth] = useViewPreference(`details.${group}.panelWidth`, 360, validWidth);
