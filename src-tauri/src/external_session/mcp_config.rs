@@ -1,4 +1,4 @@
-use super::{trusted_launch, ExternalHost};
+use super::{trusted_launch, ExternalHost, MCP_SERVER};
 use crate::{
     cli::{CliError, CliResult},
     domain::AgentTool,
@@ -67,11 +67,19 @@ pub(super) fn managed_profile(home: &NoEndingHome, host: ExternalHost) -> bool {
     };
     path.and_then(|p| std::fs::read_to_string(p).ok())
         .is_some_and(|text| {
-            text.contains(if host == ExternalHost::Codex {
-                "noending_mailbox"
+            if host == ExternalHost::Codex {
+                text.parse::<toml_edit::Document>().is_ok_and(|config| {
+                    config.get("mcp_servers").is_some_and(|servers| {
+                        servers.get(MCP_SERVER).is_some()
+                            || servers.get(trusted_launch::OLD_CODEX_SERVER).is_some()
+                    })
+                })
             } else {
-                "noending_session_mailbox"
-            })
+                serde_json::from_str::<Value>(&text).is_ok_and(|config| {
+                    let servers = &config["mcpServers"];
+                    servers.get(MCP_SERVER).is_some() || servers.get(LEGACY_SERVER).is_some()
+                })
+            }
         })
 }
 
@@ -140,7 +148,6 @@ pub(crate) fn update_servers(
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(config_conflict)?;
-    let name = "noending_session_mailbox";
     let mut expected = json!({
         "command": executable,
         "args": ["--home", home.root_str(), "mcp", "serve"],
@@ -149,17 +156,20 @@ pub(crate) fn update_servers(
     if host == ExternalHost::WorkBuddy {
         expected["type"] = json!("stdio");
     }
-    if let Some(existing) = servers.get(name) {
-        if *existing == expected {
-            return Ok(());
-        }
-        if !managed_server_matches(existing, &expected)
-            && !relocated_server_matches(existing, &expected)
-        {
-            return Err(config_conflict());
+    for name in [MCP_SERVER, LEGACY_SERVER] {
+        if let Some(existing) = servers.get(name) {
+            if existing != &expected
+                && !managed_server_matches(existing, &expected)
+                && !relocated_server_matches(existing, &expected)
+            {
+                return Err(config_conflict());
+            }
         }
     }
-    servers.insert(name.into(), expected);
+    if servers.remove(LEGACY_SERVER).is_none() && servers.get(MCP_SERVER) == Some(&expected) {
+        return Ok(());
+    }
+    servers.insert(MCP_SERVER.into(), expected);
     fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
     let current = match fs::read_to_string(path) {
         Ok(data) => Some(data),
@@ -173,7 +183,7 @@ pub(crate) fn update_servers(
     Ok(())
 }
 
-const PLUGIN_NAME: &str = "noending-session-mailbox";
+const OLD_PLUGIN_NAME: &str = "noending-session-mailbox";
 const LEGACY_SERVER: &str = "noending_session_mailbox";
 pub(super) fn configure_zcode(
     path: &Path,
@@ -202,6 +212,9 @@ pub(super) fn configure_zcode(
         .pointer_mut("/mcp/servers")
         .and_then(Value::as_object_mut)
     {
+        if servers.contains_key(MCP_SERVER) {
+            return Err(config_conflict());
+        }
         if servers.get(LEGACY_SERVER).is_some_and(|existing| {
             managed_server_matches(existing, &connector)
                 || relocated_server_matches(existing, &connector)
@@ -235,16 +248,18 @@ pub(super) fn configure_zcode(
         // Only replace a complete, generated plugin. Never load two Homes.
         let inspect = |rel: &str| -> CliResult<Value> {
             let file = old.join(rel);
-            if old.is_symlink() || file.is_symlink() {
+            if old.is_symlink() || file.is_symlink() || old.join(".zcode-plugin").is_symlink() {
                 return Err(config_conflict());
             }
             serde_json::from_str(&read_config(&file)?.ok_or_else(config_conflict)?)
                 .map_err(|_| config_conflict())
         };
         let existing = inspect(".mcp.json")?;
-        let server = &existing["mcpServers"]["mailbox"];
-        if inspect(".zcode-plugin/plugin.json")? != json!({"name":PLUGIN_NAME,"version":"1.0.0"})
-            || existing != json!({"mcpServers":{"mailbox":server}})
+        let server = plugin_server(&existing).ok_or_else(config_conflict)?;
+        let metadata = inspect(".zcode-plugin/plugin.json")?;
+        if ![MCP_SERVER, OLD_PLUGIN_NAME]
+            .iter()
+            .any(|name| metadata == plugin_metadata(name))
             || server["args"][1] != origin.root
             || !relocated_server_matches(server, &connector)
         {
@@ -257,18 +272,7 @@ pub(super) fn configure_zcode(
         dirs.push(plugin_dir);
     }
 
-    ensure_plugin_file(
-        &plugin.join(".zcode-plugin/plugin.json"),
-        &json!({
-            "name": PLUGIN_NAME, "version": "1.0.0",
-        }),
-    )?;
-    ensure_plugin_file(
-        &plugin.join(".mcp.json"),
-        &json!({
-            "mcpServers": {"mailbox": connector},
-        }),
-    )?;
+    update_plugin(plugin, &connector)?;
     if original == config {
         return Ok(());
     }
@@ -279,36 +283,64 @@ pub(super) fn configure_zcode(
     trusted_launch::write_private_atomic(&path, &serde_json::to_string_pretty(&config)?)
 }
 
-fn ensure_plugin_file(path: &Path, expected: &Value) -> CliResult<()> {
-    if path.is_symlink() {
-        return Err(config_conflict());
+fn plugin_metadata(name: &str) -> Value {
+    json!({"name":name, "version":"1.0.0"})
+}
+
+fn plugin_server(doc: &Value) -> Option<&Value> {
+    let servers = doc.get("mcpServers")?.as_object()?;
+    if doc.as_object()?.len() != 1 || servers.len() != 1 {
+        return None;
     }
-    if let Some(text) = read_config(path)? {
-        let current: Value = serde_json::from_str(&text).map_err(|_| config_conflict())?;
-        if current == *expected {
-            return Ok(());
-        }
-        let mut migrated = current.clone();
-        let updated = migrated
-            .pointer_mut("/mcpServers/mailbox")
-            .zip(expected.pointer("/mcpServers/mailbox"))
-            .is_some_and(|(server, target)| {
-                if !managed_server_matches(server, target) {
-                    return false;
-                }
-                *server = target.clone();
-                true
-            });
-        if !updated || migrated != *expected || read_config(path)?.as_deref() != Some(&text) {
+    servers.get(MCP_SERVER).or_else(|| servers.get("mailbox"))
+}
+
+// Check the entire plugin before changing either file. A retry after an
+// interrupted rename can safely finish the other half.
+fn update_plugin(plugin: &Path, connector: &Value) -> CliResult<()> {
+    let meta = plugin.join(".zcode-plugin");
+    let mut pending = Vec::new();
+    for (path, expected) in [
+        (
+            plugin.join(".mcp.json"),
+            json!({"mcpServers":{(MCP_SERVER):connector}}),
+        ),
+        (meta.join("plugin.json"), plugin_metadata(MCP_SERVER)),
+    ] {
+        if plugin.is_symlink() || meta.is_symlink() || path.is_symlink() {
             return Err(config_conflict());
         }
-        return trusted_launch::write_private_atomic(
-            path,
-            &serde_json::to_string_pretty(expected)?,
-        );
+        let before = read_config(&path)?;
+        if let Some(text) = &before {
+            let current: Value = serde_json::from_str(text).map_err(|_| config_conflict())?;
+            if current == expected {
+                continue;
+            }
+            let managed = if path.ends_with(".mcp.json") {
+                plugin_server(&current).is_some_and(|s| {
+                    managed_server_matches(s, connector) || relocated_server_matches(s, connector)
+                })
+            } else {
+                current == plugin_metadata(OLD_PLUGIN_NAME)
+            };
+            if !managed {
+                return Err(config_conflict());
+            }
+        }
+        pending.push((path, before, expected));
     }
-    fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
-    trusted_launch::write_private_atomic(path, &serde_json::to_string_pretty(expected)?)
+    for (path, before, expected) in pending {
+        fs::create_dir_all(path.parent().ok_or_else(config_conflict)?)?;
+        if plugin.is_symlink()
+            || meta.is_symlink()
+            || path.is_symlink()
+            || read_config(&path)? != before
+        {
+            return Err(config_conflict());
+        }
+        trusted_launch::write_private_atomic(&path, &serde_json::to_string_pretty(&expected)?)?;
+    }
+    Ok(())
 }
 
 fn read_config(path: &Path) -> CliResult<Option<String>> {
@@ -341,20 +373,28 @@ mod tests {
             previous["mcpServers"]["user_tool"]
         );
         assert_eq!(
-            settings["mcpServers"]["noending_session_mailbox"]["env"],
+            settings["mcpServers"]["noending"]["env"],
             json!({"NOENDING_EXTERNAL_HOST": "qoder_cn"}),
         );
         update_servers(&path, ExternalHost::QoderCn, &home, executable).unwrap();
         assert!(update_servers(&path, ExternalHost::Antigravity, &home, executable).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), after);
 
+        let old = after.replace("\"noending\":", "\"noending_session_mailbox\":");
+        let mut collision: Value = serde_json::from_str(&old).unwrap();
+        collision["mcpServers"]["noending"] = json!({"command":"user-defined"});
+        fs::write(&path, collision.to_string()).unwrap();
+        assert!(update_servers(&path, ExternalHost::QoderCn, &home, executable).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), collision.to_string());
+        fs::write(&path, old).unwrap();
         let replacement = root
             .path()
             .join(format!("ne{}", std::env::consts::EXE_SUFFIX));
         update_servers(&path, ExternalHost::QoderCn, &home, &replacement).unwrap();
         let migrated: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(migrated["mcpServers"].get(LEGACY_SERVER).is_none());
         assert_eq!(
-            migrated["mcpServers"]["noending_session_mailbox"]["command"],
+            migrated["mcpServers"]["noending"]["command"],
             json!(replacement)
         );
         assert_eq!(
@@ -387,19 +427,34 @@ mod tests {
         let managed: Value =
             serde_json::from_slice(&fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(
-            managed["mcpServers"]["mailbox"]["env"],
+            managed["mcpServers"]["noending"]["env"],
             json!({"NOENDING_EXTERNAL_HOST": "zcode"})
         );
         configure_zcode(&config, &plugin, executable, home).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), after);
+        let meta = plugin.join(".zcode-plugin/plugin.json");
+        let server_path = plugin.join(".mcp.json");
+        let legacy = json!({"mcpServers":{"mailbox":managed["mcpServers"]["noending"]}});
+        fs::write(&server_path, legacy.to_string()).unwrap();
+        fs::write(&meta, "{}").unwrap();
+        assert!(configure_zcode(&config, &plugin, executable, home).is_err());
+        assert_eq!(
+            fs::read_to_string(&server_path).unwrap(),
+            legacy.to_string()
+        );
+        fs::write(&meta, plugin_metadata(OLD_PLUGIN_NAME).to_string()).unwrap();
         let replacement = &root
             .path()
             .join(if cfg!(windows) { "ne.exe" } else { "ne" });
         configure_zcode(&config, &plugin, replacement, home).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&meta).unwrap()).unwrap(),
+            plugin_metadata("noending")
+        );
         let changed: Value =
             serde_json::from_slice(&fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(
-            changed["mcpServers"]["mailbox"]["command"],
+            changed["mcpServers"]["noending"]["command"],
             json!(replacement)
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), after);

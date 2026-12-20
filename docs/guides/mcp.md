@@ -25,9 +25,11 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 可在终端运行 `ne mcp serve --home /absolute/path`，但它会等待 MCP 协议输入，不是交互式命令提示符。`ne mcp --help` 查看启动用法。标准输出仅包含协议消息，启动错误及日志写到标准错误。
 
+受管 MCP 服务器统一使用 `noending`。升级会重命名本工作区原先登记的服务器，保留其他服务器和用户设置。名称冲突时请检查配置，勿覆盖同名自定义服务。更新后重启宿主，绑定旧名称的信任可能需要重新确认。`mailbox_list` 等信箱操作名称不变。
+
 ### 在 ChatGPT 中检查连接
 
-- 输入 `/mcp` 查看 `noending_mailbox`。本地 [stdio 连接](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)可能显示「不支持身份验证」，这里指宿主管理的登录方式。请在当前会话调用 `session_identity` 核实 NoEnding 会话 ID，用 `session_permissions` 查看可用权限。
+- 输入 `/mcp` 查看 `noending`。本地 [stdio 连接](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)可能显示「不支持身份验证」，这里指宿主管理的登录方式。请在当前会话调用 `session_identity` 核实 NoEnding 会话 ID，用 `session_permissions` 查看可用权限。
 - NoEnding 工具接口现为 v1。升级后先打开 NoEnding，再彻底退出并重开 ChatGPT，使其加载当前连接器。需要刷新原生列表时，可在 [ChatGPT 的 MCP 设置](https://learn.chatgpt.com/docs/extend/mcp)中保存服务器配置并选择重启。保留 NoEnding 管理的命令及参数，避免手动重写路径。刷新后复查工具列表和会话 ID。
 - 自行托管 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的客户端可向原实例发送 `config/mcpServer/reload`，再用带 `threadId` 的 `mcpServerStatus/list` 确认该会话的工具。省略 `threadId` 时，即使查询返回了新工具，已打开的会话也可能还在用旧列表。重启 NoEnding 后台、另起一个 App Server 或直接结束连接器均不能代替原宿主刷新。
 
@@ -190,7 +192,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 支持的工具默认启用桌面会话授权。「运行工具」详情页只显示状态。「已支持」表示具备接入能力，「已连接」表示已核验运行中的桌面应用，每次调用还会核验当前会话。旧版曾关闭的工具也会自动启用。针对单条会话的撤权仍然有效，已停用时留下的旧启动凭证不会恢复。
 
-macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。NoEnding 启动时会更新已有的受管配置。首次安装或连接器协议升级后，正在运行的工具可能需要重新加载连接器或重开应用。WorkBuddy 可能要求在「自定义连接器」中信任 `noending_session_mailbox`。
+macOS 首次接入时，请在 NoEnding 选择「在桌面应用中继续」。NoEnding 启动时会更新已有的受管配置。首次安装或连接器协议升级后，正在运行的工具可能需要重新加载连接器或重开应用。WorkBuddy 可能要求在「自定义连接器」中信任 `noending`。
 
 在 Windows 上启动 NoEnding 时，后台会为已初始化的 Codex 和 agy 检查受管 MCP 配置。Microsoft Store 版 ChatGPT 中的 Codex 和 Qoder 国际版也可以在应用已从外部启动后核验。显式指定 `NOENDING_HOME` 时跳过自动配置。配置更新后可能需要在应用中重新加载 MCP 或重新打开应用。
 
@@ -213,7 +215,7 @@ macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。�
 | ZCode 桌面 | MCP 请求上下文中的 `session_id` | 在 ZCode 中选择已同步的旧会话 |
 | Qoder CN、Windows 上的 Qoder 国际版 | 请求中的 `com.qoder/turnContext.sessionId` 和 `com.qoder/sessionResourceContext.sessionId` | 在对应版本中打开已同步的会话 |
 | Antigravity 桌面 | 请求中的 `antigravity.google/root_conversation_id` | 在 Antigravity 中选择已同步的桌面会话 |
-| WorkBuddy | 请求中的 `workbuddy.ai/conversationId` | 定位已同步的 WorkBuddy 会话，首次使用时在自定义连接器中信任 `noending_session_mailbox` |
+| WorkBuddy | 请求中的 `workbuddy.ai/conversationId` | 定位已同步的 WorkBuddy 会话，首次使用时在自定义连接器中信任 `noending` |
 
 表中 ZCode、Qoder CN、Antigravity 桌面和 WorkBuddy 的 macOS 适配面向 Apple 芯片设备。Windows 桌面应用需有正在运行的图形界面实例，窗口可最小化。
 
@@ -285,6 +287,6 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 `summary_context {kind,id,mode}` 返回固定范围、输入名称、提取要求和 `context_id`。用 `summary_input {context_id,input,cursor,limit}` 分页读到结束。随后调用 `summary_submit {context_id,session_id?,reply,results,request_id}` 提交单个目标。项目提取按 `pending_sessions` 逐个处理并传入 `session_id`。待处理清单为空后读取项目汇总输入，提交项目摘要时省略 `session_id`。两个入口共享覆盖与版本校验，已保存的会话摘要可跨轮次复用。
 
-提取期间新增消息留待下次处理。上下文有效期 24 小时，冲突或过期需重新查询。详见[摘要提交协议](../../src-tauri/skills/noending/references/extraction-protocol.md)。
+提取期间新增消息留待下次处理。上下文有效期 24 小时，冲突或过期需重新查询。详见[摘要提交协议](../../src-tauri/skills/noending/references/extraction.md#摘要提交协议)。
 
 摘要接口的 `kind=task` 表示任务的协作摘要，材料来自协作室消息，跨运行延续，不更新成员会话摘要或已读位置。它和会话摘要使用单目标 reply；项目摘要保留项目范围内的批量提取协议，独立于协作摘要且主要供用户阅读。

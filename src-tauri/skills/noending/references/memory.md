@@ -1,53 +1,13 @@
 # 找回记忆
 
-回顾决定时找最近确认的结论，必要时核对原话和后来修正。交接时找进展、证据和下一步。回答注明依据和覆盖缺口。
+普通项目会话查本项目。有效档案会话查本人档案和全部普通项目的历史与摘要，无需任职。其他智能体档案私有。所有已核验有效会话可查任务摘要。协作室和更新另验权限。
 
-## 选择范围
+按问题选最小范围。用[实际目录和身份](identity.md)定位。需要归档时加 `scope:"all"`。未命中仅说明当前范围内未找到。
 
-按问题选择当前会话、指定项目或任务，证据不足时在可见对象内扩大范围。查任务可用协作摘要与关联项目的会话历史，跨项目的结论需核对实际归属。查询历史可用 `scope=all` 包含归档记录。所有结果只覆盖当前 Home 中本会话有权读取的材料。普通项目会话可查本项目会话原文和摘要。有效的智能体档案会话可查本人档案项目与全部普通项目的会话原文、会话摘要和项目摘要，无需入队或任职。其他智能体的档案仍然私有。所有已核验的有效会话均可查看和搜索任务摘要，包括已归档任务。协作室记录、提取与更新权限单独核验。
-
-摘要适合恢复背景和进展。核对原话时可以直接搜消息，再读命中消息的完整正文和必要上下文。查询使用受信的 MCP 入口，查其他会话所需依据通过有权取得的入库记录或向对方发信取得。单次未命中只能说明在所查范围内没有匹配结果。
-
-## 判断记忆是否足够新
-
-需要确认现状时，查看目标 `freshness`。`checked_at` 表示上次成功检查的时间边界，结合 `outcome` 判断最近一次检查是否成功。`refreshed_at` 表示摘要成功提交的时间。`pending_messages` 只统计已入库且尚未纳入摘要的消息。`null` 表示未知，范围变化、历史改写或子摘要变化也可能产生待更新状态。
-
-摘要尚未覆盖相关消息时，可直接查历史回答。需要最新来源内容时，请用户在桌面同步，再查已入库结果。要保存或更新摘要时，走[摘要提取](extraction.md)。执行进展记在[任务事项](task.md#任务事项)。
-
-# 查询操作
-
-## 定位与范围查询
-
-| 目的 | MCP |
-| --- | --- |
-| 确认 Home 与能力 | `status` |
-| 定位项目 | `project_resolve`，`path` 为实际项目绝对目录 |
-| 原生身份转 NoEnding 身份 | `session_resolve {tool, native_id}`，使用调用方已知的原生主会话 ID |
-| 查询单个对象 | `object_get`，`kind` 和 `id` |
-| 项目会话 | `object_list`，`kind=session`、`project`、`scope=all` |
-| 项目关联任务 | `object_list`，`kind=task`、`project`、`scope=all` |
-| 目标更新状态 | `freshness`，同时提供 `kind` 和 `id` |
-| 本会话更新状态 | `freshness`，不提供 `kind` 和 `id` |
-
-项目和会话的定位规则见[身份发现](identity.md)。按 `next_cursor` 继续查询时保留原范围。
-
-## 摘要与证据
-
-| 目的 | MCP |
-| --- | --- |
-| 完整摘要与覆盖状态 | `summary_get`，`kind` 和 `id` |
-| 摘要事项搜索 | `summary_search`，`query`、可选 `project`、`scope=all` |
-| 按事项读取 | `summary_get`，同时提供 `item_id` 和 `revision` |
-| 项目会话历史搜索 | `session_search`，`query`、`project`、`scope=all` |
-| 当前已确认会话内搜索 | `session_messages`，`id` 和 `query` |
-| 看最近的历史消息 | `session_messages`，`id` 和 `limit` |
-| 阅读完整消息及上下文 | `session_messages`，`id`、`from`、`to`、`limit` |
-| 继续读超长消息正文 | `session_messages`，`id` 和 `content_cursor` |
-
-`session_search` 优先全文检索，无命中时回退字面子串；会话内搜索用大小写敏感的子串匹配，摘要搜索忽略 ASCII 大小写。项目筛选也可能命中跨项目任务摘要，只查项目会话摘要时可指定 `kind=session`。
-
-通过命中的会话 ID 与 `sequence` 读取完整消息。`from` / `to` 采用从 1 开始的消息编号，包含端点。默认读取最近的消息，续页查更早内容；指定编号范围时按从旧到新续页。长消息按 `next_content_cursor` 读取并拼接 `content`。遇到 `stale_cursor` / `stale_result` 时，重新定位后查询。
+- 恢复背景用 `summary_get {kind,id}` 或 `summary_search {query,project?}`。项目筛选可能含跨项目任务，限会话传 `kind:"session"`。按事项读需 `item_id,revision`。
+- 核对原话用 `session_search {query,project}` 搜项目，`session_messages {id,query}` 在会话内区分大小写。最近消息用 `{id,limit}`。
+- 按命中的 `sequence` 用 `session_messages {id,from,to,limit}` 读上下文。编号从 1 开始含端点，指定范围从旧到新，默认续页查更早内容。长消息按 `next_content_cursor` 传 `content_cursor` 拼接，游标失效重新定位。
 
 ## 同步与提取
 
-来源与同步由用户在运行工具页面管理。根据目标的检查时间说明材料缺口；用户同步后再查目标。保存摘要按[整理摘要](extraction.md)提交。
+`freshness {kind,id}` 查目标，省略两项查本会话。`checked_at` 和 `outcome` 核对检查边界及结果，`refreshed_at` 为摘要提交时间。`pending_messages` 仅统计入库未覆盖消息，`null` 未知。有缺口先看原文，说明时间与后续修正。最新来源由用户在运行工具同步。受托保存时[提取摘要](extraction.md)。

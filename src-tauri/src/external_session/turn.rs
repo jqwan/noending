@@ -170,7 +170,10 @@ fn observed_call(mut file: File, thread: &str, proof: &CodexTurn) -> Option<Code
                 // A wrapper is useful only for a negative diagnosis. Never parse
                 // its input, infer an inner call ID or accept a tool name in text.
                 if kind == "function_call"
-                    && p["namespace"] == "mcp__noending_mailbox"
+                    && p["namespace"]
+                        .as_str()
+                        .and_then(|ns| ns.strip_prefix("mcp__"))
+                        == Some(super::MCP_SERVER)
                     && p["name"] == proof.tool
                     && digest(serde_json::from_str(p["arguments"].as_str()?).ok()?)?
                         == proof.arguments
@@ -236,7 +239,7 @@ mod tests {
             json!({"type":"session_meta","payload":{"id":id,"cwd":dir}}),
             json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}}),
             json!({"type":"turn_context","payload":{"turn_id":turn,"cwd":dir}}),
-            json!({"type":"response_item","payload":{"type":"function_call","namespace":"mcp__noending_mailbox","name":"mailbox_list","arguments":args.to_string(),"call_id":"a"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","namespace":"mcp__noending","name":"mailbox_list","arguments":args.to_string(),"call_id":"a"}}),
         ];
         let body = rows
             .iter()
@@ -246,12 +249,16 @@ mod tests {
         let check = |p: &CodexTurn| live_turn(File::open(&file).unwrap(), &id, p);
         fs::write(&file, format!("{body}\n")).unwrap();
         assert_eq!(check(&proof).unwrap(), dir);
+        for other in ["mcp__noending_mailbox", "mcp__other", "noending"] {
+            fs::write(&file, format!("{}\n", body.replace("mcp__noending", other))).unwrap();
+            assert!(check(&proof).is_err());
+        }
         // Some clients record only a script runner. A script naming the
         // correct function is not evidence of a particular MCP invocation.
         let first = body.rsplit_once('\n').unwrap().0;
         let mut wrapper = json!({"type":"response_item","payload":{
             "type":"custom_tool_call","name":"exec","call_id":"a",
-            "input":format!("await tools.mcp__noending_mailbox__mailbox_list({args})")
+            "input":format!("await tools.mcp__noending__mailbox_list({args})")
         }});
         for row in [
             &wrapper,
@@ -337,7 +344,7 @@ mod tests {
                 json!({"type":"session_meta","payload":{"id":thread,"cwd":cwd}}),
                 json!({"type":"event_msg","payload":{"type":"task_started","turn_id":proof.turn}}),
                 json!({"type":"turn_context","payload":{"turn_id":proof.turn,"cwd":context}}),
-                json!({"type":"response_item","payload":{"type":"function_call","namespace":"mcp__noending_mailbox","name":"session_identity","arguments":"{}","call_id":"original"}}),
+                json!({"type":"response_item","payload":{"type":"function_call","namespace":"mcp__noending","name":"session_identity","arguments":"{}","call_id":"original"}}),
             ];
             let mut data = String::new();
             for row in rows {

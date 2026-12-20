@@ -17,7 +17,7 @@ export default function DesktopAuthorizationStatus({ agent }: { agent: AgentTool
   const hint = !status ? "无法读取状态，切回窗口时将重试"
     : !status.supported ? "本机暂不支持此工具的桌面会话授权"
     : status.connected ? "已核验桌面应用，每次调用仍需核验当前会话"
-    : agent === "workbuddy" ? "首次使用需在 WorkBuddy 信任 noending_session_mailbox"
+    : agent === "workbuddy" ? "首次使用需在 WorkBuddy 信任 noending"
     : "首次接入请在会话页选择「在桌面应用中继续」，调用工具时自动核验身份";
 
   return <span className={status?.supported ? "badge accent" : "badge"} role="status" title={hint}>

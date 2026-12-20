@@ -503,6 +503,8 @@ pub(super) fn relocated_command(
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
+pub(super) const OLD_CODEX_SERVER: &str = "noending_mailbox";
+
 pub(crate) fn managed_connector_path(path: &str) -> bool {
     let path = std::path::Path::new(path);
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -536,28 +538,48 @@ fn configure_codex(
     let invalid = || {
         CliError::new(
             "codex_config_conflict",
-            "Codex 的 noending_mailbox 配置与当前 NoEnding 数据目录冲突",
+            "Codex 中的 noending 连接器与已有配置或工作区冲突，已保留原配置",
         )
     };
     let mut config = before
         .parse::<Document>()
         .map_err(|e| CliError::new("codex_config_invalid", e))?;
-    let server = config
+    let servers = config
         .entry("mcp_servers")
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
-        .ok_or_else(invalid)?
-        .entry("noending_mailbox")
+        .ok_or_else(invalid)?;
+    // Only rename a host-managed entry. Keep its enabled state, tool
+    // overrides and comments; never merge two different permission sets.
+    if let Some(old) = servers.remove(OLD_CODEX_SERVER) {
+        if servers.contains_key(super::MCP_SERVER) {
+            return Err(invalid());
+        }
+        servers.insert(super::MCP_SERVER, old);
+    }
+    let fresh = !servers.contains_key(super::MCP_SERVER);
+    let server = servers
+        .entry(super::MCP_SERVER)
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
         .ok_or_else(invalid)?;
     let home_root = home.root_str();
     let expected_args = ["mcp", "serve", "--home", home_root.as_str()];
     let cli_path = cli.to_string_lossy();
-    if server.is_empty() {
+    if fresh {
         server.insert("command", value(cli_path.as_ref()));
         server.insert("args", value(expected_args.into_iter().collect::<Array>()));
     } else {
+        if server
+            .get("env")
+            .and_then(Item::as_table_like)
+            .and_then(|env| env.get("NOENDING_EXTERNAL_HOST"))
+            .and_then(Item::as_str)
+            != Some("codex")
+            || server.get("url").is_some()
+        {
+            return Err(invalid());
+        }
         let old_command = server.get("command").and_then(Item::as_str);
         let args = server
             .get("args")
@@ -606,12 +628,6 @@ fn configure_codex(
         } else if old_command != Some(cli_path.as_ref()) {
             // Repair only the managed entry for this Home, not an unrelated server.
             let managed = old_command.is_some_and(managed_connector_path)
-                && server
-                    .get("env")
-                    .and_then(Item::as_table_like)
-                    .and_then(|env| env.get("NOENDING_EXTERNAL_HOST"))
-                    .and_then(Item::as_str)
-                    == Some("codex")
                 && (cfg!(target_os = "macos")
                     || server
                         .get("env_vars")
@@ -882,13 +898,37 @@ mod tests {
         configure_codex(&path, &cli, &home).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), once);
 
+        let old = once
+            .replace("mcp_servers.noending", "mcp_servers.noending_mailbox")
+            .replace(
+                "[mcp_servers.noending_mailbox]",
+                "[mcp_servers.noending_mailbox]\nenabled = false",
+            );
+        for conflict in [
+            format!("{old}\n[mcp_servers.noending]\ncommand='other'\n"),
+            old.replace("NOENDING_EXTERNAL_HOST", "OTHER_HOST"),
+        ] {
+            fs::write(&path, &conflict).unwrap();
+            assert!(configure_codex(&path, &cli, &home).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), conflict);
+        }
+        fs::write(&path, &old).unwrap();
+        configure_codex(&path, &cli, &home).unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        assert!(!updated.contains("noending_mailbox"));
+        assert_eq!(
+            updated.parse::<toml_edit::Document>().unwrap()["mcp_servers"]["noending"]["enabled"]
+                .as_bool(),
+            Some(false)
+        );
+
         let replacement = root
             .join("installed")
             .join(format!("noending{}", std::env::consts::EXE_SUFFIX));
         configure_codex(&path, &replacement, &home).unwrap();
         let migrated = fs::read_to_string(&path).unwrap();
         let mut document = migrated.parse::<toml_edit::Document>().unwrap();
-        let command = &mut document["mcp_servers"]["noending_mailbox"]["command"];
+        let command = &mut document["mcp_servers"]["noending"]["command"];
         assert_eq!(command.as_str(), replacement.to_str());
         assert!(migrated.contains("command = \"keep-me\""));
         *command = toml_edit::value("/fixture/custom");

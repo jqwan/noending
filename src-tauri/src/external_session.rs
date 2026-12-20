@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 // One catalog and wire contract across CLI, MCP and both desktops.
 pub(crate) const TOOL_REVISION: u32 = 1;
+pub(crate) const MCP_SERVER: &str = "noending";
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -422,7 +423,7 @@ impl Connector {
                 if *start != now {
                     let mut error = CliError::new(
                         "session_access_required",
-                        "运行中的 NoEnding 连接器已移位，无法首次核验。请在 ChatGPT 的 MCP 设置中重新加载 noending_mailbox，再回到原会话重试。",
+                        "运行中的 NoEnding 连接器已移位，无法首次核验。请在 ChatGPT 的 MCP 设置中重新加载 noending，再回到原会话重试。",
                     );
                     error.details = Some(json!({"reason":"connector_image_moved"}));
                     return error;
@@ -604,7 +605,7 @@ pub(crate) struct ExternalSessions {
 fn access_required() -> CliError {
     CliError::new(
         "session_access_required",
-        "未能核验 Codex 桌面会话。请先启动 NoEnding，重新加载 noending_mailbox，或从「在桌面应用中继续」启动 ChatGPT",
+        "未能核验 Codex 桌面会话。请先启动 NoEnding，重新加载 noending，或从「在桌面应用中继续」启动 ChatGPT",
     )
 }
 

@@ -956,7 +956,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         } else {
             home.root.join("data/desktop-connector").join(variant)
         };
-        let original = format!("[mcp_servers.noending_mailbox]\nenabled=false\ncommand='{}'\nargs=['mcp','serve','--home','{}']\n[mcp_servers.noending_mailbox.env]\nNOENDING_EXTERNAL_HOST='codex'\n",cmd.display(),home.root_str());
+        let original = format!("[mcp_servers.noending]\nenabled=false\ncommand='{}'\nargs=['mcp','serve','--home','{}']\n[mcp_servers.noending.env]\nNOENDING_EXTERNAL_HOST='codex'\n",cmd.display(),home.root_str());
         let src = host.codex.join("config.toml");
         fs::write(&src, &original).unwrap();
         let state = state_under(&root, AgentTool::Codex);
@@ -971,13 +971,13 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         .unwrap();
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
-        let entry = &config["mcp_servers"]["noending_mailbox"];
+        let entry = &config["mcp_servers"]["noending"];
         let managed = variant.strip_prefix("vault/").unwrap_or(variant) == current;
         let flags = workspace_trust::codex_flags(Some(&home), &host, &root).unwrap();
         assert_eq!(
             flags
                 .iter()
-                .any(|flag| flag.starts_with("mcp_servers.noending_mailbox.env_vars=")),
+                .any(|flag| flag.starts_with("mcp_servers.noending.env_vars=")),
             managed
         );
         assert!(!flags.join(" ").contains("NOENDING_EXTERNAL_HOST"));
@@ -995,7 +995,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let rel = ".gemini/config/mcp_config.json";
         let src = host.home.join(rel);
         fs::create_dir_all(src.parent().unwrap()).unwrap();
-        let agy = json!({"mcpServers":{"keep":{"command":"unrelated"},"noending_session_mailbox":{
+        let agy = json!({"mcpServers":{"keep":{"command":"unrelated"},"noending":{
             "command":cmd,"args":["--home",home.root_str(),"mcp","serve"],"env":{"NOENDING_EXTERNAL_HOST":"antigravity"}
         }}});
         fs::write(&src, agy.to_string()).unwrap();
@@ -1011,14 +1011,8 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         assert_eq!(private.is_symlink(), !managed);
         let staged: Value = serde_json::from_slice(&fs::read(&private).unwrap()).unwrap();
         let servers = &staged["mcpServers"];
-        assert_eq!(
-            servers["noending_session_mailbox"]["command"],
-            json!(expected)
-        );
-        assert_eq!(
-            servers["noending_session_mailbox"]["env"] == json!({}),
-            managed
-        );
+        assert_eq!(servers["noending"]["command"], json!(expected));
+        assert_eq!(servers["noending"]["env"] == json!({}), managed);
         assert_eq!(servers["keep"], agy["mcpServers"]["keep"]);
         assert_eq!(fs::read_to_string(&src).unwrap(), agy.to_string());
     }

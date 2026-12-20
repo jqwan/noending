@@ -1714,9 +1714,9 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     let directory = Path::new(&source.path).parent().unwrap();
     for relative in [
         "SKILL.md",
-        "references/access.md",
+        "references/service.md",
         "references/cli.md",
-        "references/agent.md",
+        "references/team.md",
         "references/identity.md",
         "references/product.md",
         "references/memory.md",
@@ -1724,7 +1724,7 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
         "references/mailbox.md",
         "references/collaboration.md",
         "references/extraction.md",
-        "references/extraction-protocol.md",
+        "references/schedule.md",
     ] {
         assert!(!fs::read_to_string(directory.join(relative))
             .unwrap()
@@ -1754,10 +1754,18 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     let entry = Path::new(&source.path);
     let previous_entry = fs::read_to_string(entry)
         .unwrap()
-        .replace("(references/agent.md)", "(references/assistant.md)");
+        .replace("(references/team.md)", "(references/assistant.md)");
     f.write(entry, &previous_entry);
+    let customized = directory.join("references/agent.md");
+    f.write(&customized, "My own notes.");
     skills::prepare_noending_skill(&db, &home, exe).unwrap();
     assert!(!previous_agent_reference.exists());
+    assert_eq!(fs::read_to_string(customized).unwrap(), "My own notes.");
+    let entry = fs::read_to_string(entry).unwrap();
+    for link in entry.split("](").skip(1) {
+        let page = link.split([')', '#']).next().unwrap();
+        assert!(directory.join(page).is_file(), "missing {page}");
+    }
     let current = skills::list(&f.roots, Some(&f.cwd));
     let enabled = current
         .resources

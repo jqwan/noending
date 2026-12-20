@@ -92,7 +92,7 @@ pub(super) fn agy_mcp(
     };
     let Some(server) = config
         .get_mut("mcpServers")
-        .and_then(|v| v.get_mut("noending_session_mailbox"))
+        .and_then(|v| v.get_mut(crate::external_session::MCP_SERVER))
     else {
         return Ok(());
     };
@@ -164,7 +164,7 @@ fn codex_config(
             };
             if let Some(home) = home {
                 let root = home.root_str();
-                if key.get() == "noending_mailbox"
+                if key.get() == crate::external_session::MCP_SERVER
                     && server
                         .get("command")
                         .and_then(Item::as_str)

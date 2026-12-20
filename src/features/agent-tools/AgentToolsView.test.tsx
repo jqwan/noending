@@ -152,7 +152,7 @@ describe("AgentToolsView", () => {
     const status = await screen.findByText("桌面会话授权 · 已支持");
     expect(api.desktopLaunchStatus).toHaveBeenCalledWith(agent);
     expect(screen.queryByRole("button", { name: /桌面会话授权/ })).toBeNull();
-    if (agent === "workbuddy") expect(status.title).toContain("信任 noending_session_mailbox");
+    if (agent === "workbuddy") expect(status.title).toContain("信任 noending");
     vi.mocked(api.desktopLaunchStatus).mockResolvedValue({ supported: true, enabled: true, connected: true });
     fireEvent.focus(window);
     await screen.findByText("桌面会话授权 · 已连接");

@@ -16,8 +16,8 @@ const INITIALIZED: &str = "skills.noending_initialized";
 
 pub(crate) const FILES: &[(&str, &str)] = &[
     (
-        "references/agent.md",
-        include_str!("../../skills/noending/references/agent.md"),
+        "references/team.md",
+        include_str!("../../skills/noending/references/team.md"),
     ),
     (
         "references/access.json",
@@ -29,8 +29,8 @@ pub(crate) const FILES: &[(&str, &str)] = &[
         include_str!("../../skills/noending/references/cli.md"),
     ),
     (
-        "references/access.md",
-        include_str!("../../skills/noending/references/access.md"),
+        "references/service.md",
+        include_str!("../../skills/noending/references/service.md"),
     ),
     (
         "references/identity.md",
@@ -61,10 +61,42 @@ pub(crate) const FILES: &[(&str, &str)] = &[
         include_str!("../../skills/noending/references/extraction.md"),
     ),
     (
-        "references/extraction-protocol.md",
-        include_str!("../../skills/noending/references/extraction-protocol.md"),
+        "references/schedule.md",
+        include_str!("../../skills/noending/references/schedule.md"),
     ),
 ];
+
+// Retire only byte-identical bundled pages, allowing for Windows line endings.
+// Custom notes and symlinks in the support directory belong to the user.
+fn retire_old_pages(references: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    for (name, digest) in [
+        (
+            "access.md",
+            "49c2b2f3fc8381f608247a31786cc958afd656742e724b7d57056dd52a28ae8e",
+        ),
+        (
+            "agent.md",
+            "5f42f0ab05f75df0996eb9b6a94ff8a2c44d80a9dca64500f298b10cf1b9de0e",
+        ),
+        (
+            "extraction-protocol.md",
+            "86e427a93a08f6af8714d0a592a4c51f1e6089105119893ed24eddcad2536221",
+        ),
+    ] {
+        let path = references.join(name);
+        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() < 65536) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if format!("{:x}", Sha256::digest(text.replace("\r\n", "\n"))) == digest {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
 
 fn owned(path: &Path) -> bool {
     let marker = path.join(format!(".{NAME}"));
@@ -197,6 +229,7 @@ pub fn prepare_noending_skill(db: &Db, home: &NoEndingHome, executable: &Path) -
             write(&target.join(relative), content)?;
         }
     }
+    retire_old_pages(&references)?;
     let source = register_source_dir(&target)?;
     let before = registry.clone();
     register_source(

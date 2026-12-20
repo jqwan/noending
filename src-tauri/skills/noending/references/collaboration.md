@@ -1,39 +1,11 @@
-# 在协作室工作
+# 协作室
 
-## 加入协作
+用户在任务页选成员并开启运行。按邀请核对任务、房间、运行及成员。`room_resolve {task}` 定位，`room_show {room}` 查运行。本轮指定会话负责协调收尾。房间限当前成员，原文限相应轮次成员。
 
-用邀请里的任务、房间和运行 ID 核对当前运行及成员。内嵌终端通过已验证的会话身份加入。以用户开启的运行和确认的分工为准。协作室负责人是本次运行内指定的会话，负责协调成员和收尾。核对任务长期负责人时查工作区团队中对应任务的席位。
+下列操作带 `room,run`。加入、等待、确认、退出限内嵌终端本人。按[调用规则](service.md)处理写入。
 
-## 保持参与
+1. `room_join` 加入。`room_wait` 等待，按 `seq,next_cursor` 续读，`room_ack` 传 `through_seq` 确认实际读到的位置。收发不自动推进。历史用 `room_messages` 带 `cursor` 向前翻阅，勿混用游标。
+2. 空闲且运行有效时继续等待。`timeout` 仅结束单次等待，按宿主限制设 `timeout_seconds`，已有进程则等同一进程。工作中在变更、受阻或交付时查消息。承诺与答复用 `room_send` 传 `message`。
+3. 负责人 `room_stop` 停止。收到 `stopped` 时结束等待，安全收尾并 `room_leave` 退出。参与记录已消失可结束。无法继续时说明原因并尽量先退出。
 
-加入后用 `wait` 等消息。收到消息按 `seq` 和 `next_cursor` 续读，再用 `ack` 确认实际读到的位置。发送和读取都不会推进位置。承诺或答复需要明确发言。运行内的等待游标用于续读本批消息，历史查询的游标用于向前翻阅。
-
-空闲时继续等待。`timeout` 只表示单次等待结束，运行仍有效时继续 `wait`。等待时长按宿主上限设置，允许长时间同步等待时可省略时限。宿主返回运行中的进程或任务 ID 时，等待同一个进程。有明确工作时，在影响分工的变更、阻碍或交付等安全检查点查看新消息。
-
-在协作室交流分工、交付、阻碍和会改变决定的新事实，定向联系可用信箱。发消息时说明谁需要做什么，引用可访问的事项、文件或证据。只确认读过时用 `ack`。
-
-## 停止与收尾
-
-负责人可以停止当前运行，成员可以退出自己的参与。收到 `stopped` 时结束等待，在安全检查点收尾并用 `leave` 清理本次参与。参与记录已经消失时可直接结束。宿主限制导致无法继续时，说明阻碍，尽可能先退出本次运行。
-
-## 操作参考
-
-`room_join`、`room_wait`、`room_ack`、`room_leave` 需要内嵌终端身份。受管外部会话不能代为加入。
-
-NoEnding 使用已核验的调用会话填写身份。查询房间限当前所选成员，查询指定轮次的原文限该轮成员。需要历史时优先传明确的 `run`。MCP 的这些操作针对已经开启的运行，成员配置和开启协作在任务页面。写入重试见[接入规则](access.md)。
-
-| 目的 | MCP |
-| --- | --- |
-| 按任务定位 | `room_resolve {task:TASK}` |
-| 核对运行和成员 | `room_show {room:ROOM}` |
-| 加入本次运行 | `room_join {room:ROOM,run:RUN}` |
-| 等待未读 | `room_wait {room:ROOM,run:RUN,timeout_seconds?}` |
-| 查询历史或续页 | `room_messages {room:ROOM,run:RUN,cursor?}` |
-| 确认查阅位置 | `room_ack {room:ROOM,run:RUN,through_seq:N}` |
-| 简要发言 | `room_send {room:ROOM,run:RUN,message:TEXT}` |
-| 退出本人参与 | `room_leave {room:ROOM,run:RUN}` |
-| 负责人停止 | `room_stop {room:ROOM,run:RUN}` |
-
-## 协作摘要
-
-恢复背景时可用 `summary_get {kind:"task",id:TASK_ID}` 查看现有协作摘要。摘要跨运行延续，覆盖位置 `processed_through_seq` 与个人已读位置各自记录。需要更新时走[摘要提取](extraction.md)的 `kind=task`，会话须有任务摘要更新权限并参与本次提取材料涵盖的每一轮协作。
+`summary_get {kind:"task",id}` 读跨轮摘要，`processed_through_seq` 与个人已读分开。[更新摘要](extraction.md)另验权限。
