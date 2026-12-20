@@ -109,6 +109,24 @@ it("requires a verified stop even for a delivered round with feedback", () => {
   expect(screen.getByRole("button", { name: "交付任务" })).toBeTruthy();
 });
 
+it("surfaces an invalidated delivered round until its stop is verified", () => {
+  const round = { id: "old", round: 3, item_id: "one", sender_session_id: "source", target_session_id: "target",
+    active: false, created_at: "2026-12-21", delivery: "delivered" as const, feedback: "superseded" as const };
+  const done: Overview = { ...task, items: [{ ...item, status: "completed" }] };
+  const view = (stop_verified: boolean) =>
+    <TaskFlow task={{ ...done, dispatches: [{ ...round, stop_verified }] }} navigate={vi.fn()} />;
+  const ui = render(view(false));
+  expect(screen.queryByRole("button", { name: "交付任务" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /须核实原执行已停止 · 验证同步 · 第 3 轮/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("已投递 · 已失效 · 须核实原执行已停止")).toBeTruthy();
+  expect(dialog.queryByText("历史轮次")).toBeNull();
+  ui.rerender(view(true));
+  expect(dialog.getByText("已投递 · 已失效 · 已核实停止")).toBeTruthy();
+  expect(screen.queryByText(/须核实原执行已停止/)).toBeNull();
+  expect(screen.getByRole("button", { name: "交付任务" })).toBeTruthy();
+});
+
 it("does not offer task edits when management is disallowed",()=>{
   render(<TaskFlow task={{...task,can_manage:false}} initialItem="one" navigate={vi.fn()}/>);
   screen.getByText(/新版本截图/);

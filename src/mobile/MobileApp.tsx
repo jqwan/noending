@@ -1,5 +1,5 @@
 import MailId from "../components/MailId";
-import {itemRank,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
+import {needsStopCheck,itemRank,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -178,10 +178,12 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       {item.progress && <p>{item.progress}</p>}
       {item.next_step && <p>下一步 · {item.next_step}</p>}
       {item.result_version && <p>交付版本 · {item.result_version}</p>}
+      {data.dispatches?.some(d => d.item_id === item.id && needsStopCheck(d)) &&
+        <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
       <details><summary>成果与调度</summary>
       {item.evidence && <p>证据 · {item.evidence}</p>}
       {item.review && <p>验收 · {reviewText(item.review)}</p>}
-      {data.dispatches?.filter(d=>d.item_id===item.id).map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}{d.stop_verified && " · 已核实停止"}</p>)}
+      {data.dispatches?.filter(d=>d.item_id===item.id).map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
       {item.description && <p>{item.description}</p>}
       {item.criteria && <p>验收标准 · {item.criteria}</p>}
       </details>

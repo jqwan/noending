@@ -2,7 +2,7 @@ export const taskStatus = { draft:"草稿", active:"进行中", paused:"已暂�
 export const itemStatus = { pending:"待处理", active:"进行中", blocked:"受阻", review:"待验收", completed:"已完成", cancelled:"已取消" };
 export const priorityLabels = { low:"低", normal:"普通", high:"高", urgent:"紧急" };
 export const deliveries = {queued:"排队中",sending:"发送中",delivered:"已投递",uncertain:"送达待核实",failed:"投递失败",revoked:"已撤销"};
-export const feedback = {none:"未回复",replied:"已回复",ended:"已结束",superseded:"已改派"};
+export const feedback = {none:"未回复",replied:"已回复",ended:"已结束",superseded:"已失效"};
 
 export function reviewText(raw?: string) {
   if (!raw) return "";
@@ -12,8 +12,29 @@ export function reviewText(raw?: string) {
   } catch { /* An unstructured explanation is still readable. */ }
   return raw;
 }
-export function dispatchStatus(d: {delivery:keyof typeof deliveries; feedback:keyof typeof feedback}) {
-  return deliveries[d.delivery] + (d.delivery === "delivered" || d.feedback !== "none" ? " · " + feedback[d.feedback] : "");
+type DispatchState = {
+  delivery: keyof typeof deliveries;
+  feedback: keyof typeof feedback;
+  active: boolean;
+  stop_verified?: boolean;
+  verified_stop?: string;
+};
+
+export function stopVerified(d: DispatchState) {
+  // Shared views receive only a boolean. Older desktop results carry the evidence itself.
+  return d.stop_verified ?? Boolean(d.verified_stop?.trim());
+}
+
+export function needsStopCheck(d: DispatchState) {
+  return !d.active && d.delivery === "delivered" && !stopVerified(d);
+}
+
+export function dispatchStatus(d: DispatchState) {
+  const parts = [deliveries[d.delivery]];
+  if (d.delivery === "delivered" || d.feedback !== "none") parts.push(feedback[d.feedback]);
+  if (needsStopCheck(d)) parts.push("须核实原执行已停止");
+  else if (stopVerified(d)) parts.push("已核实停止");
+  return parts.join(" · ");
 }
 export function itemRank(item:{status?:string}) {
   return item.status==="blocked" ? 0 : item.status==="review" ? 1 :

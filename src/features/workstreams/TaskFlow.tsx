@@ -7,27 +7,27 @@ import { ReadFailure } from "../../components/ActionDialog";
 import CustomSelect from "../../components/CustomSelect";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
-import { dispatchStatus, reviewText, itemRank, itemStatus } from "../../taskLabels";
+import { needsStopCheck, stopVerified, dispatchStatus, reviewText, itemRank, itemStatus } from "../../taskLabels";
 import { unresolved, options, useSpaceQuery, type Overview, type Dispatch, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
 import { TaskStats } from "./WorkstreamCard";
 
 type Navigate = (r: Route) => void;
 function Round({d,task,navigate}: {d:Dispatch; task:Overview; navigate:Navigate}) {
-  const check = d.delivery==="uncertain" && !d.verified_stop;
+  const check = d.delivery==="uncertain" && !stopVerified(d);
   const project = task.projects.find(p => p.id===d.project_id);
   return <li>
     <div className="flow-meta"><b>第 {d.round} 轮</b><span>{dispatchStatus(d)}</span>
-      {!d.active && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
+      {!unresolved(d) && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
     <div className="flow-wrap">来源 · {d.sender_session_id}</div>
     <div className="flow-wrap">目标 · {project?.name || d.project_id || "本工作区"} · {d.target_session_id}</div>
     {d.confirmed_at && <time>确认投递 · {taskDate(d.confirmed_at)}</time>}
-    {d.verified_stop && <div className="flow-wrap">已核实停止 · {d.verified_stop}</div>}
+    {d.verified_stop && <div className="flow-wrap">核实依据 · {d.verified_stop}</div>}
     {d.reason && <div className="flow-wrap">{d.reason}</div>}
     {check ? <strong className="flow-warn">送达情况不明，请核实原会话，勿重复发送。</strong>
       : !d.active ? null : d.delivery==="failed" || d.delivery==="revoked" ? <span>请由负责会话核实后重新调度</span>
       : d.feedback==="none" && <span>继续等待，尚未收到反馈</span>}
-    {d.delivery === "delivered" && !d.verified_stop &&
+    {d.delivery === "delivered" && !stopVerified(d) &&
       <span className="flow-warn">改派前须由负责会话核实原执行已停止，收到回信也需核实。</span>}
     <button className="btn small" onClick={() => navigate({view:"session",sessionId:d.target_session_id})}>核实原会话</button>
     <details><summary>指令与投递记录</summary>
@@ -75,7 +75,8 @@ export default function TaskFlow({task,navigate,initialItem}: {task:Overview;nav
   const canClose = executing && task.items.some(i=>i.status==="completed") &&
     task.items.every(i=>i.status==="completed" || i.status==="cancelled") && !task.dispatches.some(unresolved);
   const waiting = task.dispatches.filter(d=>unresolved(d) && d.feedback==="none");
-  const uncertain = task.dispatches.filter(d=>d.delivery==="uncertain" && !d.verified_stop);
+  const checks = task.dispatches.filter(d => needsStopCheck(d) ||
+    (d.delivery === "uncertain" && !stopVerified(d)));
   const replies = task.dispatches.filter(d=>d.active && d.feedback==="replied");
   const visible = task.items.filter(i=>filter==="all" || i.status===filter ||
     ((filter==="waiting" ? waiting : filter==="replied" ? replies : []).some(d=>d.item_id===i.id))).sort((a,b)=>itemRank(a)-itemRank(b));
@@ -87,8 +88,8 @@ export default function TaskFlow({task,navigate,initialItem}: {task:Overview;nav
         {task.goal && <strong className="flow-wrap">{task.goal}</strong>}
         {task.lead_session_id && <div className="flow-wrap">负责会话 · <button className="link" onClick={() =>
           navigate({view:"session",sessionId:task.lead_session_id!})}>{task.lead_session_id}</button></div>}
-        {uncertain.map(d=><button className="btn small flow-warn" key={d.id} onClick={()=>select(d.item_id)}>
-          送达待核实 · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
+        {checks.map(d=><button className="btn small flow-warn" key={d.id} onClick={()=>select(d.item_id)}>
+          {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
         </button>)}
         {task.blocker && <div className="flow-wrap flow-warn">当前阻碍 · {task.blocker}</div>}
         {task.progress && <div className="flow-wrap">最近进展 · {task.progress}</div>}
@@ -112,7 +113,7 @@ export default function TaskFlow({task,navigate,initialItem}: {task:Overview;nav
       </div>
       {!visible.length && <p className="detail-empty">暂无符合条件的事项</p>}
       <DetailList label="任务事项列表">{visible.map(i=>{
-        const round = task.dispatches.find(d=>d.item_id===i.id && d.active);
+        const round = task.dispatches.find(d=>d.item_id===i.id && unresolved(d));
         return <DetailListRow key={i.id} title={i.title} meta={<span className={i.status==="blocked"?"flow-warn":""}>{itemStatus[i.status]}</span>}
           description={[i.blocker,i.progress,i.result_version,i.next_step && "下一步 · "+i.next_step,round && dispatchStatus(round)].filter(Boolean).join(" · ") || i.description}
           onOpen={()=>select(i.id)}/>;

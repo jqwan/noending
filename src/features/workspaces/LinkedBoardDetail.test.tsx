@@ -79,3 +79,21 @@ it("invalidates only the grant that issued a denied preview request", async () =
   await waitFor(() => expect(source.onGrantChange).toHaveBeenCalledWith("grant"));
   expect(screen.queryByRole("button", { name: "文件" })).toBeNull();
 });
+
+it.each([false, true])("shows pending stop checks on collapsed linked items (stop_verified=%s)", async stop_verified => {
+  const { element, call } = fixture();
+  call.mockResolvedValueOnce({
+    id: "t", title: "检查", description: "", items: [{ id: "i", title: "验收互联", description: "" }],
+    dispatches: [{ id: "old", item_id: "i", round: 3, target_session_id: "target", active: false,
+      delivery: "delivered", feedback: "superseded", stop_verified }],
+  });
+  render(element({ kind: "task", id: "t" }));
+  const item = await screen.findByRole("button", { name: "验收互联" });
+  expect(item.getAttribute("aria-expanded")).toBe("false");
+  const notice = screen.queryByText(/请核实原执行已停止后再改派/);
+  expect(Boolean(notice)).toBe(!stop_verified);
+  expect(notice?.closest("[hidden]")).toBeFalsy();
+  fireEvent.click(item);
+  const state = stop_verified ? "已核实停止" : "须核实原执行已停止";
+  expect(screen.getByText("第 3 轮 · 已投递 · 已失效 · " + state + " · target")).toBeTruthy();
+});

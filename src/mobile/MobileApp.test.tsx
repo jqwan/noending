@@ -425,6 +425,25 @@ it("retries a gateway outage automatically and stops polling while suspended", a
   } finally { vi.useRealTimers(); }
 });
 
+it.each([false, true, undefined])("flags a superseded delivery before opening the mobile log (stop_verified=%s)", async stop_verified => {
+  const { api } = mock();
+  vi.mocked(api.task).mockResolvedValue({
+    id: "t", title: "联测", description: "", items: [{ id: "i", title: "验证同步", description: "" }],
+    dispatches: [{ id: "old", item_id: "i", round: 2, target_session_id: "target", active: false,
+      delivery: "delivered", feedback: "superseded", stop_verified }],
+  });
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", { name: "任务" }));
+  fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
+  const log = await screen.findByText("成果与调度");
+  const notice = screen.queryByText(/请核实原执行已停止后再改派/);
+  expect(Boolean(notice)).toBe(!stop_verified);
+  expect(notice?.closest("details")).toBeFalsy();
+  fireEvent.click(log);
+  const state = stop_verified ? "已核实停止" : "须核实原执行已停止";
+  expect(screen.getByText("第 2 轮 · 已投递 · 已失效 · " + state + " · target")).toBeTruthy();
+});
+
 it("filters task status and reads only the selected version of a shared document", async () => {
   const { api } = mock();
   api.taskDocument = vi.fn(async () => ({ title: "复测报告", body: "逐项验证结果", version: 2 }));

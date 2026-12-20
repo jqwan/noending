@@ -1,4 +1,4 @@
-import {itemRank,reviewText,dispatchStatus} from "../../taskLabels";
+import {needsStopCheck,itemRank,reviewText,dispatchStatus} from "../../taskLabels";
 import { useState } from "react";
 import { Field } from "../../components/common";
 import { DetailLayout } from "../../components/DetailLayout";
@@ -23,11 +23,12 @@ function Document({ api, id, doc, onError }: Read & { id: string; doc: NonNullab
 function Item({ item, rounds }: { rounds: TaskDetail["dispatches"]; item: TaskDetail["items"][number] }) {
   const stage = itemStatus[item.status as keyof typeof itemStatus];
   return <DetailSection sectionId={"item-" + item.id} variant="row" label={item.title} defaultExpanded={false}
-    title={<><span>{item.title}</span></>}
+    title={<span>{item.title}</span>}
+    status={rounds?.some(needsStopCheck) && <span className="flow-warn">请核实原执行已停止后再改派。</span>}
     actions={<span className="small muted">{[stage,item.blocker || item.next_step].filter(Boolean).join(" · ")}</span>}>
     <DetailContent label="事项详情" className="linked-prose">
       {item.description}
-      {rounds?.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}{d.stop_verified && " · 已核实停止"}</p>)}
+      {rounds?.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
       {[["验收标准", item.criteria], ["阻碍", item.blocker], ["当前进展", item.progress], ["下一步", item.next_step],
         ["交付版本", item.result_version], ["验收", reviewText(item.review)], ["证据", item.evidence]].map(([label, value]) =>
         value && <p key={label}><strong>{label}</strong>{"\n"}{value}</p>)}
