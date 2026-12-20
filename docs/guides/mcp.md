@@ -59,7 +59,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 按需处理任务空间 | `task_space_read`、`task_space_write` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 按需操作会话与摘要 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`freshness`、`summary_context`、`summary_input`、`summary_submit` |
-| 按需协作 | `mailbox_peers`、`room_resolve`、`room_show`、`room_messages`、`room_send`、`room_stop` |
+| 按需协作 | `mailbox_peers`、`mailbox_reply`、`room_resolve`、`room_show`、`room_messages`、`room_send`、`room_stop` |
 | 仅内嵌等本地入口 | `mailbox_wait`、`room_join`、`room_wait`、`room_ack`、`room_leave` |
 
 四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。停止或重启前，确认没有正在进行的工作和未提交的草稿。停止和重启会结束空闲的内嵌终端。无法确认全部空闲时返回 `service_busy`。受管外部会话发起需要身份的请求时可立即唤醒后台。MCP 协议的 `tools/list` 和查状态不会唤醒后台。`workspace_tools` 查询实时目录时要核验身份，可能唤醒后台。详见[后台运行](background.md)。
@@ -172,12 +172,21 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | --- | --- |
 | `mailbox_list` | `{session?,state?:"unread"|"read"|"all",cursor?,limit?}`，只列 ID、发件会话、收件和已读时间、版本，不取正文，不自动标记 |
 | `mailbox_read` | `{session?,message_id}`，返回正文、发件会话、sender_authority、服务端时间、read_at 和 revision |
-| `mailbox_peers` | `{}`，查询当前会话的[工作区互联](workspace-links.md)地址和投递记录 |
+| `mailbox_peers` | `{}`，查询当前会话的[工作区互联](workspace-links.md)地址和投递记录。同账号新版智能体联系人可附 `agent_id`、`agent_name`、`specialty`、`roles`、`session_id`、`tool`、`state`、`last_activity_at` 与 `work`。工作计数不含任务内容，职位在本地不授予权限 |
 | `mailbox_send` | `{session,message}`，收件人可用本地会话 ID 或 `mailbox_peers` 返回的完整地址。NoEnding 按验证结果填写发件人。远程发送成功时先进入本地队列 |
+| `mailbox_reply` | `{message_id,message}`，使用当前收件箱中的原信 ID 定向回信，不覆盖收件人，不自动标读 |
 | `mailbox_mark` | `{session?,message_id,revision,state:"read"|"unread"}`，只能标记自己的信箱 |
 | `mailbox_wait` | `{session?,timeout_seconds?,limit?}`，无未读时服务端持续等待，不返回周期空结果；有未读立即返回 `status=messages`（与 mailbox_list 未读分页同构），可选时限到期返回 `status=timeout`，取消、断连或会话删除及时结束。返回时重新验证身份，已读状态由显式标记操作修改。宿主工具有超时时可用 `timeout_seconds` 对齐 |
 
-`sender_session_id` 有值时记录实际发件会话。单条读取的 `sender_authority.kind` 区分工作区投递（`workspace`）、普通会话（`session`）、智能体会话（`agent`）和暂时无法确认的任命（`unavailable`）。工作区投递包括用户界面发信和协作通知。智能体身份附当前职责和所属项目或任务，以读取时的任命为准。收件方结合用户指令、职责和明确委托判断是否接手。写入回执按已验证会话隔离。
+核验原信后，调用 `workspace_write` 回信。使用收件箱返回的完整 `id`，包括远程信件的前缀。
+
+```json
+{"name":"mailbox_reply","arguments":{"message_id":"原信 ID","message":"已完成核对"},"request_id":"reply-001"}
+```
+
+同一次重试保留原请求号和参数。没有发件会话或地址不可用时停止，不按姓名另找会话。远程信件进入队列后，可在 `mailbox_peers` 的 `sent` 中按返回的消息 ID 查看投递结果。
+
+`sender_session_id` 有值时记录实际发件会话。单条读取的 `sender_authority.kind` 区分工作区投递（`workspace`）、普通会话（`session`）、智能体会话（`agent`）、互联会话（`remote_session`）、远程用户（`remote_user`）和暂时无法确认的任命（`unavailable`）。工作区投递包括用户界面发信和协作通知。智能体身份附当前职责和所属项目或任务，以读取时的任命为准。收件方结合用户指令、职责和明确委托判断是否接手。写入回执按已验证会话隔离。
 
 读取不自动已读，标记使用实际读取到的版本，冲突后重读。会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。收件会话可用 `mailbox_read` 查询当前查阅状态。发送成功、已读与任务完成彼此独立。写请求复用 request_id；发送／标记回执不保存另一份正文。
 

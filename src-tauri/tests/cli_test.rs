@@ -1333,6 +1333,32 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
     assert!(ok, "{read}");
     assert_eq!(read["data"]["sender_session_id"], "sender");
     assert_eq!(read["data"]["body"], "中文 body");
+    let reply = [
+        "mailbox",
+        "reply",
+        "--message-id",
+        mid,
+        "--message",
+        "原路回复",
+        "--request-id",
+        "cli-reply",
+    ];
+    let mut forged = reply.to_vec();
+    forged.extend(["--session", "sender"]);
+    assert_eq!(
+        f.run_as(&exe, &forged, Some("target")).1["error"]["code"],
+        "invalid_arguments"
+    );
+    let (ok, receipt) = f.run_as(&exe, &reply, Some("target"));
+    assert!(ok, "{receipt}");
+    assert_eq!(receipt["data"]["session"], "sender");
+    assert_eq!(f.run_as(&exe, &reply, Some("target")).1, receipt);
+    assert_eq!(db.mailbox_unread("sender").unwrap(), 1);
+    let answer = db
+        .mailbox_read("sender", receipt["data"]["message_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(answer.sender_session_id.as_deref(), Some("target"));
+    assert_eq!(answer.body, "原路回复");
     assert!(read["data"]["read_at"].is_null());
 
     let mark = [

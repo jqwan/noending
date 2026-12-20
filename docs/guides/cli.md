@@ -223,13 +223,14 @@ ne mailbox peers
 ne mailbox send --session RECIPIENT --file message.txt --request-id unique-id
 ne mailbox list
 ne mailbox read --message-id MESSAGE_ID
+ne mailbox reply --message-id MESSAGE_ID --message "已经收到" --request-id reply-001
 ne mailbox mark --message-id MESSAGE_ID --revision N --state read
 ne mailbox wait [--timeout SECONDS] [--limit 50]
 ```
 
 两台同账号电脑互相授权直连后，或在[工作区互联](workspace-links.md)中配对并共享本会话后，`ne mailbox peers` 返回可用地址 `contacts` 和投递记录 `sent`。将 `contacts[].address` 原样传给 `--session`。跨工作区发信返回 `queued`，可凭消息 ID 在 `sent` 中查看投递状态。对方职位不在本地生效。
 
-`ne mailbox list` 仅返回信头和分页信息，`ne mailbox read` 返回完整正文和当前交办权限，等待返回完整信件。查、读、标记和等待默认使用已核验会话，显式传入的 `--session` 必须与之相符。发信必须指定收件人。
+`ne mailbox list` 仅返回信头和分页信息，`ne mailbox read` 返回完整正文和当前交办权限，等待返回完整信件。查、读、标记和等待默认使用已核验会话，显式传入的 `--session` 必须与之相符。写新信必须指定收件人。回信用本会话收件箱中的原信 ID 和正文，也可用 `--file` 提供正文，不接受 `--session`。回信不改变原信的已读状态。
 
 `list` 默认查未读，可用 `--state unread|read|all`，返回 `items`、`total`、`unread` 和 `next_cursor`；total 和 unread 分别统计整个信箱的全部及未读消息，不受筛选和分页影响。后续页保持筛选并传 `--cursor`。读取不会自动已读，标记必须提供真正读到的 revision，冲突时重读。改回未读使用 `--state unread`。已读只代表查阅，不代表完成任务。
 
@@ -237,7 +238,7 @@ ne mailbox wait [--timeout SECONDS] [--limit 50]
 
 桌面和移动端界面以用户身份发信。普通会话和智能体档案会话都凭经验证的会话身份使用信箱，发件 ID 由 NoEnding 填写。内嵌终端可用 `session identity` 查找自己的会话 ID。外部会话通过已授权的运行工具使用信箱。见[桌面会话授权](mcp.md#桌面会话授权)。
 
-会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。单条读取返回 `body`、`sender_session_id`、`sender_authority`、服务端时间及阅读版本。向来源会话回复使用 `sender_session_id`。工作区投递可以来自用户界面或协作服务。发件人有智能体身份时，`sender_authority` 附读取时的当前职位，可用来判断本次派工的范围。
+会话不能给自己发信，按后端实际采用的发件身份判断；用户界面发信不受此限制。发送返回消息 ID、收件会话和服务端时间，只证明正文已经保存。长正文直接存库，不改成临时正文文件；请求重试复用相同 request-id 和参数，不因为没有回复而重复发送。单条读取返回 `body`、`sender_session_id`、`sender_authority`、服务端时间及阅读版本。`reply` 根据原信保存的发件会话回信，保留互联地址。没有回信地址或地址已失效时，不会改投其他会话。工作区投递可以来自用户界面或协作服务。发件人有智能体身份时，`sender_authority` 附读取时的当前职位，可用来判断本次派工的范围。
 
 [后台服务](background.md)运行时，新信会优先通知已经在用的会话。
 

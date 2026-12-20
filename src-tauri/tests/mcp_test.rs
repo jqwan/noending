@@ -211,6 +211,16 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     assert_eq!(read["sender_session_id"], "reply");
     assert_eq!(read["body"], "已核对任务");
     assert_eq!(sent["message_id"], message);
+    let response = chief.ok(
+        "workspace_write",
+        json!({"name":"mailbox_reply",
+        "arguments":{"message_id":message,"message":"已收到"}}),
+    );
+    assert_eq!(response["session"], "reply");
+    assert_eq!(
+        reply.ok("mailbox_read", json!({"message_id":response["message_id"]}))["sender_session_id"],
+        "chief"
+    );
     // Follow the live deferred route, using the original transport identities.
     let task = &task["task"]["id"];
     let item=chief.ok("workspace_write",json!({"name":"task_item_create","arguments":{"task":task,"content":{"title":"联调","description":"完整细节"}}}));
@@ -2086,6 +2096,14 @@ fn mailbox_peers_preserve_remote_scope_across_cli_and_mcp_without_local_authorit
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title.as_deref(), Some(label));
         assert_eq!(mail["sender_authority"]["link_id"], peer);
+        // Neither ordinary nor user mail may fall back to an identical local UUID.
+        assert_eq!(
+            local.call(
+                "mailbox_reply",
+                json!({"message_id":mid,"message":"missing grant"})
+            )["error"]["code"],
+            "permission_denied"
+        );
         assert_eq!(mail["sender_session_id"], address);
         assert!(mail.get("sender").is_none());
     }
@@ -2118,6 +2136,10 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
             json!({"session":"target","message":"omitted sender"}),
         ),
         ("mailbox_peers", json!({})),
+        (
+            "mailbox_reply",
+            json!({"message_id":"id","message":"unverified"}),
+        ),
         ("mailbox_list", json!({})),
         ("mailbox_list", json!({"session":"target"})),
         (
@@ -2231,6 +2253,39 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     assert_eq!(mail["sender_authority"]["kind"], "session");
     assert_eq!(mail["sender_authority"]["session_id"], "sender");
     assert_eq!(mail["body"], "persisted text");
+    let reply = json!({"message_id":mid,"message":"reply"});
+    assert_eq!(sender.call("mailbox_reply", reply.clone())["ok"], false);
+    let mut invalid = reply.clone();
+    invalid["session"] = json!("sender");
+    assert_eq!(
+        recipient.call("mailbox_reply", invalid)["error"]["code"],
+        "invalid_arguments"
+    );
+    let mut once = reply.clone();
+    once["request_id"] = json!("reply-once");
+    let receipt = recipient.ok("mailbox_reply", once.clone());
+    assert_eq!(receipt["session"], "sender");
+    assert_eq!(
+        sender.ok("mailbox_read", json!({"message_id":receipt["message_id"]}))["sender_session_id"],
+        "target"
+    );
+    db.write()
+        .execute(
+            "UPDATE sessions SET archived_at='now' WHERE id='sender'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(recipient.call("mailbox_reply", reply)["ok"], false);
+    assert_eq!(recipient.ok("mailbox_reply", once.clone()), receipt);
+    db.write()
+        .execute("UPDATE sessions SET archived_at=NULL WHERE id='sender'", [])
+        .unwrap();
+    once["message_id"] = json!("another-id");
+    assert_eq!(
+        recipient.call("mailbox_reply", once)["error"]["code"],
+        "request_conflict"
+    );
+    assert_eq!(db.mailbox_unread("sender").unwrap(), 1);
     assert!(mail["read_at"].is_null());
     let mark =
         json!({"session":"target","message_id":mid,"revision":mail["revision"],"state":"read"});
@@ -2258,6 +2313,15 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     );
     assert!(recipient.ok("mailbox_read", read)["read_at"].is_string());
     assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 1);
+    let notice = db.mailbox_send("target", None, "请转给 sender").unwrap();
+    assert_eq!(
+        recipient.call(
+            "mailbox_reply",
+            json!({"message_id":notice.id,"message":"no sender"})
+        )["ok"],
+        false
+    );
+    assert_eq!(db.mailbox_unread("sender").unwrap(), 1);
     sender.finish();
     recipient.finish();
     public.finish();

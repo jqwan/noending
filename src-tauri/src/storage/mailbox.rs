@@ -232,7 +232,46 @@ pub(crate) fn insert_message(
     Ok(())
 }
 
+fn active_recipient(c: &Connection, session: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions s
+             LEFT JOIN project_session_membership m ON s.id=m.session_id
+             LEFT JOIN projects p ON p.id=m.project_id
+             WHERE s.id=? AND s.archived_at IS NULL AND (p.id IS NULL OR p.visibility='normal'))",
+        [session],
+        |r| r.get(0),
+    )?)
+}
+
 impl Db {
+    /// Lookup and delivery share one write transaction. Never accept a
+    /// caller-supplied recipient, or treat a remote address as a local one.
+    pub(crate) fn mailbox_reply_local(
+        &self,
+        current: &str,
+        original: &str,
+        body: &str,
+    ) -> Result<MailboxMessage> {
+        if body.trim().is_empty() {
+            return Err(other("消息不能为空"));
+        }
+        let mut writer = self.write();
+        let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        require_session(&tx, current)?;
+        let to = message(&tx, current, original)?
+            .sender_session_id
+            .filter(|s| s != current && !s.starts_with("peer:"))
+            .ok_or_else(|| other("原信没有可回复的发件会话"))?;
+        if !active_recipient(&tx, &to)? {
+            return Err(other("原发件会话已不可用"));
+        }
+        let id = new_id();
+        insert_message(&tx, &id, &to, Some(current), body)?;
+        let result = message(&tx, &to, &id)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     // Commit the deterministic inbox row before acknowledging the file-backed
     // queue. A crash between commits replays the same row without notifying twice.
     pub(crate) fn accept_peer_mail(
@@ -244,15 +283,7 @@ impl Db {
     ) -> Result<Option<bool>> {
         let mut writer = self.write();
         let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions s
-             LEFT JOIN project_session_membership m ON s.id=m.session_id
-             LEFT JOIN projects p ON p.id=m.project_id
-             WHERE s.id=? AND s.archived_at IS NULL AND (p.id IS NULL OR p.visibility='normal'))",
-            [session],
-            |r| r.get(0),
-        )?;
-        if !active {
+        if !active_recipient(&tx, session)? {
             return Ok(None);
         }
         let inserted=tx.execute(

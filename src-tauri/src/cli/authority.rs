@@ -220,6 +220,7 @@ impl Service {
             | MailboxRead(_)
             | MailboxMark(_)
             | MailboxSend(_)
+            | MailboxReply(_)
             | MailboxWait(_)
             | Receipt { .. }
             | RoomJoin { .. }

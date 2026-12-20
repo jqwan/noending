@@ -58,6 +58,7 @@ pub(crate) enum Command {
     MailboxList(crate::mailbox::List),
     MailboxRead(crate::mailbox::Read),
     MailboxSend(crate::mailbox::Send),
+    MailboxReply(crate::mailbox::Reply),
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
     AgentCreate(crate::agent::AgentProfileInput),
@@ -315,6 +316,7 @@ impl Command {
         matches!(
             self,
             Self::MailboxSend(_)
+                | Self::MailboxReply(_)
                 | Self::MailboxMark(_)
                 | Self::AgentCreate(_)
                 | Self::AgentPublish(_)
@@ -572,6 +574,10 @@ impl Service {
             Command::MailboxSend(p) => {
                 let session = self.verified_session(None)?;
                 crate::mailbox::send_as(&self.db, &self.home, &session, p, None, || {})
+            }
+            Command::MailboxReply(p) => {
+                let session = self.verified_session(None)?;
+                crate::mailbox::reply_as(&self.db, &self.home, &session, p, None, || {})
             }
             Command::MailboxMark(p) => {
                 let session = self.verified_session(None)?;
@@ -1252,6 +1258,17 @@ impl Service {
             Command::MailboxSend(p) => {
                 let session = self.verified_session(None)?;
                 return crate::mailbox::send_as(&self.db, &self.home, &session, p, Some(id), || {});
+            }
+            Command::MailboxReply(p) => {
+                let session = self.verified_session(None)?;
+                return crate::mailbox::reply_as(
+                    &self.db,
+                    &self.home,
+                    &session,
+                    p,
+                    Some(id),
+                    || {},
+                );
             }
             Command::MailboxMark(p) => {
                 let session = self.verified_session(None)?;

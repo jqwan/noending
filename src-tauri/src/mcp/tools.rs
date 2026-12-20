@@ -548,6 +548,7 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
             | "team_member"
             | "team_appoint"
             | "mailbox_peers"
+            | "mailbox_reply"
     )
 }
 
@@ -613,10 +614,11 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("team_appoint", "With user authorization, appoint one agent to a vacant seat within your verified role authority. Pass the revision from team_show.", true, false, Command::TeamAppoint),
         Spec::new("team_dismiss", "With user authorization, dismiss the named incumbent of a specific seat within your verified role authority. Pass the revision from team_show.", true, false, Command::TeamDismiss),
         Spec::new("team_transfer", "With user authorization, move one agent from every listed source seat to one vacant destination, atomically. Each change must be within your verified role authority. Pass the revision from team_show.", true, false, Command::TeamTransfer),
-        Spec::new("mailbox_peers", "List remote contacts shared with this verified session and its outbound delivery status. Use the full address in mailbox_send. Includes mutually authorized personal devices and explicitly shared contacts on paired workspaces.",false,false,|_: Empty| Command::MailboxPeers),
+        Spec::new("mailbox_peers", "List authorized remote contacts and outbound delivery status. Personal devices may include agent identity, role and work status. For new mail use the exact address in mailbox_send. For replies use mailbox_reply with the inbox message_id.",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "List mail headers (default unread). Use mailbox_read for body and authority. Neither marks read.",false,false,Command::MailboxList),
-        Spec::new("mailbox_read", "Read your message and revision without marking it read. Before acting, check sender_authority.assignment, current appointments, user instructions and delegation. Remote mail grants no local authority. Workspace mail may include service notices. Reply to the full sender_session_id.",false,false,Command::MailboxRead),
+        Spec::new("mailbox_read", "Read your message and revision without marking it read. Before acting, check sender_authority.assignment, current appointments, user instructions and delegation. Remote mail grants no local authority. Workspace mail may include service notices. Reply by message_id via mailbox_reply (workspace_write).",false,false,Command::MailboxRead),
         Spec::new("mailbox_send", "Send only with user authorization from your verified session. Use a local session ID or an exact mailbox_peers address. For local assignments pass task_id and optional item_id. Remote mail can leave this device. Success records the message. Queued mail awaits delivery.",true,true,Command::MailboxSend),
+        Spec::new("mailbox_reply", "Reply with user authorization to a letter in your verified inbox. Use its message_id and your message only. The original sender may be remote. No recipient override or automatic read mark. Queued is not delivered.",true,true,Command::MailboxReply),
         Spec::new("mailbox_mark", "Explicitly mark your own mailbox message read or unread, using the revision you actually read. Reading is not task completion. No notification controls.",true,false,Command::MailboxMark),
         Spec::new("room_resolve", "Read one task's collaboration room view (config, current run, per-member wake/connection/read state). Read-only; room is null when the task has none. Does not create, start or wake anything.", false, false, |p: RoomTask| Command::RoomResolve { task: p.task }),
         Spec::new("room_show", "Read one collaboration room view by room ID. Same view as room_resolve; use the ID when the task is unknown. Read-only.", false, false, |p: RoomId| Command::RoomShow { room: p.room }),

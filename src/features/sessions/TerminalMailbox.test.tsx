@@ -81,6 +81,23 @@ it("keeps local delivery as the default, queues offline workspace mail once and 
   expect(api.workspaceSend).toHaveBeenCalledTimes(1);
 });
 
+it("distinguishes two remote sessions of one agent without guessing a default", async () => {
+  const agent = { ...contact, personal: true, agent_name: "评审员", online: true, tool: "codex" as const };
+  const second = { ...agent, id: "12345678-abc", address: "peer:pair:12345678-abc", state: "busy" as const,
+    work: { lead_count: 1, item_count: 0 } };
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [agent, second], sent: [] });
+  vi.mocked(api.workspaceSend).mockResolvedValue({ ...queued, session: second.address });
+  mount();
+  await screen.findByRole("button", { name: /^查看来信/ });
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^收件人.*本机/ }));
+  expect(screen.getByRole("option", { name: /评审员 · remote-s/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("option", { name: /评审员 · 12345678 · Codex · 工作中 · 负责 1 项任务/ }));
+  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "确认进度" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送到远程信箱" }));
+  await waitFor(() => expect(api.workspaceSend).toHaveBeenCalledWith("self", second.address, "确认进度"));
+});
+
 it("distinguishes identical names on different pairings and keeps the selected route and draft on failure", async () => {
   const second = { ...contact, address: "peer:other:remote-session" };
   vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [contact, second], sent: [] });

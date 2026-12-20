@@ -147,7 +147,7 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
   const contact = contacts.find(item => item.address === address);
   const query = filter.trim().toLowerCase();
   const matches = query ? contacts.filter(item => item.address === address ||
-    (contactLabel(item) + " " + item.address).toLowerCase().includes(query)) : contacts;
+    [contactLabel(item), item.address, item.agent_id].join(" ").toLowerCase().includes(query)) : contacts;
   const recipient = contact ? `${contactLabel(contact)}\n${contact.address}` : undefined;
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -189,7 +189,7 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
       </div>}
       {!localRecipient && !replyTo && (!!contacts.length || !!address) && <div className="dialog-field">
         <span className="small muted">收件人</span>
-        {(contacts.length > 12 || filter) && <input type="search" aria-label="筛选收件人" placeholder="按设备、项目、会话名或 ID 筛选"
+        {(contacts.length > 12 || filter) && <input type="search" aria-label="筛选收件人" placeholder="按设备、智能体、项目、会话或 ID 筛选"
           value={filter} disabled={busy} onChange={event => setFilter(event.target.value)} />}
         <CustomSelect ariaLabel="收件人" value={address} disabled={busy} title={recipient}
           placeholder="原收件人已不可用" onChange={value => { setAddress(value); setError(""); }}

@@ -35,6 +35,13 @@ pub struct Read {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Reply {
+    /// ID of a letter in the verified session's own inbox.
+    pub message_id: String,
+    pub message: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Send {
     /// A local NoEnding session ID, or an exact address from mailbox_peers.
     pub session: String,
@@ -350,6 +357,52 @@ pub(crate) fn send_as(
         receipts::execute_for(home, id, Some(sender), &payload, send)
     } else {
         send()
+    }
+}
+
+/// Resolve the return address inside the request receipt. A retry replays the
+/// original result even if the conversation or its remote grant has since gone.
+pub(crate) fn reply_as(
+    db: &Db,
+    home: &NoEndingHome,
+    current: &str,
+    p: Reply,
+    request_id: Option<&str>,
+    on_sent: impl FnOnce(),
+) -> CliResult<serde_json::Value> {
+    let reply = || {
+        if let Some(remote) = p.message_id.strip_prefix("peer:") {
+            let original = db.mailbox_read(current, &p.message_id)?;
+            let link = remote
+                .strip_prefix("user:")
+                .unwrap_or(remote)
+                .split(':')
+                .next();
+            let address = original
+                .sender_session_id
+                .as_deref()
+                .filter(|s| {
+                    s.strip_prefix("peer:")
+                        .and_then(|a| a.split_once(':'))
+                        .map(|(l, _)| l)
+                        == link
+                })
+                .ok_or_else(|| CliError::new("invalid_arguments", "原信没有有效的互联回信地址"))?;
+            // Retain the entire scoped address. enqueue checks the current
+            // grant and contact before writing, with no local fallback.
+            return crate::remote::peers::enqueue(db, home, current, address, &p.message, false);
+        }
+        let m = db.mailbox_reply_local(current, &p.message_id, &p.message)?;
+        on_sent();
+        Ok(
+            serde_json::json!({"message_id":m.id,"session":m.recipient_session_id,"created_at":m.created_at}),
+        )
+    };
+    if let Some(id) = request_id {
+        let payload = serde_json::to_vec(&Command::MailboxReply(p.clone()))?;
+        receipts::execute_for(home, id, Some(current), &payload, reply)
+    } else {
+        reply()
     }
 }
 

@@ -785,6 +785,10 @@ export type WorkspaceLinkEdit =
 export interface WorkspaceContact extends WorkspaceCard {
   personal?: boolean;
   agent_name?: string;
+  agent_id?: string;
+  tool?: AgentTool;
+  state?: "busy" | "waiting" | "running" | "idle" | "not_running" | "external" | "unknown";
+  work?: { lead_count: number | null; item_count: number };
   address: string;
   workspace: string;
   online: boolean;

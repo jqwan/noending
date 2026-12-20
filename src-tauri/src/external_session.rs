@@ -1137,6 +1137,14 @@ impl ExternalSessions {
                 Some(request_id()?),
                 on_mailbox_sent,
             ),
+            Command::MailboxReply(input) => mailbox::reply_as(
+                db,
+                home,
+                &session,
+                input,
+                Some(request_id()?),
+                on_mailbox_sent,
+            ),
             Command::MailboxMark(input) => {
                 mailbox::mark_as(db, home, &session, input, Some(request_id()?))
             }
@@ -1682,6 +1690,20 @@ mod tests {
         let items = call(codex, "second", list(&other), None).unwrap();
         assert_eq!(items["items"][0]["sender_session_id"], first);
         assert_eq!(items["items"][0]["id"], result["message_id"]);
+        let reply = || {
+            Command::MailboxReply(mailbox::Reply {
+                message_id: result["message_id"].as_str().unwrap().into(),
+                message: "desktop reply".into(),
+            })
+        };
+        let answer = call(codex, "second", reply(), Some("desktop-reply")).unwrap();
+        assert_eq!(answer["session"], first);
+        assert_eq!(
+            call(codex, "second", reply(), Some("desktop-reply")).unwrap(),
+            answer
+        );
+        assert_eq!(notifications.get(), 2);
+        assert_eq!(db.mailbox_unread(&first).unwrap(), 1);
         // Load a real legacy record, including a revoked individual session.
         let mut saved = LaunchAuthorization::load(&home, codex).unwrap();
         saved.enabled = false;

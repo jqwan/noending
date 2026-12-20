@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
-import type { WorkspaceContact, WorkspaceMailbox, WorkspaceQueued, WorkspaceReceipt } from "../../types";
+import { AGENT_TOOL_LABELS, type WorkspaceContact, type WorkspaceMailbox, type WorkspaceQueued, type WorkspaceReceipt } from "../../types";
 import { Modal } from "../../components/common";
 import { DetailList, DetailListRow } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
@@ -73,7 +73,18 @@ export function useWorkspaceMail(watch = false) {
   return value;
 }
 
+const sessionStates = {
+  busy: "工作中", waiting: "等待输入", running: "运行中", idle: "空闲",
+  not_running: "未运行", external: "外部会话", unknown: "状态未知",
+};
+
 export function contactLabel(contact: WorkspaceContact) {
+  if (contact.personal && contact.agent_name) {
+    const { workspace, agent_name, id, tool, state, work } = contact;
+    return [workspace, agent_name, id.slice(0, 8), tool && AGENT_TOOL_LABELS[tool],
+      state && sessionStates[state], work?.lead_count && `负责 ${work.lead_count} 项任务`,
+      work?.item_count && `执行 ${work.item_count} 个事项`].filter(Boolean).join(" · ");
+  }
   return [contact.workspace, sessionDisplayTitle(contact.title), contact.project].filter(Boolean).join(" · ");
 }
 
