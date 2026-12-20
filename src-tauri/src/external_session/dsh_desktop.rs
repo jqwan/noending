@@ -44,13 +44,13 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
             let root = Path::new(home);
             let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
             let relative = Path::new("data/desktop-connector");
-            use super::native_desktop::{connector_path, managed_path};
+            use super::native_desktop::{current_path, managed_path};
             let dirs = [
                 canonical.join(relative),
                 root.join(relative),
                 crate::workspace::vault::physical(&canonical, relative),
             ];
-            if dirs.iter().any(|base| connector_path(base) == executable)
+            if dirs.iter().any(|base| current_path(base, executable))
                 && entry["executable"].as_str().is_some_and(|old| {
                     dirs.iter().any(|base| managed_path(base, Path::new(old)))
                         && *entry == serde_json::json!({"home":home,"executable":old})
@@ -297,6 +297,13 @@ mod tests {
             ensure_endpoint(profile.path(), &old, home).unwrap();
             assert!(ensure_endpoint(profile.path(), &future, home).is_err());
             ensure_endpoint(profile.path(), &new, home).unwrap();
+            let stamped = data.join(format!(
+                "desktop-connector/api-v{rev}-{}/ne",
+                "a".repeat(64)
+            ));
+            ensure_endpoint(profile.path(), &stamped, home).unwrap();
+            let invalid = data.join(format!("desktop-connector/api-v{rev}-bad/ne"));
+            assert!(ensure_endpoint(profile.path(), &invalid, home).is_err());
             assert!(ensure_endpoint(profile.path(), &old, home).is_err());
         }
     }

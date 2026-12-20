@@ -51,7 +51,7 @@ fn managed(home: &NoEndingHome, command: &str) -> bool {
         crate::workspace::vault::physical(&root, relative),
     ]
     .iter()
-    .any(|base| crate::external_session::native_desktop::connector_path(base) == Path::new(command))
+    .any(|base| crate::external_session::native_desktop::current_path(base, Path::new(command)))
 }
 
 // A resumed CLI conversation can reference the native empty default project.

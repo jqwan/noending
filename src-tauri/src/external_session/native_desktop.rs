@@ -8,34 +8,46 @@ pub(crate) use installation::{
     refresh_installed_desktop, remember_service_desktop, service_desktop,
 };
 
-pub(crate) fn connector_path(base: &Path) -> PathBuf {
+pub(super) fn connector_path(base: &Path) -> PathBuf {
     base.join(format!("api-v{}/ne", super::TOOL_REVISION))
 }
 
-// Recognize obsolete paths only when rewriting a managed configuration.
-// The running transport must always match the current signed image.
+// Only recognize canonical build names for configuration migration. Live
+// authentication separately requires registration, signed code and process evidence.
+fn valid_build(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn api_revision(base: &Path, executable: &Path) -> Option<u32> {
+    let folder = executable.parent()?;
+    if folder.parent()? != base || executable.file_name()? != "ne" {
+        return None;
+    }
+    let name = folder.file_name()?.to_str()?.strip_prefix("api-v")?;
+    let rev = match name.split_once('-') {
+        Some((revision, id)) if valid_build(id) => revision,
+        Some(_) => return None,
+        None => name,
+    };
+    let n = rev.parse::<u32>().ok()?;
+    (n > 0 && n.to_string() == rev).then_some(n)
+}
+
+pub(crate) fn current_path(base: &Path, executable: &Path) -> bool {
+    api_revision(base, executable) == Some(super::TOOL_REVISION)
+}
+
 pub(super) fn managed_path(base: &Path, executable: &Path) -> bool {
-    if executable == base.join("ne") || executable == connector_path(base) {
+    if executable == base.join("ne")
+        || api_revision(base, executable).is_some_and(|v| v <= super::TOOL_REVISION)
+    {
         return true;
     }
-    let Some(folder) = executable.parent() else {
-        return false;
-    };
-    let Some(name) = folder.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
     // The former directory layout ended at v17. Never downgrade a newer API.
-    let (prefix, versions) = if name.starts_with("api-v") {
-        ("api-v", 1..super::TOOL_REVISION)
-    } else {
-        ("v", 3..18)
-    };
-    folder.parent() == Some(base)
-        && executable.file_name().is_some_and(|f| f == "ne")
-        && name
-            .strip_prefix(prefix)
-            .and_then(|s| s.parse::<u32>().ok())
-            .is_some_and(|n| versions.contains(&n) && name == format!("{prefix}{n}"))
+    (3..18).any(|n| executable == base.join(format!("v{n}/ne")))
 }
 
 use super::{trusted_launch, ExternalHost};
@@ -376,6 +388,20 @@ impl Listener {
     }
 }
 
+// Hash and publish the bundled executable only once per configuration pass.
+#[derive(Default)]
+pub(super) struct InstallBatch(std::sync::OnceLock<CliResult<installation::Connector>>);
+
+impl InstallBatch {
+    pub(super) fn cleanup(&self, home: &NoEndingHome) {
+        if let Some(Ok(connector)) = self.0.get() {
+            if let Err(error) = installation::retire(home, connector.executable()) {
+                eprintln!("[noending] connector cleanup: {error}");
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Desktop {
     listeners: Mutex<HashMap<ExternalHost, Listener>>,
@@ -400,18 +426,34 @@ impl Desktop {
         }
     }
 
-    pub(super) fn prepare(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
+    pub(super) fn prepare(
+        &self,
+        home: &NoEndingHome,
+        host: ExternalHost,
+        batch: &InstallBatch,
+    ) -> CliResult<()> {
         let _setup = self.setup.lock().unwrap_or_else(|e| e.into_inner());
         let cli_enabled = external_cli::configured(host);
         if !cli_enabled && !available(host) {
             return Err(host.access_required());
         }
-        let connector = installation::install(home)?;
-        // Keep existing trusted application commands stable across the vault
-        // move. Verification above still compares the physical executable.
-        let command =
-            crate::workspace::vault::logical(&home.root.canonicalize()?, connector.executable());
-        super::mcp_config::prepare_config(host, home, &command)?;
+        let connector = batch
+            .0
+            .get_or_init(|| installation::install(home))
+            .clone()?;
+        // Restored listeners share this Home's registration. Do not let a
+        // failed config edit keep accepting new clients of an old build.
+        for listener in self
+            .listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values_mut()
+        {
+            if listener.connector.executable() != connector.executable() {
+                listener.connector = connector.clone();
+            }
+        }
+        connector.configure(home, host)?;
         self.publish(home, host, connector)
     }
 

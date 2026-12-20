@@ -934,11 +934,16 @@ fn check_codex_prompt(
 fn managed_mcp_uses_private_terminal_transport_without_changing_external_config() {
     let rev = crate::external_session::TOOL_REVISION;
     let current = format!("api-v{rev}/ne");
+    let stamped = format!("api-v{rev}-{}/ne", "0a".repeat(32));
     for variant in [
         "ne".to_string(),
         "v17/ne".into(),
         current.clone(),
         format!("vault/{current}"),
+        stamped.clone(),
+        format!("vault/{stamped}"),
+        format!("api-v{rev}-abc/ne"),
+        format!("api-v{rev}-{}/ne", "zz".repeat(32)),
         format!("api-v{}/ne", rev + 1),
         "unmanaged/ne".into(),
     ] {
@@ -971,7 +976,8 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending"];
-        let managed = variant.strip_prefix("vault/").unwrap_or(variant) == current;
+        let managed = [current.as_str(), stamped.as_str()]
+            .contains(&variant.strip_prefix("vault/").unwrap_or(variant));
         let flags = workspace_trust::codex_flags(Some(&home), &host, &root).unwrap();
         assert_eq!(
             flags

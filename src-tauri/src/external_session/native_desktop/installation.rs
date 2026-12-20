@@ -13,9 +13,57 @@ struct Manifest {
     hash: CodeHash,
 }
 
+// The original api-v1/ne keeps its own manifest for wake-up until the
+// clients already running at cutover have exited. Empty build denotes only
+// this fixed legacy location, never a path supplied by a caller.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Image {
+    build: String,
+    hash: CodeHash,
+}
+
+impl Image {
+    fn path(&self, base: &Path) -> Option<PathBuf> {
+        if self.build.is_empty() {
+            Some(connector_path(base))
+        } else if valid_build(&self.build) {
+            Some(base.join(format!("api-v{REVISION}-{}/ne", self.build)))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Previous {
+    image: Image,
+    clients: Vec<ProcessIdentity>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    current: Image,
+    previous: Vec<Previous>,
+}
+
+#[derive(Clone)]
 pub(super) struct Connector {
     executable: PathBuf,
-    hash: CodeHash,
+    catalog: Catalog,
+}
+
+fn catalog_path(base: &Path) -> PathBuf {
+    base.join(format!("api-v{REVISION}.json"))
+}
+
+fn digest(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 pub(super) fn directory(home: &NoEndingHome) -> PathBuf {
@@ -61,6 +109,14 @@ impl Connector {
         &self.executable
     }
 
+    pub(super) fn configure(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
+        // Keep the logical path across a vault move. Process checks always
+        // compare the physical executable.
+        let command =
+            crate::workspace::vault::logical(&home.root.canonicalize()?, self.executable());
+        crate::external_session::mcp_config::prepare_config(host, home, &command)
+    }
+
     pub fn matches(&self, identity: &ProcessIdentity) -> bool {
         let Some(path) = process_path(identity) else {
             return false;
@@ -68,43 +124,132 @@ impl Connector {
         let Some(hash) = hardened_process(identity) else {
             return false;
         };
-        self.accepts(&path, hash)
-    }
-
-    fn accepts(&self, path: &Path, hash: CodeHash) -> bool {
-        path == self.executable && hash == self.hash
+        if path == self.executable {
+            return hash == self.catalog.current.hash;
+        }
+        let Some(base) = self.executable.ancestors().nth(2) else {
+            return false;
+        };
+        self.catalog.previous.iter().any(|old| {
+            old.clients.contains(identity)
+                && old.image.hash == hash
+                && old.image.path(base).as_ref() == Some(&path)
+        })
     }
 }
 
-fn read(base: &Path) -> Option<Connector> {
-    let executable = connector_path(base);
+fn verified_hash(executable: &Path) -> Option<CodeHash> {
     let dir = executable.parent()?;
     let manifest = dir.join("manifest.json");
-    if !owned(dir, true) || !owned(&executable, false) || !owned(&manifest, false) {
+    if !owned(dir, true) || !owned(executable, false) || !owned(&manifest, false) {
         return None;
     }
-    let saved: Manifest = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
-    if saved.revision != REVISION || hardened_file(&executable) != Some(saved.hash) {
-        return None;
+    let saved: Manifest = serde_json::from_reader(File::open(manifest).ok()?.take(4096)).ok()?;
+    (saved.revision == REVISION && hardened_file(executable) == Some(saved.hash))
+        .then_some(saved.hash)
+}
+
+fn read(base: &Path) -> CliResult<Option<Connector>> {
+    let path = catalog_path(base);
+    let catalog: Catalog = if owned(&path, false) {
+        serde_json::from_reader(File::open(path)?.take(1024 * 1024))?
+    } else {
+        if path.is_symlink() || path.try_exists()? {
+            return Err(config_conflict());
+        }
+        let executable = connector_path(base);
+        let folder = executable.parent().ok_or_else(config_conflict)?;
+        if !folder.is_symlink() && !folder.try_exists()? {
+            return Ok(None);
+        }
+        let hash = verified_hash(&executable).ok_or_else(config_conflict)?;
+        return Ok(Some(Connector {
+            executable,
+            catalog: Catalog {
+                current: Image {
+                    build: String::new(),
+                    hash,
+                },
+                previous: vec![],
+            },
+        }));
+    };
+    let executable = catalog.current.path(base).ok_or_else(config_conflict)?;
+    if !valid_build(&catalog.current.build)
+        || verified_hash(&executable) != Some(catalog.current.hash)
+        || catalog
+            .previous
+            .iter()
+            .any(|old| old.image.path(base).is_none() || old.image.build == catalog.current.build)
+    {
+        return Err(config_conflict());
     }
-    Some(Connector {
+    Ok(Some(Connector {
         executable,
-        hash: saved.hash,
-    })
+        catalog,
+    }))
 }
 
 pub(super) fn installed(home: &NoEndingHome) -> Option<Connector> {
-    read(&store(home, false).ok()?)
+    read(&store(home, false).ok()?).ok().flatten()
+}
+
+// Snapshot only at a build change. PIDs are paired with kernel start times.
+// A later launch from a stale config cannot inherit a running client's grant.
+fn live_clients(executable: &Path, hash: CodeHash) -> CliResult<Vec<ProcessIdentity>> {
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Err(unavailable());
+    }
+    let mut pids = vec![0i32; count as usize + 256];
+    let size = std::mem::size_of_val(pids.as_slice()) as i32;
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    if n <= 0 || n as usize >= pids.len() {
+        return Err(unavailable());
+    }
+    Ok(pids[..n as usize]
+        .iter()
+        .filter(|&&pid| pid > 1)
+        .filter_map(|&pid| ProcessIdentity::for_pid(pid as u32))
+        .filter(|p| {
+            process_path(p).as_deref() == Some(executable) && hardened_process(p) == Some(hash)
+        })
+        .collect())
+}
+
+fn install_lock(base: &Path) -> CliResult<File> {
+    let lock = base.join("install.lock");
+    if lock.is_symlink() || (lock.try_exists()? && !owned(&lock, false)) {
+        return Err(config_conflict());
+    }
+    Ok(crate::platform::file_lock::exclusive_wait(
+        &lock,
+        Duration::from_secs(5),
+    )?)
 }
 
 pub(super) fn install(home: &NoEndingHome) -> CliResult<Connector> {
+    install_source(home, &cli::executable()?)
+}
+
+fn install_source(home: &NoEndingHome, source: &Path) -> CliResult<Connector> {
     let base = store(home, true)?;
-    let path = connector_path(&base);
+    let _lock = install_lock(&base)?;
+    let build = digest(source)?;
+    let running = match read(&base)? {
+        Some(existing) if existing.catalog.current.build == build => {
+            if !cfg!(debug_assertions)
+                && hardened_file(source) != Some(existing.catalog.current.hash)
+            {
+                return Err(config_conflict());
+            }
+            return Ok(existing);
+        }
+        other => other,
+    };
+    let path = base.join(format!("api-v{REVISION}-{build}/ne"));
     let dir = path.parent().ok_or_else(config_conflict)?;
-    if let Some(current) = read(&base) {
-        return Ok(current);
-    }
-    if dir.is_symlink() || dir.try_exists()? {
+    if dir.is_symlink() {
         return Err(config_conflict());
     }
     let staged = tempfile::Builder::new()
@@ -112,8 +257,11 @@ pub(super) fn install(home: &NoEndingHome) -> CliResult<Connector> {
         .tempdir_in(&base)?;
     fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o700))?;
     let copy = staged.path().join("ne");
-    // Only copy our own running build. Never sign an existing configured command.
-    fs::copy(cli::executable()?, &copy)?;
+    // Only copy our own build. Never sign an existing configured command.
+    fs::copy(source, &copy)?;
+    if digest(&copy)? != build {
+        return Err(config_conflict());
+    }
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o700))?;
     let signing_error = || {
         CliError::new(
@@ -140,9 +288,83 @@ pub(super) fn install(home: &NoEndingHome) -> CliResult<Connector> {
             hash,
         })?,
     )?;
-    // Publish the pair in one rename. Never replace an older running binary.
-    fs::rename(staged.path(), dir)?;
-    read(&base).ok_or_else(signing_error)
+    // An interrupted publication or a rollback may have left the same build.
+    if !dir.try_exists()? {
+        fs::rename(staged.path(), dir)?;
+    }
+    if verified_hash(&path) != Some(hash) {
+        return Err(config_conflict());
+    }
+    let mut previous = Vec::new();
+    if let Some(old) = running {
+        previous = old.catalog.previous;
+        previous.retain(|p| p.image.build != build);
+        let clients = live_clients(&old.executable, old.catalog.current.hash)?;
+        previous.push(Previous {
+            image: old.catalog.current,
+            clients,
+        });
+    }
+    let catalog = Catalog {
+        current: Image { build, hash },
+        previous,
+    };
+    trusted_launch::write_private_atomic(&catalog_path(&base), &serde_json::to_string(&catalog)?)?;
+    Ok(Connector {
+        executable: path,
+        catalog,
+    })
+}
+
+// Only retire verified pairs after the managed configurations have been
+// published. Never follow a replacement link or remove unrelated contents.
+pub(super) fn retire(home: &NoEndingHome, expected: &Path) -> CliResult<()> {
+    let base = store(home, false)?;
+    let _lock = install_lock(&base)?;
+    let Some(mut installed) = read(&base)? else {
+        return Ok(());
+    };
+    if installed.executable != expected {
+        return Err(config_conflict());
+    }
+    let catalog = &mut installed.catalog;
+    let count = catalog.previous.len();
+    catalog.previous.retain(|old| {
+        if old.clients.iter().any(ProcessIdentity::is_live) {
+            return true;
+        }
+        let Some(path) = old.image.path(&base) else {
+            return true;
+        };
+        let Some(dir) = path.parent() else {
+            return true;
+        };
+        if !dir.is_symlink() && matches!(dir.try_exists(), Ok(false)) {
+            return false;
+        }
+        if verified_hash(&path) != Some(old.image.hash)
+            || !live_clients(&path, old.image.hash).is_ok_and(|p| p.is_empty())
+        {
+            return true;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return true;
+        };
+        if entries.count() != 2 {
+            return true;
+        }
+        fs::remove_file(&path)
+            .and_then(|_| fs::remove_file(dir.join("manifest.json")))
+            .and_then(|_| fs::remove_dir(dir))
+            .is_err()
+    });
+    if count != catalog.previous.len() {
+        trusted_launch::write_private_atomic(
+            &catalog_path(&base),
+            &serde_json::to_string(&catalog)?,
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,11 +510,9 @@ pub(crate) fn remember_service_desktop(home: &NoEndingHome) -> CliResult<()> {
 /// A managed ne never searches its sibling directory, PATH, or another Home.
 pub(crate) fn service_desktop(home: &NoEndingHome) -> CliResult<PathBuf> {
     let base = store(home, false).map_err(|_| unavailable())?;
-    let current = read(&base).ok_or_else(unavailable)?;
+    let current = read(&base)?.ok_or_else(unavailable)?;
     let identity = ProcessIdentity::for_pid(std::process::id()).ok_or_else(unavailable)?;
-    if process_path(&identity).as_ref() != Some(&current.executable)
-        || hardened_process(&identity) != Some(current.hash)
-    {
+    if !current.matches(&identity) {
         return Err(unavailable());
     }
     read_program(&base)
@@ -363,6 +583,21 @@ pub(crate) fn refresh_installed_desktop() -> CliResult<bool> {
         return Err(unavailable());
     }
     remember_service_desktop(&home)?;
+    // The host may restart before the next desktop launch. Refresh existing
+    // entries here too. A config conflict must not roll back a valid desktop
+    // handoff or delete a binary still named by that configuration.
+    let hosts: Vec<_> = ExternalHost::NATIVE
+        .into_iter()
+        .filter(|&h| managed_profile(&home, h))
+        .collect();
+    if !hosts.is_empty() {
+        let connector = install(&home)?;
+        for host in hosts {
+            if let Err(error) = connector.configure(&home, host) {
+                eprintln!("[noending] {host:?} connector: {error}");
+            }
+        }
+    }
     Ok(true)
 }
 
@@ -378,18 +613,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn same_api_replaces_build_without_admitting_new_clients_from_retired_images() {
+        // Use a real signed task to exercise proc_pidpath and the live signature.
+        const CHILD: &str = "NE_TEST_HOLD_CONNECTOR_PROCESS";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(90));
+            return;
+        }
+        struct Running(std::process::Child);
+        impl Running {
+            fn start(executable: &Path) -> Self {
+                Self(
+                    ProcessCommand::new(executable)
+                        .arg("same_api_replaces_build_without_admitting_new_clients")
+                        .env(CHILD, "1")
+                        .stdout(Stdio::null())
+                        .spawn()
+                        .unwrap(),
+                )
+            }
+            fn identity(&self) -> ProcessIdentity {
+                ProcessIdentity::for_pid(self.0.id()).unwrap()
+            }
+        }
+        impl Drop for Running {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let base = store(&home, true).unwrap();
+        let first = install(&home).unwrap();
+        let old = connector_path(&base);
+        fs::rename(first.executable.parent().unwrap(), old.parent().unwrap()).unwrap();
+        fs::remove_file(catalog_path(&base)).unwrap();
+        let client = Running::start(&old);
+        assert!(installed(&home).unwrap().matches(&client.identity()));
+        let current = install(&home).unwrap();
+        assert_ne!(current.executable, old);
+        assert!(current.matches(&client.identity()));
+        let second = Running::start(&current.executable);
+        let later = Running::start(&old);
+        assert!(!current.matches(&later.identity()));
+        assert!(current.matches(&second.identity()));
+        let new = install_source(&home, Path::new("/bin/echo")).unwrap();
+        assert_ne!(new.executable, current.executable);
+        assert!(new.matches(&client.identity()));
+        assert!(new.matches(&second.identity()));
+        assert!(!new.matches(&later.identity()));
+        assert!(retire(&home, current.executable()).is_err());
+        retire(&home, new.executable()).unwrap();
+        assert!(old.exists() && current.executable.exists());
+        drop(client);
+        drop(later);
+        retire(&home, new.executable()).unwrap();
+        assert!(!old.exists());
+        assert!(installed(&home).unwrap().matches(&second.identity()));
+        drop(second);
+        retire(&home, new.executable()).unwrap();
+        assert!(!current.executable.exists());
+        assert!(installed(&home).unwrap().catalog.previous.is_empty());
+        assert!(new.executable.exists());
+    }
+
+    #[test]
+    fn build_conflicts_never_replace_current_image_or_follow_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let base = store(&home, true).unwrap();
+        let old = install_source(&home, Path::new("/bin/sleep")).unwrap();
+        let next = Path::new("/bin/echo");
+        let dir = base.join(format!("api-v{REVISION}-{}", digest(next).unwrap()));
+        let saved = fs::read(catalog_path(&base)).unwrap();
+        std::os::unix::fs::symlink(old.executable.parent().unwrap(), &dir).unwrap();
+        assert!(install_source(&home, next).is_err());
+        assert_eq!(saved, fs::read(catalog_path(&base)).unwrap());
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("ne"), "custom").unwrap();
+        assert!(install_source(&home, next).is_err());
+        assert_eq!(fs::read_to_string(dir.join("ne")).unwrap(), "custom");
+        assert_eq!(installed(&home).unwrap().executable, old.executable);
+    }
+
+    #[test]
     fn only_the_current_image_can_authenticate_even_with_an_identical_old_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let base = store(&home, true).unwrap();
-        let current = install(&home).unwrap();
-        let executable = connector_path(&base);
+        let source = Path::new("/bin/echo");
+        let current = install_source(&home, source).unwrap();
+        let executable = current.executable().to_path_buf();
         let inode = executable.metadata().unwrap().ino();
-        assert!(current.accepts(&executable, current.hash));
-        assert!(!current.accepts(&executable, [0; 20]));
+        assert_eq!(
+            verified_hash(&executable),
+            Some(current.catalog.current.hash)
+        );
         for old in [base.join("ne"), base.join("v17/ne"), base.join("v1/ne")] {
-            assert!(!current.accepts(&old, current.hash));
+            assert_ne!(current.executable(), old);
         }
         let old = base.join("v17");
         fs::create_dir(&old).unwrap();
@@ -397,7 +723,7 @@ mod tests {
         let manifest = executable.with_file_name("manifest.json");
         fs::copy(&manifest, old.join("manifest.json")).unwrap();
         assert_eq!(
-            install(&home)
+            install_source(&home, source)
                 .unwrap()
                 .executable()
                 .metadata()
@@ -409,13 +735,13 @@ mod tests {
             &manifest,
             serde_json::to_vec(&Manifest {
                 revision: REVISION + 1,
-                hash: current.hash,
+                hash: current.catalog.current.hash,
             })
             .unwrap(),
         )
         .unwrap();
         assert!(installed(&home).is_none());
-        assert!(install(&home).is_err());
+        assert!(install_source(&home, source).is_err());
         assert_eq!(executable.metadata().unwrap().ino(), inode);
     }
 

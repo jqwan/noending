@@ -34,7 +34,7 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-// One catalog and wire contract across CLI, MCP and both desktops.
+// Protocol compatibility only. A new connector build does not change this version.
 pub(crate) const TOOL_REVISION: u32 = 1;
 pub(crate) const MCP_SERVER: &str = "noending";
 const PROOF_WINDOW_SECONDS: u64 = 30;
@@ -876,7 +876,8 @@ impl ExternalSessions {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn prepare_native_desktop(&self, host: ExternalHost) -> CliResult<()> {
-        self.native_desktop.prepare(&self.home, host)
+        self.native_desktop
+            .prepare(&self.home, host, &Default::default())
     }
 
     #[cfg(windows)]
@@ -915,6 +916,7 @@ impl ExternalSessions {
         use crate::platform::{exec_resolver::resolve_executable, paths, windows_desktop};
         // Hash the release and pin its installation only once per refresh.
         let batch = Default::default();
+        let mut complete = true;
         for host in ExternalHost::NATIVE
             .into_iter()
             .chain([ExternalHost::QoderWindows])
@@ -943,14 +945,20 @@ impl ExternalSessions {
             };
             if cli || (managed && self.launch_status(host).is_ok_and(|s| s.supported)) {
                 if let Err(error) = self.prepare_connector(host, &batch) {
+                    complete = false;
                     eprintln!("[noending] {host:?} connector: {error}");
                 }
             }
+        }
+        if let (true, Some(Ok(executable))) = (complete, batch.get()) {
+            windows_desktop::connector::cleanup(executable);
         }
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn refresh_desktop_configs(&self) {
+        let mut complete = true;
+        let batch = native_desktop::InstallBatch::default();
         for host in ExternalHost::NATIVE {
             // System terminals and desktop applications share the tool’s managed MCP entry.
             let cli = native_desktop::external_cli::configured(host);
@@ -960,10 +968,17 @@ impl ExternalSessions {
                     && native_desktop::available(host)))
                 && LaunchAuthorization::load(&self.home, host).is_ok_and(|status| status.enabled)
             {
-                if let Err(error) = self.prepare_native_desktop(host) {
+                if let Err(error) = self.native_desktop.prepare(&self.home, host, &batch) {
+                    complete = false;
                     eprintln!("[noending] {host:?} desktop connector: {error}");
                 }
+            } else if native_desktop::managed_profile(&self.home, host) {
+                // A temporarily unavailable host may still need its old command.
+                complete = false;
             }
+        }
+        if complete {
+            batch.cleanup(&self.home);
         }
     }
 

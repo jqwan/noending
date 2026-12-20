@@ -1,4 +1,5 @@
 """Smoke test the signed release bundle after following README's build steps."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,10 @@ class LocalUpgrade(unittest.TestCase):
             def upgrade():
                 installer["install"](installer["BUILT"], app, base / "backups")
 
-            with patch.dict(os.environ, {"HOME": str(base), "NOENDING_HOME": str(home)}):
+            codex = base / ".codex"
+            env = dict(HOME=str(base), NOENDING_HOME=str(home), CODEX_HOME=str(codex),
+                       PATH="/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR=str(base))
+            with patch.dict(os.environ, env, clear=True):
                 upgrade()
                 self.assertFalse(home.exists())
                 (home / ".access").mkdir(parents=True)
@@ -42,7 +46,24 @@ class LocalUpgrade(unittest.TestCase):
                               inode=previous.st_ino, owner=os.getuid())
                 registration.write_text(json.dumps(record))
                 registration.chmod(0o600)
+                # A host may reload before the GUI reopens. Preserve its
+                # disabled state and custom settings across the path update.
+                codex.mkdir()
+                config = codex / "config.toml"
+                old = home / "data/desktop-connector/api-v1/ne"
+                config.write_text(
+                    f'[mcp_servers.noending]\ncommand = "{old}"\nenabled = false\n'
+                    f'args = ["mcp", "serve", "--home", "{home}"]\n'
+                    '[mcp_servers.noending.env]\nNOENDING_EXTERNAL_HOST = "codex"\n'
+                )
                 upgrade()
+                source = main.with_name("ne").read_bytes()
+                stamp = hashlib.sha256(source).hexdigest()
+                connector = old.parent.with_name(f"api-v1-{stamp}") / "ne"
+                self.assertEqual(connector.read_bytes(), source)
+                self.assertIn(str(connector), config.read_text())
+                self.assertIn("enabled = false", config.read_text())
+                installed = connector.stat().st_ino
                 updated = json.loads(registration.read_text())
                 self.assertNotEqual(updated["inode"], previous.st_ino)
                 self.assertEqual(updated["inode"], main.stat().st_ino)
@@ -94,6 +115,7 @@ class LocalUpgrade(unittest.TestCase):
                 updated = json.loads(registration.read_text())
                 self.assertEqual(updated["inode"], main.stat().st_ino)
 
+                self.assertEqual(connector.stat().st_ino, installed)
                 registration.write_text("{}")
                 with self.assertRaises(subprocess.CalledProcessError):
                     upgrade()
