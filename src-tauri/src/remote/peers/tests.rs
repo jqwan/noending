@@ -604,7 +604,20 @@ pub(super) fn attach_profile(db: &Db, home: &NoEndingHome, session: &str) -> Str
 
 #[test]
 fn explicit_share_never_exports_profile_details_or_private_session_titles() {
-    let (a, b, _) = paired();
+    let (a, b, id) = paired();
+    b.send("sent before the upgrade", false);
+    b.exchange(&a);
+    b.exchange(&a);
+    assert_eq!(b.status(), "delivered");
+    // An earlier client persisted the recipient's original session title.
+    store(&b.home, true, |s| {
+        let saved = &mut s.links.iter_mut().find(|l| l.id == id).unwrap().sent[0];
+        assert_ne!(saved.title, "alpha");
+        saved.title = "PRIVATE legacy title".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(b.routes()["sent"][0]["title"], "alpha");
     let agent = attach_profile(&a.db, &a.home, &a.id);
     b.exchange(&a);
     let routes = b.routes();
@@ -615,4 +628,18 @@ fn explicit_share_never_exports_profile_details_or_private_session_titles() {
     assert!(!routes.to_string().contains("PRIVATE"));
     assert!(!routes.to_string().contains(&agent));
     assert!(!routes.to_string().contains("故障排查"));
+    assert_eq!(routes["sent"][0]["title"], "Helper");
+
+    // A fresh share of the same ID does not relabel a historical receipt.
+    a.edit(json!({"type":"unshare","id":id,"session":a.id}));
+    a.allow(&id, false);
+    b.exchange(&a);
+    let renewed = b.routes();
+    assert_eq!(renewed["contacts"][0]["title"], "Helper");
+    assert_eq!(
+        renewed["sent"][0]["title"],
+        format!("会话 · {}", &a.id[..8])
+    );
+    assert_eq!(renewed["sent"][0]["status"], "delivered");
+    assert!(!renewed.to_string().contains("PRIVATE"));
 }

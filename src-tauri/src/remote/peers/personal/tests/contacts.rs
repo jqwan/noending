@@ -169,3 +169,46 @@ fn downgraded_revoked_or_unverified_profiles_do_not_reuse_cached_identity() {
             .contains(&id)
     );
 }
+
+#[test]
+fn legacy_personal_receipt_never_recovers_the_private_title_after_archive() {
+    let a = Site::new("sender");
+    let b = Site::new("recipient");
+    attach_profile(&b.db, &b.home, &b.session);
+    a.pull_directory(&b, vec![]);
+    b.pull_directory(&a, vec![]);
+    let route = a.routes()["contacts"][0]["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let receipt = a.send(&route, false).unwrap();
+    b.pull_directory(&a, vec![]);
+    a.pull_directory(&b, vec![]);
+    channels(&a.home, true, |all| {
+        let saved = &mut all.get_mut(&a.device.id).unwrap().link.sent[0];
+        assert_ne!(saved.title, "Helper");
+        saved.title = "PRIVATE legacy title".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(a.routes()["sent"][0]["title"], "Helper");
+
+    b.db.write()
+        .execute(
+            "UPDATE sessions SET archived_at=? WHERE id=?",
+            [&now(), &b.session],
+        )
+        .unwrap();
+    a.pull_directory(&b, vec![]);
+    let after = a.routes();
+    assert_eq!(after["contacts"], json!([]));
+    assert_eq!(
+        after["sent"][0]["title"],
+        format!("会话 · {}", &b.session[..8])
+    );
+    assert_eq!(after["sent"][0]["status"], "delivered");
+    assert_eq!(after["sent"][0]["message_id"], receipt["message_id"]);
+    assert_eq!(after["sent"][0]["address"], route);
+    assert!(!after.to_string().contains("PRIVATE"));
+    assert!(a.send(&route, false).is_err());
+}
