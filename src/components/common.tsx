@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import Icon from "./Icon";
 import { api } from "../api";
 import { showToast } from "./Toast";
@@ -17,6 +17,12 @@ export function submitsOnEnter(e: {
   nativeEvent: { isComposing: boolean; keyCode: number };
 }): boolean {
   return e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229;
+}
+
+export function submitMessageOnEnter(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+  if (e.defaultPrevented || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || !submitsOnEnter(e)) return;
+  e.preventDefault();
+  if (!e.repeat) e.currentTarget.form?.requestSubmit();
 }
 
 export function useRefreshSignal(cb: () => void) {

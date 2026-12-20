@@ -294,3 +294,40 @@ it("does not load a desktop directory or open its contents without a bound devic
   expect(screen.queryByText("历史 " + alpha)).toBeNull();
   expect(a.call.mock.calls.every(([path]) => path === "/status")).toBe(true);
 });
+
+it("uses desktop conversation controls without submitting IME confirmation, repeats or line breaks", async () => {
+  const { a } = setup("local", true, [alpha]);
+  fireEvent.click(await screen.findByText("alpha"));
+  const message = await screen.findByRole("button", { name: "历史 " + alpha });
+  fireEvent.click(message);
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("历史 " + alpha)).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+  expect(screen.getByRole("group", { name: "会话子页" })).toBeTruthy();
+  const input = screen.getByLabelText("消息内容");
+  fireEvent.change(input, { target: { value: "保留草稿" } });
+  fireEvent.click(button("收起详情栏"));
+  fireEvent.click(button("展开详情栏"));
+  expect(within(screen.getByRole("complementary")).getByText("Codex")).toBeTruthy();
+  expect(input).toHaveProperty("value", "保留草稿");
+  const writes = () => a.call.mock.calls.filter(([path]) => path.endsWith("terminal-message"));
+  for (const event of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { repeat: true }])
+    fireEvent.keyDown(input, { key: "Enter", ...event });
+  expect(writes()).toHaveLength(0);
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText(/回执丢失/);
+  expect(writes()).toEqual([["/sessions/same/terminal-message", expect.objectContaining({ body: "保留草稿" }), "device1"]]);
+});
+
+it("removes the directory and session panel when detail verification detects revoked access first", async () => {
+  const { a } = setup("local", true, [alpha]);
+  fireEvent.click(await screen.findByText("alpha"));
+  await screen.findByText("历史 " + alpha);
+  expect(screen.getByRole("region", { name: "会话信息" })).toBeTruthy();
+  a.status.authorized = false;
+  fireEvent.click(button("设备与连接"));
+  fireEvent.click(button("重新检测"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /同名会话/ })).toBeNull());
+  expect(screen.queryByRole("region", { name: "会话信息" })).toBeNull();
+  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+});

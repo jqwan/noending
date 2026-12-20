@@ -3,7 +3,7 @@ import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
-import { submitsOnEnter } from "../../components/common";
+import { submitMessageOnEnter } from "../../components/common";
 import Icon from "../../components/Icon";
 import TerminalMessageActions from "../../components/TerminalMessageActions";
 import { useViewState } from "../../hooks/useViewState";
@@ -129,11 +129,7 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
       <textarea ref={inputRef} aria-label="发送消息" value={draft} disabled={!canEdit} rows={1}
         onPaste={pasteImage} onChange={e => setDraft(e.target.value)} placeholder="给终端发消息…"
         aria-description="Enter 发送，Shift+Enter 换行"
-        onKeyDown={e => {
-          if (e.defaultPrevented || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || !submitsOnEnter(e)) return;
-          e.preventDefault();
-          if (!e.repeat) e.currentTarget.form?.requestSubmit();
-        }} />
+        onKeyDown={submitMessageOnEnter} />
       <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
         disableMode={!canEdit} disableSend={!canSend || oversize || !draft.trim()} desktop />
       {(oversize || error) && <p className="small warning" role="alert">{oversize ? "消息不得超过 16 KiB。" : error}</p>}

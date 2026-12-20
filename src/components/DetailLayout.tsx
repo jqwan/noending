@@ -47,13 +47,15 @@ const BadgeContext = createContext<HTMLElement | null>(null);
 const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 1000;
 const mainMinimum = 388;
 
-export function DetailPanelProvider({ kind, children, hint, enabled = true, fileContext, fileRequest, connectingSessionId }: {
+export function DetailPanelProvider({ kind, children, hint, enabled = true, temporaryDrawer = false, fileContext, fileRequest, connectingSessionId }: {
+  temporaryDrawer?: boolean;
   connectingSessionId?: string;
   kind: string; children: ReactNode; hint?: string; enabled?: boolean; fileContext?: FilePanelContext | null; fileRequest?: ProjectFileOpenRequest | null;
 }) {
   // 同组子页共用右栏及其卡片偏好，主区卡片仍使用各自页面类型。
   const group = kind === "collaboration" ? "task" : kind === "terminal" ? "session" : kind;
-  const [open, setOpen] = useViewPreference(...detailPanelPreference(group));
+  const [splitOpen, setSplitOpen] = useViewPreference(...detailPanelPreference(group));
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [detailWidth, setDetailWidth] = useViewPreference(`details.${group}.panelWidth`, 360, validWidth);
   const files = fileContext;
   const scope = files?.scopeKey ?? group;
@@ -65,6 +67,9 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, file
   const focused = showing && focusScope === scope;
   // 标题、正文和拖动手柄使用同一个可见宽度。临时缩小窗口不覆盖用户偏好。
   const drawer = available > 0 && available <= drawerBreakpoint;
+  // A narrow overlay must not obscure the conversation or change the split-pane preference.
+  const [open, setOpen] = temporaryDrawer && drawer ? [drawerOpen, setDrawerOpen] : [splitOpen, setSplitOpen];
+  useLayoutEffect(() => { if (!drawer) setDrawerOpen(false); }, [drawer]);
   const limit = group === "session" || group === "project" ? 1000 : 480;
   const maxWidth = available && !drawer ? Math.min(limit, available - mainMinimum) : limit;
   const width = Math.min(detailWidth, maxWidth);

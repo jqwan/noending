@@ -8,7 +8,7 @@ import "./linked.css";
 
 export type Source = { origin: string; name: string; api: MobileApi; memory: WorkspaceMemory };
 type Directory = { sessions: Session[]; projects: Project[]; agents: Agent[]; tasks: Task[] };
-export type LinkedSource = Source & Directory & { state: Connection; grant?: string };
+export type LinkedSource = Source & Directory & { state: Connection; grant?: string; onGrantChange?: () => void };
 const empty: Directory = { sessions: [], projects: [], agents: [], tasks: [] };
 const Linked = createContext<LinkedSource[]>([]);
 export const useLinked = () => useContext(Linked);
@@ -110,12 +110,26 @@ export function LinkedProvider({ sources, children }: { sources: Source[]; child
     copy.set(origin, next);
     return copy;
   }), []);
-  const links = useMemo(() => sources.map(source => {
+  // The open detail verifies access more frequently than the background directory.
+  // Invalidate both the old list and any outstanding reads when its grant changes.
+  const [generations, setGenerations] = useState(new Map<string, number>());
+  const readers = useMemo(() => sources.map(source => {
+    const id = source.origin;
+    return { ...source, onGrantChange: () => {
+      setSnapshots(previous => {
+        const next = new Map(previous);
+        next.delete(id);
+        return next;
+      });
+      setGenerations(previous => new Map(previous).set(id, (previous.get(id) ?? 0) + 1));
+    } };
+  }), [sources]);
+  const links = useMemo(() => readers.map(source => {
     const snapshot = snapshots.get(source.origin);
     return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, state: snapshot?.state ?? "checking" as const };
-  }), [sources, snapshots]);
+  }), [readers, snapshots]);
   return <Linked.Provider value={links}>
-    {sources.map(source => <Reader key={source.origin} source={source} publish={publish} />)}
+    {sources.map(source => <Reader key={linkedKey(source.origin, String(generations.get(source.origin) ?? 0))} source={source} publish={publish} />)}
     {children}
   </Linked.Provider>;
 }

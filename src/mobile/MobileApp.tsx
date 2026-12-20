@@ -1,7 +1,7 @@
 import { useLoadingDelay } from "../hooks/useLoadingDelay";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEventHandler, type ReactNode } from "react";
 import BrandLockup from "../components/BrandLockup";
 import Icon, { type IconName } from "../components/Icon";
 import Notice from "../components/Notice";
@@ -10,7 +10,7 @@ import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
 import { remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
-import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
+import { MobileError, type ConversationMessage, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
 import { useConnection } from "./useConnection";
 import { useRead } from "./hooks";
@@ -225,7 +225,8 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
   </div>;
 }
-function Composer({ disabled, onSend, completed, mode, hidden, drafts, draftKey, sent }: {
+function Composer({ onMessageKeyDown, disabled, onSend, completed, mode, hidden, drafts, draftKey, sent }: {
+  onMessageKeyDown?: KeyboardEventHandler<HTMLTextAreaElement>;
   sent: Map<string, string>;
   drafts: Map<string, string>;
   draftKey: string;
@@ -267,15 +268,15 @@ function Composer({ disabled, onSend, completed, mode, hidden, drafts, draftKey,
     }
   }}>
     <label className="mobile-sr-only" htmlFor={`mobile-composer-${mode}`}>{mail ? "信件正文" : "消息内容"}</label>
-    <textarea ref={input} id={`mobile-composer-${mode}`} rows={1} autoComplete="off" placeholder={mail ? "给当前会话写信…" : "给终端发消息…"} value={text} onChange={e => setText(e.target.value)} />
+    <textarea ref={input} onKeyDown={onMessageKeyDown} id={`mobile-composer-${mode}`} rows={1} autoComplete="off" placeholder={mail ? "给当前会话写信…" : "给终端发消息…"} value={text} onChange={e => setText(e.target.value)} />
     {mail ? <button className="btn accent" type="submit" disabled={disabled || oversize || !text.trim()}><Icon name="send" />发信</button> :
       <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
-        disableMode={disabled} disableSend={disabled || oversize || !text.trim()} manualInput />}
+        disableMode={disabled} disableSend={disabled || oversize || !text.trim()} desktop={!!onMessageKeyDown} manualInput />}
     {oversize && <p className="danger small" role="alert">{mail ? "来信" : "消息"}不得超过 16 KiB，请缩短正文。</p>}
   </form>;
 }
 type Intents = ReturnType<typeof useIntent>;
-function SessionDetail({ api, id, epoch, onError, online, intents, memory }: ViewProps & { id: string; intents: Intents; memory: WorkspaceMemory }) {
+function SessionDetail({ api, id, epoch, onError, online, intents, memory, desktop }: ViewProps & { desktop?: DesktopPage; id: string; intents: Intents; memory: WorkspaceMemory }) {
   const { data: session, error } = useRead(() => api.session(id), epoch, onError);
   const [tab, setTab] = useState<"history" | "mailbox">("history");
   const [writing, setWriting] = useState(false);
@@ -284,6 +285,15 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
   useEffect(() => { if (mailCompleted && mailCompleted !== priorMail.current) setWriting(false); priorMail.current = mailCompleted; }, [mailCompleted]);
   const writingMail = tab === "mailbox" && writing;
   const locked = !online || !session || !!session.archived_at || !!intents.record;
+  const navigation = <div className={desktop ? "settings-seg icon-seg" : "mobile-segment"} role="group" aria-label={desktop ? "会话子页" : "会话内容"}>
+    {(["history", "mailbox"] as const).map(key => {
+      const label = key === "history" ? "历史消息" : "信箱";
+      return <button key={key} className={desktop ? tab === key ? "on" : "" : "btn ghost"} aria-pressed={tab === key}
+        aria-label={label} title={label} onClick={() => setTab(key)}>
+        <Icon name={key === "history" ? "chatLines" : "inbox"} />{!desktop && label}
+      </button>;
+    })}
+  </div>;
   return <div className="mobile-session">
     <NoticeError error={error} />
     {session && <div className="mobile-activity">
@@ -295,18 +305,15 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
         aria-label={writing ? "收起写信" : "写信"} aria-expanded={writing} disabled={!writing && locked}
         onClick={() => setWriting(value => !value)}><Icon name="chatPlus" />{writing ? "收起" : "写信"}</button>}
     </div>}
-    <div className="mobile-segment" role="group" aria-label="会话内容">
-      <button className="btn ghost" aria-pressed={tab === "history"} onClick={() => setTab("history")}><Icon name="chatLines" />历史消息</button>
-      <button className="btn ghost" aria-pressed={tab === "mailbox"} onClick={() => setTab("mailbox")}><Icon name="inbox" />信箱</button>
-    </div>
-    <History api={api} id={id} epoch={epoch} onError={onError} online={online} hidden={tab !== "history"} />
+    {desktop ? desktop.navigation && online && createPortal(navigation, desktop.navigation) : navigation}
+    <History renderMessage={desktop?.renderMessage} api={api} id={id} epoch={epoch} onError={onError} online={online} hidden={tab !== "history"} />
     {tab === "mailbox" && <Mailbox api={api} id={id} epoch={epoch} onError={onError} online={online} />}
     {session && !writingMail && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
       {session.archived_at ? "归档会话仅供查阅。" : session.can_resume ? "接续会话后即可发送消息。" : "终端未运行，可在信箱中写信。"}
     </p>}
     <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"mail:" + id} mode="mail" hidden={!writingMail} completed={mailCompleted} disabled={locked}
       onSend={text => intents.start(id, "send", text)} />
-    <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"message:" + id} mode="message" hidden={writingMail || !!session?.archived_at}
+    <Composer onMessageKeyDown={desktop?.onMessageKeyDown} sent={memory.sent} drafts={memory.drafts} draftKey={"message:" + id} mode="message" hidden={writingMail || !!session?.archived_at}
       completed={intents.completed?.target === id && intents.completed.action === "message" ? intents.completed.request_id : undefined}
       disabled={locked || !session?.live || session.activity?.state === "waiting"} onSend={(text, delivery) => {
       const accepted = intents.start(id, "message", text, delivery);
@@ -387,7 +394,15 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
   </dialog>;
 }
 
-type DesktopPage = { directory?: { grant: string; sessions: Session[] }; target: Route; open: (next: Route) => void };
+type DesktopPage = {
+  directory?: { grant: string; sessions: Session[] };
+  target: Route;
+  open: (next: Route) => void;
+  navigation: HTMLElement | null;
+  onGrantChange?: () => void;
+  renderMessage: (message: ConversationMessage) => ReactNode;
+  onMessageKeyDown: KeyboardEventHandler<HTMLTextAreaElement>;
+};
 
 function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, desktop, connectionSlot }: ViewProps & { connectionSlot?: HTMLElement | null; desktop?: DesktopPage; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
   // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
@@ -492,7 +507,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
   let content: ReactNode = null;
   if (route.id) {
     const detailProps = { ...props, id: route.id };
-    content = route.kind === "session" ? <SessionDetail memory={memory} {...detailProps} intents={intents} /> :
+    content = route.kind === "session" ? <SessionDetail desktop={desktop} memory={memory} {...detailProps} intents={intents} /> :
       route.kind === "agent" ? <AgentDetail {...detailProps} open={open} /> :
       route.kind === "project" ? <ProjectDetail files={files} memory={memory} {...detailProps} open={open} /> : <TaskDetail key={detailProps.id} {...detailProps} />;
   }
@@ -554,11 +569,13 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   const [memory] = useState(() => saved ?? createMemory());
   const [status, setStatus] = useState<Status | null>(null);
   const controlled = !!desktop;
+  const onGrantChange = desktop?.onGrantChange;
   const verified = useCallback((next: Status) => {
     if (controlled && next.authorized && (!next.device_id || !api.forDevice)) {
       next = { ...next, authorized: false, pairing_state: "none", device_name: null };
     }
     const grant = next.device_id ?? next.device_name ?? "";
+    if (memory.grant !== undefined && (!next.authorized || memory.grant !== grant)) onGrantChange?.();
     if (!next.authorized || (memory.grant !== undefined && memory.grant !== grant)) {
       resetMemory(memory, api.workspaceKey);
     }
@@ -567,7 +584,7 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
       memory.intentKey = next.device_id ? api.forDevice?.(next.device_id).workspaceKey : api.workspaceKey;
     }
     setStatus(next);
-  }, [api, memory, controlled]);
+  }, [api, memory, controlled, onGrantChange]);
   const { connection, error, epoch, reconnect } = useConnection(api, verified);
   const onError = useCallback((e: unknown) => {
     if (e instanceof MobileError && (e.status === 401 || e.status === 403 || e.status === 0)) reconnect();
@@ -593,7 +610,7 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   const state = online ? status?.authorized ? "online" : status?.pairing_state === "pending" ? "pending" : "unauthorized" : connection;
   useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
-    {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={reconnect}
+    {status?.authorized && (!desktop || status.device_id === memory.grant) && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={reconnect}
       deviceName={status.device_name} />}
     {online && status && !status.authorized && <AccessView api={api} status={status} reconnect={reconnect} online={online} />}
     {checking && showChecking && <p className="muted small" role="status">正在连接工作区…</p>}
