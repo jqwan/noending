@@ -1,12 +1,11 @@
 import { DetailPanelBadge } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
-import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
-import { submitMessageOnEnter } from "../../components/common";
+import MessageBar, { type ResumeAction } from "./MessageBar";
 import Icon from "../../components/Icon";
-import TerminalMessageActions from "../../components/TerminalMessageActions";
-import { useViewState } from "../../hooks/useViewState";
+import { useViewState, viewState } from "../../hooks/useViewState";
 import { MailboxMessagePreview, MailboxWriteButton, useMailboxMessages } from "./MailboxMessages";
 import { WorkspaceMailProvider } from "./WorkspaceMail";
 import { remoteOrigin } from "./mailboxOrigin";
@@ -84,19 +83,50 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
   </WorkspaceMailProvider>;
 }
 
-export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef }: TerminalProps & {
+// A send can outlive either subpage. Keep its lock and result with the
+// in-memory session draft, so switching pages cannot submit it twice.
+type Draft = { text: string; busy: boolean; error: string };
+const emptyDraft: Draft = { text: "", busy: false, error: "" };
+const draftListeners = new Set<() => void>();
+function subscribeDraft(listener: () => void) {
+  draftListeners.add(listener);
+  return () => { draftListeners.delete(listener); };
+}
+function useMessageDraft(id: string, refresh: TerminalProps["refresh"]) {
+  const key = `mailbox.${id}.draft`;
+  const read = () => (viewState.get(key) as Draft | undefined) ?? emptyDraft;
+  const state = useSyncExternalStore(subscribeDraft, read);
+  const update = (patch: Partial<Draft>) => {
+    viewState.set(key, { ...read(), ...patch });
+    draftListeners.forEach(notify => notify());
+  };
+  const run = async (action: () => Promise<void>) => {
+    if (read().busy) return;
+    update({ busy: true, error: "" });
+    try { await action(); }
+    catch (e) { update({ error: String(e) }); }
+    finally {
+      update({ busy: false });
+      void refresh();
+    }
+  };
+  return { ...state, run, setDraft: (text: string) => update({ text, error: "" }) };
+}
+
+export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, resume }: TerminalProps & {
   live: boolean;
+  history?: boolean;
+  resume?: ResumeAction;
   inputRef?: RefObject<HTMLTextAreaElement>;
 }) {
   const confirmedSession = notification?.session_id === session ? session : null;
-  const { busy, error, run } = useTerminalAction(refresh);
-  const [draft, setDraft] = useViewState(`mailbox.${session ?? terminalId}.draft`, "");
+  const { busy, error, run, text: draft, setDraft } = useMessageDraft(session ?? terminalId, refresh);
   const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
   // Keep the draft and delivery mode mounted while manual input owns the terminal.
-  if (!live || !notification?.managed) return null;
+  if (!history && (!live || !notification?.managed)) return null;
 
-  const canEdit = !!confirmedSession && !busy;
-  const canSend = canEdit && !notification.writing;
+  const canEdit = (!!confirmedSession || !!resume) && !busy;
+  const canSend = canEdit && live && notification && !notification.writing && !notification.waiting && notification.draft_revision == null;
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
     if (!files.length) return;
@@ -112,27 +142,19 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
         });
         paths.push(await api.terminalCacheImage(terminalId, { mime: file.type, data_base64: data }));
       }
-      setDraft(current => `${current.slice(0, start)}${paths.join("\n")}${current.slice(end)}`);
+      setDraft(`${draft.slice(0, start)}${paths.join("\n")}${draft.slice(end)}`);
     });
   };
-  const oversize = new TextEncoder().encode(draft).length > 16384;
-  return <div className="terminal-message-bar">
-    <form className="terminal-message-composer" onSubmit={e => {
-      e.preventDefault();
-      if (!canSend || oversize || !draft.trim()) return;
+  return <MessageBar label="发送消息" text={draft} change={setDraft} delivery={delivery} setDelivery={setDelivery}
+    disabled={!canEdit} disableMode={!canEdit} disableSend={!canSend} inputRef={inputRef}
+    onPaste={live ? pasteImage : undefined} resume={resume} error={error || (history && notification?.draft_revision != null ? "终端里有未提交的输入，请先在原终端处理。"
+      : history && notification?.waiting ? "请先在原终端处理确认请求。" : "")}
+    send={() => {
+      if (!canSend) return;
       const submitted = draft;
       void run(async () => {
         await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
-        setDraft(current => current === submitted ? "" : current);
+        setDraft("");
       });
-    }}>
-      <textarea ref={inputRef} aria-label="发送消息" value={draft} disabled={!canEdit} rows={1}
-        onPaste={pasteImage} onChange={e => setDraft(e.target.value)} placeholder="给终端发消息…"
-        aria-description="Enter 发送，Shift+Enter 换行"
-        onKeyDown={submitMessageOnEnter} />
-      <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
-        disableMode={!canEdit} disableSend={!canSend || oversize || !draft.trim()} desktop />
-      {(oversize || error) && <p className="small warning" role="alert">{oversize ? "消息不得超过 16 KiB。" : error}</p>}
-    </form>
-  </div>;
+    }} />;
 }

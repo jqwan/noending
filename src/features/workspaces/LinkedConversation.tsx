@@ -171,11 +171,11 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
       </div>
       {!!marks.length && <ConversationNav scrollerRef={scroll} marks={marks} ordinalBySeq={ordinals} busyMark={null}
         onJump={seq => scroll.current?.querySelector<HTMLElement>(`[data-seq="${seq}"]`)?.scrollIntoView?.({ block: "center" })} />}
+      {(!latest || newer) && <button className="btn small conversation-jump" aria-label="跳到最新" title="跳到最新"
+        disabled={newer && !online} onClick={() => {
+          if (newer) void read("tail");
+          else if (scroll.current) { scroll.current.scrollTop = scroll.current.scrollHeight; record(); }
+        }}><Icon name="arrowDown" /></button>}
     </div>
-    {(!latest || newer) && <button className="btn small conversation-jump" aria-label="跳到最新" title="跳到最新"
-      disabled={newer && !online} onClick={() => {
-        if (newer) void read("tail");
-        else if (scroll.current) { scroll.current.scrollTop = scroll.current.scrollHeight; record(); }
-      }}><Icon name="arrowDown" /></button>}
   </>;
 }

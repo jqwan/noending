@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import { Modal, submitMessageOnEnter } from "../../components/common";
 import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
-import TerminalMessageActions from "../../components/TerminalMessageActions";
+import MessageBar, { type ResumeAction } from "../sessions/MessageBar";
 import { useRead } from "../../mobile/hooks";
 import type { useIntent } from "../../mobile/intent";
 import type { MobileApi } from "../../mobile/contracts";
@@ -35,18 +35,15 @@ function useDraft({ source, id, intents, disabled }: Props, kind: "send" | "mess
   return { text, change, send, oversize, locked };
 }
 
-export function LinkedComposer(props: Props) {
-  const { text, change, send, oversize, locked } = useDraft(props, "message");
-  const [delivery, setDelivery] = useState<TerminalMessageDelivery>("queue");
-  return <div className="terminal-message-bar">
-    <form className="terminal-message-composer" onSubmit={e => { e.preventDefault(); send(delivery); }}>
-      <textarea aria-label="消息内容" rows={1} value={text} onChange={e => change(e.target.value)}
-        placeholder="给终端发消息…" aria-description="Enter 发送，Shift+Enter 换行" onKeyDown={submitMessageOnEnter} />
-      <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
-        disableMode={props.disabled} disableSend={locked} desktop manualInput />
-      {oversize && <p className="small warning" role="alert">消息不得超过 16 KiB。</p>}
-    </form>
-  </div>;
+export function LinkedComposer(props: Props & { resume?: ResumeAction }) {
+  const { text, change, send, locked } = useDraft(props, "message");
+  const modes = props.source.memory.drafts;
+  const key = "delivery:" + props.id;
+  const [delivery, setDelivery] = useState<TerminalMessageDelivery>(() => modes.get(key) === "steer" ? "steer" : "queue");
+  return <MessageBar label="消息内容" text={text} change={change} delivery={delivery}
+    setDelivery={value => { modes.set(key, value); setDelivery(value); }}
+    send={() => send(delivery)} disableMode={props.disabled} disableSend={locked}
+    resume={props.resume} manualInput />;
 }
 
 export function LinkedMailbox(props: Props & {

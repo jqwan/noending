@@ -19,10 +19,14 @@ import type {
 // 只覆盖阅读界面自己的规则：从最新一页打开、按 ordinal 拼页不重不乱、会话被改写时
 // 回到最新、导航条跳转（含未加载的目标）、跳转后向下续读、读失败不当成空会话、
 // 中间回复块的展开与收起。
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("../../api", () => ({
   api: {
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
+    terminalNotifications: vi.fn(),
+    terminalSendMessage: vi.fn(),
+    launchEmbeddedResume: vi.fn(),
     terminalList: vi.fn().mockResolvedValue([]),
     getToolStatus: vi.fn().mockResolvedValue({}),
     getSessionDetail: vi.fn(),
@@ -185,6 +189,38 @@ async function renderConversation(marks: SessionMessageMark[] = []) {
   await act(async () => { view = render(<SessionConversationView sessionId="me" navigate={vi.fn()} />); });
   return view.container;
 }
+
+it("resumes in history with the same draft and sends only to the verified live session", async () => {
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page());
+  const row = { terminal_id: "pty", session_id: "me", identity_revision: 9, live: true, agent: "codex" as const,
+    cwd: null, created_at: "2026-10-25", exit_code: null, session_title: "当前会话" };
+  vi.mocked(api.launchEmbeddedResume).mockImplementation(async () => {
+    vi.mocked(api.terminalList).mockResolvedValue([row]);
+    return { terminal_id: "pty" } as Awaited<ReturnType<typeof api.launchEmbeddedResume>>;
+  });
+  vi.mocked(api.terminalNotifications).mockResolvedValue({
+    ...row, writing: false, managed: false, revision: 1, input_revision: 1, draft_revision: null, waiting: false, error: null,
+  });
+  await renderConversation();
+  const draft = await screen.findByRole("textbox", { name: "发送消息" });
+  fireEvent.change(draft, { target: { value: "请继续" } });
+  fireEvent.click(screen.getByRole("button", { name: "接续会话" }));
+  const send = await screen.findByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toHaveProperty("disabled", false));
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+  const input = screen.getByRole("textbox", { name: "发送消息" });
+  expect(input).toHaveProperty("value", "请继续");
+  fireEvent.click(screen.getByRole("button", { name: "发送模式：排队发送" }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(input).toHaveProperty("value", ""));
+  expect(api.terminalSendMessage).toHaveBeenCalledWith("pty", 9, "请继续", "steer");
+  expect(api.terminalSendMessage).toHaveBeenCalledTimes(1);
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail({ ...session("me"), latest_message_seq: 4 }));
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [message(1, "user", "请继续"), message(2, "assistant", "新回复")], total: 2, tail_ordinal: 2 }));
+  act(() => notifyDataChanged([]));
+  await screen.findByText("新回复");
+  expect(screen.getByRole("textbox", { name: "发送消息" })).toBe(input);
+});
 
 it("shares sidebar visibility and width with the session detail page while retaining the reader's messages", async () => {
   vi.mocked(api.getSessionDetail).mockResolvedValue(detail(session("me")));

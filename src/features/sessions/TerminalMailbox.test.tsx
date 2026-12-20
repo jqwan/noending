@@ -242,6 +242,22 @@ it("toggles the delivery icon without sending or changing the draft", async () =
   fireEvent.click(toggle);
   expect(screen.getByRole("button", { name: "发送模式：排队发送" })).toBe(toggle);
 });
+it("keeps a pending send locked across history and terminal remounts", async () => {
+  let complete!: () => void;
+  vi.mocked(api.terminalSendMessage).mockImplementationOnce(() => new Promise<void>(done => { complete = done; }));
+  const history = render(<TerminalMessageComposer live history terminalId="t" sessionId="self"
+    notification={notification} refresh={vi.fn().mockResolvedValue(undefined)} />);
+  fireEvent.change(screen.getByLabelText("发送消息"), { target: { value: "发一次" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  history.unmount();
+  mountComposer();
+  expect(screen.getByLabelText("发送消息")).toHaveProperty("value", "发一次");
+  expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
+  await act(async () => complete());
+  expect(screen.getByLabelText("发送消息")).toHaveProperty("value", "");
+  expect(api.terminalSendMessage).toHaveBeenCalledTimes(1);
+});
+
 it("preserves a direct-message draft on submission failure", async () => {
   vi.mocked(api.terminalSendMessage).mockRejectedValueOnce("终端尚未就绪");
   mountComposer();

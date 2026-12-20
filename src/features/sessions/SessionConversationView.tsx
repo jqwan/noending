@@ -19,6 +19,7 @@ import { api } from "../../api";
 import "./sessions.css";
 import { showToast } from "../../components/Toast";
 
+import HistoryComposer from "./HistoryComposer";
 import SessionMessage, { messageData } from "./SessionMessage";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import SessionHeaderActions from "./SessionHeaderActions";
@@ -532,6 +533,40 @@ export default function SessionConversationView({
     return toBottom <= AT_LATEST_SLACK && reachesTail;
   }, [reachesTail]);
 
+  // Metadata-only sync must leave the reading window alone. On new turns, merge
+  // the visible tail (the former final reply may now be an intermediate one).
+  const lastSync = useRef<{ id: string; seq: number | null }>();
+  useEffect(() => {
+    if (!loaded || working || session?.id !== sessionId) return;
+    const seq = session.latest_message_seq;
+    const previous = lastSync.current;
+    if (!previous || previous.id !== sessionId || previous.seq === seq) {
+      lastSync.current = { id: sessionId, seq };
+      return;
+    }
+    let active = true;
+    void Promise.all([
+      api.getSessionMessages(sessionId, { ...pagingOptions, limit: PAGE_SIZE }),
+      api.getSessionUserMessageMarks(sessionId),
+    ]).then(([page, nextMarks]) => {
+      if (!active) return;
+      lastSync.current = { id: sessionId, seq };
+      setMarks(nextMarks);
+      const follow = !messages.length || atLatestNow();
+      const first = page.messages[0]?.ordinal;
+      const last = messages[messages.length - 1]?.ordinal;
+      if (generationRef.current !== page.generation || !first || !last || first > last + 1) {
+        if (follow) applyTail(page);
+        else { setTailOrdinal(page.tail_ordinal); setAtLatest(false); }
+        return;
+      }
+      setTailOrdinal(page.tail_ordinal);
+      setMessages(current => mergeMessages(current.filter(m => m.ordinal < first), page.messages));
+      if (follow) setTailToken(token => token + 1);
+    }).catch(error => { if (active) console.error(error); });
+    return () => { active = false; };
+  }, [loaded, working, sessionId, session, messages, pagingOptions, atLatestNow, applyTail]);
+
   /** 展开/收起会就地改变内容高度：跟一次「在最新处」的判定，否则展开最尾的
    *  一轮后，跳到最新按钮的出现与否要等下一次滚动才对。首屏数据未到时跳过
    *  （空列表判定必为假，会把按钮闪出来）。 */
@@ -684,18 +719,13 @@ export default function SessionConversationView({
             onJump={(ordinal) => void jumpToMark(ordinal)}
           />
         )}
+        {!atLatest && (
+          <button className="btn small conversation-jump" aria-label="跳到最新" title="跳到最新" onClick={jumpToLatest}>
+            <Icon name="arrowDown" />
+          </button>
+        )}
       </div>
-
-      {!atLatest && (
-        <button
-          className="btn small conversation-jump"
-          aria-label="跳到最新"
-          title="跳到最新"
-          onClick={jumpToLatest}
-        >
-          <Icon name="arrowDown" />
-        </button>
-      )}
+      {session?.id === sessionId && <HistoryComposer key={sessionId} session={session} />}
       </DetailLayout>
     </div></DetailPanelProvider>
   );

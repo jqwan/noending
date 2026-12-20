@@ -359,9 +359,11 @@ it("keeps the desktop history and mailbox separate, and resumes old peers withou
   a.session.live = false;
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
-  expect(screen.queryByLabelText("消息内容")).toBeNull();
-  fireEvent.click(button("在终端中继续"));
-  await screen.findByLabelText("消息内容");
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "接续后发送" } });
+  fireEvent.click(button("接续会话"));
+  await screen.findByRole("button", { name: "发送" });
+  expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "接续后发送");
+  expect(a.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
   expect(a.call).toHaveBeenCalledWith("/sessions/same/resume", expect.anything(), "device1");
   fireEvent.click(button("终端 · 需要授权"));
   expect(screen.getByRole("dialog", { name: "终端访问" })).toBeTruthy();
@@ -391,13 +393,16 @@ it("binds terminal control to a verified device and removes the mirror when perm
   act(() => window.dispatchEvent(new Event("online")));
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
-  expect(screen.queryByLabelText("消息内容")).toBeNull();
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "从历史继续" } });
+  fireEvent.click(button("发送模式：排队发送"));
   fireEvent.click(button("终端 · 已连接"));
   await screen.findByText("终端 " + alpha + ".device1");
   a.status.allow_terminal_control = false;
   act(() => window.dispatchEvent(new Event("online")));
   await screen.findByText("历史 " + alpha);
   expect(screen.queryByText("终端 " + alpha + ".device1")).toBeNull();
+  expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "从历史继续");
+  expect(button("发送模式：立即插队")).toBeTruthy();
   expect(a.call.mock.calls.every(([, body]) => !body)).toBe(true);
 });
 

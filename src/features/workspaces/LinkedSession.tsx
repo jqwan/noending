@@ -102,13 +102,15 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   }, [memory, id, page, data, status?.device_id]);
   useEffect(() => { if (!terminal) setManaged(false); }, [terminal]);
 
+  const resumeToTerminal = useRef(false);
   const completed = intents.completed;
   const handled = useRef<string>();
   useEffect(() => {
     if (!completed || handled.current === completed.request_id || memory.grant !== status?.device_id) return;
     handled.current = completed.request_id;
     if (completed.action === "resume") {
-      if (controlled && completed.target === id) select("terminal");
+      if (controlled && completed.target === id && resumeToTerminal.current) select("terminal");
+      resumeToTerminal.current = false;
       showToast("原会话接续请求已确认");
     } else {
       const key = (completed.action === "send" ? "mail:" : "message:") + completed.target;
@@ -121,7 +123,10 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
 
   const props = { id, api, epoch: epoch + revision, online, onError, memory, agent };
   const mailbox = <LinkedMailbox {...props} source={source} intents={intents} disabled={disabled} open={open} />;
-  const showComposer = session?.live && !session.archived_at && (terminal ? managed : !controlled && !detail);
+  const showComposer = session && !session.archived_at && (terminal ? managed : !detail && (session.live || resume));
+  function startResume(toTerminal: boolean) {
+    if (resume && !disabled && intents.start(id, "resume")) resumeToTerminal.current = toTerminal;
+  }
   return <DetailPanelProvider kind={terminal ? "terminal" : "session"} temporaryDrawer fileContext={fileContext}>
     <div className="main fill detail-page">
       <PageHeader title={title} icon={agent ? <AgentToolIcon agent={agent} size={18} /> : <Icon name="chat" />}
@@ -132,7 +137,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
               live: session?.live && controlled ? true : undefined, connecting,
               disabled: disabled || !!intents.record || (!session?.live && !resume),
               open: () => {
-                if (!session?.live) intents.start(id, "resume");
+                if (!session?.live) startResume(true);
                 else if (controlled) select("terminal");
                 else setPermissionHelp(true);
               },
@@ -163,7 +168,8 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
           : detail ? <>{mailbox}<LinkedRecent {...props} open={() => select("conversation")} /></>
           : <LinkedConversation {...props} anchor={target.messageAnchor} />}
         {showComposer && <LinkedComposer source={source} id={id} intents={intents}
-          disabled={disabled || session.activity?.state === "waiting"} />}
+          resume={resume ? { start: () => startResume(false), busy: disabled || !!intents.record } : undefined}
+          disabled={disabled || !session.live || session.activity?.state === "waiting"} />}
       </DetailLayout>
     </div>
   </DetailPanelProvider>;
