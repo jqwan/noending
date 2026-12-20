@@ -783,6 +783,8 @@ export type WorkspaceLinkEdit =
   | { type: "share"; id: string; session: string; wake: boolean }
   | { type: "unshare"; id: string; session: string };
 export interface WorkspaceContact extends WorkspaceCard {
+  personal?: boolean;
+  agent_name?: string;
   address: string;
   workspace: string;
   online: boolean;
@@ -807,6 +809,7 @@ export interface WorkspaceQueued {
 }
 
 export interface MailboxMessage {
+  remote_contact?: WorkspaceContact;
   id: string;
   recipient_session_id: string;
   sender_session_id: string | null;

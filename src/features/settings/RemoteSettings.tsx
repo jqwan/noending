@@ -38,7 +38,7 @@ function ConnectionGuide({ state, onClose }: { state: RemoteSettingsState; onClo
   return <Modal title="联机配置指南" onClose={onClose}>
     <ol className="remote-settings-guide">
       <li><strong>接入同一私网</strong><p>在两台设备上安装 Tailscale，登录有访问权限的账户。手机需打开 VPN。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/download")}>下载安装</button></p>
-        <p>两台电脑互通信箱时，双方都需启用联机。仅邀请方需要完成下面的 HTTPS 和 Serve 配置。另一端在「工作区互联」选择「加入工作区」即可。</p></li>
+        <p>同账号电脑互相直连后即可互通信箱。使用邀请配对时，双方都需启用联机，仅邀请方需要完成下面的 HTTPS 和 Serve 配置。另一端在「工作区互联」选择「加入工作区」即可。</p></li>
       <li><strong>开启私有 HTTPS</strong><p>在 Tailscale 管理控制台启用 MagicDNS 和 HTTPS 证书。机器域名会出现在公开证书日志中。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/how-to/set-up-https-certificates")}>证书设置</button></p></li>
       <li><strong>配置 Tailscale Serve</strong><p>启用本地服务后，将私有 HTTPS 映射到本机端口{state.local_port ? ` ${state.local_port}` : ""}。保留已有规则，避免使用 Funnel。关闭联机后可按需手动移除映射。 <button className="link" onClick={() => void openRemoteUrl("https://tailscale.com/docs/features/tailscale-serve")}>Serve 文档</button></p>
         {command && <div className="settings-storage-path-box"><code className="settings-storage-path-text">{command}</code><Copy value={command} label="复制命令" /></div>}
@@ -192,7 +192,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
           <input className="setting-switch" type="checkbox" checked={state.auto_connect}
             disabled={busy || !state.enabled || !state.account} onChange={event => change(event.currentTarget.checked)} />
         </label>
-        <p className="remote-access-hint">开启后，同账号的所有设备均可直连。其他账号需你确认。获准设备可查看工作区、接续会话和发消息。</p>
+        <p className="remote-access-hint">同账号设备可直连。两台电脑互相授权后，可用会话会自动出现在对方的信箱联系人中。其他账号需你确认。获准设备可查看工作区、接续会话和发消息。</p>
         <div className="remote-devices-heading"><h4>设备访问 <span className="muted">{state.devices.length}</span></h4>
           <button className="btn small" disabled={busy || !state.enabled || !state.access_url} onClick={() => setPanel("address")}>
             手机访问</button></div>

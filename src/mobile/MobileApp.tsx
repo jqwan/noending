@@ -220,7 +220,9 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {data && !letters.length && <EmptyState title="暂无来信" />}
     {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封尚未被智能体查阅</p>}
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
-      <div className="mobile-message-meta"><strong>{remoteOrigin(letter) ?? (letter.sender_session_id ? "会话" : "用户")}来信</strong>
+      <div className="mobile-message-meta"><strong>{letter.remote_contact?.personal && remoteOrigin(letter) === "远程会话"
+          ? letter.remote_contact.agent_name || letter.remote_contact.title
+          : remoteOrigin(letter) ?? (letter.sender_session_id ? "会话" : "用户")}来信</strong>
         <span>{letter.read_at ? "已查阅" : "未查阅"}</span></div>
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}

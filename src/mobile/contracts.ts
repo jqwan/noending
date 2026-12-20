@@ -36,6 +36,7 @@ export type HistoryPage = {
   tail_ordinal: number; remaining: number; next_before_ordinal: number | null;
 };
 export type Letter = {
+  remote_contact?: import("../types").WorkspaceContact;
   id: string; body: string; created_at: string; read_at: string | null;
   sender_session_id: string | null; revision: number;
 };

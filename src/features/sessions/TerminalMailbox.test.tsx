@@ -404,3 +404,20 @@ it("renders only local user letters with the custom user label", async () => {
   expect(screen.getByText("协作室")).toBeTruthy();
   expect(screen.getByText("远程用户")).toBeTruthy();
 });
+
+it("shows the personal agent and device, and replies only to the full remote address", async () => {
+  const personal = { ...contact, personal: true, agent_name: "远端助手", online: true };
+  const letter = { ...remote, id: "peer:pair:2:from-session", sender: undefined };
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [letter], total: 1, unread: 1, next_cursor: null });
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [personal], sent: [] });
+  vi.mocked(api.workspaceSend).mockResolvedValue(queued);
+  render(<MailboxHistory sessionId="self" navigate={navigate} />);
+  await screen.findByText("远端助手");
+  expect(screen.getByRole("img", { name: "来自 工作站" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看来信：远程来信正文" }));
+  fireEvent.click(await screen.findByRole("button", { name: "回复远程来信" }));
+  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "原路返回" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送到远程信箱" }));
+  await waitFor(() => expect(api.workspaceSend).toHaveBeenCalledWith("self", personal.address, "原路返回"));
+  expect(api.mailboxSend).not.toHaveBeenCalled();
+});

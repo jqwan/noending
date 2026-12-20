@@ -115,7 +115,7 @@ async fn network() -> Result<tailscale::Status, String> {
         .clone()
 }
 
-fn request(
+pub(super) fn request(
     status: &tailscale::Status,
     origin: &str,
     path: &str,
@@ -154,7 +154,7 @@ fn request(
     Ok(builder)
 }
 
-async fn envelope(mut response: Response) -> Result<Value, String> {
+pub(super) async fn envelope(mut response: Response) -> Result<Value, String> {
     let status = response.status();
     match status.as_u16() {
         502 | 503 => return Err("已连接到电脑的私网入口，NoEnding 暂时没有响应。".into()),

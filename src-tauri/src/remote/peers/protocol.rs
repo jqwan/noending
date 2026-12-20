@@ -105,7 +105,7 @@ pub(super) fn join(code: &str, name: String) -> CliResult<Link> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Letter {
+pub(super) struct Letter {
     id: String,
     seq: u64,
     from: String,
@@ -116,13 +116,13 @@ struct Letter {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
+pub(super) struct Receipt {
     seq: u64,
     status: Status,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Frame {
+pub(super) enum Frame {
     Pair {
         from: String,
         to: String,
@@ -169,6 +169,9 @@ impl Link {
                 self.unshare(&id)
             }
         }
+        self.sync_frame(db, cards)
+    }
+    pub(super) fn sync_frame(&mut self, db: &Db, cards: Vec<Contact>) -> CliResult<Frame> {
         // Stop-and-wait per direction. A newer letter is never sent until the
         // previous one has a durable receipt or its local grant was withdrawn.
         let letter = self
@@ -215,6 +218,15 @@ impl Link {
     }
 
     fn receive(&mut self, db: &Db, frame: Frame) -> CliResult<bool> {
+        self.apply_frame(db, frame, None)
+    }
+
+    pub(super) fn apply_frame(
+        &mut self,
+        db: &Db,
+        frame: Frame,
+        personal_grant: Option<&str>,
+    ) -> CliResult<bool> {
         let mut inserted = false;
         match frame {
             Frame::Pair { from, to, accepted }
@@ -227,7 +239,8 @@ impl Link {
                 letter,
                 receipts,
             } if self.linked || (self.host.is_some() && self.approved) => {
-                if cards.len() > MAX_CARDS || receipts.len() > HISTORY {
+                if (personal_grant.is_none() && cards.len() > MAX_CARDS) || receipts.len() > HISTORY
+                {
                     return Err(invalid());
                 }
                 let mut contacts = BTreeMap::new();
@@ -286,15 +299,26 @@ impl Link {
                             generation: m.generation.clone(),
                             wake: false,
                         };
-                        if let Some(grant) = self.shared.get(&m.to).filter(|g| {
-                            g.generation == m.generation && self.contacts.contains_key(&m.from)
-                        }) {
+                        let personal = personal_grant.map(|id| Share {
+                            generation: id.to_owned(),
+                            wake: false,
+                        });
+                        if let Some(grant) = personal
+                            .as_ref()
+                            .or_else(|| self.shared.get(&m.to))
+                            .filter(|g| {
+                                g.generation == m.generation && self.contacts.contains_key(&m.from)
+                            })
+                        {
                             if let Some(fresh) =
                                 db.accept_peer_mail(&id, &m.to, &self.address(&m.from), &m.body)?
                             {
                                 inserted = fresh;
                                 receipt.status = Status::Delivered;
                                 receipt.wake = grant.wake;
+                                if let Some(share) = personal {
+                                    self.shared.insert(m.to.clone(), share);
+                                }
                             }
                         }
                         self.through = m.seq;

@@ -1,0 +1,590 @@
+//! Same-account workspaces pull each other's queues over device-authenticated
+//! Serve. A client can pull mail addressed to it, never submit a sender or a receipt.
+//! Keep these channels out of the invitation/key store and its exchange API.
+use super::protocol::Frame;
+use super::*;
+use crate::remote::{
+    auth::{digest, Access, Device},
+    client, Inner,
+};
+use std::collections::BTreeSet;
+use tauri::{AppHandle, Manager};
+
+#[derive(Serialize, Deserialize, Default)]
+struct Channel {
+    remote_grant: String,
+    revision: String,
+    agents: BTreeSet<String>,
+    link: Link,
+}
+type Channels = BTreeMap<String, Channel>;
+
+fn channels<T>(
+    home: &NoEndingHome,
+    write: bool,
+    f: impl FnOnce(&mut Channels) -> CliResult<T>,
+) -> CliResult<T> {
+    leased(home, "personal-mail", write, f)
+}
+fn exists(home: &NoEndingHome) -> bool {
+    home.runtime_dir.join("remote/personal-mail.json").is_file()
+}
+
+pub(in crate::remote) fn prune(home: &NoEndingHome, devices: &[Device]) -> CliResult<()> {
+    if !exists(home) {
+        return Ok(());
+    }
+    channels(home, true, |all| {
+        all.retain(|grant, _| {
+            devices
+                .iter()
+                .any(|d| d.id == *grant && d.own && d.access == Access::Approved)
+        });
+        Ok(())
+    })
+}
+pub(super) fn pause(home: &NoEndingHome) {
+    if exists(home) {
+        let _ = channels(home, true, |all| {
+            for c in all.values_mut() {
+                c.link.last_seen = 0;
+            }
+            Ok(())
+        });
+    }
+}
+
+impl Channel {
+    fn contact(&self, id: &str) -> Option<Value> {
+        let card = &self.link.contacts.get(id)?.card;
+        let mut item = json!(card);
+        item["workspace"] = json!(self.link.name);
+        item["address"] = json!(self.link.address(id));
+        item["online"] = json!(self.link.online());
+        item["personal"] = json!(true);
+        if self.agents.contains(id) {
+            item["agent_name"] = json!(card.project);
+        }
+        Some(item)
+    }
+}
+
+pub(super) fn extend_routes(
+    home: &NoEndingHome,
+    session: &str,
+    result: &mut Value,
+) -> CliResult<()> {
+    if !exists(home) {
+        return Ok(());
+    }
+    channels(home, false, |all| {
+        for c in all.values().filter(|c| c.link.online()) {
+            let l = &c.link;
+            let contacts = result["contacts"].as_array_mut().ok_or_else(invalid)?;
+            contacts.extend(l.contacts.keys().filter_map(|id| c.contact(id)));
+            let sent = result["sent"].as_array_mut().ok_or_else(invalid)?;
+            for m in l.sent.iter().filter(|m| m.from == session) {
+                sent.push(
+                    json!({"message_id":m.id,"address":l.address(&m.to),"workspace":l.name,
+                    "title":m.title,"created_at":m.created_at,"status":m.status}),
+                );
+            }
+            sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn enqueue(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    pair: &str,
+    to: &str,
+    message: &str,
+    user: bool,
+) -> CliResult<Option<Value>> {
+    if !exists(home) {
+        return Ok(None);
+    }
+    channels(home, true, |all| {
+        let Some(c) = all.values_mut().find(|c| c.link.id == pair) else {
+            return Ok(None);
+        };
+        if !c.link.online() {
+            return Err(denied());
+        }
+        queue(db, &mut c.link, session, to, message, user).map(Some)
+    })
+}
+
+fn resolve(all: &Channels, address: &str) -> Option<Value> {
+    let (pair, id) = address.strip_prefix("peer:")?.split_once(':')?;
+    all.values()
+        .find(|c| c.link.id == pair && c.link.online())?
+        .contact(id)
+}
+pub(crate) fn sender_contact(home: &NoEndingHome, address: &str) -> Option<Value> {
+    if !exists(home) {
+        return None;
+    }
+    channels(home, false, |all| Ok(resolve(all, address)))
+        .ok()
+        .flatten()
+}
+pub(in crate::remote) fn label_inbox(home: &NoEndingHome, page: &mut Value) {
+    let Some(items) = page["items"].as_array_mut() else {
+        return;
+    };
+    if !items
+        .iter()
+        .any(|m| m["id"].as_str().is_some_and(|s| s.starts_with("peer:")))
+        || !exists(home)
+    {
+        return;
+    }
+    let _ = channels(home, false, |all| {
+        for m in items {
+            if let Some(c) = m["sender_session_id"]
+                .as_str()
+                .and_then(|s| resolve(all, s))
+            {
+                m["remote_contact"] = c;
+            }
+        }
+        Ok(())
+    });
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packet {
+    grant: String,
+    target: Option<String>,
+    revision: String,
+    agents: Option<BTreeSet<String>>,
+    frame: Frame,
+}
+
+// The directory is limited to the same non-archived, visible sessions as the
+// ordinary mailbox. Only send changed cards; no history, paths or roles.
+fn directory(db: &Db) -> CliResult<(Vec<Card>, BTreeSet<String>)> {
+    let read = db.read();
+    let mut stmt = read.prepare(&format!("{CARDS} ORDER BY s.id"))?;
+    let cards = stmt.query_map([], row)?.collect::<Result<Vec<_>, _>>()?;
+    let mut agents=read.prepare("SELECT m.session_id FROM project_session_membership m JOIN project_agents a ON a.project_id=m.project_id")?;
+    let ids = agents
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let agents = cards
+        .iter()
+        .filter(|c| ids.contains(&c.id))
+        .map(|c| c.id.clone())
+        .collect();
+    Ok((cards.into_iter().filter(|c| uuid(&c.id)).collect(), agents))
+}
+
+pub(in crate::remote) fn outbox(
+    db: &Db,
+    home: &NoEndingHome,
+    grant: &str,
+    target: Option<&str>,
+    known: Option<&str>,
+) -> CliResult<Value> {
+    let directory = directory(db)?;
+    let revision = digest(&serde_json::to_string(&(grant, &directory))?);
+    let changed = known != Some(&revision);
+    let (cards, agents) = directory;
+    let cards = if changed {
+        cards
+            .into_iter()
+            .map(|card| Contact {
+                card,
+                generation: grant.into(),
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    channels(home, true, |all| {
+        let matched = all
+            .get_mut(grant)
+            .filter(|c| target == Some(&c.remote_grant));
+        let (target, frame) = if let Some(c) = matched {
+            // Withdraw queued messages from archived or hidden senders.
+            for m in c
+                .link
+                .sent
+                .iter_mut()
+                .filter(|m| m.status == Status::Queued)
+            {
+                if card(db, &m.from)?.is_none() {
+                    m.status = Status::Rejected;
+                    m.body = None;
+                }
+            }
+            (Some(c.remote_grant.clone()), c.link.sync_frame(db, cards)?)
+        } else {
+            (
+                None,
+                Frame::Sync {
+                    cards,
+                    letter: None,
+                    receipts: vec![],
+                },
+            )
+        };
+        Ok(json!(Packet {
+            grant: grant.into(),
+            target,
+            revision,
+            agents: changed.then_some(agents),
+            frame
+        }))
+    })
+}
+
+fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliResult<bool> {
+    let Packet {
+        grant,
+        target,
+        revision,
+        agents,
+        frame,
+    } = packet;
+    let Frame::Sync {
+        mut cards,
+        letter,
+        receipts,
+    } = frame
+    else {
+        return Err(invalid());
+    };
+    if !uuid(&grant)
+        || !device.own
+        || device.access != Access::Approved
+        || revision.len() != 64
+        || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+        || target.as_ref().is_some_and(|id| *id != device.id)
+        || (target.is_none() && (letter.is_some() || !receipts.is_empty()))
+    {
+        return Err(denied());
+    }
+    channels(home, true, |all| {
+        let c = all.entry(device.id.clone()).or_default();
+        if c.remote_grant != grant {
+            // A replacement grant is a new address space. Never retarget a
+            // pending letter, even if the new workspace has identical IDs.
+            *c = Channel {
+                remote_grant: grant.clone(),
+                link: Link {
+                    id: new_id(),
+                    linked: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        }
+        c.link.name = device.name.clone();
+        if let Some(ids) = agents {
+            if cards.iter().any(|v| v.generation != grant) {
+                return Err(invalid());
+            }
+            c.agents = ids;
+            c.revision = revision;
+        } else {
+            if c.revision != revision || !cards.is_empty() {
+                return Err(invalid());
+            }
+            cards = std::mem::take(&mut c.link.contacts).into_values().collect();
+        }
+        let last = c.link.last_seen;
+        let fresh = c.link.apply_frame(
+            db,
+            Frame::Sync {
+                cards,
+                letter,
+                receipts,
+            },
+            Some(&device.id),
+        )?;
+        // Avoid rewriting the entire directory on every idle poll.
+        if (0..9).contains(&(stamp() - last)) {
+            c.link.last_seen = last;
+        }
+        // Only recipients with outstanding receipts need a read-status lookup.
+        c.link
+            .shared
+            .retain(|id, _| c.link.received.iter().any(|r| r.to == *id));
+        Ok(fresh)
+    })
+}
+
+fn approved(inner: &Inner, epoch: u64, origin: &str) -> Option<Device> {
+    if inner.epoch != epoch || !inner.active() {
+        return None;
+    }
+    let net = &inner.tailscale.network;
+    let owner = net.owner.as_ref()?;
+    let node = net.site(origin)?;
+    if node.key == owner.key || node.user != owner.user {
+        return None;
+    }
+    inner
+        .auth
+        .as_ref()?
+        .current(owner, node)
+        .filter(|d| d.own && d.access == Access::Approved)
+}
+async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -> Option<()> {
+    let (net, device) = {
+        let inner = remote.lock().ok()?;
+        (inner.tailscale.clone(), approved(&inner, epoch, &origin)?)
+    };
+    let grant = device.id.clone();
+    let home = remote.home.clone();
+    let path = tokio::task::spawn_blocking(move || {
+        channels(&home, false, |all| {
+            let mut path = format!("/personal-mail?target={grant}");
+            if let Some(c) = all.get(&grant) {
+                path.push_str(&format!("&known={}", c.revision))
+            }
+            Ok(path)
+        })
+    })
+    .await
+    .ok()?
+    .ok()?;
+    let req = client::request(&net, &origin, &path, None).ok()?;
+    let mut reply = client::envelope(req.send().await.ok()?).await.ok()?;
+    let db = app.state::<AppState>().db.clone();
+    let arrived = tokio::task::spawn_blocking(move || -> CliResult<bool> {
+        let inner = remote.lock()?;
+        if approved(&inner, epoch, &origin).is_none_or(|d| d.id != device.id) {
+            return Err(denied());
+        }
+        if reply["ok"] != true {
+            if matches!(
+                reply["error"]["code"].as_str(),
+                Some("unauthorized" | "forbidden" | "device_mismatch")
+            ) && exists(&remote.home)
+            {
+                channels(&remote.home, true, |all| {
+                    all.remove(&device.id);
+                    Ok(())
+                })?;
+            }
+            return Err(denied());
+        }
+        accept(
+            &db,
+            &remote.home,
+            &device,
+            serde_json::from_value(reply["data"].take())?,
+        )
+    })
+    .await
+    .ok()?
+    .ok()?;
+    if arrived {
+        crate::commands::notify_mailbox_changed(&app)
+    }
+    Some(())
+}
+
+pub(in crate::remote) async fn poll(remote: RemoteState, app: AppHandle, epoch: u64) {
+    let mut jobs = tokio::task::JoinSet::new();
+    use tokio::time::Instant;
+    let mut busy = BTreeMap::new();
+    loop {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        while let Some(result) = jobs.try_join_next() {
+            if let Ok((origin, ok)) = result {
+                if ok {
+                    busy.remove(&origin);
+                } else {
+                    busy.insert(origin, Instant::now() + Duration::from_secs(20));
+                }
+            }
+        }
+        busy.retain(|_, until| *until > Instant::now());
+        let origins = {
+            let Ok(inner) = remote.lock() else { return };
+            if inner.epoch != epoch {
+                return;
+            }
+            inner
+                .tailscale
+                .network
+                .candidates()
+                .into_iter()
+                .filter(|o| approved(&inner, epoch, o).is_some())
+                .collect::<Vec<_>>()
+        };
+        for origin in origins {
+            if busy.contains_key(&origin) {
+                continue;
+            }
+            busy.insert(origin.clone(), Instant::now() + Duration::from_secs(30));
+            let r = remote.clone();
+            let a = app.clone();
+            jobs.spawn(async move {
+                let ok = pull(r, a, epoch, origin.clone()).await.is_some();
+                (origin, ok)
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Site {
+        db: Db,
+        home: NoEndingHome,
+        session: String,
+        device: Device,
+        _dir: tempfile::TempDir,
+    }
+    impl Site {
+        fn new(name: &str) -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = NoEndingHome::new(
+                tmp.path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("test")
+                    .to_str()
+                    .unwrap(),
+                None,
+            )
+            .unwrap();
+            home.ensure_dirs().unwrap();
+            let db = Db::open(&home.db_path).unwrap();
+            let session = new_id();
+            db.write().execute("INSERT INTO sessions(id,title,agent_tool,root_native_session_id,source_kind,source_path) VALUES(?,?,'codex',?,'test','/not-visible')",[&session,name,&session]).unwrap();
+            let device = Device {
+                id: new_id(),
+                name: name.into(),
+                account: "me".into(),
+                own: true,
+                access: Access::Approved,
+                created_at: now(),
+                allow_project_files: false,
+            };
+            Self {
+                db,
+                home,
+                session,
+                device,
+                _dir: tmp,
+            }
+        }
+        fn pull(&self, other: &Self) -> bool {
+            let known = channels(&self.home, false, |all| {
+                Ok(all.get(&self.device.id).map(|c| c.revision.clone()))
+            })
+            .unwrap();
+            let raw = outbox(
+                &other.db,
+                &other.home,
+                &other.device.id,
+                Some(&self.device.id),
+                known.as_deref(),
+            )
+            .unwrap();
+            assert!(!raw.to_string().contains("/not-visible"));
+            accept(
+                &self.db,
+                &self.home,
+                &self.device,
+                serde_json::from_value(raw).unwrap(),
+            )
+            .unwrap()
+        }
+        fn routes(&self) -> Value {
+            super::super::routes(&self.db, &self.home, &self.session).unwrap()
+        }
+        fn send(&self, address: &str, user: bool) -> CliResult<Value> {
+            super::super::enqueue(&self.db, &self.home, &self.session, address, "test", user)
+        }
+        fn read(&self) -> Value {
+            let page = self
+                .db
+                .mailbox_list_latest(&self.session, "all", None, 10)
+                .unwrap();
+            crate::mailbox::read_with_context(
+                &self.db,
+                &self.home,
+                &self.session,
+                &page.items[0].id,
+            )
+            .unwrap()
+        }
+    }
+    #[test]
+    fn mutual_delivery_deduplicates_and_replies_to_the_exact_remote_address() {
+        let a = Site::new("alpha");
+        let b = Site::new("beta");
+        a.pull(&b);
+        b.pull(&a);
+        let address = a.routes()["contacts"][0]["address"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sent = a.send(&address, false).unwrap();
+        assert!(b.pull(&a));
+        assert!(!b.pull(&a));
+        assert_eq!(b.db.mailbox_unread(&b.session).unwrap(), 1);
+        let msg = b.read();
+        assert_eq!(msg["sender_authority"]["kind"], "remote_session");
+        assert_eq!(msg["sender_authority"]["current_positions"], json!([]));
+        assert_eq!(msg["sender_authority"]["remote_session_id"], a.session);
+        assert_eq!(msg["remote_contact"]["title"], "alpha");
+        assert_eq!(
+            msg["sender_session_id"],
+            b.routes()["contacts"][0]["address"]
+        );
+        let reply = msg["sender_session_id"].as_str().unwrap();
+        b.db.mailbox_mark(&b.session, msg["id"].as_str().unwrap(), 1, true)
+            .unwrap();
+        b.send(reply, false).unwrap();
+        assert!(a.pull(&b));
+        assert_eq!(a.read()["sender_session_id"], address);
+        assert_eq!(a.routes()["sent"][0]["message_id"], sent["message_id"]);
+        assert_eq!(a.routes()["sent"][0]["status"], "read");
+        a.send(&address, true).unwrap();
+        assert!(b.pull(&a));
+        assert_eq!(b.read()["sender_authority"]["kind"], "remote_user");
+        assert!(!a.home.runtime_dir.join("remote/peers.json").is_file());
+    }
+    #[test]
+    fn grant_change_discards_old_routes_and_pending_letters_even_for_an_unchanged_directory() {
+        let a = Site::new("alpha");
+        let mut b = Site::new("beta");
+        a.pull(&b);
+        b.pull(&a);
+        let old = a.routes()["contacts"][0]["address"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        a.send(&old, false).unwrap();
+        let delayed = outbox(&a.db, &a.home, &a.device.id, Some(&b.device.id), None).unwrap();
+        b.device.id = new_id();
+        assert!(accept(
+            &b.db,
+            &b.home,
+            &b.device,
+            serde_json::from_value(delayed).unwrap()
+        )
+        .is_err());
+        assert!(!b.pull(&a));
+        a.pull(&b);
+        assert_ne!(a.routes()["contacts"][0]["address"], old);
+        assert!(a.send(&old, false).is_err());
+        assert!(!b.pull(&a));
+        assert_eq!(b.db.mailbox_unread(&b.session).unwrap(), 0);
+        prune(&a.home, &[]).unwrap();
+        assert_eq!(a.routes()["contacts"], json!([]));
+    }
+}

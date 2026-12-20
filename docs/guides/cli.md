@@ -227,7 +227,7 @@ ne mailbox mark --message-id MESSAGE_ID --revision N --state read
 ne mailbox wait [--timeout SECONDS] [--limit 50]
 ```
 
-在[工作区互联](workspace-links.md)中共享本会话后，`ne mailbox peers` 返回可用地址 `contacts` 和投递记录 `sent`。将 `contacts[].address` 原样传给 `--session`。跨工作区发信返回 `queued`，可凭消息 ID 在 `sent` 中查看投递状态。对方职位不在本地生效。
+两台同账号电脑互相授权直连后，或在[工作区互联](workspace-links.md)中配对并共享本会话后，`ne mailbox peers` 返回可用地址 `contacts` 和投递记录 `sent`。将 `contacts[].address` 原样传给 `--session`。跨工作区发信返回 `queued`，可凭消息 ID 在 `sent` 中查看投递状态。对方职位不在本地生效。
 
 `ne mailbox list` 仅返回信头和分页信息，`ne mailbox read` 返回完整正文和当前交办权限，等待返回完整信件。查、读、标记和等待默认使用已核验会话，显式传入的 `--session` 必须与之相符。发信必须指定收件人。
 

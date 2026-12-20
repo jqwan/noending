@@ -140,7 +140,15 @@ pub(crate) fn read_with_context(
                 .unwrap_or_else(|_| json!({"kind":"unavailable", "session_id":id}))
         }
     };
-    let mut value = serde_json::to_value(message)?;
+    let mut value = serde_json::to_value(&message)?;
+    if let Some(contact) = message
+        .sender_session_id
+        .as_deref()
+        .filter(|s| s.starts_with("peer:"))
+        .and_then(|s| crate::remote::peers::sender_contact(home, s))
+    {
+        value["remote_contact"] = contact;
+    }
     value["sender_authority"] = authority;
     Ok(value)
 }

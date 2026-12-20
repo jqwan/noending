@@ -416,6 +416,16 @@ pub(super) fn dispatch(
     let db = &state.db;
     let registry = app.state::<TerminalRegistry>();
     match (method, path) {
+        ("GET", ["personal-mail"]) => {
+            query_allowed(q, &["target", "known"])?;
+            super::peers::personal::outbox(
+                db,
+                home,
+                device,
+                q.get("target").map(String::as_str),
+                q.get("known").map(String::as_str),
+            )
+        }
         ("GET", ["directory-version"]) => {
             query_allowed(q, &[])?;
             super::history_search::directory_version(db, &registry)
@@ -539,7 +549,9 @@ pub(super) fn dispatch(
                     limit(q, 50, 100)?,
                 )
                 .map_err(|_| rejected())?;
-            Ok(json!(page))
+            let mut value = json!(page);
+            super::peers::personal::label_inbox(home, &mut value);
+            Ok(value)
         }
         ("POST", ["sessions", id, "mailbox"]) => {
             query_allowed(q, &[])?;

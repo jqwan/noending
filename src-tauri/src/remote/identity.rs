@@ -98,6 +98,9 @@ impl Network {
             .map(|(url, _)| url.clone())
             .collect()
     }
+    pub fn site(&self, url: &str) -> Option<&Node> {
+        self.sites.get(url)
+    }
     pub fn has_site(&self, url: &str) -> bool {
         self.sites.contains_key(url)
     }

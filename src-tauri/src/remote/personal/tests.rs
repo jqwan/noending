@@ -471,3 +471,50 @@ fn forwarded_identity_must_be_unambiguous_and_match_the_device() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn personal_mail_requires_an_existing_owner_grant_and_never_accepts_a_push() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = site(tmp.path());
+    let mut h = headers(DESKTOP, None);
+    let path = "/api/v1/personal-mail";
+    control(&remote, |a, o| a.set_auto(o, true).unwrap());
+    assert!(!get(&remote, &h, path).status().is_success());
+    let status = data(get(&remote, &h, "/api/v1/status")).await;
+    let grant = status["device_id"].as_str().unwrap();
+    h.insert(DEVICE, grant.parse().unwrap());
+    assert_eq!(data(get(&remote, &h, path)).await["device"], grant);
+    assert!(
+        !call(&remote, &h, Method::POST, path, json!({"from":"forged"}))
+            .status()
+            .is_success()
+    );
+    assert!(!get(&remote, &headers(MOBILE, None), path)
+        .status()
+        .is_success());
+    let mut guest = headers(DESKTOP, None);
+    guest.insert("x-forwarded-for", "100.70.0.3".parse().unwrap());
+    guest.insert(
+        "tailscale-user-login",
+        "guest@example.invalid".parse().unwrap(),
+    );
+    data(call(
+        &remote,
+        &guest,
+        Method::POST,
+        "/api/v1/access",
+        json!({}),
+    ))
+    .await;
+    control(&remote, |a, o| {
+        let id = a.summary(o).1.into_iter().find(|d| !d.own).unwrap().id;
+        a.change(o, &id, Access::Approved, false).unwrap();
+    });
+    assert_eq!(
+        data(get(&remote, &guest, "/api/v1/status")).await["authorized"],
+        true
+    );
+    assert!(!get(&remote, &guest, path).status().is_success());
+    control(&remote, |a, o| a.set_auto(o, false).unwrap());
+    assert!(!get(&remote, &h, path).status().is_success());
+}

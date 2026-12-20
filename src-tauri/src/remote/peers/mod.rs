@@ -1,6 +1,8 @@
 //! Paired workspaces exchange only shared mailbox cards, letters and receipts.
 //! All writers (including a short-lived ne) take the same Home/file leases.
 //! HTTP is never performed while holding either a file lease or the DB writer.
+pub(in crate::remote) mod personal;
+pub(crate) use personal::sender_contact;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -284,11 +286,23 @@ fn store<T>(
     write: bool,
     f: impl FnOnce(&mut Store) -> CliResult<T>,
 ) -> CliResult<T> {
+    leased(home, "peers", write, |data: &mut Store| {
+        data.cleanup();
+        f(data)
+    })
+}
+
+fn leased<S: Default + Serialize + serde::de::DeserializeOwned, T>(
+    home: &NoEndingHome,
+    name: &str,
+    write: bool,
+    f: impl FnOnce(&mut S) -> CliResult<T>,
+) -> CliResult<T> {
     let _access = home.acquire_access()?;
     let root = home.root.canonicalize()?;
     let dir = crate::workspace::vault::physical(&root, Path::new("runtime/remote"));
     if !dir.try_exists()? && !write {
-        return f(&mut Store::default());
+        return f(&mut S::default());
     }
     if !dir.try_exists()? {
         let parent = dir.parent().ok_or_else(denied)?;
@@ -313,8 +327,8 @@ fn store<T>(
             crate::cli::transport::private_dir(&dir)?;
         }
     }
-    let path = dir.join("peers.json");
-    let lock = dir.join("peers.lock");
+    let path = dir.join(format!("{name}.json"));
+    let lock = dir.join(format!("{name}.lock"));
     #[cfg(windows)]
     let _pin = file_lock::pin_store(&path)?;
     fn check(path: &Path) -> CliResult<()> {
@@ -343,12 +357,11 @@ fn store<T>(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    let mut data: Store = match &prior {
+    let mut data: S = match &prior {
         Some(bytes) => serde_json::from_slice(bytes)
             .map_err(|_| fail("invalid_peer_store", "工作区互联记录不可读，已保留原文件。"))?,
-        None => Store::default(),
+        None => S::default(),
     };
-    data.cleanup();
     let result = f(&mut data)?;
     if write {
         let text = serde_json::to_string(&data)?;
@@ -362,6 +375,7 @@ fn store<T>(
 // A pause preserves established links and their queues. A short-lived
 // pairing cannot be completed after the user has stopped the listener.
 pub(super) fn pause(home: &NoEndingHome) {
+    personal::pause(home);
     if !home.runtime_dir.join("remote/peers.json").is_file() {
         return;
     }
@@ -378,7 +392,7 @@ pub(super) fn pause(home: &NoEndingHome) {
 }
 
 pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
-    store(home, false, |s| {
+    let mut result = store(home, false, |s| {
         let mut contacts = vec![];
         let mut sent = vec![];
         if card(db, session)?.is_none() {
@@ -402,7 +416,9 @@ pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<V
         }
         sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
         Ok(json!({"contacts":contacts,"sent":sent}))
-    })
+    })?;
+    personal::extend_routes(home, session, &mut result)?;
+    Ok(result)
 }
 
 pub(crate) fn enqueue(
@@ -421,44 +437,59 @@ pub(crate) fn enqueue(
     if !body_ok(message) {
         return Err(invalid());
     }
+    if let Some(result) = personal::enqueue(db, home, session, pair, to, message, user)? {
+        return Ok(result);
+    }
     store(home, true, |s| {
         let link = s
             .links
             .iter_mut()
             .find(|l| l.id == pair && l.linked && l.shared.contains_key(session))
             .ok_or_else(denied)?;
-        let contact = link.contacts.get(to).ok_or_else(denied)?;
-        if card(db, session)?.is_none() {
-            return Err(denied());
-        }
-        if link.queued() >= QUEUE {
-            return Err(full());
-        }
-        let created_at = now();
-        let id = new_id();
-        link.next = link.next.checked_add(1).ok_or_else(full)?;
-        if link.sent.len() >= HISTORY {
-            let idx = link
-                .sent
-                .iter()
-                .position(|s| s.status != Status::Queued)
-                .ok_or_else(full)?;
-            link.sent.remove(idx);
-        }
-        link.sent.push(Sent {
-            id: id.clone(),
-            seq: link.next,
-            from: session.into(),
-            to: to.into(),
-            generation: contact.generation.clone(),
-            title: contact.card.title.clone(),
-            created_at: created_at.clone(),
-            user,
-            status: Status::Queued,
-            body: Some(message.into()),
-        });
-        Ok(json!({"message_id":id,"session":address,"created_at":created_at,"status":"queued"}))
+        queue(db, link, session, to, message, user)
     })
+}
+
+fn queue(
+    db: &Db,
+    link: &mut Link,
+    session: &str,
+    to: &str,
+    message: &str,
+    user: bool,
+) -> CliResult<Value> {
+    let address = link.address(to);
+    let contact = link.contacts.get(to).ok_or_else(denied)?;
+    if card(db, session)?.is_none() {
+        return Err(denied());
+    }
+    if link.queued() >= QUEUE {
+        return Err(full());
+    }
+    let created_at = now();
+    let id = new_id();
+    link.next = link.next.checked_add(1).ok_or_else(full)?;
+    if link.sent.len() >= HISTORY {
+        let idx = link
+            .sent
+            .iter()
+            .position(|s| s.status != Status::Queued)
+            .ok_or_else(full)?;
+        link.sent.remove(idx);
+    }
+    link.sent.push(Sent {
+        id: id.clone(),
+        seq: link.next,
+        from: session.into(),
+        to: to.into(),
+        generation: contact.generation.clone(),
+        title: contact.card.title.clone(),
+        created_at: created_at.clone(),
+        user,
+        status: Status::Queued,
+        body: Some(message.into()),
+    });
+    Ok(json!({"message_id":id,"session":address,"created_at":created_at,"status":"queued"}))
 }
 
 pub(crate) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {

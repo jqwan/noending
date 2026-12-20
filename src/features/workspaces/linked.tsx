@@ -24,13 +24,13 @@ export const useLinked = () => useContext(Linked);
 export const linkedKey = (origin: string, id: string) => JSON.stringify([origin, id]);
 
 // The same mark is used for group headers, flat rows and board results.
-export function DeviceMark({ name, origin }: Pick<Source, "name" | "origin"> & { compact?: boolean }) {
+export function DeviceMark({ name, origin }: { name: string; origin?: string; compact?: boolean }) {
   const sources = useLinked();
-  const index = sources.findIndex(source => source.origin === origin);
+  const index = sources.findIndex(source => origin ? source.origin === origin : source.name === name);
   const offline = sources[index]?.state === "offline";
   const label = "来自 " + name;
   return <span className="linked-mark" role="img" data-tone={Math.max(index, 0) % 6} data-offline={offline || undefined}
-    data-device={label + (offline ? " · 暂时离线" : "")} title={label + " · " + origin} aria-label={label}>
+    data-device={label + (offline ? " · 暂时离线" : "")} title={origin ? label + " · " + origin : label} aria-label={label}>
     <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
       <g stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
         <path d="M3.6 10V4.2c0-1 .7-1.7 1.7-1.7h9.4c1 0 1.7.7 1.7 1.7V10"/>

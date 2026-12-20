@@ -373,6 +373,7 @@ pub(crate) async fn remote_set_access(
         } else {
             auth.set_auto(&owner, enabled)?;
         }
+        peers::personal::prune(&remote.home, &auth.summary(&owner).1)?;
         Ok(inner.status())
     })
     .await
@@ -432,12 +433,14 @@ async fn serve(
             tokio::time::sleep(next_probe_delay(ready, &mut retry)).await;
         }
     });
+    let mail = tokio::spawn(peers::personal::poll(remote.clone(), app.clone(), epoch));
     let exchange = tokio::spawn(peers::transport::poll(remote.clone(), app.clone(), epoch));
     accept_loop(listener, stop, move |req| {
         handle(req, remote.clone(), app.clone(), epoch)
     })
     .await;
     monitor.abort();
+    mail.abort();
     exchange.abort();
 }
 
@@ -888,6 +891,17 @@ fn route_api(
             "device_mismatch",
             "设备授权已变更，请刷新后重试。",
         )));
+    }
+    // Only a previously approved device belonging to the same account can
+    // pull this computer's outbox. There is no client-supplied sender.
+    if rest == "personal-mail"
+        && (method != Method::GET
+            || !device.own
+            || owner.user != node.user
+            || owner.key == node.key
+            || client_origin != Some("tauri://localhost"))
+    {
+        return json_response(Err(fail("forbidden", "此设备不能同步个人信箱。")));
     }
     if method == Method::GET && rest == "hosts" {
         if !q.is_empty() {

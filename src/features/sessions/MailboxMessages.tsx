@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
 import type { MailboxMessage, MailboxPage } from "../../types";
+import { DeviceMark } from "../workspaces/linked";
 import Icon from "../../components/Icon";
 import { copyToClipboard, Modal } from "../../components/common";
 import { formatDateTime } from "./SessionTable";
@@ -57,7 +58,8 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
   const senderId = message.sender_session_id;
   const origin = remoteOrigin(message);
   const mail = useWorkspaceMail();
-  const contact = mail?.data?.contacts.find(item => item.address === senderId);
+  const contact = linked ? message.remote_contact : mail?.data?.contacts.find(item => item.address === senderId);
+  const personal = contact?.personal && contact.address === senderId ? contact : null;
   const sender = message.sender;
   const title = sender ? sessionDisplayTitle(sender.title) : `${linked ? "会话" : "已删除会话"} ${senderId?.slice(0, 8)}`;
   const copySender = async () => {
@@ -65,7 +67,12 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
   };
   return <span className="mailbox-history-meta">
     <span className="mailbox-history-sender">
-      {origin ? <>
+      {origin && personal ? <>
+        <bdi className="mailbox-sender-name" title={contactLabel(personal) + "\n" + personal.address}>
+          {origin === "远程用户" ? "用户" : personal.agent_name || sessionDisplayTitle(personal.title)}
+        </bdi>
+        <DeviceMark name={personal.workspace} />
+      </> : origin ? <>
         <span className="badge">{origin}</span>
         {contact && <bdi className="mailbox-sender-name" title={`${contactLabel(contact)}\n${contact.address}`}>{contact.workspace} · {sessionDisplayTitle(contact.title)}</bdi>}
       </> : !senderId ? (message.id.startsWith("collaboration-invite:") ? <span>协作室</span> : linked ? <bdi className="mailbox-sender-name">用户</bdi> : <LocalUserLabel />) : <>
@@ -114,7 +121,7 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
     {remote && !linked && <div className="mailbox-reply">
       {mail?.session !== message.recipient_session_id ? <span className="small muted">收件会话尚未确认，暂时无法回信。</span>
         : mail.error ? <Notice>{mail.error}</Notice> : !mail.data ? <span className="small muted">正在核对回信地址…</span>
-        : !contact ? <span className="small muted">回信地址已不可用，请检查工作区配对和双方的共享会话。</span>
+        : !contact ? <span className="small muted">回信地址已不可用，请检查对方是否在线、会话是否可用。</span>
           : <button className="btn small" onClick={() => setReplying(true)}>回复远程来信</button>}
       {replying && address && <MailboxComposer sessionId={message.recipient_session_id} replyTo={address}
         onClose={() => setReplying(false)} onSent={() => setReplying(false)} />}
@@ -133,9 +140,13 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
   sessionId: string; replyTo?: string; onClose: () => void; onSent: () => void;
 }) {
   const mail = useWorkspaceMail(true);
+  const [filter, setFilter] = useState("");
   const [address, setAddress] = useState(replyTo ?? "");
   const contacts = mail?.session === sessionId ? mail.data?.contacts ?? [] : [];
   const contact = contacts.find(item => item.address === address);
+  const query = filter.trim().toLowerCase();
+  const matches = query ? contacts.filter(item => item.address === address ||
+    (contactLabel(item) + " " + item.address).toLowerCase().includes(query)) : contacts;
   const recipient = contact ? `${contactLabel(contact)}\n${contact.address}` : undefined;
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -176,9 +187,11 @@ export function MailboxComposer({ sessionId, replyTo, onClose, onSent, localReci
       </div>}
       {!localRecipient && !replyTo && (!!contacts.length || !!address) && <div className="dialog-field">
         <span className="small muted">收件人</span>
+        {(contacts.length > 12 || filter) && <input type="search" aria-label="筛选收件人" placeholder="按设备、项目、会话名或 ID 筛选"
+          value={filter} disabled={busy} onChange={event => setFilter(event.target.value)} />}
         <CustomSelect ariaLabel="收件人" value={address} disabled={busy} title={recipient}
           placeholder="原收件人已不可用" onChange={value => { setAddress(value); setError(""); }}
-          options={recipientOptions(contacts)} />
+          options={recipientOptions(matches)} />
       </div>}
       {contact && <div className="mailbox-return-route">
         {replyTo && <strong title={recipient}>收件人 · <bdi>{contactLabel(contact)}</bdi></strong>}
