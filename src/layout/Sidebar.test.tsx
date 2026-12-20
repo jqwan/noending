@@ -5,6 +5,9 @@ import { clearReadResources } from "../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Sidebar from "./Sidebar";
+import { createMobileApi } from "../mobile/api";
+import { createMemory } from "../mobile/MobileApp";
+import { LinkedProvider } from "../features/workspaces/linked";
 import SessionSubpageTabs from "../features/sessions/SessionSubpageTabs";
 import { api } from "../api";
 import { viewState } from "../hooks/useViewState";
@@ -1084,4 +1087,37 @@ describe("Sidebar 事件读取", () => {
     expect(await screen.findByText("更新后的会话")).toBeTruthy();
     await waitFor(() => expect(api.listProjectCards).toHaveBeenCalledTimes(3));
   });
+});
+
+it("separates local and linked pins and routes identical project and session IDs without launching locally", async () => {
+  const local = session({ title: "本机工作" });
+  vi.mocked(api.listSessions).mockResolvedValue([local]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([projectCard()]);
+  const origin = "https://jqw.lab.ts.net";
+  const request = vi.fn(async (path: string, _: unknown, grant?: string) => {
+    if (path === "/status") return { authorized: true, device_id: "grant" };
+    if (grant !== "grant") throw Error("unbound");
+    if (path === "/projects") return [{ id: "p-1", name: "项目A" }];
+    if (path.startsWith("/sessions")) return [{ ...local, title: "互联工作", live: true }];
+    return [];
+  });
+  const peer = createMobileApi(<T,>(path: string, body?: unknown, id?: string) => request(path, body, id) as Promise<T>, origin);
+  const navigate = vi.fn();
+  render(<LinkedProvider sources={[{ name: "jqw", origin, api: peer, memory: createMemory() }]}>
+    <Sidebar route={{ view: "new-session" }} navigate={navigate} />
+  </LinkedProvider>);
+  const remote = await screen.findByRole("button", { name: "互联工作" });
+  await screen.findByRole("button", { name: "本机工作" });
+  expect(screen.getAllByText("项目A")).toHaveLength(2);
+  expect(screen.getByLabelText("来自 jqw")).toBeTruthy();
+  fireEvent.click(remote);
+  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "互联工作" } });
+  fireEvent.click(screen.getByRole("button", { name: "置顶会话：互联工作" }));
+  expect(screen.getByRole("button", { name: "置顶会话：本机工作" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "取消置顶：互联工作" }));
+  fireEvent.click(screen.getByRole("button", { name: "仅显示运行中会话" }));
+  expect(screen.queryByText("本机工作")).toBeNull();
+  expect(screen.getByText("互联工作")).toBeTruthy();
+  expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
+  expect(api.continueSessionDesktop).not.toHaveBeenCalled();
 });

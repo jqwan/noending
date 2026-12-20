@@ -16,11 +16,4 @@ export const desktopProvider: ClientProvider = {
       }
     }, origin);
   },
-  local: {
-    running: () => invoke("remote_local_list", { kind: "running" }),
-    sessions: () => invoke("remote_local_list", { kind: "session" }),
-    tasks: () => invoke("remote_local_list", { kind: "task" }),
-    projects: () => invoke("remote_local_list", { kind: "project" }),
-    agents: () => invoke("remote_local_list", { kind: "agent" }),
-  },
 };

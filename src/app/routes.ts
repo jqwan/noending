@@ -21,7 +21,10 @@ export type WorkstreamEntry = "detail" | "documents" | "collaboration";
 export type ProjectEntry = "agent";
 export type TeamRolesTab = "teams" | "schedule-templates" | "agent-templates";
 
+export type LinkedRoute = { view: "linked"; origin: string; target: import("../features/workspaces/clients").Destination };
+
 export type Route =
+  | LinkedRoute
   | { view: "new-session"; agent?: AgentTool; projectId?: string; preferArchive?: boolean }
   | { view: "workstreams"; action?: ViewAction; scope?: WorkstreamScope }
   | { view: "workstream"; workstreamId: string; initialTitle?: string; entry?: WorkstreamEntry }

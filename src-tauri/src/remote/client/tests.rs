@@ -25,6 +25,7 @@ fn response(status: u16, data: Value) -> Response {
 async fn only_known_origins_and_business_paths_reach_the_transport() {
     for (path, post) in [
         ("/sessions?limit=100&project_id=abc-123", false),
+        ("/sessions?limit=100&offset=100", false),
         ("/sessions/x/messages?after_ordinal=0&limit=60", false),
         ("/projects/id/files", true),
         ("/hosts", false),

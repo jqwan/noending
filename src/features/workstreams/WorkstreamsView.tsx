@@ -1,3 +1,4 @@
+import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
 import DialogActions from "../../components/DialogActions";
@@ -21,13 +22,6 @@ import { type WorkstreamCardData } from "../../types";
 import type { Route, ViewAction, WorkstreamScope } from "../../app/routes";
 
 type SortKey = "recent" | "created" | "name";
-
-const SORTERS: Record<SortKey, (a: WorkstreamCardData, b: WorkstreamCardData) => number> = {
-  recent: (a, b) =>
-    (b.last_activity_at ?? b.updated_at).localeCompare(a.last_activity_at ?? a.updated_at),
-  created: (a, b) => b.created_at.localeCompare(a.created_at),
-  name: (a, b) => a.title.localeCompare(b.title, "zh-Hans"),
-};
 
 /** Workstreams = Organize：浏览、搜索、排序、整理（整体设计）。 */
 type BoardProps = {
@@ -57,13 +51,15 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     if (action === "new") setCreatingWs(true);
   }, [action, actionSeq]);
 
+  const remoteProjects = useLinkedItems("project");
   const projectOptions = useMemo(() => {
     const projects = new Map<string, string>();
     for (const card of cards ?? []) {
       for (const project of card.projects) projects.set(project.id, project.name);
     }
+    if (!archivedMode) for (const p of remoteProjects) projects.set(p.ref_id, p.title + " · " + p.name);
     return [...projects.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-Hans"));
-  }, [cards]);
+  }, [cards, archivedMode, remoteProjects]);
 
   const filtersActive =
     query.trim() !== "" || status !== "all" || projectId !== "all";
@@ -71,14 +67,18 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
       .filter(c => status === "all" || c.status === status)
       .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status]);
+  const directory = useLinkedItems("workstream");
+  const linked = archivedMode ? [] : directory.filter(item =>
+    (projectId === "all" || (projectId === "none" ? item.projects?.length === 0 : item.projects?.includes(projectId))) &&
+    (status === "all" || item.status === status) && matchesLinked(item, query));
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("workstream", query, cards, candidateIds);
   const list = useMemo(() => {
     if (!candidates || search.pending || search.error) return null;
     return candidates
-      .filter((c) => !search.ids || search.ids.has(c.id))
-      .sort(SORTERS[sort]);
-  }, [candidates, search, sort]);
+      .filter((c) => !search.ids || search.ids.has(c.id));
+  }, [candidates, search]);
+  const rows = boardRows(list, linked, sort);
 
   const archivedTasks = cards?.filter((c) => c.visibility === "archived") ?? [];
 
@@ -236,7 +236,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
             <div className="ws-controls-meta">
               {list && (
                 <span className="muted small">
-                  {filtersActive ? `显示 ${list.length} / 共 ${cards?.filter((c) => c.visibility === (archivedMode ? "archived" : "normal")).length ?? 0} 项` : `共 ${list.length} 项`}
+                  {filtersActive ? `显示 ${list.length + linked.length} / 共 ${(cards?.filter((c) => c.visibility === (archivedMode ? "archived" : "normal")).length ?? 0) + (archivedMode ? 0 : directory.length)} 项` : `共 ${list.length + linked.length} 项`}
                 </span>
               )}
               <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
@@ -267,7 +267,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
           {loadError && <div role="alert">读取任务失败 <button className="btn small" onClick={refresh}>重试</button></div>}
           <ObjectSearchFeedback search={search} />
           <BoardLoading loading={cards === null && !loadError} viewMode={viewMode} />
-          {list !== null && list.length === 0 && (
+          {list !== null && list.length + linked.length === 0 && (
             <EmptyState
               title={
                 query
@@ -293,13 +293,14 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
 
           {viewMode === "cards" ? (
             <div className="ws-grid board-grid">
-              {list?.map((c) => (
+              {rows.map(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
                 <WorkstreamCard key={c.id} card={c} mode="full" navigate={navigate} onArchive={archiveTask} onRestore={restoreTask} onDelete={setPurgeTarget} busy={Boolean(taskActionId) || bulkPurgeBusy} />
               ))}
             </div>
           ) : (
             <div className="task-list">
-              {list?.map((c) => {
+              {rows.map(c => {
+                if ("route" in c) return <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} />;
                 const summary = cardSummaryLine(c);
                 return (
                   <article className="task-list-row" key={`list-${c.id}`}>

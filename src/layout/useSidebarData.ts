@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLinked } from "../features/workspaces/linked";
 import { api } from "../api";
 import { createLiveReadResource } from "../hooks/liveReadResource";
 import { useSessionTerminals } from "../features/sessions/useSessionTerminals";
@@ -14,6 +15,7 @@ import {
   getStoredPinnedSessions,
   compareSidebarSessions,
   mergeSidebarSessions,
+  linkedSidebarRows,
   groupSidebarSessions,
   isSidebarFilters,
   type SidebarFilterKey,
@@ -200,9 +202,11 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
     preferenceValues("createdAt", "updatedAt"),
   );
 
+  const sources = useLinked();
+  const linked = useMemo(() => linkedSidebarRows(sources), [sources]);
   const allMergedSessions = useMemo(() => {
-    return mergeSidebarSessions(sessions, terminals, [], sortBy);
-  }, [sessions, terminals, sortBy]);
+    return mergeSidebarSessions(sessions, terminals, [], sortBy, {}, linked);
+  }, [sessions, terminals, sortBy, linked]);
 
   const pinnedSessions = useMemo(() => {
     if (pinnedSessionIds.length === 0) return [];
@@ -218,8 +222,8 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
       candidates = allMergedSessions;
     } else {
       const groups = groupSidebarSessions(
-        mergeSidebarSessions(sessions, terminals, filters, sortBy).filter(
-          (s) => !isSessionPinned(s) && (!runningOnly || s.terminals.some((t) => t.live)),
+        mergeSidebarSessions(sessions, terminals, filters, sortBy, {}, linked).filter(
+          (s) => !isSessionPinned(s) && (!runningOnly || s.linked?.live || s.terminals.some((t) => t.live)),
         ),
         groupBy,
         sortBy,
@@ -266,12 +270,13 @@ export function useSidebarData({ collapsed = false, hidden = false }: UseSidebar
         filters,
         sortBy,
         resumeStates,
-      ).filter((s) => !isSessionPinned(s) && (!runningOnly || s.terminals.some((t) => t.live))),
+        linked,
+      ).filter((s) => !isSessionPinned(s) && (!runningOnly || s.linked?.live || s.terminals.some((t) => t.live))),
       groupBy,
       sortBy,
       projectMap,
     ).filter((group) => group.sessions.length > 0);
-  }, [sessions, terminals, filters, runningOnly, groupBy, sortBy, projectMap, isSessionPinned, resumeStates]);
+  }, [sessions, terminals, linked, filters, runningOnly, groupBy, sortBy, projectMap, isSessionPinned, resumeStates]);
 
   const collapseKey = useCallback((groupId: string) => `${groupBy}:${groupId}`, [groupBy]);
 

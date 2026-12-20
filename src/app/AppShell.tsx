@@ -1,6 +1,5 @@
 import WorkspaceHub from "../features/workspaces/WorkspaceHub";
 import { desktopProvider } from "../features/workspaces/desktop";
-import type { Destination } from "../features/workspaces/clients";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -36,6 +35,8 @@ type NavigationState = { entries: Route[]; index: number };
 function sameRoute(a: Route, b: Route): boolean {
   const left = withoutAction(a);
   const right = withoutAction(b);
+  if (left.view === "linked" && right.view === "linked") return left.origin === right.origin
+    && left.target.kind === right.target.kind && left.target.id === right.target.id;
   if (left.view === "sessions" && right.view === "sessions") {
     return (left.scope ?? "active") === (right.scope ?? "active");
   }
@@ -65,12 +66,12 @@ function sameRoute(a: Route, b: Route): boolean {
  * CommandPalette、全局事件与 Toast。导航先准备代码和首屏数据，页面保留后台刷新能力。
  */
 export default function AppShell() {
-  return <WorkspaceHub provider={desktopProvider} windowControls={/Windows/.test(navigator.userAgent) && <WindowsWindowControls />}
+  return <WorkspaceHub provider={desktopProvider}
     renderLocal={props => <LocalShell {...props} />} />;
 }
 
-function LocalShell({ picker, visible, destination }: {
-  picker: React.ReactNode; visible: boolean; destination?: Destination;
+function LocalShell({ picker, destination }: {
+  picker: React.ReactNode; destination?: { origin: string };
 }) {
   useAutoHideScrollbars();
   const [, startTransition] = useTransition();
@@ -177,12 +178,7 @@ function LocalShell({ picker, visible, destination }: {
   }, [prepareDestination, startTransition]);
 
   useEffect(() => {
-    if (!destination?.id) return;
-    const { kind, id, title: initialTitle, projectId } = destination;
-    if (kind === "session") navigate({ view: "session", sessionId: id, initialTitle });
-    if (kind === "task") navigate({ view: "workstream", workstreamId: id, initialTitle });
-    if (kind === "project") navigate({ view: "project", projectId: id, initialTitle });
-    if (kind === "agent" && projectId) navigate({ view: "project", projectId, initialTitle, fromAgents: true, entry: "agent" });
+    if (destination) navigate({ view: "linked", origin: destination.origin, target: { kind: "session" } });
   }, [destination, navigate]);
 
   useEffect(() => {
@@ -273,7 +269,6 @@ function LocalShell({ picker, visible, destination }: {
   }, [navigation, prepareDestination, startTransition]);
 
   useEffect(() => {
-    if (!visible) return;
     const h = (e: KeyboardEvent) => {
       const back = (e.altKey && e.key === "ArrowLeft") || (e.metaKey && e.key === "[");
       const forward = (e.altKey && e.key === "ArrowRight") || (e.metaKey && e.key === "]");
@@ -284,11 +279,10 @@ function LocalShell({ picker, visible, destination }: {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [goBack, goForward, visible]);
+  }, [goBack, goForward]);
 
   // ⌘K / Ctrl+K opens global search.
   useEffect(() => {
-    if (!visible) return;
     const h = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.isComposing && e.keyCode !== 229) {
         if (!paletteOpen && document.querySelector(".modal-backdrop:not([hidden] *)")) return;
@@ -298,7 +292,7 @@ function LocalShell({ picker, visible, destination }: {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [paletteOpen, visible]);
+  }, [paletteOpen]);
 
   // Background ingestion / reconcile completion → 通知页面做定向刷新，
   // 不做整页刷新：页面通过 window 事件自行 invalidate。
@@ -329,7 +323,7 @@ function LocalShell({ picker, visible, destination }: {
   }, []);
 
   return (
-    <div hidden={!visible} style={{ display: visible ? undefined : "none", "--sidebar-width": `${sidebarWidth}px` } as CSSProperties} className={`app${isMac ? " mac-titlebar" : ""}${isWindows ? " windows-titlebar" : ""}${sidebarCollapsed ? " sidebar-collapsed without-session-sidebar" : ""}`}>
+    <div style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties} className={`app${isMac ? " mac-titlebar" : ""}${isWindows ? " windows-titlebar" : ""}${sidebarCollapsed ? " sidebar-collapsed without-session-sidebar" : ""}`}>
       {showNavigationProgress && preparing && <div className="navigation-progress" role="status" aria-label="正在打开页面" />}
       <header className="app-titlebar">
         {(isMac || isWindows) && <div className="window-drag-region" data-tauri-drag-region />}
@@ -387,9 +381,9 @@ function LocalShell({ picker, visible, destination }: {
         {/* 兜底只包内容区：页面（含它自己的弹窗）渲染抛错时侧栏与标题栏还在，
             用户能直接切走；resetKey 让路由一换就复位。 */}
         <div className="session-content" hidden={!sessionSection}>
-          <ErrorBoundary resetKey={JSON.stringify(withoutAction(sessionRoute))}>
+          {(sessionSection || sessionRoute.view !== "linked") && <ErrorBoundary resetKey={JSON.stringify(withoutAction(sessionRoute))}>
             <Router route={sessionRoute} navigate={navigateSession} goBack={goBack} actionSeq={actionSeq} />
-          </ErrorBoundary>
+          </ErrorBoundary>}
         </div>
         {!sessionSection && <ErrorBoundary resetKey={JSON.stringify(withoutAction(route))}>
           <Router route={route} navigate={navigate} goBack={goBack} actionSeq={actionSeq} />

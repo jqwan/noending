@@ -68,7 +68,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     requestAccess: () => request("/access", {}),
     running: () => request("/running"),
     agents: () => request("/agents"),
-    sessions: projectId => request("/sessions" + query({ project_id: projectId, limit: 100 })),
+    sessions: (projectId, offset) => request("/sessions" + query({ project_id: projectId, limit: 100, offset })),
     session: id => request(sessionPath(id)),
     history: (id, params) => request(sessionPath(id) + "/messages" + query({ ...params, limit: 60 })),
     mailbox: (id, cursor) => request(mailboxPath(id) + query({ cursor, limit: 50 })),

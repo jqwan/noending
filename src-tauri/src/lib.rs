@@ -424,7 +424,6 @@ pub fn run() {
             remote::peers::workspace_send,
             remote::client::remote_client_hosts,
             remote::client::remote_client_request,
-            remote::api::remote_local_list,
             remote::remote_status,
             remote::remote_set_start_on_launch,
             remote::remote_start,

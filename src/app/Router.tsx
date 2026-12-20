@@ -30,6 +30,7 @@ function deferredRoute<P extends object>(load: () => Promise<{ default: Componen
 }
 
 const modules = {
+  linked: deferredRoute(() => import("../features/workspaces/LinkedDetail")),
   "workstreams": deferredRoute(() => import("../features/workstreams/WorkstreamsView")),
   "workstream": deferredRoute(() => import("../features/workstreams/WorkstreamDetailView")),
   "sessions": deferredRoute(() => import("../features/sessions/SessionsView")),
@@ -94,6 +95,8 @@ function renderRoute(
   actionSeq: number,
 ) {
   switch (route.view) {
+    case "linked":
+      return <modules.linked.View key={route.origin} route={route} navigate={navigate} />;
     case "new-session":
       return (
         <NewSessionView

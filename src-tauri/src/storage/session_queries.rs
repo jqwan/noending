@@ -17,6 +17,7 @@ pub(super) fn query_sessions<T>(
     select: &str,
     filter: &SessionFilter,
     limit: Option<usize>,
+    offset: usize,
     row: fn(&Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
     let mut sql = format!("{select} WHERE 1=1");
@@ -43,6 +44,10 @@ pub(super) fn query_sessions<T>(
     if let Some(limit) = limit {
         values.push(Box::new(limit as i64));
         sql.push_str(&format!(" LIMIT ?{}", values.len()));
+        if offset > 0 {
+            values.push(Box::new(offset as i64));
+            sql.push_str(&format!(" OFFSET ?{}", values.len()));
+        }
     }
     let mut statement = conn.prepare(&sql)?;
     let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
@@ -66,7 +71,23 @@ impl Db {
         filter: SessionFilter,
         limit: Option<usize>,
     ) -> Result<Vec<SessionListItem>> {
-        query_sessions(&self.read(), LIST_SELECT, &filter, limit, row_list_item)
+        self.session_items_page(filter, limit, 0)
+    }
+
+    pub(crate) fn session_items_page(
+        &self,
+        filter: SessionFilter,
+        limit: Option<usize>,
+        offset: usize,
+    ) -> Result<Vec<SessionListItem>> {
+        query_sessions(
+            &self.read(),
+            LIST_SELECT,
+            &filter,
+            limit,
+            offset,
+            row_list_item,
+        )
     }
 
     /// Counts used by agent tool cards. No session bodies/metadata/associations are

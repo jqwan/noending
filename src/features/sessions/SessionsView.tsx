@@ -1,3 +1,4 @@
+import { matchesLinked, useLinkedItems } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
 import DialogActions from "../../components/DialogActions";
@@ -141,6 +142,13 @@ export default function SessionsView({ navigate, scope }: {
         ),
       );
   }, [candidates, search]);
+
+  const directory = useLinkedItems("session");
+  const linkedProjects = useLinkedItems("project");
+  const linked = useMemo(() => archivedMode ? [] : directory.filter(item =>
+    (agent === "all" || item.agent === agent) && (projectId === "all" || item.projectKey === projectId)
+    && matchesLinked(item, query)), [archivedMode, directory, agent, projectId, query]);
+  const total = (sessions?.length ?? 0) + (archivedMode ? 0 : directory.length);
 
   const archiveTarget = sessions?.find((s) => s.id === archiveSessionId) ?? null;
   const archive = async () => {
@@ -304,6 +312,7 @@ export default function SessionsView({ navigate, scope }: {
                   title="按工作目录所属项目筛选"
                   options={[
                     { value: "all", label: "全部项目" },
+                    ...(!archivedMode ? linkedProjects.map(p => ({ value: p.ref_id, label: p.title + " · " + p.name, icon: "desktop" as const })) : []),
                     ...projects.map((p) => ({
                       value: p.id,
                       label: p.name,
@@ -320,7 +329,7 @@ export default function SessionsView({ navigate, scope }: {
             <div className="ws-controls-meta">
               {shown && (
                 <span className="muted small">
-                  {filtersActive ? `显示 ${shown.length} / 共 ${sessions?.length ?? 0} 项` : `共 ${shown.length} 项`}
+                  {filtersActive ? `显示 ${shown.length + linked.length} / 共 ${total} 项` : `共 ${shown.length + linked.length} 项`}
                 </span>
               )}
               <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
@@ -351,7 +360,7 @@ export default function SessionsView({ navigate, scope }: {
           <ObjectSearchFeedback search={search} />
           <BoardLoading loading={sessions === null && !loadFailed} viewMode={viewMode} />
           {loadFailed && loadFailedState}
-          {shown !== null && shown.length === 0 && (sessions?.length ?? 0) === 0 && !loadFailed && (
+          {shown !== null && shown.length + linked.length === 0 && (sessions?.length ?? 0) === 0 && !loadFailed && (
             <EmptyState
               title={archivedMode ? "还没有已归档的会话" : emptyTitle}
               hint={archivedMode ? "归档的会话会显示在这里，可以取消归档或永久删除。" : emptyHint}
@@ -365,7 +374,7 @@ export default function SessionsView({ navigate, scope }: {
               ) : undefined}
             />
           )}
-          {shown !== null && shown.length === 0 && (sessions?.length ?? 0) > 0 && (
+          {shown !== null && shown.length + linked.length === 0 && (sessions?.length ?? 0) > 0 && (
             <EmptyState
               title="没有符合当前筛选条件的会话"
               hint={query.trim()
@@ -374,9 +383,10 @@ export default function SessionsView({ navigate, scope }: {
               actions={<button className="btn small" onClick={clearFilters}>清除筛选</button>}
             />
           )}
-          {shown !== null && shown.length > 0 && (
+          {shown !== null && shown.length + linked.length > 0 && (
             <SessionCards
               sessions={shown}
+              linked={linked}
               projectNameById={projectNameById}
               viewMode={viewMode}
               onOpen={(id) => { const s = shown.find(s => s.id === id); navigate({ view: "session", sessionId: id, initialTitle: sessionDisplayTitle(s?.title), initialTool: s?.agent }); }}

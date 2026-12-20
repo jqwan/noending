@@ -519,7 +519,7 @@ impl Db {
     /// Project membership and the returned `project_id` both follow WorkspacePath.
     pub fn list_sessions(&self, filter: SessionFilter) -> Result<Vec<Session>> {
         let conn = self.read();
-        session_queries::query_sessions(&conn, SESSION_SELECT, &filter, None, row_session)
+        session_queries::query_sessions(&conn, SESSION_SELECT, &filter, None, 0, row_session)
     }
 
     /// Ingestion needs complete source entities, independently of UI queries.

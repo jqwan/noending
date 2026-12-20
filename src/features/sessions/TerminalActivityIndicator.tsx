@@ -1,9 +1,9 @@
-import type { TerminalSummary } from "../../types";
+import type { ActivitySource } from "./terminalActivity";
 import { terminalActivityLabel } from "./terminalActivity";
 
 /** agent tool activity is separate from the terminal connection/action icon. */
 export default function TerminalActivityIndicator({ terminal }: {
-  terminal: TerminalSummary;
+  terminal: ActivitySource;
 }) {
   const activity = terminal.activity;
   const state = !terminal.live ? "exited"

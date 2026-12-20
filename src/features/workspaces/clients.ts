@@ -7,7 +7,6 @@ export type Lists = Pick<MobileApi, "sessions" | "agents" | "tasks" | "projects"
 export interface ClientProvider {
   connect(origin: string): MobileApi;
   discover(): Promise<string[]>;
-  local?: Lists;
 }
 
 // An origin is the routing key. Never interpret a display name, object ID or URL

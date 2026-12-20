@@ -106,6 +106,7 @@ fn session_view(registry: &TerminalRegistry, row: &SessionListItem) -> Value {
     let terminal = registry.for_session(&row.id);
     json!({
         "id": row.id, "title": row.title, "agent": row.agent,
+        "started_at":row.started_at,"last_conversation_at":row.last_conversation_at,
         "project_id":row.project_id,"archived_at":row.archived_at,"last_activity_at":row.last_activity_at,
         "live":terminal.is_some(), "activity":terminal.map(|x|x.activity)
     })
@@ -376,27 +377,6 @@ fn project_files(db: &Db, home: &NoEndingHome, id: &str, body: &[u8]) -> CliResu
     }
 }
 
-/// Share the list projections with the desktop overview. This command
-/// cannot dispatch arbitrary requests or impersonate a paired device.
-#[tauri::command]
-pub(crate) async fn remote_local_list(app: AppHandle, kind: String) -> Result<Value, String> {
-    let path = match kind.as_str() {
-        "session" => "sessions",
-        "running" => "running",
-        "project" => "projects",
-        "task" => "tasks",
-        "agent" => "agents",
-        _ => return Err("不支持的列表".into()),
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let remote = app.state::<super::RemoteState>();
-        dispatch(&app, &remote.home, "", "GET", &[path], &HashMap::new(), &[])
-            .map_err(|_| "无法读取本机工作区".to_owned())
-    })
-    .await
-    .map_err(|_| "无法读取本机工作区".to_owned())?
-}
-
 pub(super) fn dispatch(
     app: &AppHandle,
     home: &NoEndingHome,
@@ -451,15 +431,16 @@ pub(super) fn dispatch(
             Ok(json!(live))
         }
         ("GET", ["sessions"]) => {
-            query_allowed(q, &["project_id", "limit"])?;
+            query_allowed(q, &["project_id", "limit", "offset"])?;
             let items = db
-                .list_session_items(
+                .session_items_page(
                     SessionFilter {
                         project_id: q.get("project_id").cloned(),
                         agent: None,
                         scope: SessionListScope::default(),
                     },
                     Some(limit(q, 100, 200)?),
+                    query_number(q, "offset", 0, i32::MAX as i64)?.unwrap_or_default() as usize,
                 )
                 .map_err(|_| rejected())?;
             Ok(json!(items
@@ -538,12 +519,17 @@ pub(super) fn dispatch(
         }
         ("GET", ["projects"]) => {
             query_allowed(q, &[])?;
-            Ok(json!(db
-                .list_projects()
-                .map_err(|_| rejected())?
+            let layer = app.state::<std::sync::Arc<crate::workspace::wiring::WorkspaceLayer>>();
+            let cards =
+                crate::commands::project::project_cards(db, layer.projection().policy(), home)
+                    .map_err(|_| rejected())?;
+            // Board filters need counts, never source paths or launch directories.
+            Ok(json!(cards
                 .into_iter()
                 .filter(|p| p.visibility == "normal")
-                .map(|p| json!({"id":p.id,"name":p.name}))
+                .map(|p| json!({"id":p.id,"name":p.name,"kind":p.kind,
+                    "path_count":p.path_count,"missing_path_count":p.missing_path_count,
+                    "last_activity_at":p.last_activity_at.unwrap_or(p.updated_at)}))
                 .collect::<Vec<_>>()))
         }
         ("POST", ["projects", id, "files"]) => {
@@ -561,11 +547,18 @@ pub(super) fn dispatch(
                 .list_workstreams(q.get("project_id").map(String::as_str))
                 .map_err(|_| rejected())?;
             let conn = db.read();
+            let mut projects = conn.prepare("SELECT p.id FROM workstream_projects wp JOIN projects p ON p.id=wp.project_id WHERE wp.workstream_id=?1 AND p.visibility='normal' ORDER BY p.id")
+                .map_err(|_| rejected())?;
             let mut rows = Vec::new();
             for task in tasks.into_iter().filter(|t| t.visibility == "normal") {
                 let (flow, _) =
                     crate::workspace::task_space::card(&conn, &task.id).map_err(|_| rejected())?;
-                rows.push(json!({"id":task.id,"title":task.title,"description":task.description,"flow":flow}));
+                let ids = projects
+                    .query_map([&task.id], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                    .map_err(|_| rejected())?;
+                rows.push(json!({"id":task.id,"title":task.title,"description":task.description,
+                    "flow":flow,"created_at":task.created_at,"updated_at":task.updated_at,"project_ids":ids}));
             }
             Ok(Value::Array(rows))
         }
@@ -759,6 +752,36 @@ mod tests {
             &home,
             root.to_str().unwrap()
         ));
+    }
+
+    #[test]
+    fn session_pages_follow_the_same_order_as_the_full_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("noending.db")).unwrap();
+        for name in ["a", "b", "c"] {
+            db.upsert_logical_session_unchecked(
+                crate::domain::AgentTool::Codex,
+                name,
+                Some(name),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        let all = db.list_session_items(Default::default(), None).unwrap();
+        assert_eq!(all.len(), 3);
+        let page = db
+            .session_items_page(Default::default(), Some(2), 2)
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, all[2].id);
+        assert!(db
+            .session_items_page(Default::default(), Some(2), 3)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -217,6 +217,7 @@ export default function Sidebar({
                           loading={terminalsLoading}
                           isPinned={isSessionPinned(s)}
                           onTogglePin={() => togglePin(s.id, s.sessionId)}
+                          showDevice={!group.device}
                           showIcon={showSessionIcons}
                         />
                       ))}

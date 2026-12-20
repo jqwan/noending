@@ -1,0 +1,121 @@
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { Agent, MobileApi, Project, Session, Task } from "../../mobile/contracts";
+import { MobileError } from "../../mobile/contracts";
+import { resetMemory, type WorkspaceMemory } from "../../mobile/MobileApp";
+import Icon from "../../components/Icon";
+import type { Connection } from "./clients";
+import "./linked.css";
+
+export type Source = { origin: string; name: string; api: MobileApi; memory: WorkspaceMemory };
+type Directory = { sessions: Session[]; projects: Project[]; agents: Agent[]; tasks: Task[] };
+export type LinkedSource = Source & Directory & { state: Connection; grant?: string };
+const empty: Directory = { sessions: [], projects: [], agents: [], tasks: [] };
+const Linked = createContext<LinkedSource[]>([]);
+export const useLinked = () => useContext(Linked);
+export const linkedKey = (origin: string, id: string) => JSON.stringify([origin, id]);
+
+export function DeviceMark({ name, origin, compact }: Pick<Source, "name" | "origin"> & { compact?: boolean }) {
+  const label = "来自 " + name;
+  return <span className="linked-mark" title={label + " · " + origin} aria-label={label}>
+    <Icon name="desktop" />{!compact && <span className="truncate">{name}</span>}
+  </span>;
+}
+
+// Keep the previous server's first page usable until both computers update.
+export async function sessionDirectory(api: MobileApi, cancelled: () => boolean) {
+  const sessions = new Map<string, Session>();
+  for (let offset = 0; !cancelled(); offset += 100) {
+    let page: Session[];
+    try { page = await api.sessions(undefined, offset || undefined); }
+    catch (error) {
+      if (offset && error instanceof MobileError && error.code === "invalid_arguments") break;
+      throw error;
+    }
+    const count = sessions.size;
+    for (const session of page) sessions.set(session.id, session);
+    if (page.length < 100 || sessions.size === count) break;
+  }
+  return [...sessions.values()];
+}
+
+type Snapshot = { state: Connection; data: Directory; grant?: string };
+type Publish = (origin: string, value: Snapshot) => void;
+function Reader({ source, publish }: { source: Source; publish: Publish }) {
+  useEffect(() => {
+    const { origin, api, memory } = source;
+    let disposed = false;
+    let pending = false;
+    let again = false;
+    let timer: number | undefined;
+    let generation = 0;
+    function clear(state: Connection) {
+      if (state === "unauthorized" || state === "pending") resetMemory(memory, origin);
+      publish(origin, { state, data: empty });
+    }
+    async function update() {
+      window.clearTimeout(timer);
+      if (disposed || document.hidden) return;
+      if (pending) { again = true; return; }
+      pending = true;
+      const current = generation;
+      const cancelled = () => disposed || current !== generation;
+      try {
+        const status = await api.status();
+        if (cancelled()) return;
+        if (!status.authorized || !status.device_id || !api.forDevice) {
+          clear(status.pairing_state === "pending" ? "pending" : "unauthorized");
+          return;
+        }
+        if (memory.grant && memory.grant !== status.device_id) clear("checking");
+        if (memory.grant !== undefined && memory.grant !== status.device_id) resetMemory(memory, origin);
+        const bound = api.forDevice(status.device_id);
+        memory.grant = status.device_id;
+        memory.intentKey = bound.workspaceKey;
+        const [sessions, projects, agents, tasks] = await Promise.all([
+          sessionDirectory(bound, cancelled), bound.projects(), bound.agents(), bound.tasks(),
+        ]);
+        if (!cancelled() && memory.grant === status.device_id)
+          publish(origin, { state: "online", grant: status.device_id, data: { sessions, projects, agents, tasks } });
+      } catch (error) {
+        if (!cancelled()) clear(error instanceof MobileError && [401, 403].includes(error.status) ? "unauthorized" : "offline");
+      } finally {
+        pending = false;
+        if (!disposed && !document.hidden) timer = window.setTimeout(update, again ? 0 : 15000);
+        again = false;
+      }
+    }
+    const refresh = () => { generation++; void update(); };
+    void update();
+    window.addEventListener("online", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [source, publish]);
+  return null;
+}
+
+export function LinkedProvider({ sources, children }: { sources: Source[]; children: ReactNode }) {
+  const [snapshots, setSnapshots] = useState(new Map<string, Snapshot>());
+  useEffect(() => {
+    setSnapshots(prev => new Map([...prev].filter(([id]) => sources.some(source => source.origin === id))));
+  }, [sources]);
+  const publish = useMemo<Publish>(() => (origin, next) => setSnapshots(previous => {
+    const copy = new Map(previous);
+    copy.set(origin, next);
+    return copy;
+  }), []);
+  const links = useMemo(() => sources.map(source => {
+    const snapshot = snapshots.get(source.origin);
+    return { ...source, ...(snapshot?.data ?? empty), grant: snapshot?.grant, state: snapshot?.state ?? "checking" as const };
+  }), [sources, snapshots]);
+  return <Linked.Provider value={links}>
+    {sources.map(source => <Reader key={source.origin} source={source} publish={publish} />)}
+    {children}
+  </Linked.Provider>;
+}

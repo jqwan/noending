@@ -1,3 +1,4 @@
+import { useLoadingDelay } from "../hooks/useLoadingDelay";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -43,7 +44,7 @@ export function resetMemory(memory: WorkspaceMemory, scope?: string) {
   memory.browsing.clear();
 }
 
-type ViewProps = { selected?: string; api: MobileApi; epoch: number; onError: (e: unknown) => void; online: boolean };
+type ViewProps = { directory?: Session[]; selected?: string; api: MobileApi; epoch: number; onError: (e: unknown) => void; online: boolean };
 function activityLabel(session: Session) {
   if (session.archived_at) return "已归档";
   if (!session.live) return "未运行";
@@ -74,8 +75,9 @@ function Search({ label, value, onChange }: { label: string; value: string; onCh
   </div>;
 }
 type SearchableList = ViewProps & { query: string; setQuery: (value: string) => void; open: (route: Route) => void };
-function Sessions({ selected, api, epoch, onError, open, query, setQuery }: SearchableList) {
-  const { data, error } = useRead(() => api.sessions(), epoch, onError);
+function Sessions({ selected, api, epoch, onError, open, query, setQuery, directory }: SearchableList) {
+  const { data: page, error } = useRead(() => directory ? Promise.resolve(directory) : api.sessions(), epoch, onError);
+  const data = directory ?? page;
   const search = query.trim().toLowerCase();
   const sessions = data?.filter(item => `${sessionTitle(item)} ${item.agent}`.toLowerCase().includes(search)) ?? [];
   return <>
@@ -83,7 +85,7 @@ function Sessions({ selected, api, epoch, onError, open, query, setQuery }: Sear
     <Loading loaded={!!data} error={error} empty={!data?.length} />
     {!!data?.length && !sessions.length && <EmptyState title="未找到匹配的会话" />}
     <SessionRows selected={selected} sessions={sessions} open={open} />
-    {data && data.length >= 100 && <p className="muted small">这里显示最近 100 个会话，更早的会话可从相关项目查找。</p>}
+    {!directory && data && data.length >= 100 && <p className="muted small">这里显示最近 100 个会话，更早的会话可从相关项目查找。</p>}
   </>;
 }
 function Agents({ selected, api, epoch, onError, open, query, setQuery }: SearchableList) {
@@ -107,9 +109,9 @@ function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (rou
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
     {data?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
 }
-function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewProps & { memory: WorkspaceMemory; files?: boolean; id: string; open: (route: Route) => void }) {
+function ProjectDetail({ api, id, epoch, onError, open, memory, files, directory }: ViewProps & { memory: WorkspaceMemory; files?: boolean; id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
-    const [project, sessions, tasks] = await Promise.all([api.project(id), api.sessions(id), api.tasks(id)]);
+    const [project, sessions, tasks] = await Promise.all([api.project(id), directory?.filter(s => s.project_id === id) ?? api.sessions(id), api.tasks(id)]);
     return { project, sessions, tasks };
   }, epoch, onError);
   return <><Loading loaded={!!data} error={error} />
@@ -211,7 +213,7 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
   const next = data?.next;
   const loading = data !== undefined && data.pages < depth && next != null;
   return <div className="mobile-mailbox" tabIndex={0} aria-label="来信列表">
-    <p className="mobile-list-caption">手机浏览不会标记为智能体已查阅。</p>
+    <p className="mobile-list-caption">浏览来信不会将其标记为智能体已查阅。</p>
     <Loading loaded={!!data} error={error} />
     {data && !letters.length && <EmptyState title="暂无来信" />}
     {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封尚未被智能体查阅</p>}
@@ -313,11 +315,11 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
     }} />
   </div>;
 }
-function AgentDetail({ api, id, epoch, onError, open }: ViewProps & { id: string; open: (route: Route) => void }) {
+function AgentDetail({ api, id, epoch, onError, open, directory }: ViewProps & { id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
     const agent: Agent | undefined = (await api.agents()).find(a => a.id === id);
     if (!agent) throw new Error("智能体已不可用");
-    return { agent, sessions: agent.project_id ? await api.sessions(agent.project_id) : [] };
+    return { agent, sessions: agent.project_id ? directory?.filter(s => s.project_id === agent.project_id) ?? await api.sessions(agent.project_id) : [] };
   }, epoch, onError);
   return <><Loading loaded={!!data} error={error} />
     {data && <>
@@ -385,13 +387,16 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
   </dialog>;
 }
 
-function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, desktop, connectionSlot }: ViewProps & { connectionSlot?: HTMLElement | null; desktop?: boolean; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
+type DesktopPage = { directory?: { grant: string; sessions: Session[] }; target: Route; open: (next: Route) => void };
+
+function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, desktop, connectionSlot }: ViewProps & { connectionSlot?: HTMLElement | null; desktop?: DesktopPage; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
   // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
   // Old entries cannot name a route after access changes or a full reload.
   const [navigationId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
   const entries = useRef<Route[]>([memory.route ?? { kind: "session" }]);
   const position = useRef(0);
-  const [route, setRoute] = useState<Route>(entries.current[0]);
+  const [current, setRoute] = useState<Route>(entries.current[0]);
+  const route = desktop?.target ?? current;
   const [query, setQuery] = useState({ session: "", agent: "" });
   const scroller = useRef<HTMLElement>(null);
   const scrollTops = useRef(memory.positions);
@@ -409,17 +414,17 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
   }, [intents.completed, memory]);
   function openDialog(next: "connection" | "discard") {
     // A system Back dismisses the overlay without navigating away from a draft.
-    history.pushState({ mobileNavigation: navigationId, index: position.current, overlay: true }, "");
+    if (!desktop) history.pushState({ mobileNavigation: navigationId, index: position.current, overlay: true }, "");
     setDialog(next);
   }
   const closeDialog = useCallback(() => {
     setDialog(null);
     // A quick status reply can re-enable the workspace before the asynchronous popstate.
-    if (history.state?.mobileNavigation === navigationId && history.state.overlay && !leavingOverlay.current) {
+    if (!desktop && history.state?.mobileNavigation === navigationId && history.state.overlay && !leavingOverlay.current) {
       leavingOverlay.current = true;
       history.back();
     }
-  }, [navigationId]);
+  }, [navigationId, desktop]);
   useEffect(() => {
     if (dialog === "discard" && !intents.record) closeDialog();
   }, [dialog, intents.record, closeDialog]);
@@ -428,6 +433,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
       setDialog(null);
       return;
     }
+    if (desktop) return;
     function restore() {
       const state = history.state;
       if (state?.mobileNavigation === navigationId && Number.isSafeInteger(state.index) && entries.current[state.index]) {
@@ -446,7 +452,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [navigationId, online, closeDialog]);
+  }, [navigationId, online, closeDialog, desktop]);
   useLayoutEffect(() => {
     const element = scroller.current;
     const top = scrollTops.current.get(routeKey);
@@ -466,6 +472,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
   function open(next: Route) {
     if (next.kind === route.kind && next.id === route.id) return;
     if (scroller.current) scrollTops.current.set(routeKey, scroller.current.scrollTop);
+    if (desktop) return desktop.open(next);
     const index = position.current + 1;
     history.pushState({ mobileNavigation: navigationId, index }, "");
     entries.current.splice(index, entries.current.length - index, next);
@@ -480,7 +487,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     entries.current = [next];
     setRoute(next);
   }
-  const props = { api, epoch, onError, online };
+  const props = { api, epoch, onError, online, directory: desktop?.directory?.grant === memory.grant ? desktop?.directory?.sessions : undefined };
   const pageTitle = route.title ?? tabs.find(t => t.kind === route.kind)?.label;
   let content: ReactNode = null;
   if (route.id) {
@@ -494,18 +501,15 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
       : route.kind === "agent" ? <Agents {...listProps} open={open} query={query.agent} setQuery={agent => setQuery(prev => ({ ...prev, agent }))} />
       : route.kind === "project" ? <Projects {...listProps} open={open} /> : <Tasks {...listProps} open={open} />;
   const connection = <button className="btn ghost mobile-connection-button" aria-label="设备与连接" title="设备与连接"
-    onClick={() => openDialog("connection")}><span className="mobile-connection-dot" />已连接<Icon name="chevronDown" /></button>;
+    onClick={() => openDialog("connection")}><span className="mobile-connection-dot" />{!desktop && "已连接"}<Icon name="chevronDown" /></button>;
   return <div className="mobile-workspace" hidden={!online}>
-    {desktop && route.id && <aside className="remote-list-pane" aria-label="工作区列表">
-      <h2>{tabs.find(t => t.kind === route.kind)?.label}</h2>{listing}
-    </aside>}
     <div className="remote-reader">
     {online && connectionSlot && createPortal(connection, connectionSlot)}
-    {route.id ? <header className="mobile-header">
+    {!desktop && (route.id ? <header className="mobile-header">
       <button className="btn ghost mobile-icon-button" aria-label="返回" onClick={() => position.current ? history.back() : select(route.kind)}><Icon name="arrowLeft" /></button>
       <h1 className="mobile-header-title">{route.kind === "task" ? "任务详情" : pageTitle}</h1>
       <button className="btn ghost mobile-icon-button" aria-label="刷新" onClick={onRefresh}><Icon name="refresh" /></button>
-    </header> : !connectionSlot && <header className="mobile-header"><BrandLockup cap={17} />{connection}</header>}
+    </header> : !connectionSlot && <header className="mobile-header"><BrandLockup cap={17} />{connection}</header>)}
     {intents.notice && <div className="mobile-operation" role="status">
       <div className="mobile-operation-heading">
         <span>{intents.notice}</span>
@@ -522,12 +526,9 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
       {!route.id && <h1 className="mobile-list-title">{pageTitle}</h1>}{route.id ? content : listing}
     </main>
     </div>
-    {(desktop || !route.id) && <nav className="mobile-nav" aria-label="主导航">
+    {!desktop && !route.id && <nav className="mobile-nav" aria-label="主导航">
       {tabs.map(tab => <button key={tab.kind} className="mobile-nav-button" aria-current={route.kind === tab.kind ? "page" : undefined}
         onClick={() => select(tab.kind)}><Icon name={tab.icon} />{tab.label}</button>)}
-      {desktop && route.id && !connectionSlot && <button className="mobile-nav-button" aria-label="设备与连接" onClick={() => openDialog("connection")}>
-        <Icon name="desktop" />连接
-      </button>}
     </nav>}
     {dialog === "connection" && <MobileDialog title="设备与连接" onClose={closeDialog}>
       <p className="mobile-device-name"><span className="mobile-connection-dot" />{deviceName || "此设备已授权"}</p>
@@ -548,11 +549,15 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
 }
 export default function MobileApp({ api = mobileApi, memory: saved, onState, desktop, connectionSlot }: {
   connectionSlot?: HTMLElement | null;
-  api?: MobileApi; memory?: WorkspaceMemory; desktop?: boolean; onState?: (state: Connection) => void;
+  api?: MobileApi; memory?: WorkspaceMemory; desktop?: DesktopPage; onState?: (state: Connection) => void;
 }) {
   const [memory] = useState(() => saved ?? createMemory());
   const [status, setStatus] = useState<Status | null>(null);
+  const controlled = !!desktop;
   const verified = useCallback((next: Status) => {
+    if (controlled && next.authorized && (!next.device_id || !api.forDevice)) {
+      next = { ...next, authorized: false, pairing_state: "none", device_name: null };
+    }
     const grant = next.device_id ?? next.device_name ?? "";
     if (!next.authorized || (memory.grant !== undefined && memory.grant !== grant)) {
       resetMemory(memory, api.workspaceKey);
@@ -562,7 +567,7 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
       memory.intentKey = next.device_id ? api.forDevice?.(next.device_id).workspaceKey : api.workspaceKey;
     }
     setStatus(next);
-  }, [api, memory]);
+  }, [api, memory, controlled]);
   const { connection, error, epoch, reconnect } = useConnection(api, verified);
   const onError = useCallback((e: unknown) => {
     if (e instanceof MobileError && (e.status === 401 || e.status === 403 || e.status === 0)) reconnect();
@@ -583,14 +588,17 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, des
   }, []);
   const bound = useMemo(() => status?.device_id && api.forDevice ? api.forDevice(status.device_id) : api, [api, status?.device_id]);
   const online = connection === "online";
+  const checking = controlled && connection === "checking";
+  const showChecking = useLoadingDelay(checking);
   const state = online ? status?.authorized ? "online" : status?.pairing_state === "pending" ? "pending" : "unauthorized" : connection;
   useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
     {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} desktop={desktop} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={reconnect}
       deviceName={status.device_name} />}
     {online && status && !status.authorized && <AccessView api={api} status={status} reconnect={reconnect} online={online} />}
-    {!online && <main className="mobile-offline" aria-live="polite">
-      <BrandLockup cap={19} /><h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
+    {checking && showChecking && <p className="muted small" role="status">正在连接工作区…</p>}
+    {!online && !checking && <main className="mobile-offline" aria-live="polite">
+      {!desktop && <BrandLockup cap={19} />}<h1>{connection === "checking" ? "正在核对连接…" : "暂时无法连接电脑"}</h1>
       {error && <Notice tone="warning">{error}</Notice>}
       <p className="muted">{connection === "checking" ? "正在确认工作区和设备授权，请稍候。" : "正在自动重连。如果长时间没有恢复，请检查两端的 Tailscale 和电脑上的 NoEnding 后台。"}</p>
       <button className="btn primary" onClick={reconnect}>重新连接</button>

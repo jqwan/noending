@@ -7,11 +7,13 @@ import { preloadAgentToolsCache } from "../features/agent-tools/agentToolsCache"
 export type RailSection = "sessions" | "workstreams" | "projects" | "agents" | "team-roles" | "agent-tools" | "skills" | "packages" | "settings";
 
 export function isSessionRoute(route: Route): boolean {
+  if (route.view === "linked") return route.target.kind === "session";
   return ["new-session", "sessions", "session", "terminal"].includes(route.view);
 }
 
 function getRouteSection(route: Route): RailSection | null {
   if (isSessionRoute(route)) return "sessions";
+  if (route.view === "linked") return route.target.kind === "task" ? "workstreams" : route.target.kind === "agent" ? "agents" : "projects";
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
   if (route.view === "projects") return route.agentOnly ? "agents" : "projects";
   if (route.view === "project") return route.fromAgents ? "agents" : "projects";
@@ -100,7 +102,6 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
   return (
     <nav className="navigation-rail" aria-label="工作区导航">
       <div className="navigation-rail-items">
-        {workspacePicker}
         {items.map((item) => (
           <button
             key={item.section}
@@ -119,15 +120,18 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
           </button>
         ))}
       </div>
-      <button
-        className={`rail-button${route.view === "settings" ? " active" : ""}`}
-        aria-label="设置"
-        title="设置"
-        aria-current={route.view === "settings" ? "page" : undefined}
-        onClick={() => handleSectionClick("settings")}
-      >
-        <Icon name="settings" />
-      </button>
+      <div className="rail-utilities">
+        {workspacePicker}
+        <button
+          className={`rail-button${route.view === "settings" ? " active" : ""}`}
+          aria-label="设置"
+          title="设置"
+          aria-current={route.view === "settings" ? "page" : undefined}
+          onClick={() => handleSectionClick("settings")}
+        >
+          <Icon name="settings" />
+        </button>
+      </div>
     </nav>
   );
 }

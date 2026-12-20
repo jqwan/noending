@@ -1,3 +1,8 @@
+import { useState } from "react";
+import type { Route } from "../../app/routes";
+import LinkedDetail from "./LinkedDetail";
+import { boardRows, LinkedEntry, useLinkedItems, type LinkedItem } from "./LinkedItems";
+import { sessionDirectory } from "./linked";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMobileApi } from "../../mobile/api";
@@ -33,16 +38,24 @@ function source(origin: string) {
   const api = createMobileApi(<T,>(path: string, body?: unknown, device?: string) => call(path, body, device) as Promise<T>, origin);
   return { call, status, api };
 }
+function Desktop() {
+  const [route, navigate] = useState<Route>();
+  const sessions = useLinkedItems("session");
+  return <><input aria-label="本机草稿" />
+    {sessions.map(item => <LinkedEntry key={item.ref_id} item={item} navigate={navigate} mode="list" />)}
+    {route?.view === "linked" && <LinkedDetail key={route.origin} route={route} navigate={navigate} />}
+  </>;
+}
 function setup(active = "all", native = false, origins = [alpha, beta]) {
   const a = source(alpha), b = source(beta), local = source("here");
   const provider: ClientProvider = {
-    local: local.api, connect: origin => origin === alpha ? a.api : b.api,
+    connect: origin => origin === alpha ? a.api : b.api,
     discover: async () => [],
   };
   localStorage.setItem(storage, JSON.stringify(origins));
   localStorage.setItem(storage + ".view", active);
   render(<WorkspaceHub provider={provider} original={local.api} renderLocal={native ?
-    ({ visible, picker, destination }) => <div hidden={!visible}>{picker}本机页面 {destination?.id}</div> : undefined} />);
+    ({ picker }) => <div>{picker}<Desktop /></div> : undefined} />);
   return { a, b, local };
 }
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -55,25 +68,50 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 it("keeps both hostnames visible when workspaces share a device name", async () => {
   setup("all", true, [alpha, "https://alpha.other.ts.net"]);
-  expect(await screen.findAllByText("同名会话")).toHaveLength(3);
-  for (const name of ["alpha.lab.ts.net", "alpha.other.ts.net"]) {
-    expect(screen.getByRole("region", { name })).toBeTruthy();
-  }
+  await waitFor(() => expect(screen.getAllByText("同名会话")).toHaveLength(2));
+  for (const name of ["alpha.lab.ts.net", "alpha.other.ts.net"]) expect(screen.getByText(name)).toBeTruthy();
 });
 
-it("routes a native overview selection by origin, preserving the mounted local shell", async () => {
-  const { local } = setup("all", true);
-  expect(await screen.findAllByText("同名会话")).toHaveLength(3);
-  fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByText("同名会话"));
+it("opens saved peers inline even after a legacy switch and isolates drafts, grants and writes by origin", async () => {
+  const { a, b, local } = setup(beta, true);
+  const draft = screen.getByLabelText("本机草稿");
+  fireEvent.change(draft, { target: { value: "保留" } });
+  expect(screen.queryByRole("button", { name: /切换工作区/ })).toBeNull();
+  fireEvent.click(await screen.findByText("alpha"));
   await screen.findByText("历史 " + alpha);
-  fireEvent.click(button("设备与连接"));
-  const dialog = await screen.findByRole("dialog", { name: "设备与连接" });
-  expect(within(dialog).getByText("同名设备")).toBeTruthy();
-  fireEvent.click(within(dialog).getByRole("button", { name: "重新检测" }));
-  expect(local.call.mock.calls.some(([p]) => p.startsWith("/sessions/same"))).toBe(false);
-  await switchTo(/^全部工作区/);
-  fireEvent.click(await within(screen.getByRole("region", { name: "本机" })).findByText("同名会话"));
-  expect(screen.getByText("本机页面 same")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "只发甲" } });
+  fireEvent.click(screen.getByText("beta"));
+  await screen.findByText("历史 " + beta);
+  expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
+  fireEvent.click(screen.getByRole("button", { name: /同名会话.*alpha/ }));
+  await screen.findByText("历史 " + alpha);
+  expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只发甲");
+  fireEvent.click(button("发送"));
+  await screen.findByText(/回执丢失/);
+  expect(a.call.mock.calls.filter(([path]) => path.endsWith("terminal-message"))).toEqual([
+    ["/sessions/same/terminal-message", expect.objectContaining({ body: "只发甲" }), "device1"],
+  ]);
+  expect(b.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
+  expect(local.call).not.toHaveBeenCalled();
+  expect(draft).toHaveProperty("value", "保留");
+  fireEvent.click(button("互联工作区"));
+  expect(screen.queryByText("全部工作区")).toBeNull();
+  fireEvent.click(button(/^移除 alpha/));
+  fireEvent.click(button("确认移除"));
+  await screen.findByText("此工作区已移除");
+  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+  expect(JSON.parse(localStorage.getItem(storage)!)).toEqual([beta]);
+});
+
+it("reads past the first hundred sessions and deduplicates rows moved between pages", async () => {
+  const { api } = source(alpha);
+  const s = await api.session("same");
+  const sessions = vi.fn().mockResolvedValueOnce(Array.from({length: 100}, (_, i) => ({ ...s, id: String(i) })))
+    .mockResolvedValueOnce([{ ...s, id: "2" }, s]);
+  const result = await sessionDirectory({ ...api, sessions }, () => false);
+  expect(result).toHaveLength(101);
+  expect(result[result.length - 1]?.id).toBe("same");
+  expect(sessions).toHaveBeenLastCalledWith(undefined, 100);
 });
 
 it("isolates drafts, lost receipts and pending sends even for identical object IDs", async () => {
@@ -173,8 +211,8 @@ it("deduplicates valid peers, probes only the marker and opens the chosen worksp
     discover: async () => [alpha, alpha + "/", "https://bad.example", beta],
   };
   vi.spyOn(a.api, "discover").mockResolvedValue({ service: "noending", version: 1 });
-  render(<WorkspaceHub provider={provider} renderLocal={({ picker }) => picker} />);
-  fireEvent.click(button(/^切换工作区/));
+  render(<WorkspaceHub provider={provider} renderLocal={({ picker }) => <>{picker}<Desktop /></>} />);
+  fireEvent.click(button("互联工作区"));
   const row = await screen.findByRole("button", { name: /alpha.lab.ts.net/ });
   expect(provider.connect).toHaveBeenCalledTimes(2);
   expect(a.api.discover).toHaveBeenCalledOnce();
@@ -184,4 +222,75 @@ it("deduplicates valid peers, probes only the marker and opens the chosen worksp
   await screen.findByText("同名会话");
   expect(JSON.parse(localStorage.getItem(storage)!)).toEqual([alpha]);
   expect(b.call.mock.calls.every(([path]) => path === "/discover")).toBe(true);
+});
+
+it("drops late directory replies on revocation without hiding the other computer", async () => {
+  const { a } = setup("local", true);
+  await screen.findByText("alpha");
+  await screen.findByText("beta");
+  let finish!: (rows: never[]) => void;
+  const page = vi.spyOn(a.api as { forDevice: NonNullable<typeof a.api.forDevice> }, "forDevice").mockImplementationOnce(() => ({
+    ...a.api, sessions: () => new Promise(resolve => { finish = resolve; }),
+  }));
+  act(() => window.dispatchEvent(new Event("online")));
+  await waitFor(() => expect(page).toHaveBeenCalled());
+  a.status.authorized = false;
+  act(() => window.dispatchEvent(new Event("online")));
+  await act(async () => finish([]));
+  await waitFor(() => expect(screen.queryByText("alpha")).toBeNull());
+  expect(screen.getByText("beta")).toBeTruthy();
+});
+
+it("reconnects in place without sending drafts, then clears them if the grant changes", async () => {
+  const { a } = setup("local", true, [alpha]);
+  fireEvent.click(await screen.findByText("alpha"));
+  await screen.findByText("历史 " + alpha);
+  fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "未发送" } });
+  act(() => window.dispatchEvent(new Event("offline")));
+  await screen.findByText("暂时无法连接电脑");
+  act(() => window.dispatchEvent(new Event("online")));
+  await waitFor(() => expect(screen.queryByText("暂时无法连接电脑")).toBeNull());
+  expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "未发送");
+  a.status.device_id = "device2";
+  act(() => window.dispatchEvent(new Event("online")));
+  await waitFor(() => expect(screen.getByLabelText("消息内容")).toHaveProperty("value", ""));
+  expect(a.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
+});
+
+it("keeps the first page if a peer has not upgraded to pagination", async () => {
+  const { api } = source(alpha);
+  const s = await api.session("same");
+  const sessions = vi.fn().mockResolvedValueOnce(Array.from({ length: 100 }, (_, i) => ({ ...s, id: String(i) })))
+    .mockRejectedValueOnce(new MobileError("未知参数", 400, "invalid_arguments"));
+  expect(await sessionDirectory({ ...api, sessions }, () => false)).toHaveLength(100);
+  expect(sessions).toHaveBeenCalledTimes(2);
+});
+
+it("sorts peer and local cards together without merging identical IDs or changing local order", () => {
+  const local = [
+    { id: "same", name: "B", updated_at: "2026-02-05", last_activity_at: null, path_count: 2 },
+    { id: "other", name: "D", updated_at: "2026-02-03", last_activity_at: null, path_count: 4 },
+  ];
+  const peer: LinkedItem = {
+    ref_id: "peer", kind: "project", title: "A", hint: "", name: "alpha", archived: false, agent: null,
+    date: "2026-02-04", project: { id: "same", name: "A", path_count: 3 },
+    route: { view: "linked", origin: alpha, target: { kind: "project", id: "same" } },
+  };
+  expect(boardRows(local, [peer], "recent")).toEqual([local[0], peer, local[1]]);
+  expect(boardRows(local, [peer], "paths")).toEqual([local[1], peer, local[0]]);
+  expect(boardRows(local, [peer], "name")).toEqual([peer, ...local]);
+  expect(local[0].name).toBe("B");
+});
+
+it("does not load a desktop directory or open its contents without a bound device", async () => {
+  const { a } = setup("local", true, [alpha]);
+  fireEvent.click(await screen.findByText("alpha"));
+  await screen.findByText("历史 " + alpha);
+  a.call.mockClear();
+  a.status.device_id = "";
+  act(() => window.dispatchEvent(new Event("online")));
+  await screen.findByText(/目标工作区没有返回设备身份/);
+  expect(screen.queryByRole("button", { name: /同名会话/ })).toBeNull();
+  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+  expect(a.call.mock.calls.every(([path]) => path === "/status")).toBe(true);
 });

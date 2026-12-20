@@ -1,3 +1,4 @@
+import { LinkedEntry, type LinkedItem } from "../workspaces/LinkedItems";
 import { ellipsisPathMiddle } from "./ellipsisPathMiddle";
 import { useViewState } from "../../hooks/useViewState";
 import Icon from "../../components/Icon";
@@ -96,6 +97,7 @@ function cwdDisplayLabel(cwd: string | null | undefined, max: number): string {
  */
 export default function SessionCards({
   sessions,
+  linked,
   projectNameById,
   viewMode = "cards",
   onOpen,
@@ -109,6 +111,7 @@ export default function SessionCards({
   terminals: externalTerminals,
 }: {
   sessions: SessionListItem[];
+  linked?: LinkedItem[];
   projectNameById: Map<string, string>;
   viewMode?: "cards" | "list";
   onOpen: (sessionId: string) => void;
@@ -126,17 +129,16 @@ export default function SessionCards({
   const toolStatus = useToolStatus();
   const { terminals: polledTerminals } = useSessionTerminals();
   const terminals = externalTerminals ?? polledTerminals;
-  const resumeStates = useTerminalResumeStates(sessions.slice(0, visibleCount)
-    .filter(s => !s.archived_at && resolveSessionContinueMode(s) === "terminal").map(s => s.id));
-  const rows = useMemo(
-    () => sessions.slice(0, visibleCount).map((s) => {
-      return {
-        session: s,
-        project: projectCellFor(s, projectNameById),
-      };
-    }),
-    [sessions, visibleCount, projectNameById],
-  );
+  const count = sessions.length + (linked?.length ?? 0);
+  const rows = useMemo(() => {
+    const local = sessions.slice(0, visibleCount).map(session => ({
+      session, project: projectCellFor(session, projectNameById), date: session.last_activity_at ?? session.started_at,
+    }));
+    if (!linked?.length) return local;
+    return [...local, ...linked].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")).slice(0, visibleCount);
+  }, [sessions, linked, visibleCount, projectNameById]);
+  const resumeStates = useTerminalResumeStates(rows.flatMap(row => "session" in row
+    && !row.session.archived_at && resolveSessionContinueMode(row.session) === "terminal" ? [row.session.id] : []));
 
   const terminalsBySessionId = useMemo(() => {
     const map = new Map<string, TerminalSummary[]>();
@@ -152,12 +154,14 @@ export default function SessionCards({
   if (viewMode === "list") {
     return (
       <div className="session-list" key="session-list">
-        {rows.slice(0, visibleCount).map(({ session: s, project }) => (
+        {rows.map(row => "route" in row
+        ? navigate && <LinkedEntry key={row.ref_id} item={row} mode={viewMode} navigate={navigate} />
+        : (
           <SessionListRowItem
-            key={`list-${s.id}`}
-            session={s}
-            project={project}
-            resumeState={resumeStates[s.id]}
+            key={`list-${row.session.id}`}
+            session={row.session}
+            project={row.project}
+            resumeState={resumeStates[row.session.id]}
             toolStatus={toolStatus}
             onOpen={onOpen}
             onResume={onResume}
@@ -168,13 +172,13 @@ export default function SessionCards({
             busy={busy}
             navigate={navigate}
             terminals={terminals}
-            boundTerminals={terminalsBySessionId.get(s.id)}
+            boundTerminals={terminalsBySessionId.get(row.session.id)}
           />
         ))}
-        {sessions.length > visibleCount && (
+        {count > visibleCount && (
           <div style={{ marginTop: 14, textAlign: "center" }}>
             <button className="btn small ghost" onClick={() => setVisibleCount((count) => count + 100)}>
-              显示更多（剩余 {sessions.length - visibleCount}）
+              显示更多（剩余 {count - visibleCount}）
             </button>
           </div>
         )}
@@ -184,12 +188,14 @@ export default function SessionCards({
 
   return (
     <div className="ws-grid board-grid" key="session-cards">
-      {rows.slice(0, visibleCount).map(({ session: s, project }) => (
+      {rows.map(row => "route" in row
+        ? navigate && <LinkedEntry key={row.ref_id} item={row} mode={viewMode} navigate={navigate} />
+        : (
         <SessionCardItem
-          key={`card-${s.id}`}
-          session={s}
-          project={project}
-          resumeState={resumeStates[s.id]}
+          key={`card-${row.session.id}`}
+          session={row.session}
+          project={row.project}
+          resumeState={resumeStates[row.session.id]}
           toolStatus={toolStatus}
           onOpen={onOpen}
           onResume={onResume}
@@ -200,13 +206,13 @@ export default function SessionCards({
           busy={busy}
           navigate={navigate}
           terminals={terminals}
-          boundTerminals={terminalsBySessionId.get(s.id)}
+          boundTerminals={terminalsBySessionId.get(row.session.id)}
         />
       ))}
-      {sessions.length > visibleCount && (
+      {count > visibleCount && (
         <div style={{ gridColumn: "1 / -1", textAlign: "center", marginTop: 8 }}>
           <button className="btn small ghost" onClick={() => setVisibleCount((count) => count + 100)}>
-            显示更多（剩余 {sessions.length - visibleCount}）
+            显示更多（剩余 {count - visibleCount}）
           </button>
         </div>
       )}

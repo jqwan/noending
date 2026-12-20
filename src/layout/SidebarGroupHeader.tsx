@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { DeviceMark } from "../features/workspaces/linked";
 import Icon from "../components/Icon";
 import AgentToolIcon from "../components/AgentToolIcon";
 import type { AgentTool } from "../types";
@@ -72,6 +73,7 @@ export default function SidebarGroupHeader({
       >
         <span ref={textRef} className="sidebar-recent-group-title-text">{group.title}</span>
       </span>
+      {group.device && <DeviceMark {...group.device} />}
       <span className="sidebar-recent-count">{group.sessions.length}</span>
     </button>
   );

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { mobileApi } from "../../mobile/api";
 import type { MobileApi } from "../../mobile/contracts";
 import MobileApp, { createMemory, resetMemory, type WorkspaceMemory } from "../../mobile/MobileApp";
 import { normalizeOrigin, type ClientProvider, type Connection, type Destination } from "./clients";
+import { LinkedProvider } from "./linked";
 import Overview from "./Overview";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import "../../mobile/mobile.css";
@@ -20,18 +21,18 @@ function savedOrigins() {
   return [...values];
 }
 
-type Local = { picker: ReactNode; visible: boolean; destination?: Destination };
+type Local = { picker: ReactNode; destination?: { origin: string } };
 type Props = {
   provider: ClientProvider;
   renderLocal?: (local: Local) => ReactNode;
-  windowControls?: ReactNode;
   original?: MobileApi;
 };
 
-export default function WorkspaceHub({ provider, renderLocal, windowControls, original = mobileApi }: Props) {
+export default function WorkspaceHub({ provider, renderLocal, original = mobileApi }: Props) {
   const desktop = !!renderLocal;
   const [origins, setOrigins] = useState(savedOrigins);
   const [active, setActive] = useState(() => {
+    if (desktop) return "local";
     try {
       const saved = localStorage.getItem(key + ".view");
       if (saved && (saved === "all" || origins.includes(saved))) return saved;
@@ -43,7 +44,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
   const [discoveryError, setDiscoveryError] = useState(false);
   const [hosts, setHosts] = useState<string[]>([]);
   const [states, setStates] = useState<Record<string, Connection>>({});
-  const [destination, setDestination] = useState<Destination>();
+  const [destination, setDestination] = useState<{ origin: string }>();
   const clients = useRef(new Map<string, MobileApi>());
   const memories = useRef(new Map<string, WorkspaceMemory>());
   const refreshSeq = useRef(0);
@@ -80,6 +81,10 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
     const state: Connection = local ? "online" : states[id] ?? "checking";
     return { id, name, origin, state, local };
   });
+
+  const sources = useMemo(() => desktop ? workspaces.filter(w => !w.local).map(w => ({
+    origin: w.origin, name: w.name, api: client(w.id), memory: memory(w.id),
+  })) : [], [desktop, origins]);
 
   function refresh() {
     const seq = ++refreshSeq.current;
@@ -119,7 +124,7 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
       if (seq === refreshSeq.current) setSearching(false);
     });
     for (const { id, local } of workspaces) {
-      if (local || id === active) continue;
+      if (local || (!desktop && id === active)) continue;
       void client(id).status().then(s => {
         if (seq === refreshSeq.current) mark(id, s.authorized ? "online" : s.pairing_state === "pending" ? "pending" : "unauthorized");
       }).catch(() => { if (seq === refreshSeq.current) mark(id, "offline"); });
@@ -128,10 +133,11 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
   useEffect(() => () => { refreshSeq.current++; }, []);
   function select(id: string, target?: Destination) {
     refreshSeq.current++;
-    if (target) {
-      if (desktop && id === "local") setDestination(target);
-      else memory(id).route = target;
+    if (desktop) {
+      setDestination({ origin: id });
+      return;
     }
+    if (target) memory(id).route = target;
     setActive(id);
     try { localStorage.setItem(key + ".view", id); } catch { /* session only */ }
   }
@@ -153,24 +159,20 @@ export default function WorkspaceHub({ provider, renderLocal, windowControls, or
     mark(id, "unauthorized");
     memories.current.delete(id);
     setOrigins(next);
-    if (id === active) select("local");
+    if (desktop) setDestination(undefined);
+    else if (id === active) select("local");
   }
-  const picker = <WorkspaceSwitcher key={active} workspaces={workspaces} activeId={active} hosts={hosts} searching={searching} discoveryError={discoveryError}
-    compact={desktop && active === "local"} onSelect={select} onRefresh={refresh} onAdd={add} onForget={forget} />;
-  const localVisible = desktop && active === "local";
-  return <>
-    {renderLocal?.({ picker: localVisible && picker, visible: localVisible, destination })}
-    {!localVisible && <div className={desktop ? "workspace-hub desktop-hub" : "workspace-hub"}>
-      <header className="workspace-bar">
-        {desktop && <div className="window-drag-region" data-tauri-drag-region />}
-        {picker}
-        <div className="workspace-connection" ref={setConnectionSlot} />
-        {desktop && <button className="btn ghost small" onClick={() => select("local")}>返回本机</button>}
-        {windowControls}
-      </header>
-      {active === "all" ? <Overview sources={workspaces.map(w => ({ ...w,
-        api: w.local ? provider.local! : client(w.id) }))} select={select} mark={mark} /> :
-        <MobileApp connectionSlot={connectionSlot} key={active} desktop={desktop} api={client(active)} memory={memory(active)} onState={onState} />}
-    </div>}
-  </>;
+  const actions = { hosts, searching, discoveryError, onSelect: select, onRefresh: refresh, onAdd: add, onForget: forget };
+  if (renderLocal) {
+    const manager = <WorkspaceSwitcher manage compact workspaces={workspaces.filter(w => !w.local)} activeId="" {...actions} />;
+    return <LinkedProvider sources={sources}>{renderLocal({ picker: manager, destination })}</LinkedProvider>;
+  }
+  return <div className="workspace-hub">
+    <header className="workspace-bar">
+      <WorkspaceSwitcher key={active} workspaces={workspaces} activeId={active} {...actions} />
+      <div className="workspace-connection" ref={setConnectionSlot} />
+    </header>
+    {active === "all" ? <Overview sources={workspaces.map(w => ({ ...w, api: client(w.id) }))} select={select} mark={mark} /> :
+      <MobileApp connectionSlot={connectionSlot} key={active} api={client(active)} memory={memory(active)} onState={onState} />}
+  </div>;
 }

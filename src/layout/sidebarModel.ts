@@ -1,4 +1,5 @@
 import { AGENT_TOOL_LABELS, type AgentTool, type TerminalSummary, type SessionListItem, type ProjectCardData, type TerminalResumeState } from "../types";
+import { linkedKey, type LinkedSource } from "../features/workspaces/linked";
 import { FORMAT_CAPS } from "../features/sessions/sessionFormats";
 import { terminalContinueState } from "../features/sessions/continueDesktop";
 
@@ -127,6 +128,7 @@ function isSessionTerminalContinuable(
 }
 
 export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at"> & {
+  linked?: { origin: string; name: string; id: string; project: string; live: boolean; activity: LinkedSource["sessions"][number]["activity"] };
   source_kind?: string;
   sessionId: string | null;
   terminals: TerminalSummary[];
@@ -135,12 +137,30 @@ export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "c
   last_activity_at?: string | null;
 };
 
+export function linkedSidebarRows(sources: LinkedSource[]): SidebarSession[] {
+  return sources.flatMap(source => {
+    const names = new Map(source.projects.map(project => [project.id, project.name]));
+    const { origin, name } = source;
+    return source.sessions.map(row => ({
+      id: linkedKey(origin, row.id), sessionId: null, terminals: [], cwd: null,
+      agent: row.agent as AgentTool, title: row.title, archived_at: row.archived_at,
+      project_id: linkedKey(origin, row.project_id ?? ""),
+      started_at: row.started_at, last_activity_at: row.last_activity_at,
+      last_conversation_at: row.last_conversation_at ?? row.last_activity_at,
+      activityAt: Date.parse(row.last_activity_at ?? "") || 0,
+      linked: { origin, name, id: row.id, live: row.live, activity: row.activity,
+        project: row.project_id ? names.get(row.project_id) ?? "未知项目" : "无项目" },
+    }));
+  });
+}
+
 export function mergeSidebarSessions(
   sessions: SessionListItem[],
   terminals: TerminalSummary[],
   filters: SidebarFilterKey[] = [],
   sortBy: SidebarSortKey = "createdAt",
   resumeStates: Record<string, TerminalResumeState> = {},
+  linked: SidebarSession[] = [],
 ): SidebarSession[] {
   const rows = new Map<string, SidebarSession>();
   for (const session of sessions) {
@@ -177,6 +197,7 @@ export function mergeSidebarSessions(
     row.activityAt = Math.max(row.activityAt, Date.parse(terminal.created_at) || 0);
   }
 
+  for (const row of linked) rows.set(row.id, row);
   const now = Date.now();
   const filterRecent = filters.includes("recent5Days");
   const filterUnarchived = filters.includes("unarchived");
@@ -184,14 +205,14 @@ export function mergeSidebarSessions(
 
   const result: SidebarSession[] = [];
   for (const row of rows.values()) {
-    const hasTerminal = row.terminals.length > 0;
+    const hasTerminal = row.terminals.length > 0 || row.linked?.live;
     if (filterRecent && !isSessionWithinFiveDays(row, now) && !hasTerminal) {
       continue;
     }
     if (filterUnarchived && row.archived_at && !hasTerminal) {
       continue;
     }
-    if (filterCanContinue && !isSessionTerminalContinuable(row, resumeStates[row.id]) && !hasTerminal) {
+    if (filterCanContinue && !hasTerminal && (row.linked || !isSessionTerminalContinuable(row, resumeStates[row.id]))) {
       continue;
     }
     result.push(row);
@@ -203,6 +224,7 @@ export function mergeSidebarSessions(
 export interface SidebarSessionGroup {
   id: string;
   title: string;
+  device?: { origin: string; name: string };
   latestTime: number;
   sessions: SidebarSession[];
 }
@@ -265,7 +287,10 @@ export function groupSidebarSessions(
     let groupTitle: string;
 
     if (groupBy === "project") {
-      if (s.project_id && projectMap.has(s.project_id)) {
+      if (s.linked && s.project_id) {
+        groupId = s.project_id;
+        groupTitle = s.linked.project;
+      } else if (s.project_id && projectMap.has(s.project_id)) {
         groupId = s.project_id;
         groupTitle = projectMap.get(s.project_id)!.name;
       } else if (s.project_id) {
@@ -295,6 +320,7 @@ export function groupSidebarSessions(
       group = {
         id: groupId,
         title: groupTitle,
+        ...(groupBy === "project" && s.linked && { device: s.linked }),
         latestTime: 0,
         sessions: [],
       };

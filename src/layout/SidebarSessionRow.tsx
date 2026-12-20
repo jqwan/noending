@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import type { Route } from "../app/routes";
+import { DeviceMark } from "../features/workspaces/linked";
 import Icon from "../components/Icon";
 import AgentToolIcon from "../components/AgentToolIcon";
 import type { AgentToolStatusEntry, TerminalResumeState } from "../types";
@@ -22,6 +23,7 @@ export default function SidebarSessionRow({
   isPinned,
   onTogglePin,
   showIcon = true,
+  showDevice = true,
   resumeState,
 }: {
   session: SidebarSession;
@@ -32,14 +34,16 @@ export default function SidebarSessionRow({
   isPinned?: boolean;
   onTogglePin?: () => void;
   showIcon?: boolean;
+  showDevice?: boolean;
   resumeState?: TerminalResumeState;
 }) {
   const s = session;
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const active =
-    (route.view === "session" && route.sessionId === s.sessionId) ||
-    (route.view === "terminal" && s.terminals.some((t) => t.terminal_id === route.terminalId));
+  const active = s.linked
+    ? route.view === "linked" && route.origin === s.linked.origin && route.target.kind === "session" && route.target.id === s.linked.id
+    : (route.view === "session" && route.sessionId === s.sessionId) ||
+      (route.view === "terminal" && s.terminals.some((t) => t.terminal_id === route.terminalId));
   const title = sessionDisplayTitle(s.title);
   const selected = s.sessionId ? terminalForContinue(s.sessionId, s.terminals) : s.terminals[0];
   const statusPeers = [...s.terminals].sort(
@@ -83,6 +87,10 @@ export default function SidebarSessionRow({
   };
 
   const onSelectSession = () => {
+    if (s.linked) {
+      navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title } });
+      return;
+    }
     navigate(
       s.sessionId
         ? sessionDestination(s.sessionId, s.terminals, { title, agent: s.agent })
@@ -139,7 +147,7 @@ export default function SidebarSessionRow({
     >
       <button
         className="sidebar-session-link"
-        title={`${s.cwd ? `${title} · ${s.cwd}` : title}${s.archived_at ? " · 已归档" : ""}`}
+        title={s.linked ? title + " · " + s.linked.name : `${s.cwd ? `${title} · ${s.cwd}` : title}${s.archived_at ? " · 已归档" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           onSelectSession();
@@ -163,6 +171,10 @@ export default function SidebarSessionRow({
           </span>
         </span>
       </button>
+      {showDevice && s.linked && <DeviceMark {...s.linked} compact />}
+      {s.linked?.live && <span className="sidebar-session-activity">
+        <TerminalActivityIndicator terminal={s.linked} />
+      </span>}
       {statusTerminal && (
         <span className="sidebar-session-activity">
           <TerminalActivityIndicator terminal={statusTerminal} />
@@ -183,7 +195,7 @@ export default function SidebarSessionRow({
             <Icon name="pin" />
           </button>
         )}
-        {selected || caps.terminal ? (
+        {s.linked ? null : selected || caps.terminal ? (
           <button
             className={`sidebar-session-action terminal-action${
               connecting

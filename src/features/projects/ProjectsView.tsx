@@ -1,3 +1,4 @@
+import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
 import { useObjectMatches, ObjectSearchFeedback } from "../search/useObjectMatches";
@@ -42,13 +43,6 @@ const FILTERS: Record<FilterKey, (c: ProjectCardData) => boolean> = {
   ok: (c) => c.missing_path_count === 0,
   // 有目录缺失 = 至少一个 WorkspacePath exists=false
   missing: (c) => c.missing_path_count > 0,
-};
-
-const SORTERS: Record<SortKey, (a: ProjectCardData, b: ProjectCardData) => number> = {
-  recent: (a, b) =>
-    (b.last_activity_at ?? b.updated_at).localeCompare(a.last_activity_at ?? a.updated_at),
-  name: (a, b) => a.name.localeCompare(b.name, "zh-Hans"),
-  paths: (a, b) => b.path_count - a.path_count || a.name.localeCompare(b.name, "zh-Hans"),
 };
 
 import { agentBoardProfilesResource, projectCardsCache, clearProjectCardsCache } from "./projectCardsCache";
@@ -202,15 +196,24 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
     if (agentOnly) return teamProjects ? scopedCards.filter(card => teamProjects.has(card.id)) : scopedCards;
     return scopedCards.filter(card => FILTERS[filter](card) && (kindFilter === "all" || card.kind === kindFilter));
   }, [scopedCards, agentOnly, teamProjects, filter, kindFilter]);
+  const directory = useLinkedItems(agentOnly ? "agent" : "project");
+  const linked = archivedMode || (agentOnly && teamProjects !== undefined) ? [] : directory.filter(item => {
+    if (!agentOnly) {
+      if (kindFilter !== "all" && item.project?.kind !== kindFilter) return false;
+      const missing = item.project?.missing_path_count;
+      if (filter !== "all" && (missing === undefined || (filter === "ok") !== (missing === 0))) return false;
+    }
+    return matchesLinked(item, query);
+  });
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("project", query, cards, candidateIds);
   const list = useMemo(() => {
     if (!candidates || search.pending || search.error) return null;
     const term = query.trim().toLocaleLowerCase();
     return candidates
-      .filter(c => !search.ids || search.ids.has(c.id) || agentDetails?.get(c.id)?.profile.specialty?.toLocaleLowerCase().includes(term))
-      .sort(SORTERS[sort]);
-  }, [candidates, search, sort, query, agentDetails]);
+      .filter(c => !search.ids || search.ids.has(c.id) || agentDetails?.get(c.id)?.profile.specialty?.toLocaleLowerCase().includes(term));
+  }, [candidates, search, query, agentDetails]);
+  const rows = boardRows(list, linked, sort);
 
   const handleDeleteTarget = async (p: LifecycleProject) => {
     if (deleteBusy) return;
@@ -325,8 +328,8 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
             {list !== null && (
               <span className="muted small">
                 {hasFilters
-                  ? `显示 ${list.length} / 共 ${scopedCards?.length ?? 0} 项`
-                  : `共 ${list.length} 项`}
+                  ? `显示 ${list.length + linked.length} / 共 ${(scopedCards?.length ?? 0) + (archivedMode ? 0 : directory.length)} 项`
+                  : `共 ${list.length + linked.length} 项`}
               </span>
             )}
             <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
@@ -363,13 +366,13 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
             <button className="btn small" style={{ marginTop: 8 }} onClick={refresh}>重试</button>
           </div>
         )}
-        {list !== null && list.length === 0 && !!scopedCards?.length && (
+        {list !== null && list.length + linked.length === 0 && !!scopedCards?.length && (
           <EmptyState
             title={`没有匹配的${label}`}
             hint="换个关键词，或把筛选切回「全部」。"
           />
         )}
-        {scopedCards?.length === 0 && (
+        {scopedCards?.length === 0 && !linked.length && (
           <EmptyState
             title={archivedMode ? `没有已归档${label}` : `还没有${label}`}
             hint={archivedMode ? `归档的${label}会显示在这里。` : agentOnly ? undefined : "添加目录、打开会话或给任务添加工作路径后，项目会出现在这里。"}
@@ -378,7 +381,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
 
         {viewMode === "cards" ? (
           <div className="ws-grid board-grid">
-            {list?.map((c) => (
+            {rows.map(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
               <ProjectCard
                 key={c.id}
                 card={c}
@@ -393,7 +396,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, teamP
           </div>
         ) : (
           <div className="project-list">
-            {list?.map((c) => (
+            {rows.map(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
               <article className="project-list-row" key={`list-${c.id}`}>
                 <button
                   type="button"

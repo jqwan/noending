@@ -9,8 +9,11 @@ import { formatDateTime, sessionDisplayTitle } from "../features/sessions/sessio
 import type { Route } from "../app/routes";
 import type { MessageSearchHit, NavigationItem } from "../types";
 
+import { matchesLinked, useLinkedItems, type LinkedItem } from "../features/workspaces/LinkedItems";
+import { DeviceMark } from "../features/workspaces/linked";
+
 type SearchMode = "objects" | "history" | "mailbox";
-type PaletteItem = NavigationItem | MessageSearchHit;
+type PaletteItem = NavigationItem | MessageSearchHit | LinkedItem;
 type SearchResults = { items: PaletteItem[]; has_more: boolean };
 
 const MODES: Record<SearchMode, { label: string; icon: IconName }> = {
@@ -89,7 +92,9 @@ export default function CommandPalette({ onClose, navigate, session }: {
   const waitingForQuery = mode !== "objects" && query === "";
   const busy = !waitingForQuery && !result && !failed;
   const showLoading = useLoadingDelay(busy, 300);
+  const linked = useLinkedItems();
   const items = result?.items.filter(item => !("kind" in item) || Object.prototype.hasOwnProperty.call(KINDS, item.kind)) ?? [];
+  if (result && mode === "objects") items.push(...linked.filter(item => matchesLinked(item, query)).slice(0, 50));
   const modes: SearchMode[] = sessionId ? ["history", "mailbox"] : ["objects", "history"];
   const title = sessionId ? "搜索当前会话" : "全局搜索";
   const terms = new Set([query, ...(query.match(/[\p{L}\p{N}]+/gu) ?? [])].map(normalizeMatch));
@@ -119,7 +124,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
   const go = (item: PaletteItem | undefined) => {
     if (!item) return;
     if ("kind" in item) {
-      const route = destination(item);
+      const route = "route" in item ? item.route : destination(item);
       if (!route) return;
       navigate(route);
     } else if (mode === "mailbox") {
@@ -185,6 +190,7 @@ export default function CommandPalette({ onClose, navigate, session }: {
               {"kind" in item ? <div className="palette-result-copy">
                 <div className="palette-result-title">
                   <span className="palette-ellipsis" title={item.title}>{item.title}</span>
+                  {"route" in item && <DeviceMark name={item.name} origin={item.route.origin} />}
                   {item.archived && <span className="badge warn">已归档</span>}
                 </div>
                 <div className="palette-result-meta">

@@ -2,14 +2,17 @@ import type { TerminalMessageDelivery } from "../types";
 
 export type ObjectKind = "session" | "agent" | "project" | "task";
 export type Agent = { id: string; name: string; specialty: string | null; project_id: string | null };
-export type Project = { id: string; name: string };
+export type Project = {
+  id: string; name: string; kind?: string; last_activity_at?: string;
+  path_count?: number; missing_path_count?: number;
+};
 type TaskSummary = {
   status: string;
   priority: string;
   due_at?: string | null;
   counts: { total: number; completed: number; review: number; blocked: number };
 };
-export type Task = { id: string; title: string; description: string; flow?: TaskSummary };
+export type Task = { id: string; title: string; description: string; created_at?: string; updated_at?: string; project_ids?: string[]; flow?: TaskSummary };
 export type TaskDetail = Task & Partial<TaskSummary> & {
   criteria?: string;
   documents?: { id: string; title: string; version: number }[];
@@ -21,6 +24,7 @@ export type TaskDetail = Task & Partial<TaskSummary> & {
 };
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;
+  started_at?: string | null; last_conversation_at?: string | null;
   archived_at: string | null; last_activity_at: string | null;
   activity: { state: string; revision: number; unread: boolean } | null;
   live: boolean; can_resume?: boolean; resume_reason?: string | null;
@@ -68,7 +72,7 @@ export interface MobileApi {
   requestAccess(): Promise<Status>;
   running?(): Promise<Session[]>;
   agents(): Promise<Agent[]>;
-  sessions(projectId?: string): Promise<Session[]>;
+  sessions(projectId?: string, offset?: number): Promise<Session[]>;
   session(id: string): Promise<Session>;
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
   mailbox(id: string, cursor?: number): Promise<LettersPage>;
