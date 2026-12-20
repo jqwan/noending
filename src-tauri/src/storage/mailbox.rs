@@ -38,7 +38,9 @@ pub struct MailboxMessage {
 #[derive(Debug, Clone, Serialize)]
 pub struct MailboxPage<T = MailboxMessage> {
     pub items: Vec<T>,
+    /// All visible letters, including work orders already answered.
     pub total: i64,
+    /// Letters still awaiting attention. Answering does not change read_at.
     pub unread: i64,
     pub next_cursor: Option<i64>,
 }
@@ -55,6 +57,16 @@ pub(crate) struct MailboxHeader {
 // deliveries use the terminal’s management state, so mailbox reads omit it.
 const MESSAGE_COLUMNS: &str =
     "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,origin,peer_id,remote_id";
+
+// Only suppress the original. Its replies carry the same dispatch_id but
+// remain normal incoming mail for the sender. A committed reply still counts
+// while its link awaits repair, and after the round has ended or changed hands.
+const UNREAD: &str = "m.read_at IS NULL AND (m.dispatch_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM dispatches d WHERE d.message_id=m.id AND (
+        EXISTS (SELECT 1 FROM dispatch_replies r WHERE r.dispatch_id=d.id)
+        OR EXISTS (SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
+    )
+))";
 
 struct Projection<T> {
     columns: &'static str,
@@ -656,7 +668,10 @@ impl Db {
         let tx = c.unchecked_transaction()?;
         require_session(&tx, session)?;
         let (total, unread) = tx.query_row(
-            "SELECT count(*),count(*) FILTER (WHERE read_at IS NULL) FROM visible_mailbox_messages WHERE recipient_session_id=?1",
+            &format!(
+                "SELECT count(*),count(*) FILTER (WHERE {UNREAD})
+                FROM visible_mailbox_messages m WHERE recipient_session_id=?1"
+            ),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -666,10 +681,10 @@ impl Db {
             (">", "ASC", 0)
         };
         let columns = projection.columns;
-        let mut stmt=tx.prepare(&format!(
-            "SELECT seq,{columns} FROM visible_mailbox_messages
+        let mut stmt = tx.prepare(&format!(
+            "SELECT seq,{columns} FROM visible_mailbox_messages m
              WHERE recipient_session_id=?1 AND seq{comparison}?2
-             AND (?3='all' OR (?3='unread' AND read_at IS NULL) OR (?3='read' AND read_at IS NOT NULL))
+             AND (?3='all' OR (?3='unread' AND {UNREAD}) OR (?3='read' AND read_at IS NOT NULL))
              ORDER BY seq {order} LIMIT ?4"
         ))?;
         let rows = stmt
@@ -691,7 +706,7 @@ impl Db {
         })
     }
     pub fn mailbox_unread(&self, session: &str) -> Result<i64> {
-        Ok(self.read().query_row("SELECT count(*) FROM visible_mailbox_messages WHERE recipient_session_id=?1 AND read_at IS NULL",[session],|r|r.get(0))?)
+        Ok(self.mailbox_wait_probe(session)?.1)
     }
     pub(crate) fn mailbox_unread_ids(&self, session: &str) -> Result<Vec<String>> {
         self.reminder_ids(session, false)
@@ -712,10 +727,10 @@ impl Db {
     /// every session's inbox or retaining identifiers for deleted mail.
     pub(crate) fn mailbox_still_unread(&self, ids: &HashSet<String>) -> Result<HashSet<String>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
-            "SELECT id FROM mailbox_messages WHERE read_at IS NULL
-             AND id IN (SELECT value FROM json_each(?1))",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id FROM visible_mailbox_messages m WHERE {UNREAD}
+             AND id IN (SELECT value FROM json_each(?1))"
+        ))?;
         let rows = stmt.query_map([serde_json::to_string(ids)?], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -731,7 +746,8 @@ impl Db {
     /// waiter from spinning forever on an inbox that can never fill again.
     pub fn mailbox_wait_probe(&self, session: &str) -> Result<(bool, i64)> {
         Ok(self.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1),(SELECT count(*) FROM visible_mailbox_messages WHERE recipient_session_id=?1 AND read_at IS NULL)",
+            &format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1),
+                (SELECT count(*) FROM visible_mailbox_messages m WHERE recipient_session_id=?1 AND {UNREAD})"),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)

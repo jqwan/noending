@@ -734,6 +734,111 @@ pub(crate) mod tests {
         assert_eq!(db.mailbox_unread("x").unwrap(), 1);
     }
 
+    fn check_feedback_inbox(db: &Db, d: &Delivery) {
+        let all = db.mailbox_list("x", "all", None, 10).unwrap();
+        assert_eq!((all.total, all.unread, all.items.len()), (1, 0, 1));
+        assert_eq!(all.items[0].id, d.message_id);
+        let original = db.mailbox_read("x", &d.message_id).unwrap();
+        assert_eq!(original.body, d.instruction);
+        assert_eq!((original.read_at, original.revision), (None, 1));
+        assert!(db
+            .mailbox_list("x", "read", None, 10)
+            .unwrap()
+            .items
+            .is_empty());
+        assert!(db
+            .mailbox_headers("x", "unread", None, 10)
+            .unwrap()
+            .items
+            .is_empty());
+        assert!(db
+            .mailbox_list_latest("x", "unread", None, 10)
+            .unwrap()
+            .items
+            .is_empty());
+        assert_eq!(db.mailbox_unread("x").unwrap(), 0);
+        assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
+        assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
+        assert_eq!(poll_mail(db)["status"], "timeout");
+    }
+
+    fn poll_mail(db: &Db) -> Value {
+        crate::mailbox::wait(
+            db,
+            "x",
+            crate::mailbox::Wait {
+                session: None,
+                timeout_seconds: Some(0),
+                limit: 1,
+            },
+            || Ok(()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn dispatch_first_reply_retires_only_the_original_even_if_linking_is_pending() {
+        for link_fails in [false, true] {
+            let (_dir, db, a) = fixture();
+            create(&db, &a).unwrap();
+            let d = next(&db).unwrap().unwrap();
+            claim(&db, &d, false).unwrap();
+            finish(&db, &d.id, "delivered", "native input").unwrap();
+            assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
+            if link_fails {
+                db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'temporary'); END;").unwrap();
+            }
+            let first = db
+                .mailbox_reply_local("x", &d.message_id, "feedback")
+                .unwrap();
+            if link_fails {
+                db.write().execute_batch("DROP TRIGGER fail_link").unwrap();
+                assert_eq!(state(&db, &d.id).1, "none");
+            }
+            check_feedback_inbox(&db, &d);
+            assert_eq!(db.mailbox_unread_ids("s").unwrap(), [first.id.clone()]);
+            assert_eq!(db.mailbox_wait_probe("s").unwrap(), (true, 1));
+
+            let path = std::path::PathBuf::from(db.read().path().unwrap());
+            drop(db);
+            let db = Db::open(&path).unwrap();
+            check_feedback_inbox(&db, &d);
+            if link_fails {
+                db.tx(|c| reconcile(c, "s", "t", &d.id, &first.id)).unwrap();
+                check_feedback_inbox(&db, &d);
+            }
+            let marked = db.mailbox_mark("x", &d.message_id, 1, true).unwrap();
+            assert!(marked.read_at.is_some());
+            assert_eq!(
+                db.mailbox_list("x", "read", None, 1).unwrap().items.len(),
+                1
+            );
+            db.mailbox_mark("x", &d.message_id, marked.revision, false)
+                .unwrap();
+            assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
+            let fresh = db.mailbox_send("x", Some("s"), "ordinary mail").unwrap();
+            assert_eq!(db.mailbox_unread_ids("x").unwrap(), [fresh.id.clone()]);
+            assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
+            let page = poll_mail(&db);
+            assert_eq!(page["status"], "messages");
+            assert_eq!(page["items"][0]["id"], fresh.id);
+            assert_eq!(page["items"][0]["body"], "ordinary mail");
+            assert_eq!(
+                (page["total"].as_i64(), page["unread"].as_i64()),
+                (Some(2), Some(1))
+            );
+            assert!(page["next_cursor"].is_null());
+            db.mailbox_mark("x", &fresh.id, 1, true).unwrap();
+            let another = db
+                .mailbox_reply_local("x", &d.message_id, "feedback")
+                .unwrap();
+            assert_ne!(first.id, another.id);
+            assert_eq!(another.dispatch_id.as_ref(), Some(&d.id));
+            assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
+            assert_eq!(db.mailbox_unread("s").unwrap(), 2);
+        }
+    }
+
     #[test]
     fn dispatch_replies_follow_original_even_after_handoff_and_link_failure() {
         let (_dir, db, a) = fixture();
@@ -762,9 +867,10 @@ pub(crate) mod tests {
             state(&db, &first.id),
             ("delivered".into(), "replied".into())
         );
-        assert_eq!(db.mailbox_unread("x").unwrap(), 1);
+        assert_eq!(db.mailbox_unread("x").unwrap(), 0);
         assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
         end(&db, &first.id);
+        assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
         assert_eq!(create(&db, &a).unwrap()["round"], 2);
         let second = next(&db).unwrap().unwrap();
         claim(&db, &second, false).unwrap();
