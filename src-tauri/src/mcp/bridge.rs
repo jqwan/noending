@@ -3,7 +3,7 @@ use super::tools::{self, Spec};
 use crate::cli::task_space::Scope;
 use crate::{
     cli::{service::Command, CliError, CliResult},
-    external_session::TOOL_REVISION,
+    external_session::{supports_protocol, CONNECTOR_PROTOCOL},
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ pub(super) fn entries() -> Vec<Spec> {
     fn wrap(operation: Operation) -> Command {
         Command::Mcp {
             request: BridgeRequest {
-                connector_revision: TOOL_REVISION,
+                connector_revision: CONNECTOR_PROTOCOL,
                 operation,
             },
         }
@@ -104,10 +104,10 @@ impl BridgeRequest {
     }
 
     fn resolve_scoped(self, request_id: Option<&str>, scope: Scope) -> CliResult<Resolution> {
-        if self.connector_revision != TOOL_REVISION {
+        if !supports_protocol(self.connector_revision) {
             return Err(CliError::new(
                 "connector_version_mismatch",
-                "连接器版本与 NoEnding 不一致，请重启运行工具。",
+                "当前连接协议不兼容，请重新加载 NoEnding 连接器。",
             ));
         }
         let write = self.is_write();
@@ -118,7 +118,12 @@ impl BridgeRequest {
             let spec = catalog()
                 .iter()
                 .find(|s| s.tool.name == name)
-                .ok_or_else(|| CliError::new("tool_unavailable", "当前后台未提供此工作区工具"))?;
+                .ok_or_else(|| {
+                    CliError::new(
+                        "tool_unavailable",
+                        "操作已移除或不存在，请用 workspace_tools 查看可用操作。",
+                    )
+                })?;
             if !scope.allows(name) {
                 return Err(crate::cli::access::denied());
             }
@@ -129,7 +134,7 @@ impl BridgeRequest {
         };
         let mut call = match self.operation {
             Operation::Discover(lookup) => {
-                let mut data = json!({"api_revision":TOOL_REVISION,"connector_revision":self.connector_revision});
+                let mut data = json!({"connector_revision":self.connector_revision});
                 if let Some(name) = lookup.name {
                     data["tool"] = descriptor(find(&name)?, true);
                 } else {
@@ -161,7 +166,17 @@ impl BridgeRequest {
         if let Some(id) = request_id {
             call.arguments.insert("request_id".into(), json!(id));
         }
-        let (command, _) = spec.command(Value::Object(call.arguments))?;
+        let (command, _) = spec
+            .command(Value::Object(call.arguments))
+            .map_err(|mut e| {
+                if e.code == "invalid_arguments" {
+                    e.message.push_str(&format!(
+                        " 请用 workspace_tools 查询 {} 的当前参数。",
+                        spec.tool.name
+                    ));
+                }
+                e
+            })?;
         if command.is_write() != write {
             return Err(crate::cli::access::denied());
         }
@@ -175,24 +190,79 @@ mod tests {
 
     #[test]
     fn mismatched_connectors_cannot_discover_read_or_write() {
-        for operation in [
-            json!({"kind":"discover"}),
-            json!({"kind":"read","name":"team_show"}),
-            json!({"kind":"write","name":"team_member"}),
-        ] {
-            let call: BridgeRequest = serde_json::from_value(
-                json!({"connector_revision":TOOL_REVISION - 1, "operation":operation}),
-            )
-            .unwrap();
-            let id = call.is_write().then_some("test");
-            assert_eq!(
-                call.resolve_scoped(id, Scope::default())
-                    .err()
-                    .unwrap()
-                    .code,
-                "connector_version_mismatch"
-            );
+        for revision in [0, CONNECTOR_PROTOCOL + 1, 17] {
+            for operation in [
+                json!({"kind":"discover"}),
+                json!({"kind":"read","name":"team_show"}),
+                json!({"kind":"write","name":"team_member"}),
+            ] {
+                let call: BridgeRequest = serde_json::from_value(
+                    json!({"connector_revision":revision, "operation":operation}),
+                )
+                .unwrap();
+                let id = call.is_write().then_some("test");
+                assert_eq!(
+                    call.resolve_scoped(id, Scope::default())
+                        .err()
+                        .unwrap()
+                        .code,
+                    "connector_version_mismatch"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn old_envelope_discovers_and_invokes_live_catalog_with_current_permissions() {
+        let request = |op: Value, scope: Scope| {
+            let call: BridgeRequest =
+                serde_json::from_value(json!({"connector_revision":1,"operation":op})).unwrap();
+            let id = call.is_write().then_some("same-request");
+            call.resolve_scoped(id, scope)
+        };
+        let manager = Scope {
+            agent: true,
+            manages: true,
+            tasks: true,
+            documents: true,
+        };
+        let Resolution::Catalog(schema) =
+            request(json!({"kind":"discover","name":"dispatch_create"}), manager).unwrap()
+        else {
+            panic!()
+        };
+        assert!(schema.get("api_revision").is_none());
+        assert_eq!(schema["connector_revision"], 1);
+        assert_eq!(schema["tool"]["via"], "workspace_write");
+        assert!(schema["tool"]["arguments_schema"]["properties"]["target_session_id"].is_object());
+        let op = json!({"kind":"write","name":"dispatch_create","arguments":{"task_id":"t","item_id":"i","revision":1,"version":1,"workspace_id":"w","target_session_id":"s","instruction":"go"}});
+        assert!(matches!(
+            request(op.clone(), manager).unwrap(),
+            Resolution::Operation(Command::TaskSpaceWrite { .. })
+        ));
+        assert_eq!(
+            request(op, Scope::default()).err().unwrap().code,
+            "permission_denied"
+        );
+        assert!(matches!(
+            request(json!({"kind":"read","name":"task_list"}), manager).unwrap(),
+            Resolution::Operation(Command::TaskSpaceRead { .. })
+        ));
+        assert_eq!(
+            request(json!({"kind":"read","name":"team_show"}), manager)
+                .err()
+                .unwrap()
+                .code,
+            "tool_unavailable"
+        );
+        let e = request(
+            json!({"kind":"write","name":"dispatch_create","arguments":{"old":true}}),
+            manager,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(e.code, "invalid_arguments");
+        assert!(e.message.contains("workspace_tools"));
     }
 
     #[test]

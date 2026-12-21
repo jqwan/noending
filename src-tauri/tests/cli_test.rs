@@ -94,6 +94,8 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         let (success, status) = f.run(Path::new(exe), &["status"]);
         assert!(success);
         assert_eq!(status["data"]["connected"], true);
+        assert_eq!(status["data"]["connector_revision"], 2);
+        assert!(status["data"].get("api_revision").is_none());
         assert!(status["data"]["capabilities"]
             .as_array()
             .unwrap()

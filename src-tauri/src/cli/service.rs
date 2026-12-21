@@ -38,6 +38,38 @@ pub(crate) struct ObjectFilters {
     pub path: Option<String>,
 }
 
+// Decode only at the authenticated transport boundary. Never reinterpret a
+// retired action as a new write or discard a filter that narrows the result.
+pub(crate) fn connector_command(mut value: Value) -> CliResult<Command> {
+    let inner = if value["action"] == "execute_once" {
+        value
+            .get_mut("command")
+            .ok_or_else(|| CliError::new("invalid_arguments", "缺少写入指令"))?
+    } else {
+        &mut value
+    };
+    match inner["action"].as_str() {
+        Some("team_self" | "team_show" | "task_items" | "append_task_item_note") => {
+            return Err(CliError::new(
+                "tool_unavailable",
+                "此操作已移除，请用 workspace_tools 查看当前可用操作。",
+            ))
+        }
+        Some("list" | "count") if inner["filters"]["assigned"] == false => {
+            if let Some(fields) = inner["filters"].as_object_mut() {
+                fields.remove("assigned");
+            }
+        }
+        _ => {}
+    }
+    serde_json::from_value(value).map_err(|_| {
+        CliError::new(
+            "invalid_arguments",
+            "操作或参数不再适用，请用 workspace_tools 核对当前接口。",
+        )
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
@@ -487,7 +519,7 @@ impl Service {
                 Ok(serde_json::to_value(identity)?)
             }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"api_revision":crate::external_session::TOOL_REVISION,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","dispatch","runtime","agent","request","session_control","mailbox","schedule"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"connector_revision":crate::external_session::CONNECTOR_PROTOCOL,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","dispatch","runtime","agent","request","session_control","mailbox","schedule"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {

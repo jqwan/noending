@@ -4,7 +4,7 @@ use super::*;
 use crate::external_session::mcp_config::config_conflict;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-use crate::external_session::TOOL_REVISION as REVISION;
+use crate::external_session::CONNECTOR_PROTOCOL as REVISION;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,10 +25,13 @@ struct Image {
 
 impl Image {
     fn path(&self, base: &Path) -> Option<PathBuf> {
+        self.path_for(base, REVISION)
+    }
+    fn path_for(&self, base: &Path, revision: u32) -> Option<PathBuf> {
         if self.build.is_empty() {
-            Some(connector_path(base))
+            Some(base.join(format!("api-v{revision}/ne")))
         } else if valid_build(&self.build) {
-            Some(base.join(format!("api-v{REVISION}-{}/ne", self.build)))
+            Some(base.join(format!("api-v{revision}-{}/ne", self.build)))
         } else {
             None
         }
@@ -130,6 +133,9 @@ impl Connector {
         let Some(base) = self.executable.ancestors().nth(2) else {
             return false;
         };
+        if protocol_revision(base, &path) == Some(1) && super::super::supports_protocol(1) {
+            return prior_client(base, &path, hash, identity);
+        }
         self.catalog.previous.iter().any(|old| {
             old.clients.contains(identity)
                 && old.image.hash == hash
@@ -139,13 +145,16 @@ impl Connector {
 }
 
 fn verified_hash(executable: &Path) -> Option<CodeHash> {
+    verified_revision(executable, REVISION)
+}
+fn verified_revision(executable: &Path, revision: u32) -> Option<CodeHash> {
     let dir = executable.parent()?;
     let manifest = dir.join("manifest.json");
     if !owned(dir, true) || !owned(executable, false) || !owned(&manifest, false) {
         return None;
     }
     let saved: Manifest = serde_json::from_reader(File::open(manifest).ok()?.take(4096)).ok()?;
-    (saved.revision == REVISION && hardened_file(executable) == Some(saved.hash))
+    (saved.revision == revision && hardened_file(executable) == Some(saved.hash))
         .then_some(saved.hash)
 }
 
@@ -215,6 +224,77 @@ fn live_clients(executable: &Path, hash: CodeHash) -> CliResult<Vec<ProcessIdent
             process_path(p).as_deref() == Some(executable) && hardened_process(p) == Some(hash)
         })
         .collect())
+}
+
+// Each released binary reads a strict catalog for its own protocol when
+// waking the desktop. Keep both catalogs intact. Only the first upgrade can
+// record clients of the outgoing current build. On an already upgraded Home
+// the only acceptable evidence is an existing, exact process snapshot.
+fn capture_v1(base: &Path) -> CliResult<()> {
+    let snapshot = base.join("api-v1-handoff.json");
+    if snapshot.try_exists()? || catalog_path(base).try_exists()? {
+        return Ok(());
+    }
+    let path = base.join("api-v1.json");
+    let image = if owned(&path, false) {
+        // An invalid prior registration cannot authorize clients or prevent
+        // a clean install of the current protocol.
+        let Some(old) = prior_record::<Catalog>(path) else {
+            return Ok(());
+        };
+        old.current
+    } else if !path.try_exists()? && !path.is_symlink() {
+        let Some(hash) = verified_revision(&base.join("api-v1/ne"), 1) else {
+            return Ok(());
+        };
+        Image {
+            build: String::new(),
+            hash,
+        }
+    } else {
+        return Ok(());
+    };
+    let Some(exe) = image.path_for(base, 1) else {
+        return Ok(());
+    };
+    if verified_revision(&exe, 1) != Some(image.hash) {
+        return Ok(());
+    }
+    let clients = live_clients(&exe, image.hash)?;
+    trusted_launch::write_private_atomic(
+        &snapshot,
+        &serde_json::to_string(&Previous { image, clients })?,
+    )
+}
+
+fn prior_record<T: serde::de::DeserializeOwned>(p: PathBuf) -> Option<T> {
+    if !owned(&p, false) {
+        return None;
+    }
+    serde_json::from_reader(File::open(p).ok()?.take(1024 * 1024)).ok()
+}
+
+fn prior_client(base: &Path, path: &Path, hash: CodeHash, identity: &ProcessIdentity) -> bool {
+    let matches = |old: &Previous| {
+        old.clients.contains(identity)
+            && old.image.hash == hash
+            && old.image.path_for(base, 1).as_deref() == Some(path)
+    };
+    let catalog = base.join("api-v1.json");
+    let accepted = if let Some(old) = prior_record::<Catalog>(catalog.clone()) {
+        old.previous.iter().any(matches)
+            || prior_record::<Previous>(base.join("api-v1-handoff.json")).is_some_and(|p| {
+                p.image.build == old.current.build
+                    && p.image.hash == old.current.hash
+                    && matches(&p)
+            })
+    } else {
+        !catalog.is_symlink()
+            && matches!(catalog.try_exists(), Ok(false))
+            && prior_record::<Previous>(base.join("api-v1-handoff.json"))
+                .is_some_and(|p| p.image.build.is_empty() && matches(&p))
+    };
+    accepted && verified_revision(path, 1) == Some(hash)
 }
 
 fn install_lock(base: &Path) -> CliResult<File> {
@@ -304,6 +384,8 @@ fn install_source(home: &NoEndingHome, source: &Path) -> CliResult<Connector> {
             image: old.catalog.current,
             clients,
         });
+    } else {
+        capture_v1(&base)?;
     }
     let catalog = Catalog {
         current: Image { build, hash },
@@ -613,7 +695,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn same_api_replaces_build_without_admitting_new_clients_from_retired_images() {
+    fn compatible_builds_preserve_only_clients_captured_at_upgrade() {
         // Use a real signed task to exercise proc_pidpath and the live signature.
         const CHILD: &str = "NE_TEST_HOLD_CONNECTOR_PROCESS";
         if std::env::var_os(CHILD).is_some() {
@@ -625,7 +707,7 @@ mod tests {
             fn start(executable: &Path) -> Self {
                 Self(
                     ProcessCommand::new(executable)
-                        .arg("same_api_replaces_build_without_admitting_new_clients")
+                        .arg("compatible_builds_preserve_only_clients_captured_at_upgrade")
                         .env(CHILD, "1")
                         .stdout(Stdio::null())
                         .spawn()
@@ -677,6 +759,44 @@ mod tests {
         assert!(!current.executable.exists());
         assert!(installed(&home).unwrap().catalog.previous.is_empty());
         assert!(new.executable.exists());
+
+        // Reuse a signed fixture as the outgoing v1 image on a fresh Home.
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let base = store(&home, true).unwrap();
+        let original = install(&home).unwrap();
+        let image = &original.catalog.current;
+        let v1 = image.path_for(&base, 1).unwrap();
+        fs::rename(original.executable.parent().unwrap(), v1.parent().unwrap()).unwrap();
+        fs::rename(catalog_path(&base), base.join("api-v1.json")).unwrap();
+        fs::write(
+            v1.with_file_name("manifest.json"),
+            serde_json::to_vec(&Manifest {
+                revision: 1,
+                hash: image.hash,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let prior = Running::start(&v1);
+        let v2 = install(&home).unwrap();
+        assert!(v2.matches(&prior.identity()));
+        let late = Running::start(&v1);
+        assert!(!install(&home).unwrap().matches(&late.identity()));
+        fs::remove_file(base.join("api-v1-handoff.json")).unwrap();
+        assert!(!install(&home).unwrap().matches(&prior.identity()));
+        let mut old = original.catalog.clone();
+        old.current.build = "a".repeat(64);
+        old.previous.push(Previous {
+            image: image.clone(),
+            clients: vec![prior.identity()],
+        });
+        fs::write(base.join("api-v1.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(v2.matches(&prior.identity()));
+        assert!(!v2.matches(&late.identity()));
+        fs::write(v1.with_file_name("manifest.json"), b"{}").unwrap();
+        assert!(!v2.matches(&prior.identity()));
     }
 
     #[test]

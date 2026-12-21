@@ -45,6 +45,10 @@
 涉及平台差异的改动需要检查 macOS 和 Windows；仅在获得授权时使用远程 CI，
 并明确说明尚未验证的平台。
 
+## 连接协议跨版本回归
+
+将 `NOENDING_TEST_V1_NE` 指向可信的旧版协议 1 可执行文件，在 `src-tauri` 下运行 `cargo test --locked --test mcp_test v1_connector_uses_current_scoped_tools_without_reloading -- --ignored`。使用隔离工作区，在同一个旧 MCP 进程内验证新版目录、创建和读取任务、重复请求、已移除操作及身份拒绝。宿主进程交接另按平台验证。
+
 ## macOS 连接器升级回归
 
 在 `src-tauri` 下运行 `cargo test --locked --test mcp_test managed_connector_wakes_once_after_quit_and_still_requires_host_identity -- --ignored`，在临时用户目录核对新连接器的路径、并发唤醒和未核验调用拒绝。按 README 构建并签名后，再运行 `python3 scripts/test_install_macos.py` 检查安装交接。

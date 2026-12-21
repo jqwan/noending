@@ -72,6 +72,59 @@ impl Drop for Fixture {
     }
 }
 
+// Exercise an unmodified, previously shipped stdio binary against this
+// build's authenticated terminal transport. No installed Home is opened.
+#[test]
+#[ignore = "set NOENDING_TEST_V1_NE to the previous signed v1 executable"]
+fn v1_connector_uses_current_scoped_tools_without_reloading() {
+    let program = std::env::var_os("NOENDING_TEST_V1_NE").unwrap();
+    let f = Fixture::new();
+    let host = f.manager();
+    let mut command = support::restricted_session_command(&f.home, &host, program, "manager");
+    command.args(["--home", f.home.root.to_str().unwrap(), "mcp", "serve"]);
+    let mut client = Client::start(command);
+    let catalog = client.ok("workspace_tools", json!({}));
+    assert_eq!(catalog["connector_revision"], 1);
+    assert!(catalog.get("api_revision").is_none());
+    assert!(!catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == "dispatch_create"));
+    assert_eq!(client.ok("mailbox_list", json!({}))["unread"], 0);
+    client.ok("object_list", json!({"kind":"project"}));
+    assert_eq!(
+        client.call("team_self", json!({}))["error"]["code"],
+        "tool_unavailable"
+    );
+    let schema = client.ok("workspace_tools", json!({"name":"task_create"}));
+    assert_eq!(schema["tool"]["via"], "workspace_write");
+    let args = json!({"name":"task_create","arguments":{"title":"首次投递","description":"","project_ids":[]},"request_id":"legacy-request"});
+    let task = client.ok("workspace_write", args.clone());
+    assert!(task["task_id"].is_string());
+    let refreshed = client.ok("workspace_tools", json!({}));
+    assert!(refreshed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == "dispatch_create"));
+    assert_eq!(
+        client.ok("workspace_write", args)["task_id"],
+        task["task_id"]
+    );
+    assert_eq!(
+        client.ok(
+            "workspace_read",
+            json!({"name":"task_get","arguments":{"task_id":task["task_id"]}})
+        )["items"],
+        json!([])
+    );
+    assert_eq!(
+        client.call("mailbox_list", json!({"session":"not-manager"}))["error"]["code"],
+        "identity_mismatch"
+    );
+}
+
 #[test]
 fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     let program = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_ne"));
@@ -160,12 +213,12 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
                 .as_array()
                 .is_some_and(|keys| keys.iter().any(|k| k == "session")));
         }
-        assert_eq!(
-            manager.ok("session_permissions", json!({}))["can_dispatch"],
-            true
-        );
+        let permissions = manager.ok("session_permissions", json!({}));
+        assert_eq!(permissions["can_dispatch"], true);
+        assert!(permissions.get("api_revision").is_none());
         assert_eq!(manager.ok("mailbox_list", json!({}))["unread"], 0);
-        assert_eq!(additional["api_revision"], additional["connector_revision"]);
+        assert!(additional.get("api_revision").is_none());
+        assert_eq!(additional["connector_revision"], 2);
     }
     assert_eq!(
         manager.call("workspace_read", json!({"name":"agent_list"}))["error"]["code"],
@@ -586,7 +639,9 @@ fn stdio_catalog_is_public_and_workspace_records_require_a_verified_session() {
                 "{name}"
             );
         }
-        assert_eq!(client.ok("status", json!({}))["api_revision"], 2);
+        let status = client.ok("status", json!({}));
+        assert_eq!(status["connector_revision"], 2);
+        assert!(status.get("api_revision").is_none());
         for name in [
             "object_list",
             "workspace_write",
@@ -1557,7 +1612,8 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     assert_eq!(service("start")["window_open"], false);
     let status = isolated(&cli).arg("status").output().unwrap();
     assert!(status.status.success(), "{status:?}");
-    let revision = serde_json::from_slice::<Value>(&status.stdout).unwrap()["data"]["api_revision"]
+    let revision = serde_json::from_slice::<Value>(&status.stdout).unwrap()["data"]
+        ["connector_revision"]
         .as_u64()
         .unwrap();
     use sha2::Digest;

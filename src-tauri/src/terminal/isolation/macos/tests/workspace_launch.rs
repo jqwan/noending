@@ -1012,7 +1012,7 @@ fn check_codex_prompt(
 
 #[test]
 fn managed_mcp_uses_private_terminal_transport_without_changing_external_config() {
-    let rev = crate::external_session::TOOL_REVISION;
+    let rev = crate::external_session::CONNECTOR_PROTOCOL;
     let current = format!("api-v{rev}/ne");
     let stamped = format!("api-v{rev}-{}/ne", "0a".repeat(32));
     for variant in [

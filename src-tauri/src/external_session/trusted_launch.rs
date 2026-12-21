@@ -121,16 +121,9 @@ impl LaunchAuthorization {
             };
         }
         for backend in &mut saved.backends {
-            backend.connectors.retain(|approval| {
-                #[cfg(windows)]
-                {
-                    crate::platform::windows_desktop::connector::supported(approval.revision)
-                }
-                #[cfg(not(windows))]
-                {
-                    approval.revision == super::TOOL_REVISION
-                }
-            });
+            backend
+                .connectors
+                .retain(|approval| super::supports_protocol(approval.revision));
         }
         saved.host = host;
         saved.enabled = enabled;
@@ -262,7 +255,7 @@ impl LaunchAuthorization {
             #[cfg(windows)]
             revision: peer.revision,
             #[cfg(not(windows))]
-            revision: super::TOOL_REVISION,
+            revision: super::CONNECTOR_PROTOCOL,
             connector_id: request.connector_id,
             public_key: request.connector_key,
         };
@@ -767,7 +760,7 @@ mod tests {
         crate::workspace::vault::windows::prepare(&home).unwrap();
         let host = ExternalHost::Codex;
         let current = Approval {
-            revision: crate::external_session::TOOL_REVISION,
+            revision: crate::external_session::CONNECTOR_PROTOCOL,
             connector_id: Uuid::new_v4(),
             public_key: [1; 32],
         };

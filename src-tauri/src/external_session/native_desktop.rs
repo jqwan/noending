@@ -9,7 +9,7 @@ pub(crate) use installation::{
 };
 
 pub(super) fn connector_path(base: &Path) -> PathBuf {
-    base.join(format!("api-v{}/ne", super::TOOL_REVISION))
+    base.join(format!("api-v{}/ne", super::CONNECTOR_PROTOCOL))
 }
 
 // Only recognize canonical build names for configuration migration. Live
@@ -21,7 +21,7 @@ fn valid_build(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn api_revision(base: &Path, executable: &Path) -> Option<u32> {
+fn protocol_revision(base: &Path, executable: &Path) -> Option<u32> {
     let folder = executable.parent()?;
     if folder.parent()? != base || executable.file_name()? != "ne" {
         return None;
@@ -37,12 +37,12 @@ fn api_revision(base: &Path, executable: &Path) -> Option<u32> {
 }
 
 pub(crate) fn current_path(base: &Path, executable: &Path) -> bool {
-    api_revision(base, executable) == Some(super::TOOL_REVISION)
+    protocol_revision(base, executable) == Some(super::CONNECTOR_PROTOCOL)
 }
 
 pub(super) fn managed_path(base: &Path, executable: &Path) -> bool {
     if executable == base.join("ne")
-        || api_revision(base, executable).is_some_and(|v| v <= super::TOOL_REVISION)
+        || protocol_revision(base, executable).is_some_and(|v| v <= super::CONNECTOR_PROTOCOL)
     {
         return true;
     }
@@ -244,13 +244,13 @@ fn discovery(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+struct Request<T> {
     lock: Uuid,
     host: ExternalHost,
     native_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<external_cli::Turn>,
-    command: Command,
+    command: T,
     request_id: Option<String>,
 }
 
@@ -536,7 +536,7 @@ impl Desktop {
         let result = (|| {
             let identity = peer(&stream).ok_or_else(denied)?;
             let connector_pid = identity.pid();
-            let mut request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
+            let mut request: Request<Value> = serde_json::from_slice(&read_frame(&mut stream)?)?;
             if request.host != host {
                 return Err(denied());
             }
@@ -585,7 +585,7 @@ impl Desktop {
         let result = result.and_then(|(request, source, connection)| {
             dispatch(
                 request.native_id,
-                request.command,
+                cli::service::connector_command(request.command)?,
                 request.request_id,
                 source,
                 (connection, &mut notice),

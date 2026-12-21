@@ -34,8 +34,14 @@ use std::{
 use trusted_launch::{LaunchAuthorization, LaunchStatus, Registration};
 use uuid::Uuid;
 
-// Protocol compatibility only. A new connector build does not change this version.
-pub(crate) const TOOL_REVISION: u32 = 2;
+// Only incompatible transport changes require a new protocol. Discover
+// operations from the live catalog and identify builds by their digest.
+pub(crate) const CONNECTOR_PROTOCOL: u32 = 2;
+// Both shipped revisions understand the same discovery/read/write envelope.
+// This does not authorize a process or exempt any call from scope checks.
+pub(crate) fn supports_protocol(revision: u32) -> bool {
+    matches!(revision, 1 | 2)
+}
 pub(crate) const MCP_SERVER: &str = "noending";
 const PROOF_WINDOW_SECONDS: u64 = 30;
 
@@ -858,8 +864,8 @@ impl ExternalSessions {
                 "会话证明属于旧的桌面连接",
             ));
         }
-        let command: Command = serde_json::from_value(call.payload.command.clone())?;
         let session = self.authorize(&call)?.id;
+        let command = crate::cli::service::connector_command(call.payload.command)?;
         self.dispatch_with_notice(
             home,
             session,
@@ -1398,15 +1404,20 @@ mod tests {
             )
         };
         assert_eq!(
-            lookup("agent", super::TOOL_REVISION).unwrap()["tool"]["via"],
+            lookup("agent", super::CONNECTOR_PROTOCOL).unwrap()["tool"]["via"],
             "workspace_write"
         );
         assert_eq!(
-            lookup("peer", super::TOOL_REVISION).unwrap_err().code,
+            lookup("peer", super::CONNECTOR_PROTOCOL).unwrap_err().code,
             "permission_denied"
         );
         assert_eq!(
-            lookup("agent", 1).unwrap_err().code,
+            lookup("agent", 1).unwrap()["tool"]["via"],
+            "workspace_write"
+        );
+        assert_eq!(lookup("peer", 1).unwrap_err().code, "permission_denied");
+        assert_eq!(
+            lookup("agent", 0).unwrap_err().code,
             "connector_version_mismatch"
         );
     }

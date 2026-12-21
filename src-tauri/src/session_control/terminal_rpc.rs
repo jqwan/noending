@@ -57,9 +57,9 @@ struct Credentials {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+enum Request<T> {
     Hold,
-    Execute { command: Command },
+    Execute { command: T },
 }
 
 pub(crate) struct Client {
@@ -89,7 +89,7 @@ impl Client {
         Ok(Some(Arc::new(Self {
             socket,
             credentials: Credentials {
-                version: crate::external_session::TOOL_REVISION,
+                version: crate::external_session::CONNECTOR_PROTOCOL,
                 terminal: required(super::CALLER_TERMINAL_ENV)?,
                 access: required(super::SESSION_ACCESS_ENV)?,
                 home: home.map(Path::to_path_buf),
@@ -130,7 +130,7 @@ impl Client {
             let mut hold = self.hold.lock().unwrap_or_else(|error| error.into_inner());
             if hold.is_none() {
                 let mut stream = self.connect()?;
-                write_sync(&mut stream, &Request::Hold)?;
+                write_sync(&mut stream, &Request::<Command>::Hold)?;
                 let _: Value = read_sync(&mut stream, Some(HANDSHAKE_TIMEOUT))?;
                 *hold = Some(stream);
             }
@@ -255,7 +255,7 @@ impl Backend {
         if self.stop.load(Ordering::Acquire) {
             return Err(unavailable());
         }
-        if credentials.version != crate::external_session::TOOL_REVISION {
+        if !crate::external_session::supports_protocol(credentials.version) {
             return Err(CliError::new(
                 "protocol_mismatch",
                 "终端工具协议版本不匹配，请升级并重新打开运行工具",
@@ -421,7 +421,7 @@ async fn handle(mut stream: ServerStream, backend: Arc<Backend>) -> CliResult<()
         }
         Err(error) => return write_async(&mut stream, Err(error)).await,
     };
-    let request: Request = read_async(&mut stream).await?;
+    let request: Request<Value> = read_async(&mut stream).await?;
     let holder = credentials
         .instance
         .map(|id| (credentials.terminal.clone(), id));
@@ -476,6 +476,7 @@ async fn handle(mut stream: ServerStream, backend: Arc<Backend>) -> CliResult<()
     let _cancel = OnClose(cancel.clone());
     let mut job = tokio::task::spawn_blocking(move || {
         cancellation::with_request(cancel, || {
+            let command = crate::cli::service::connector_command(command)?;
             backend.execute(credentials, identity, command, instance)
         })
     });

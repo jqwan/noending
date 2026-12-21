@@ -261,7 +261,7 @@ mod tests {
         );
         let path_name = format!(
             "/qa/data/desktop-connector/api-v{}/ne",
-            crate::external_session::TOOL_REVISION
+            crate::external_session::CONNECTOR_PROTOCOL
         );
         let next = if cfg!(windows) {
             path.join("upgrade/ne.exe")
@@ -288,7 +288,7 @@ mod tests {
         let data = root.join("vault/data");
         fs::create_dir_all(&data).unwrap();
         std::os::unix::fs::symlink("vault/data", root.join("data")).unwrap();
-        let rev = crate::external_session::TOOL_REVISION;
+        let rev = crate::external_session::CONNECTOR_PROTOCOL;
         let new = data.join(format!("desktop-connector/api-v{rev}/ne"));
         let future = data.join(format!("desktop-connector/api-v{}/ne", rev + 1));
         for base in [root.join("data"), data.clone()] {

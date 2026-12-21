@@ -208,8 +208,7 @@ pub(super) fn permissions(_db: &Db, a: &Access, p: Permissions) -> CliResult<ser
         "own_schedules":a.active_session,"agent_session_start":a.active_agent,
         "own_session_resume":a.active_agent,"agent_publish":a.active_agent,
         "can_dispatch":a.active_agent,"mailbox_scope":"self",
-        "requires_user_authorization":["schedule_changes"],
-        "api_revision":crate::external_session::TOOL_REVISION});
+        "requires_user_authorization":["schedule_changes"]});
     match (p.task, p.project) {
         (Some(_), Some(_)) => {
             return Err(CliError::new(

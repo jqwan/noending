@@ -1,7 +1,7 @@
 //! The managed Windows transport outlives an install. Its trust anchor belongs
 //! to the local user and installation, never to an imported workspace.
 use crate::{
-    external_session::TOOL_REVISION,
+    external_session::CONNECTOR_PROTOCOL,
     platform::{connector_process::ProcessIdentity, file_lock, paths},
 };
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
 pub(crate) fn supported(revision: u32) -> bool {
-    revision == TOOL_REVISION
+    crate::external_session::supports_protocol(revision)
 }
 
 fn invalid() -> io::Error {
@@ -507,7 +507,7 @@ impl Store {
             let rev = old.image.revision;
             let dir = if old.legacy {
                 self.root.join(format!("v{rev}"))
-            } else if rev < TOOL_REVISION {
+            } else if rev < CONNECTOR_PROTOCOL {
                 self.plain(rev)
             } else {
                 return true;
@@ -557,7 +557,7 @@ pub(crate) fn install() -> io::Result<PathBuf> {
         return Err(invalid());
     }
     let store = Store::open(&base()?, &desktop, true)?;
-    store.install(&desktop, &source, TOOL_REVISION)
+    store.install(&desktop, &source, CONNECTOR_PROTOCOL)
 }
 
 // Some supported hosts may not be installed during this refresh. Their
@@ -651,7 +651,7 @@ fn verify_peer(
 /// check runs independently in the desktop using the kernel pipe owner's path.
 pub(crate) fn verified_revision(image: &Path, owner: &ProcessIdentity) -> Option<u32> {
     if image == crate::cli::executable().ok()?.canonicalize().ok()? {
-        return Some(TOOL_REVISION);
+        return Some(CONNECTOR_PROTOCOL);
     }
     if cfg!(debug_assertions) {
         return None;
@@ -740,13 +740,18 @@ mod tests {
         }
         fn install(&self) -> PathBuf {
             self.store
-                .install(&self.desktop, &self.source, TOOL_REVISION)
+                .install(&self.desktop, &self.source, CONNECTOR_PROTOCOL)
                 .unwrap()
         }
     }
 
     #[test]
     fn live_connector_first_request_after_desktop_replacement_keeps_its_identity() {
+        for protocol in [1, CONNECTOR_PROTOCOL] {
+            verify_live_replacement(protocol);
+        }
+    }
+    fn verify_live_replacement(protocol: u32) {
         let f = Fixture::new();
         // Windows reports the renamed executable's new path. Keep a real child
         // waiting on stdin while replacing both files in the install folder.
@@ -755,7 +760,7 @@ mod tests {
             &f.source,
         )
         .unwrap();
-        let image = f.install();
+        let image = f.store.install(&f.desktop, &f.source, protocol).unwrap();
         let mut child = Command::new(&image)
             .arg(".")
             .stdin(Stdio::piped())
@@ -776,7 +781,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             name,
-            format!("api-v{}-{:x}", TOOL_REVISION, Sha256::digest(b"new cli"))
+            format!(
+                "api-v{}-{:x}",
+                CONNECTOR_PROTOCOL,
+                Sha256::digest(b"new cli")
+            )
         );
         assert_ne!(next, image);
         assert_eq!(next, f.install());
@@ -793,7 +802,7 @@ mod tests {
                 &ProcessIdentity::for_pid(child.id()).unwrap()
             )
             .unwrap(),
-            TOOL_REVISION
+            protocol
         );
         assert!(resolve_at(&f.base, &image).is_err());
         let mut late = Command::new(&image)
@@ -839,7 +848,7 @@ mod tests {
         assert!(resolve_at(&f.base, &old).is_err());
         let new = f.install();
         assert!(resolve_at(&f.base, &new).is_ok());
-        assert!(!supported(TOOL_REVISION + 1));
+        assert!(!supported(CONNECTOR_PROTOCOL + 1));
         assert!(!supported(0));
         assert!(verify_at(&f.base, &f.desktop, &old).is_err());
         assert!(old.exists());
@@ -847,7 +856,7 @@ mod tests {
         assert_eq!(reg.pending_cleanup.len(), 1);
         assert!(f
             .store
-            .install(&f.desktop, &f.source, TOOL_REVISION + 1)
+            .install(&f.desktop, &f.source, CONNECTOR_PROTOCOL + 1)
             .is_err());
         assert_ne!(f.store.folder(&reg.current), dir);
         f.store.cleanup(&f.desktop, &new, |_| false).unwrap();
@@ -882,7 +891,7 @@ mod tests {
         assert!(verify_at(&f.base, &f.desktop, &image).is_ok());
         fs::write(&image, "unregistered").unwrap();
         let forged = Manifest {
-            revision: TOOL_REVISION,
+            revision: CONNECTOR_PROTOCOL,
             hash: digest(&pinned(&image).unwrap()).unwrap(),
         };
         fs::write(
@@ -893,7 +902,7 @@ mod tests {
         assert!(verify_at(&f.base, &f.desktop, &image).is_err());
         assert!(f
             .store
-            .install(&f.desktop, &f.source, TOOL_REVISION)
+            .install(&f.desktop, &f.source, CONNECTOR_PROTOCOL)
             .is_err());
         assert!(resolve_at(&f.base, &image).is_err());
         assert_eq!(fs::read(image).unwrap(), b"unregistered");
@@ -909,7 +918,7 @@ mod tests {
         fs::write(&image, "wrong bytes").unwrap();
         assert!(f
             .store
-            .install(&f.desktop, &f.source, TOOL_REVISION)
+            .install(&f.desktop, &f.source, CONNECTOR_PROTOCOL)
             .is_err());
         assert!(!f.store.record().exists());
     }
@@ -917,12 +926,12 @@ mod tests {
     #[test]
     fn same_api_migrates_plain_image_and_keeps_conflicting_profile() {
         let f = Fixture::new();
-        let dir = f.store.plain(TOOL_REVISION);
+        let dir = f.store.plain(CONNECTOR_PROTOCOL);
         fs::create_dir(&dir).unwrap();
         let old = dir.join("ne.exe");
         fs::write(&old, "plain").unwrap();
         let current = Manifest {
-            revision: TOOL_REVISION,
+            revision: CONNECTOR_PROTOCOL,
             hash: digest(&pinned(&old).unwrap()).unwrap(),
         };
         f.store
@@ -984,12 +993,12 @@ mod tests {
         let store = Store::open(&root, &f.desktop, true).unwrap();
         let image = if let Some(previous) = previous {
             // Reproduce the exact pre-hash v1 layout with a trusted older release.
-            let dir = store.plain(TOOL_REVISION);
+            let dir = store.plain(CONNECTOR_PROTOCOL);
             fs::create_dir(&dir).unwrap();
             let path = dir.join("ne.exe");
             fs::copy(previous, &path).unwrap();
             let current = Manifest {
-                revision: TOOL_REVISION,
+                revision: CONNECTOR_PROTOCOL,
                 hash: digest(&pinned(&path).unwrap()).unwrap(),
             };
             store.publish(&dir.join("manifest.json"), &current).unwrap();
@@ -1006,7 +1015,9 @@ mod tests {
                 .unwrap();
             path
         } else {
-            store.install(&f.desktop, &f.source, TOOL_REVISION).unwrap()
+            store
+                .install(&f.desktop, &f.source, CONNECTOR_PROTOCOL)
+                .unwrap()
         };
         use serde_json::{json, Value};
         use std::io::{BufRead, BufReader, Write};
@@ -1082,7 +1093,9 @@ mod tests {
                 fs::rename(&f.source, f.source.with_extension("old")).unwrap();
                 fs::write(&f.source, b"different CLI").unwrap();
             }
-            let next = store.install(&f.desktop, &f.source, TOOL_REVISION).unwrap();
+            let next = store
+                .install(&f.desktop, &f.source, CONNECTOR_PROTOCOL)
+                .unwrap();
             assert_ne!(next, image);
             store.cleanup(&f.desktop, &next, |_| false).unwrap();
             assert!(image.exists());
@@ -1094,7 +1107,7 @@ mod tests {
                     &ProcessIdentity::for_pid(pid).unwrap()
                 )
                 .unwrap(),
-                TOOL_REVISION
+                CONNECTOR_PROTOCOL
             );
             if previous.is_some() {
                 before = Some(description(rpc));
