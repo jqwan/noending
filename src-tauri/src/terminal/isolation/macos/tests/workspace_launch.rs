@@ -691,6 +691,10 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
         ),
         ("schedule", "【定时指令】\n\n本地验证"),
+        (
+            "work",
+            "【NoEnding 工作指令】\n\n核对原信与目标，保留 \"原文\"\n\n回执 123",
+        ),
     ] {
         let state = stage_at(
             home.root
@@ -720,15 +724,34 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 &id,
                 Some(&cwd),
                 None,
-                Some(prompt),
+                (case != "work").then_some(prompt),
             )
             .unwrap();
+        let mut reserve = || {
+            let Some(writer) =
+                crate::adapters::codex::inbox::Writer::detect(&host.codex, &id).unwrap()
+            else {
+                return false;
+            };
+            writer
+                .schedule_when_idle(&db, &stored.id, prompt, || Ok(()))
+                .unwrap()
+        };
+        if case == "work" {
+            db.write()
+                .execute(
+                    "UPDATE sessions SET source_kind='codex_rollout' WHERE id=?",
+                    [&stored.id],
+                )
+                .unwrap();
+        }
         check_codex_prompt(
             &host,
             &scope,
             &state,
             cmd,
             case,
+            (case == "work").then_some(&mut reserve),
             &[
                 "first-page-text",
                 "second-page-text",
@@ -810,7 +833,7 @@ fn installed_codex_starts_a_fresh_sibling_session() {
             let cmd = adapter_for(AgentTool::Codex)
                 .build_new_command(&install, &opts, Some(cwd))
                 .unwrap();
-            check_codex_prompt(&host, &scope, &state, cmd, key, &[&prompt]);
+            check_codex_prompt(&host, &scope, &state, cmd, key, None, &[&prompt]);
             Ok(json!({"binding":"pending","session_id":null}))
         })
         .unwrap();
@@ -823,6 +846,7 @@ fn check_codex_prompt(
     state: &NativeState,
     cmd: AgentToolCommand,
     case: &str,
+    mut queue: Option<&mut dyn FnMut() -> bool>,
     expected: &[&str],
 ) {
     let prompt = *expected.last().unwrap();
@@ -898,6 +922,9 @@ fn check_codex_prompt(
                 let _ = writer.write_all(b"\x1b[1;1R");
             }
             screen.extend(chunk);
+        }
+        if queue.as_mut().is_some_and(|submit| submit()) {
+            queue = None;
         }
         if let Ok((mut socket, _)) = listener.accept() {
             socket

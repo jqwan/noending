@@ -88,7 +88,11 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
             dispatch::finish(db, &d.id, "uncertain", "写入结果不明，禁止自动重发")?
         }
         Ok(None) | Err(AppError::TerminalAwaitingIdentity) | Err(AppError::SessionOccupied(_)) => {
-            return dispatch::waiting(db, &d.id, "等待原会话空闲、身份就绪且无草稿")
+            let registry = app.state::<TerminalRegistry>();
+            return match registry.work_pause(&d.target_session_id) {
+                Some(reason) => dispatch::waiting(db, &d.id, reason),
+                None => dispatch::await_readiness(db, &d.id),
+            };
         }
         Err(AppError::DirectoryConfirmationRequired) => {
             return dispatch::waiting(db, &d.id, "等待用户确认目录")
@@ -137,6 +141,10 @@ fn deliver(
     dispatch::claim(db, d, true)?;
     // No instruction on argv. The next pass waits for native readiness and
     // rechecks the same session binding, management, draft and authorization.
-    resume_in_background(app, session, None)?;
+    let _id = resume_in_background(app, session, None)?;
+    #[cfg(target_os = "macos")]
+    if d.tool == "codex" {
+        registry.record_work_resume(&_id, &d.id);
+    }
     Ok(Some("原会话已启动"))
 }

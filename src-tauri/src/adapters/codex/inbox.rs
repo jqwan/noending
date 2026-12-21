@@ -141,7 +141,7 @@ impl Writer {
         session: &str,
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        self.queue_when_idle(db, session, None, still_eligible, || Ok(()))
+        self.queue_when_idle(db, session, None, still_eligible, || Ok(()), || Ok(true))
     }
 
     pub(crate) fn schedule_when_idle(
@@ -151,16 +151,17 @@ impl Writer {
         prompt: &str,
         claim: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
-        self.queue_when_idle(db, session, Some(prompt), || true, claim)
+        self.queue_when_idle(db, session, Some(prompt), || true, claim, || Ok(true))
     }
 
-    fn queue_when_idle(
+    pub(crate) fn queue_when_idle(
         &self,
         db: &Db,
         session: &str,
         prompt: Option<&str>,
         still_eligible: impl FnOnce() -> bool,
         claim: impl FnOnce() -> Result<()>,
+        before_queue: impl FnOnce() -> Result<bool>,
     ) -> Result<bool> {
         let path = self.current_source(db, session)?;
         let source = StableFile::open(&path)?;
@@ -208,6 +209,9 @@ impl Writer {
                 || source.validate().is_err()
                 || !held(&self.root, self.thread)?)
         {
+            return Ok(false);
+        }
+        if !before_queue()? {
             return Ok(false);
         }
         #[cfg(windows)]

@@ -784,10 +784,20 @@ impl TerminalRegistry {
             {
                 record.started_turns += 1;
             }
-            let activity_changed = event
-                .activity
-                .as_ref()
-                .is_some_and(|signal| record.summary.activity.apply(signal));
+            // A delayed Pi startup callback must not overwrite a live turn,
+            // a prompt, or a later session binding.
+            let activity_changed = event.activity.as_ref().is_some_and(|signal| {
+                if record.summary.agent == AgentTool::Pi
+                    && signal.state == activity::ActivityState::Idle
+                    && (event.source.as_deref() != Some("startup")
+                        || record.started_turns != 0
+                        || record.summary.activity.state != activity::ActivityState::Unknown
+                        || !record.observed_inputs.is_empty())
+                {
+                    return false;
+                }
+                record.summary.activity.apply(signal)
+            });
             if activity_changed
                 && event
                     .activity
@@ -3815,6 +3825,41 @@ mod tests {
     }
 
     const EXPECTED_MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
+
+    #[test]
+    fn pi_late_startup_cannot_clear_a_live_turn_or_rebind() {
+        use activity::{ActivitySignal, ActivityState::*};
+        let registry = registry();
+        let db = binding_db();
+        let session = ingested_native(&db, AgentTool::Pi, "original");
+        let id = identity_terminal(
+            &registry,
+            AgentTool::Pi,
+            Some("original"),
+            Some(&session.id),
+        );
+        let mut event = native_event("original");
+        event.source = Some("agent_start".into());
+        event.activity = Some(ActivitySignal {
+            state: Working,
+            starts_turn: true,
+            turn_id: None,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        event.source = Some("startup".into());
+        event.activity = Some(ActivitySignal {
+            state: Idle,
+            starts_turn: false,
+            turn_id: None,
+        });
+        registry.report_native_identity(&db, &id, &event);
+        event.native_id = "late".into();
+        registry.report_native_identity(&db, &id, &event);
+        assert_eq!(
+            registry.for_session(&session.id).unwrap().activity.state,
+            Working
+        );
+    }
 
     #[test]
     fn dispatch_requires_verified_idle_and_no_draft_and_only_submits_once() {

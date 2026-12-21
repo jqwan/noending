@@ -334,6 +334,27 @@ pub(crate) fn waiting(db: &Db, id: &str, reason: &str) -> Result<bool> {
     Ok(db.write().execute("UPDATE dispatches SET reason=?2,updated_at=?3 WHERE id=?1 AND active=1 AND delivery='queued' AND attempted_at IS NULL AND reason<>?2",params![id,reason,now()])?==1)
 }
 
+// Measure one continuous wait at the head of this destination. Neither
+// time spent behind another order nor a known busy turn consumes this window.
+// Expiry only stops an unattempted order. It never grants permission to send.
+pub(crate) fn await_readiness(db: &Db, id: &str) -> Result<bool> {
+    const WAIT: &str = "等待原终端确认就绪，60 秒内未确认将停止。请检查登录、目录信任和插件";
+    if waiting(db, id, WAIT)? {
+        return Ok(true);
+    }
+    db.tx(|c| {
+        transitions(
+            c,
+            "UPDATE dispatches SET delivery='failed',active=0,updated_at=?3,
+ reason='未发送，无法确认原终端就绪。请检查登录、目录信任和插件，在原会话完成一轮对话后重新派发',
+ proof='连续 60 秒未能确认首发条件，未写入'
+ WHERE id=?1 AND reason=?2 AND active=1 AND delivery='queued' AND attempted_at IS NULL
+ AND julianday(updated_at)<=julianday(?3,'-60 seconds') RETURNING id",
+            params![id, WAIT, now()],
+        )
+    })
+}
+
 fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
     let (task, item, state, feedback): (String, String, String, String) = c.query_row(
         "SELECT task_id,item_id,delivery,feedback FROM dispatches WHERE id=?",
@@ -392,14 +413,34 @@ pub(crate) fn recover(db: &Db) -> Result<()> {
 // Do not infer receipt from process startup or an unrelated turn. Match the
 // complete native user input including this order's unique reply address.
 pub(crate) fn confirm(db: &Db) -> Result<bool> {
-    db.tx(|c| transitions(c,"UPDATE dispatches SET
- delivery=CASE WHEN active=0 AND verified_stop='' THEN delivery ELSE 'delivered' END,
- updated_at=?1,confirmed_at=?1,
- proof='原会话转录确认完整工作指令',reason=CASE WHEN active=0 THEN reason ELSE '' END WHERE attempted_at IS NOT NULL AND confirmed_at IS NULL AND delivery IN ('queued','uncertain')
- AND EXISTS(SELECT 1 FROM session_messages m JOIN sessions s ON s.id=m.session_id
- WHERE m.session_id=dispatches.target_session_id AND m.sequence>dispatches.frontier AND m.role='user'
- AND s.agent_tool=dispatches.tool AND s.root_native_session_id=dispatches.native_id
- AND replace(replace(m.content,char(13)||char(10),char(10)),char(13),char(10))=dispatches.instruction) RETURNING id",[now()]))
+    db.tx(|c| {
+        let ts = now();
+        let confirmed = transitions(
+            c,
+            "UPDATE dispatches SET
+                delivery=CASE WHEN active=0 AND verified_stop='' THEN delivery ELSE 'delivered' END,
+                updated_at=?1,confirmed_at=?1,proof='原会话转录确认完整工作指令',
+                reason=CASE WHEN active=0 THEN reason ELSE '' END
+             WHERE attempted_at IS NOT NULL AND confirmed_at IS NULL AND delivery IN ('queued','uncertain')
+             AND EXISTS(SELECT 1 FROM session_messages m JOIN sessions s ON s.id=m.session_id
+                 WHERE m.session_id=dispatches.target_session_id AND m.sequence>dispatches.frontier
+                 AND m.role='user' AND s.agent_tool=dispatches.tool AND s.root_native_session_id=dispatches.native_id
+                 AND replace(replace(m.content,char(13)||char(10),char(10)),char(13),char(10))=dispatches.instruction)
+             RETURNING id",
+            [&ts],
+        )?;
+        // A queue receipt is not delivery evidence. Keep the original claim and
+        // allow late transcript/reply confirmation, never a second automatic send.
+        let expired = transitions(
+            c,
+            "UPDATE dispatches SET delivery='uncertain',updated_at=?1,
+                reason='已提交但 2 分钟内未收到原生记录或回信，请检查原会话，禁止自动重发'
+             WHERE active=1 AND delivery='queued' AND attempted_at IS NOT NULL AND confirmed_at IS NULL
+             AND julianday(updated_at)<=julianday(?1,'-120 seconds') RETURNING id",
+            [&ts],
+        )?;
+        Ok(confirmed || expired)
+    })
 }
 
 // Only local mailbox_reply can reach this hook. Keep a successfully written
@@ -686,6 +727,49 @@ pub(crate) mod tests {
         end(&db, &d.id);
         assert!(claim(&db, &d, false).is_err());
         assert_eq!(state(&db, &d.id).0, "revoked");
+    }
+
+    #[test]
+    fn dispatch_readiness_timeout_never_grants_input_or_retries_a_receipt() {
+        let (_dir, db, a) = fixture();
+        create(&db, &a).unwrap();
+        let d = next(&db).unwrap().unwrap();
+        claim(&db, &d, true).unwrap();
+        let age = |id: &str| {
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET updated_at='2020-01-01T00:00:00Z' WHERE id=?",
+                    [id],
+                )
+                .unwrap();
+        };
+        assert!(await_readiness(&db, &d.id).unwrap());
+        assert!(!await_readiness(&db, &d.id).unwrap());
+        assert!(waiting(&db, &d.id, "忙碌").unwrap());
+        age(&d.id);
+        assert!(await_readiness(&db, &d.id).unwrap());
+        assert_eq!(state(&db, &d.id).0, "queued");
+        age(&d.id);
+        assert!(await_readiness(&db, &d.id).unwrap());
+        assert_eq!(state(&db, &d.id).0, "failed");
+        assert!(claim(&db, &d, false).is_err());
+        assert!(next(&db).unwrap().is_none());
+
+        create(&db, &a).unwrap();
+        let d = next(&db).unwrap().unwrap();
+        claim(&db, &d, false).unwrap();
+        finish(&db, &d.id, "queued", "native queue").unwrap();
+        assert!(!confirm(&db).unwrap());
+        age(&d.id);
+        assert!(!await_readiness(&db, &d.id).unwrap());
+        assert!(confirm(&db).unwrap());
+        assert_eq!(state(&db, &d.id).0, "uncertain");
+        assert!(next(&db).unwrap().is_none());
+        assert!(create(&db, &a).is_err());
+        db.write().execute("INSERT INTO session_messages(id,session_id,sequence,source_identity_hash,role,content)
+ SELECT ?1,'x',coalesce(max(sequence),0)+1,?1,'user',?2 FROM session_messages",params![new_id(),d.instruction]).unwrap();
+        assert!(confirm(&db).unwrap());
+        assert_eq!(state(&db, &d.id).0, "delivered");
     }
 
     #[test]

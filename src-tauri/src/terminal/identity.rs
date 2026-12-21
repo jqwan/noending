@@ -281,7 +281,10 @@ fn prepare_with_hooks(
         }
         AgentTool::Pi => {
             let extension = bridge.resource_dir.join("identity-extension.mjs");
-            let script = pi_extension(address, &token, terminal_id)?;
+            // Pi starts its interactive runtime before consuming an argv prompt.
+            // Never signal an empty first turn while that prompt is pending.
+            let empty_start = !command.args.iter().any(|arg| arg == "--");
+            let script = pi_extension(address, &token, terminal_id, empty_start)?;
             write_private(&extension, script.as_bytes())?;
             vec![
                 "--extension".into(),
@@ -514,7 +517,12 @@ fn windows_hook_command(
     ))
 }
 
-fn pi_extension(address: SocketAddr, token: &str, terminal_id: &str) -> Result<String> {
+fn pi_extension(
+    address: SocketAddr,
+    token: &str,
+    terminal_id: &str,
+    empty_start: bool,
+) -> Result<String> {
     let hint = serde_json::to_string(super::notifications::MAIL_CONTEXT)?;
     let settings = serde_json::json!({
         "host": address.ip().to_string(),
@@ -566,7 +574,19 @@ export default function(pi) {{
     copy.splice(notice.index, 0, notice.item);
     return {{messages: copy}};
   }});
-  pi.on("session_start", (event, ctx) => {{ notice = undefined; return report(event.reason, ctx); }});
+  pi.on("session_start", (event, ctx) => {{
+    notice = undefined;
+    // A lifecycle ID alone says nothing about whether the editor can accept input.
+    // Older extension APIs still report identity, without claiming readiness.
+    let ready = false;
+    try {{
+      ready = {empty_start} && event.reason === "startup" && turn === 0
+        && ctx.mode === "tui" && ctx.hasUI === true && ctx.isIdle() === true
+        && ctx.hasPendingMessages() === false && ctx.ui.getEditorText() === ""
+        && !!ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model) === true;
+    }} catch {{ /* Keep the identity hook usable on unsupported versions. */ }}
+    return report(event.reason, ctx, ready ? {{state:"idle"}} : null);
+  }});
   pi.on("agent_start", (_event, ctx) => {{
     failed = false;
     notice = undefined;
@@ -1486,6 +1506,58 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
 
     /// Node is a prerequisite (also used by the app frontend and installed in CI).
     /// Execute the generated extension against the real authenticated listener.
+    #[test]
+    fn pi_startup_requires_native_editor_and_provider_readiness() {
+        for initial_prompt in [false, true] {
+            let mut cmd = command();
+            if !initial_prompt {
+                cmd.args.clear();
+            }
+            let prepared = prepare(&cmd, AgentTool::Pi, "terminal").unwrap().unwrap();
+            let (tx, rx) = mpsc::channel();
+            prepared
+                .bridge
+                .activate(Arc::new(move |event| tx.send(event).unwrap()));
+            let script = r#"
+const {pathToFileURL} = await import('node:url');
+const {default: extension} = await import(pathToFileURL(process.argv[1]).href);
+const handlers = new Map();
+extension({on(name, handler) { handlers.set(name, handler); }});
+const ready = {
+  sessionManager:{getSessionId:()=>"native",getCwd:()=>"/fixture",getSessionFile:()=>null},
+  mode:"tui",hasUI:true,isIdle:()=>true,hasPendingMessages:()=>false,ui:{getEditorText:()=>""},
+  model:{},modelRegistry:{hasConfiguredAuth:()=>true}
+};
+const start = (overrides,reason="startup") => handlers.get("session_start")({reason},{...ready,...overrides});
+await start({}, "resume");
+for (const overrides of [
+  {mode:"rpc"}, {hasUI:false}, {isIdle:()=>false}, {hasPendingMessages:()=>true},
+  {ui:{getEditorText:()=>" "}}, {ui:{}}, {model:null}, {modelRegistry:{hasConfiguredAuth:()=>false}},
+  {hasPendingMessages:undefined}, {}
+]) await start(overrides);
+"#;
+            let output = std::process::Command::new("node")
+                .args(["--input-type=module", "--eval", script])
+                .arg(&prepared.command.args[1])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for i in 0..11 {
+                let event = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                assert_eq!(event.native_id, "native");
+                assert_eq!(
+                    event.activity.map(|s| s.state),
+                    (i == 10 && !initial_prompt).then_some(ActivityState::Idle),
+                    "case {i}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn pi_extension_activity_roundtrips_without_stalling_or_premature_completion() {
         use std::process::{Command, Stdio};
