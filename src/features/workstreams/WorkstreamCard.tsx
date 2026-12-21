@@ -1,3 +1,5 @@
+import TaskProgress from "./TaskProgress";
+import { attention } from "../../taskLabels";
 import { taskDate } from "../../taskDate";
 import { priorityLabels, taskStatus } from "./taskSpace";
 import Icon from "../../components/Icon";
@@ -5,24 +7,22 @@ import { timeAgo } from "../../components/common";
 import type { Route } from "../../app/routes";
 import { type WorkstreamCardData } from "../../types";
 
-export function TaskStats({ card }: { card: WorkstreamCardData }) {
-  const n = card.counts;
+export function TaskStats({ card, detail, compact }: { card: WorkstreamCardData; detail?: boolean; compact?: boolean }) {
+  const flags = attention(card.counts);
   return <>
-    <span>{card.owner_name || (card.owner_agent_id ? card.owner_agent_id : "无负责人")}</span>
+    <span>{card.owner_name || card.owner_agent_id?.slice(0, 8) || "无负责人"}</span>
     {card.owner_agent_id && card.needs_takeover && <span className="flow-warn">需要接续</span>}
-    {!!card.pending_count && <span>{card.pending_count} 轮待处理</span>}
     {card.status && <span>{taskStatus[card.status]}</span>}
     {card.priority && card.priority !== "normal" && <span className={card.priority === "urgent" ? "flow-urgent" : ""}>{priorityLabels[card.priority]}优先级</span>}
-    {n && n.total > 0 && <span title="已完成事项"><Icon name="tasksExpanded" />{n.completed}/{n.total}</span>}
-    {!!n?.blocked && <span className="flow-warn">{n.blocked} 受阻</span>}
-    {!!n?.review && <span>{n.review} 待验收</span>}
-    {card.due_at && <span title={taskDate(card.due_at)}><Icon name="clock" />{taskDate(card.due_at)} 截止</span>}
+    {!compact && card.due_at && <span title={taskDate(card.due_at)}><Icon name="clock" />{taskDate(card.due_at)} 截止</span>}
+    {!detail && !compact && flags.map(label => <span key={label} className="task-state" data-state={label}>{label}</span>)}
   </>;
 }
 
-/** 卡片概览：优先展示实际进展。 */
 export function cardSummaryLine(card: WorkstreamCardData): string {
-  return [card.blocker,card.progress,card.next_step].filter(Boolean).join(" · ") || card.conclusion || card.goal || card.description || "";
+  if (card.conclusion) return card.conclusion;
+  if (card.counts?.blocked && card.blocker) return "受阻 · " + card.blocker;
+  return (card.next_step && "下一步 · " + card.next_step) || card.progress || card.goal || card.description || "";
 }
 
 /**
@@ -41,6 +41,7 @@ export default function WorkstreamCard({ card, mode, navigate, onArchive, onRest
   const openDetail = () => navigate({ view: "workstream", workstreamId: card.id, initialTitle: card.title });
 
   const body = cardSummaryLine(card);
+  const flags = attention(card.counts);
   const archived = card.visibility === "archived";
 
   return (
@@ -55,13 +56,16 @@ export default function WorkstreamCard({ card, mode, navigate, onArchive, onRest
           </button>
         </h3>
         <div className="ws-card-side">
-          {archived && <span className="badge">已归档</span>}
+          {archived ? <span className="badge">已归档</span> : flags.length > 0 &&
+            <span className="task-state" data-state={flags[0]} title={flags.join("、")}>
+              {flags[0]}{flags.length > 1 && " +" + (flags.length - 1)}
+            </span>}
         </div>
       </header>
 
       <div className="ws-card-body">
         <div className="board-stats flow-card-stats">
-          <TaskStats card={card} />
+          <TaskStats card={card} compact />
           {card.projects.length > 0 && (
             <span
               className="task-project"
@@ -73,12 +77,13 @@ export default function WorkstreamCard({ card, mode, navigate, onArchive, onRest
             </span>
           )}
         </div>
+        <TaskProgress counts={card.counts} />
         {body && <p className="ws-card-desc" title={body}>{body}</p>}
       </div>
 
       <footer className="ws-card-meta">
         <span className="muted small">
-          {timeAgo(card.last_activity_at ?? card.updated_at)}
+          {card.due_at && !archived ? taskDate(card.due_at) + " 截止" : timeAgo(card.last_activity_at ?? card.updated_at)}
         </span>
         <div className="ws-card-actions" onClick={(e) => e.stopPropagation()}>
           <button className="btn small ghost icon-button" disabled={busy}

@@ -382,6 +382,29 @@ p.ws-card-body.muted { color: var(--text-muted); }
   white-space: nowrap;
   border-width: 0;
 }
+.task-completion {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--space-md);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+.task-completion progress {
+  flex: 1;
+  min-width: 0;
+  height: var(--space-xs);
+  border: 0;
+  appearance: none;
+  background: var(--border-subtle);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+.task-completion progress::-webkit-progress-bar { background: var(--border-subtle); }
+.task-completion progress::-webkit-progress-value { background: var(--success); }
+.task-completion progress::-moz-progress-bar { background: var(--success); }
 .task-card.full { min-height: 132px; }
 .card-title-link {
   display: inline-flex;

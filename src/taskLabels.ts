@@ -40,3 +40,49 @@ export function itemRank(item:{status?:string}) {
   return item.status==="blocked" ? 0 : item.status==="review" ? 1 :
     item.status==="completed" || item.status==="cancelled" ? 3 : 2;
 }
+
+export type AttentionCounts = {
+  blocked?: number; review?: number; checks?: number; replies?: number; reconciliation?: number;
+};
+
+export function attention(counts?: AttentionCounts) {
+  return [
+    counts?.checks && "待核实",
+    counts?.reconciliation && "回信待核对",
+    counts?.blocked && "受阻",
+    counts?.review && "待验收",
+    counts?.replies && "有回信",
+  ].filter((label): label is string => !!label);
+}
+
+export function requiresCheck(d: DispatchState) {
+  return needsStopCheck(d) || (d.delivery === "uncertain" && !stopVerified(d));
+}
+
+type Round = DispatchState & { id: string; item_id: string; round: number };
+type Item = { id: string; status?: keyof typeof itemStatus };
+
+// One row per item, even if more than one round needs attention.
+export function itemRows<I extends Item, D extends Round>(
+  items: I[], rounds: D[] = [], pending: { dispatch_id: string }[] = [],
+) {
+  const unmatched = new Set(pending.map(r => r.dispatch_id));
+  const byItem = new Map<string, D[]>();
+  for (const round of rounds) {
+    const list = byItem.get(round.item_id);
+    if (list) list.push(round);
+    else byItem.set(round.item_id, [round]);
+  }
+  return items.map(item => {
+    const history = (byItem.get(item.id) ?? []).sort((a,b) => b.round - a.round);
+    const active = history.find(d => d.active);
+    const check = history.find(requiresCheck);
+    const unlinked = history.find(d => unmatched.has(d.id));
+    const replied = active?.feedback === "replied";
+    const flags = attention({
+      checks: Number(!!check), reconciliation: Number(!!unlinked), replies: Number(replied),
+      blocked: Number(item.status === "blocked"), review: Number(item.status === "review"),
+    });
+    return { item, history, active, check, unlinked, replied, flags };
+  }).sort((a,b) => Number(!!b.flags.length) - Number(!!a.flags.length) || itemRank(a.item) - itemRank(b.item));
+}

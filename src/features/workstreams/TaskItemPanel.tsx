@@ -1,0 +1,85 @@
+import type { Route } from "../../app/routes";
+import MailId from "../../components/MailId";
+import { taskDate } from "../../taskDate";
+import { dispatchStatus, itemStatus, reviewText, stopVerified } from "../../taskLabels";
+import type { Intent } from "./TaskAction";
+import { unresolved, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
+
+type Navigate = (route: Route) => void;
+
+function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:Navigate; focused:boolean}) {
+  const check = d.delivery==="uncertain" && !stopVerified(d);
+  const project = task.projects.find(p => p.id===d.project_id);
+  return <li tabIndex={focused ? -1 : undefined} data-round={d.id}>
+    <div className="flow-meta"><b>第 {d.round} 轮</b><span>{dispatchStatus(d)}</span>
+      {!unresolved(d) && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
+    <div className="flow-wrap small muted" title={d.target_session_id}>{project?.name || d.project_id || "本工作区"} · {d.target_session_id.slice(0,8)}</div>
+    {d.confirmed_at && <time>确认投递 · {taskDate(d.confirmed_at)}</time>}
+    {d.verified_stop && <div className="flow-wrap">核实依据 · {d.verified_stop}</div>}
+    {d.reason && <div className="flow-wrap">{d.reason}</div>}
+    {check ? <strong className="flow-warn">送达情况不明，请核实原会话，勿重复发送。</strong>
+      : !d.active ? null : d.delivery==="failed" || d.delivery==="revoked" ? <span>请由负责会话核实后重新调度</span>
+      : d.feedback==="none" && <span>继续等待，尚未收到反馈</span>}
+    {d.delivery === "delivered" && !stopVerified(d) &&
+      <span className="flow-warn">改派前须由负责会话核实原执行已停止，收到回信也需核实。</span>}
+    <button className="btn small" onClick={() => navigate({view:"session",sessionId:d.target_session_id})}>核实原会话</button>
+    <details><summary>指令与投递记录</summary>
+      <div className="flow-wrap">来源 · {d.sender_session_id}</div>
+      <div className="flow-wrap">目标 · {d.target_session_id}</div>
+      {d.message_id && <MailId id={d.message_id} label="原信 ID"/>}
+      <div className="flow-wrap">{[d.instruction,d.proof,d.id].filter(Boolean).join("\n")}</div>
+    </details>
+    {task.reconcile_pending?.filter(r => r.dispatch_id === d.id).map(r =>
+      <div className="flow-meta" key={r.message_id}>
+        <strong className="flow-warn">回信待核对</strong><time>{taskDate(r.created_at)}</time>
+        <MailId id={r.message_id} label="回信 ID" />
+      </div>)}
+    {d.replies?.map(r => <details key={r.message_id}>
+      <summary>{r.late ? "迟到回复" : "原信回复"} · {taskDate(r.created_at)} · {r.body?.slice(0,64)}</summary>
+      <div className="flow-wrap">{r.body}</div><MailId id={r.message_id} label="回信 ID"/>
+    </details>)}
+  </li>;
+}
+
+export default function TaskItemPanel({ item, rounds, task, navigate, focused, act }: {
+  item: FlowItem; rounds: Dispatch[]; task: Overview; navigate: Navigate; focused?: string;
+  act?: (intent: Intent) => void;
+}) {
+  const current = rounds[0];
+  const replies = current?.replies?.filter(r => !r.late) ?? [];
+  const latest = replies[replies.length - 1];
+  const review = item.status === "review";
+  const reopen = item.status === "completed" || item.status === "cancelled";
+  const fields = [
+    ["受阻原因", item.blocker], ["下一步", item.next_step], ["当前进展", item.progress],
+    ["验收要求", item.criteria || task.criteria], ["成果版本", item.result_version], ["证据", item.evidence],
+    ["验收记录", reviewText(item.review)], ["工作内容", item.description],
+  ];
+  return <>
+    <div className="task-inspector flow-fields" role="region" aria-label="事项详情" tabIndex={-1}>
+      <div className="flow-meta">
+        <span className="task-state" data-state={itemStatus[item.status]}>{itemStatus[item.status]}</span>
+        {current && <span>最近调度 · 第 {current.round} 轮</span>}
+      </div>
+      <h3 className="flow-wrap">{item.title}</h3>
+      {latest && <div className="task-latest">
+        <div className="flow-meta"><b>最新回信</b><time>{taskDate(latest.created_at)}</time></div>
+        <div className="flow-wrap">{latest.body}</div>
+        {latest.body && latest.body.length > 100 && <span className="small muted">完整内容见下方原信回复</span>}
+      </div>}
+      {fields.map(([label, value]) => value && <div key={label} className="flow-wrap">
+        <div className="muted small">{label}</div>{value}
+      </div>)}
+      {act && <button className={review ? "btn primary" : "btn"} onClick={() =>
+        act({ type: review ? "review" : "edit", task, item })}>
+        {review ? "验收成果" : reopen ? "重新打开事项" : "更新事项"}
+      </button>}
+    </div>
+    <div className="task-rounds">
+      <b>调度与反馈（{rounds.length}）</b>
+      <ul className="flow-log">{rounds.map(d => <Round key={d.id} d={d} task={task} navigate={navigate}
+        focused={d.id === focused} />)}</ul>
+      {!rounds.length && <div className="detail-empty">暂无调度记录</div>}
+    </div>
+  </>;
+}

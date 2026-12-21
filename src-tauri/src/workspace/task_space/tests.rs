@@ -527,6 +527,8 @@ fn changed_scope_keeps_delivery_but_invalidates_feedback_until_verified_stop() {
         assert_eq!(t["pending_count"], 1);
         let stale = change != "priority";
         assert_eq!(r["active"], !stale);
+        assert_eq!(t["counts"]["checks"], if stale { 1 } else { 0 });
+        assert_eq!(t["counts"]["replies"], if stale { 0 } else { 1 });
         assert_eq!(r["feedback"], if stale { "superseded" } else { "replied" });
         assert_eq!(r["replies"][0]["late"], stale);
         a["version"] = version.into();
@@ -553,6 +555,19 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
             .unwrap();
     let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
     assert_eq!(task(&lead)["reconcile_pending"][0]["message_id"], reply.id);
+    let desktop_counts = || {
+        let board = read(&f.db, None, "task_list", &json!({})).unwrap();
+        let row = board["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        row["counts"].clone()
+    };
+    assert_eq!(desktop_counts()["reconciliation"], 1);
+    assert_eq!(desktop_counts()["replies"], 0);
+    assert!(task(&lead)["counts"].get("reconciliation").is_none());
     for who in [&*lead, &*peer, "technical"] {
         let t = task(who);
         assert!(!t.to_string().contains("private-feedback"));
@@ -580,6 +595,8 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
     }
     let t = task(&lead);
     assert_eq!(t["reconcile_pending"], json!([]));
+    assert_eq!(desktop_counts()["reconciliation"], 0);
+    assert_eq!(desktop_counts()["replies"], 1);
     assert_eq!(t["dispatches"][0]["feedback"], "replied");
     assert_eq!(t["dispatches"][0]["replies"].as_array().unwrap().len(), 1);
     assert!(!t.to_string().contains(&reply.id));

@@ -421,3 +421,14 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.mobile-task-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.mobile-task-title span { flex: none; max-width: 48%; text-align: end; color: var(--text-secondary); font-size: var(--font-size-sm); }
+.mobile-task-item summary { padding-block: var(--space-sm); color: var(--accent); cursor: pointer; }
+.mobile-task-item + .mobile-task-item { border-top: 1px solid var(--border-subtle); }
+.mobile-task-filters > button { white-space: nowrap; }

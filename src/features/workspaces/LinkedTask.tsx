@@ -1,4 +1,5 @@
-import {needsStopCheck,itemRank,reviewText,dispatchStatus} from "../../taskLabels";
+import TaskProgress from "../workstreams/TaskProgress";
+import {needsStopCheck,itemRows,reviewText,dispatchStatus} from "../../taskLabels";
 import { useState } from "react";
 import { Field } from "../../components/common";
 import { DetailLayout } from "../../components/DetailLayout";
@@ -20,12 +21,12 @@ function Document({ api, id, doc, onError }: Read & { id: string; doc: NonNullab
     : <DetailLoading>正在读取文档…</DetailLoading>;
 }
 
-function Item({ item, rounds }: { rounds: TaskDetail["dispatches"]; item: TaskDetail["items"][number] }) {
+function Item({ item, rounds, flags }: { flags: string[]; rounds: TaskDetail["dispatches"]; item: TaskDetail["items"][number] }) {
   const stage = itemStatus[item.status as keyof typeof itemStatus];
   return <DetailSection sectionId={"item-" + item.id} variant="row" label={item.title} defaultExpanded={false}
     title={<span>{item.title}</span>}
     status={rounds?.some(needsStopCheck) && <span className="flow-warn">请核实原执行已停止后再改派。</span>}
-    actions={<span className="small muted">{[stage,item.blocker || item.next_step].filter(Boolean).join(" · ")}</span>}>
+    actions={<span className="small muted">{[...new Set([...flags, stage, item.blocker || item.next_step])].filter(Boolean).join(" · ")}</span>}>
     <DetailContent label="事项详情" className="linked-prose">
       {item.description}
       {rounds?.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
@@ -45,7 +46,9 @@ export default function LinkedTask({ task, source, api, onError, open }: Read & 
   const { data, error } = useRead(() => api.task(task.id), (Date.parse(task.updated_at ?? "") || 0) + revision, onError);
   const projects = source.projects.filter(p => task.project_ids?.includes(p.id));
   const counts = data?.counts;
-  const filtered = data?.items.filter(i => !filter || i.status === filter).sort((a,b)=>itemRank(a)-itemRank(b));
+  const rows = itemRows(data?.items ?? [], data?.dispatches);
+  const focused = rows.filter(row => row.flags.length);
+  const filtered = filter === "attention" ? focused : rows.filter(row => !filter || row.item.status === filter);
   const flow = data ?? task;
   return <DetailLayout panel={<>
     <DetailSection sectionId="properties" label="任务信息" title={<><Icon name="info" />任务信息</>}>
@@ -67,6 +70,7 @@ export default function LinkedTask({ task, source, api, onError, open }: Read & 
     <DetailIdentifiers><Field label="任务 ID" copyValue={task.id}>{task.id}</Field></DetailIdentifiers>
   </>}>
     <div className="flow-meta">{flow.owner_name || "无负责人"} · {flow.status && taskStatus[flow.status]}</div>
+    <TaskProgress counts={flow.counts} />
     {flow.goal && <b className="flow-wrap">{flow.goal}</b>}
     {flow.conclusion && <div className="flow-wrap">交付结论 · {flow.conclusion}</div>}
     <DetailSection defaultExpanded={false} sectionId="description" label="任务描述" title={<><Icon name="info" />任务描述</>}>
@@ -78,12 +82,12 @@ export default function LinkedTask({ task, source, api, onError, open }: Read & 
     {error ? <Notice>{error} <button className="btn small" onClick={() => setRevision(n => n+1)}>重试</button></Notice> :
       !data ? <DetailLoading>正在读取任务…</DetailLoading> : <>
         <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasks" />任务事项</>}
-          actions={counts && <div className="settings-seg" role="group" aria-label="筛选事项">
-            {([["", "全部", counts.total], ["blocked", "受阻", counts.blocked], ["review", "待验收", counts.review]] as const)
+          actions={counts && <div className="settings-seg task-linked-filters" role="group" aria-label="筛选事项">
+            {([["", "全部", counts.total], ["attention", "需关注", focused.length], ["blocked", "受阻", counts.blocked], ["review", "待验收", counts.review]] as const)
               .map(([key, label, count]) => <button key={key} className={key === filter ? "on" : ""} aria-pressed={key === filter}
                 onClick={() => setFilter(key)}>{label} {count}</button>)}
           </div>}>
-          {filtered?.map(item => <Item key={item.id} item={item} rounds={data.dispatches?.filter(d=>d.item_id===item.id)} />)}
+          {filtered.map(({item,history,flags}) => <Item key={item.id} item={item} flags={flags} rounds={history} />)}
           {!filtered?.length && <p className="detail-empty">{filter ? "没有符合条件的事项" : "暂无事项"}</p>}
         </DetailSection>
         {api.taskDocument && !!data.documents?.length && <DetailSection sectionId="documents" label="共享文档"

@@ -1,3 +1,5 @@
+import TaskProgress from "./TaskProgress";
+import { attention } from "../../taskLabels";
 import { DeviceMark } from "../workspaces/linked";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
@@ -34,6 +36,7 @@ type BoardProps = {
 
 export default function WorkstreamsView({ navigate, action, scope, actionSeq }: BoardProps) {
   const { cards, refresh, loadError } = useWorkstreamCards();
+  const [onlyAttention, setOnlyAttention] = useViewState("tasks.attention", false);
   const [query, setQuery] = useViewState("workstreams.query", "");
   const [sort, setSort] = useViewPreference<SortKey>("workstreams.sort", "recent", preferenceValues("recent", "created", "name"));
   const [owner,setOwner] = useViewState("tasks.owner","all");
@@ -68,7 +71,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const owners = new Map<string,string>();
   for (const task of cards ?? []) if (task.owner_agent_id) owners.set(task.owner_agent_id, task.owner_name || task.owner_agent_id);
   for (const item of directory) if (item.task?.owner_agent_id) owners.set(JSON.stringify([item.route.origin,item.task.owner_agent_id]), (item.task.owner_name || item.task.owner_agent_id)+" · "+item.name);
-  const filtersActive = owner !== "all" ||
+  const filtersActive = (!archivedMode && onlyAttention) || owner !== "all" ||
     query.trim() !== "" || status !== "all" || projectId !== "all";
 
   const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
@@ -85,7 +88,9 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     return candidates
       .filter((c) => !search.ids || search.ids.has(c.id));
   }, [candidates, search]);
-  const rows = boardRows(list, linked, sort);
+  const allRows = boardRows(list, linked, sort);
+  const focused = allRows.filter(row => attention("route" in row ? row.task?.counts : row.counts).length > 0);
+  const rows = onlyAttention && !archivedMode ? focused : allRows;
 
   const archivedTasks = cards?.filter((c) => c.visibility === "archived") ?? [];
 
@@ -156,6 +161,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   };
 
   const clearFilters = () => {
+    setOnlyAttention(false);
     setQuery("");
     setProjectId("all");
     setOwner("all");
@@ -203,6 +209,12 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
           <BoardToolbar searchLabel="搜索任务" placeholder="搜索标题、描述或任务 ID…" query={query} onQueryChange={setQuery}>
           <div className="toolbar ws-controls">
             <div className="ws-controls-group">
+              {!archivedMode && <div className="settings-seg task-attention" role="group" aria-label="任务关注范围">
+                <button className={!onlyAttention ? "on" : ""} aria-pressed={!onlyAttention} onClick={() => setOnlyAttention(false)}>全部</button>
+                <button className={onlyAttention ? "on" : ""} aria-pressed={onlyAttention} onClick={() => setOnlyAttention(true)}>
+                  需关注{list && " " + focused.length}
+                </button>
+              </div>}
               <div className="ws-control">
                 <span className="muted small">项目</span>
                 <CustomSelect
@@ -250,7 +262,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
             <div className="ws-controls-meta">
               {list && (
                 <span className="muted small">
-                  {filtersActive ? `显示 ${list.length + linked.length} / 共 ${(cards?.filter((c) => c.visibility === (archivedMode ? "archived" : "normal")).length ?? 0) + (archivedMode ? 0 : directory.length)} 项` : `共 ${list.length + linked.length} 项`}
+                  {filtersActive ? `显示 ${rows.length} / 共 ${(cards?.filter((c) => c.visibility === (archivedMode ? "archived" : "normal")).length ?? 0) + (archivedMode ? 0 : directory.length)} 项` : `共 ${rows.length} 项`}
                 </span>
               )}
               <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
@@ -281,7 +293,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
           {loadError && <div role="alert">读取任务失败 <button className="btn small" onClick={refresh}>重试</button></div>}
           <ObjectSearchFeedback search={search} />
           <BoardLoading loading={cards === null && !loadError} viewMode={viewMode} />
-          {list !== null && list.length + linked.length === 0 && (
+          {list !== null && rows.length === 0 && (
             <EmptyState
               title={
                 query
@@ -340,6 +352,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                           {timeAgo(c.last_activity_at ?? c.updated_at)}
                         </span>
                       </div>
+                      <TaskProgress counts={c.counts} />
                       {summary && (
                         <div className="task-list-summary" title={summary}>
                           {summary}

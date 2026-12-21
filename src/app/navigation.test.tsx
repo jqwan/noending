@@ -233,7 +233,7 @@ it("prepares task items, summary controls and the current status for the first t
   vi.mocked(api.taskRead).mockImplementation(pending);
   vi.mocked(api.getWorkstreamContextState).mockImplementation(pending);
   render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
-  expect(screen.getByText("接入公共加载流程")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "接入公共加载流程" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "首屏约定" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "复制摘要" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "新建事项" })).toHaveProperty("disabled", false);
@@ -246,7 +246,7 @@ it("keeps auxiliary read failures recoverable inside the destination rather than
   render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
   expect(screen.getByText("需求与验收标准")).toBeTruthy();
   const retry = await screen.findByRole("button", { name: "重试读取" });
-  expect(screen.getByText("接入公共加载流程")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "接入公共加载流程" })).toBeTruthy();
   vi.mocked(api.getWorkstreamContextState).mockResolvedValue({ summary: { items: [{ id: "summary", title: "恢复读取的摘要", description: "", details: [] }] } } as never);
   fireEvent.click(retry);
   await screen.findByRole("heading", { name: "恢复读取的摘要" });

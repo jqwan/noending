@@ -267,7 +267,7 @@ export interface Workstream {
 }
 
 export interface WorkstreamCardData extends Workstream {
-  counts?: {total: number; completed: number; blocked: number; review: number};
+  counts?: {total: number; completed: number; blocked: number; review: number} & import("./taskLabels").AttentionCounts;
   projects: WorkstreamProject[];
   last_activity_at: string | null;
 }

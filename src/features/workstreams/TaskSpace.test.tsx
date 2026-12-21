@@ -4,10 +4,15 @@ import { api } from "../../api";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import AgentTaskReplies from "../agents/AgentTaskReplies";
-import TaskFlow from "./TaskFlow";
+import { DetailPanelProvider } from "../../components/DetailLayout";
+import Flow from "./TaskFlow";
 import TaskDocuments from "./TaskDocuments";
 import TaskSubpageTabs from "./TaskSubpageTabs";
 import type { DocumentView, FlowItem, Overview } from "./taskSpace";
+
+function TaskFlow(props: React.ComponentProps<typeof Flow>) {
+  return <DetailPanelProvider kind="task" temporaryDrawer><Flow {...props} /></DetailPanelProvider>;
+}
 
 const item: FlowItem = {
   id:"one",title:"验证同步",description:"",criteria:"已登录",status:"review",revision:4,
@@ -119,7 +124,7 @@ it("surfaces an invalidated delivered round until its stop is verified", () => {
   const ui = render(view(false));
   expect(screen.queryByRole("button", { name: "交付任务" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /须核实原执行已停止 · 验证同步 · 第 3 轮/ }));
-  const dialog = within(screen.getByRole("dialog"));
+  const dialog = within(screen.getByRole("region", { name: "事项详情" }).parentElement!);
   expect(dialog.getByText("已投递 · 已失效 · 须核实原执行已停止")).toBeTruthy();
   expect(dialog.queryByText("历史轮次")).toBeNull();
   ui.rerender(view(true));

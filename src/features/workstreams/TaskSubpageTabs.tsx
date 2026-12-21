@@ -1,4 +1,3 @@
-import Icon from "../../components/Icon";
 import type { Route, WorkstreamEntry } from "../../app/routes";
 
 /**
@@ -21,7 +20,7 @@ export default function TaskSubpageTabs({
     navigate({ view: "workstream", workstreamId, initialTitle, entry: next === "detail" ? undefined : next });
 
   return (
-    <div className="settings-seg icon-seg" role="group" aria-label="任务子页">
+    <div className="settings-seg" role="group" aria-label="任务子页">
       <button
         type="button"
         className={detail ? "on" : ""}
@@ -30,11 +29,11 @@ export default function TaskSubpageTabs({
         title="任务详情"
         onClick={() => go("detail")}
       >
-        <Icon name="info" />
+        详情
       </button>
       <button type="button" className={entry === "documents" ? "on" : ""}
         aria-pressed={entry === "documents"} aria-label="共享文档" title="共享文档" onClick={() => go("documents")}>
-        <Icon name="file" />
+        文档
       </button>
     </div>
   );

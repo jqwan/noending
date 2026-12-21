@@ -80,7 +80,7 @@ export function DetailContent({ children, label, className = "" }: { children: R
 }
 
 /** 主入口与行尾操作是相邻控件，避免整行点击与嵌套按钮互相干扰。 */
-export function DetailListRow({ icon, title, description, meta, actions, onOpen, titleHint, openLabel, disclosure }: {
+export function DetailListRow({ icon, title, description, meta, actions, onOpen, titleHint, openLabel, disclosure, selected }: {
   icon?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
@@ -89,6 +89,7 @@ export function DetailListRow({ icon, title, description, meta, actions, onOpen,
   onOpen?: () => void;
   titleHint?: string;
   openLabel?: string;
+  selected?: boolean;
   disclosure?: { expanded: boolean; controls: string };
 }) {
   const hint = titleHint ?? (typeof title === "string" ? title : undefined);
@@ -104,7 +105,7 @@ export function DetailListRow({ icon, title, description, meta, actions, onOpen,
   </>;
   return <div className="detail-list-row">
     {onOpen
-      ? <button type="button" className="detail-list-open" title={hint} aria-label={openLabel}
+      ? <button type="button" className="detail-list-open" title={hint} aria-label={openLabel} aria-pressed={selected}
           aria-expanded={disclosure?.expanded} aria-controls={disclosure?.controls} onClick={onOpen}>{content}</button>
       : <div className="detail-list-content" title={hint}>{content}</div>}
     {(meta || actions) && <div className="detail-list-trailing">

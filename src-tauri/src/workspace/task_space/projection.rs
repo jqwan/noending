@@ -45,8 +45,7 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     let mut t=rows(c,"SELECT w.id,w.title,w.description,w.scope,w.goal,w.criteria,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.owner_agent_id,w.lead_session_id,w.transfer_agent_id,w.version,p.name AS owner_name,
  (SELECT coalesce(max(id),0) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed') AS activity_cursor,
- (SELECT coalesce(max(json_extract(data,'$.reviewed_through')),0) FROM task_activities WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed') AS reviewed_through,
- (SELECT count(*) FROM dispatches WHERE task_id=w.id AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))) AS pending_count
+ (SELECT coalesce(max(json_extract(data,'$.reviewed_through')),0) FROM task_activities WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed') AS reviewed_through
  FROM workstreams w LEFT JOIN project_agents a ON a.agent_id=w.owner_agent_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
     let projects=rows(c,"SELECT p.id,p.name FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=? ORDER BY p.id",[id])?;
     t["project_ids"] = Value::Array(projects.iter().map(|p| p["id"].clone()).collect());
@@ -58,7 +57,21 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
                 .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
                 .is_some_and(|due| due < chrono::Utc::now())
     );
+    // The board needs actionable rounds separately from normal in-flight work.
+    let (pending, checks, replies): (i64, i64, i64) = c.query_row(
+        "SELECT count(*),
+                count(*) FILTER (WHERE verified_stop='' AND
+                    (delivery='uncertain' OR (delivery='delivered' AND active=0))),
+                count(*) FILTER (WHERE active=1 AND feedback='replied')
+         FROM dispatches WHERE task_id=? AND
+            (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    t["pending_count"] = pending.into();
     t["counts"] = card(c, id)?.0.counts;
+    t["counts"]["checks"] = checks.into();
+    t["counts"]["replies"] = replies.into();
     let lead = t["lead_session_id"].as_str();
     t["needs_takeover"] = json!(match lead {
         Some(s) => local_agent(c, s)?.is_none_or(|a| t["owner_agent_id"] != a),
@@ -139,6 +152,16 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             break;
         }
         let mut t = overview(c, &id)?;
+        // Reconciliation only appears on the local user's board, never in shared counts.
+        if session.is_none() {
+            let count: i64 = c.query_row(
+                "SELECT count(*) FROM dispatch_reconcile f
+                 JOIN dispatches d ON d.message_id=f.original_id WHERE d.task_id=?",
+                [&id],
+                |r| r.get(0),
+            )?;
+            t["counts"]["reconciliation"] = count.into();
+        }
         t["can_manage"] = json!(match session {
             Some(s) => can_manage_task_conn(c, s, &id)?,
             None => true,

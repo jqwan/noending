@@ -11,7 +11,7 @@ export type Task = {
   goal?:string; scope?:string; criteria?:string; conclusion?:string;
   status?:keyof typeof import("../taskLabels").taskStatus; priority?:string; due_at?:string|null;
   owner_agent_id?:string|null; owner_name?:string|null; lead_session_id?:string|null;
-  counts?:{total:number;completed:number;review:number;blocked:number};
+  counts?:{total:number;completed:number;review:number;blocked:number} & import("../taskLabels").AttentionCounts;
 };
 export type TaskDetail = Task & {
   documents?: {id:string; title:string; version:number}[];

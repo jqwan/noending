@@ -115,7 +115,8 @@ it("shows the task identity and copies its full ID", async () => {
 
 it("prefills the edit form with the current task and its linked project", async () => {
   await renderDetail();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "编辑任务" })); });
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "编辑任务" })); });
 
   const dialog = screen.getByRole("dialog", { name: "编辑任务" });
   screen.getByDisplayValue("接口设计");
@@ -247,4 +248,69 @@ it("allows associating projects directly from task detail page", async () => {
   fireEvent.click(within(dialog).getByRole("button", { name: "确定" }));
   await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",{task_id:"w1",version:3,project_ids:["pr","p2"]},expect.any(String)));
   expect(screen.queryByRole("dialog", { name: "选择关联项目" })).toBeNull();
+});
+
+function twoItems() {
+  const rows = ["检查配置", "复测同步"].map((title, i) => ({
+    id: "item-" + i, title, status: i ? "review" : "blocked", revision: 1, result_version: "r1",
+    criteria: "可恢复", evidence: "运行报告", description: "", next_step: "", progress: "",
+  }));
+  return { ...context(), items: rows };
+}
+
+it("keeps the list and both panel scroll positions while switching items, hiding and refreshing", async () => {
+  vi.mocked(api.taskRead).mockResolvedValue(twoItems());
+  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState());
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+  const list = await screen.findByRole("region", { name: "任务事项列表" });
+  list.scrollTop = 39;
+  fireEvent.click(within(list).getByRole("button", { name: /复测同步/ }));
+  const item = screen.getByRole("region", { name: "事项详情" });
+  expect(within(item).getByText("复测同步")).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const scroll = item.parentElement!;
+  scroll.scrollTop = 88;
+  fireEvent.click(screen.getByRole("button", { name: "资料" }));
+  const info = screen.getByRole("region", { name: "任务信息" }).parentElement!;
+  info.scrollTop = 22;
+  fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
+  fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
+  expect(screen.getByRole("button", { name: "资料", pressed: true })).toBeTruthy();
+  expect(info.scrollTop).toBe(22);
+  fireEvent.click(screen.getByRole("button", { name: "事项" }));
+  expect(screen.getByRole("region", { name: "事项详情" })).toBe(item);
+  expect(scroll.scrollTop).toBe(88);
+  fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
+  fireEvent.click(within(list).getByRole("button", { name: /检查配置/ }));
+  expect(screen.getByRole("button", { name: "事项", pressed: true })).toBeTruthy();
+  expect(scroll.scrollTop).toBe(0);
+  expect(screen.getByRole("region", { name: "任务事项列表" })).toBe(list);
+  expect(list.scrollTop).toBe(39);
+  const updated = twoItems();
+  updated.items.reverse();
+  updated.items[1].progress = "已核对配置";
+  vi.mocked(api.taskRead).mockResolvedValue(updated);
+  fireEvent(window, new Event("focus"));
+  expect(await within(scroll).findByText("已核对配置")).toBeTruthy();
+  expect(within(scroll).getByText("检查配置")).toBeTruthy();
+  expect(list.scrollTop).toBe(39);
+});
+
+it("opens a narrow deep link as a standalone item and returns without changing the split preference", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(410);
+  try {
+    viewState.set("details.task.panel", false);
+    vi.mocked(api.taskRead).mockResolvedValue(twoItems());
+    vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState());
+    render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} itemId="item-1" />);
+    const panel = await screen.findByRole("region", { name: "事项详情" });
+    expect(within(panel).getByText("复测同步")).toBeTruthy();
+    expect(screen.queryByRole("separator", { name: "详情栏宽度" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "返回主区" }));
+    expect(screen.queryByRole("region", { name: "事项详情" })).toBeNull();
+    expect(screen.getByRole("region", { name: "任务事项列表" })).toBeTruthy();
+    expect(viewState.get("details.task.panel")).toBe(false);
+  } finally {
+    width.mockRestore();
+  }
 });

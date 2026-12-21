@@ -1,5 +1,6 @@
 import MailId from "../components/MailId";
-import {needsStopCheck,itemRank,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
+import TaskProgress from "../features/workstreams/TaskProgress";
+import {attention,needsStopCheck,itemRows,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -111,11 +112,11 @@ function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (
 function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
   const { data, error } = useRead(() => api.tasks(), epoch, onError);
   const [filter,setFilter] = useState("");
-  const shown = data?.filter(t => !filter || (filter==="unowned" ? !t.owner_agent_id :
+  const shown = data?.filter(t => !filter || (filter==="attention" ? attention(t.counts).length > 0 : filter==="unowned" ? !t.owner_agent_id :
     filter==="blocked" || filter==="review" ? !!t.counts?.[filter] : t.status===filter));
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
     {!!data?.length && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选任务">
-      {[["","全部"],["blocked","受阻"],["review","待验收"],["unowned","无负责人"]].map(([key,label])=>
+      {[["","全部"],["attention","需关注"],["blocked","受阻"],["review","待验收"],["unowned","无负责人"]].map(([key,label])=>
         <button className="btn ghost small" key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</button>)}
     </div>}
     {!!data?.length && !shown?.length && <EmptyState title="没有符合条件的任务"/>}
@@ -140,8 +141,8 @@ function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewPro
 }
 function taskCaption(flow: Task) {
   if (!flow.counts) return flow.description;
-  const { total, completed, blocked, review } = flow.counts;
-  return [flow.owner_name || "无负责人", flow.status && taskStatus[flow.status], total && `${completed}/${total} 完成`, blocked && `${blocked} 受阻`, review && `${review} 待验收`]
+  const { total, completed } = flow.counts;
+  return [flow.owner_name || "无负责人", flow.status && taskStatus[flow.status], total && `${completed}/${total} 完成`, ...attention(flow.counts)]
     .filter(Boolean).join(" · ");
 }
 
@@ -155,12 +156,15 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
   const [filter, setFilter] = useState("");
   const [opened, setOpened] = useState("");
   if (!data || error) return <Loading loaded={false} error={error} />;
-  const shown = data.items.filter(i => !filter || i.status === filter).sort((a,b)=>itemRank(a)-itemRank(b));
+  const rows = itemRows(data.items, data.dispatches);
+  const focused = rows.filter(row => row.flags.length);
+  const shown = filter === "attention" ? focused : rows.filter(row => !filter || row.item.status === filter);
   return <>
     <h2 className="mobile-detail-heading">{data.title}</h2>
     {data.status && <p className="mobile-list-caption">{[taskStatus[data.status], data.owner_name || "无负责人",
       data.priority === "urgent" ? "紧急" : data.priority === "high" ? "高优先级" : "",
       data.due_at && `截止 ${taskDate(data.due_at)}`].filter(Boolean).join(" · ")}</p>}
+    <TaskProgress counts={data.counts} />
     {data.goal && <p className="mobile-document">{data.goal}</p>}
     {data.conclusion && <p className="mobile-document">交付结论 · {data.conclusion}</p>}
     <details className="mobile-document"><summary>说明与验收标准</summary>
@@ -169,21 +173,22 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
     </details>
     {!data.counts && <h3>任务事项 · {data.items.length}</h3>}
     {data.counts && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选事项">
-      {([["", "全部", data.counts.total], ["blocked", "受阻", data.counts.blocked], ["review", "待验收", data.counts.review]] as const)
+      {([["", "全部", data.counts.total], ["attention", "需关注", focused.length], ["blocked", "受阻", data.counts.blocked], ["review", "待验收", data.counts.review]] as const)
         .map(([key, name, count]) => <button className="btn ghost small" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
     </div>}
-    {shown.map(item => <article className="mobile-document" key={item.id}>
-      <strong>{item.title}</strong> {item.status && itemStatus[item.status]}
+    {shown.map(({item,history,flags}) => <article className="mobile-document mobile-task-item" key={item.id}>
+      <div className="mobile-task-title"><strong>{item.title}</strong>
+        <span>{[...new Set([...flags, item.status && itemStatus[item.status]])].filter(Boolean).join(" · ")}</span></div>
       {item.blocker && <p>阻碍 · {item.blocker}</p>}
       {item.progress && <p>{item.progress}</p>}
       {item.next_step && <p>下一步 · {item.next_step}</p>}
       {item.result_version && <p>交付版本 · {item.result_version}</p>}
-      {data.dispatches?.some(d => d.item_id === item.id && needsStopCheck(d)) &&
+      {history.some(needsStopCheck) &&
         <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
       <details><summary>成果与调度</summary>
       {item.evidence && <p>证据 · {item.evidence}</p>}
       {item.review && <p>验收 · {reviewText(item.review)}</p>}
-      {data.dispatches?.filter(d=>d.item_id===item.id).map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
+      {history.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
       {item.description && <p>{item.description}</p>}
       {item.criteria && <p>验收标准 · {item.criteria}</p>}
       </details>

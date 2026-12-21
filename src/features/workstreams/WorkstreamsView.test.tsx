@@ -100,3 +100,26 @@ it("removes deleted tasks from the real board data source even when an old reque
   await act(async () => {});
   expect(result.current.cards?.map(w => w.id)).toEqual(["kept"]);
 });
+
+it("filters actionable tasks consistently in cards and list without treating all live rounds as replies", () => {
+  const counts = { total: 3, completed: 1, blocked: 0, review: 0 };
+  state.cards = [
+    { ...card("等待执行"), pending_count: 1, counts },
+    { ...card("核对旧轮"), counts: { ...counts, checks: 1 } },
+    { ...card("查看反馈"), counts: { ...counts, replies: 1 } },
+    { ...card("回信关联"), counts: { ...counts, reconciliation: 2 } },
+    { ...card("验收文档"), counts: { ...counts, review: 1, blocked: 1 } },
+  ];
+  render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
+  expect(screen.getByText("等待执行")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "需关注 4" }));
+  expect(screen.queryByText("等待执行")).toBeNull();
+  expect(screen.getByText("待核实")).toBeTruthy();
+  expect(screen.getByText("回信待核对")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+  expect(screen.getByRole("button", { name: /查看反馈.*有回信/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /验收文档.*待验收/ })).toBeTruthy();
+  expect(screen.queryByText("等待执行")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(screen.getByText("等待执行")).toBeTruthy();
+});

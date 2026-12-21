@@ -483,3 +483,27 @@ it("keeps answered orders in mobile history and counts only outstanding mail", a
   expect(screen.getAllByText("未查阅")).toHaveLength(1);
   expect(screen.queryByText("已查阅")).toBeNull();
 });
+
+it("shows actionable replies on mobile without counting ordinary waiting rounds or exposing write actions", async () => {
+  const { api } = mock();
+  const counts = { total: 2, completed: 0, blocked: 0, review: 0 };
+  const target = { id: "t", title: "联测反馈", description: "", counts: { ...counts, replies: 1 } };
+  vi.mocked(api.tasks).mockResolvedValue([target, { id: "s", title: "等待执行", description: "", counts }]);
+  const round = { id:"a", item_id:"one", round:1, target_session_id:"target", active:true, delivery:"delivered" as const };
+  vi.mocked(api.task).mockResolvedValue({
+    ...target,
+    items: [{id:"one",title:"有新反馈的事项",description:""}, {id:"two",title:"等待中事项",description:""}],
+    dispatches: [{...round, feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none"}],
+  });
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", {name:"任务"}));
+  await screen.findByText("等待执行");
+  fireEvent.click(screen.getByRole("button", {name:"需关注"}));
+  expect(screen.queryByText("等待执行")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name:/联测反馈/ }));
+  await screen.findByText("等待中事项");
+  fireEvent.click(screen.getByRole("button", { name:"需关注 1" }));
+  expect(screen.queryByText("等待中事项")).toBeNull();
+  expect(screen.getByText("有新反馈的事项")).toBeTruthy();
+  expect(screen.queryByRole("button", { name:/验收成果|更新事项/ })).toBeNull();
+});

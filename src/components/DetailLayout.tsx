@@ -39,6 +39,7 @@ type Panel = {
   resize: (width: number) => void;
   id: string;
   toggle: () => void;
+  show: () => void;
   close: () => void;
   hint?: string;
   button: React.RefObject<HTMLButtonElement>;
@@ -137,7 +138,7 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   const fileControls = files ? { context: files, request: fileRequest, showing, focused, onVisible, show: openFiles,
     details, focus: () => setFocusScope(focused ? null : scope) } : undefined;
   return <PanelContext.Provider value={enabled ? { kind, group, open, drawer, width, maxWidth, setAvailable, heading, setHeading, resize: setDetailWidth, id, button, element, close, hint,
-    connectingSessionId, files: fileControls, toggle: () => {
+    connectingSessionId, files: fileControls, show: () => setOpen(true), toggle: () => {
       if (open) {
         setFocusScope(null);
         setOpen(false);
@@ -172,7 +173,10 @@ export function DetailPanelToggle({ panel: suppliedPanel }: { panel?: Panel | nu
     controls={panel.id} hint={panel.hint} onToggle={panel.toggle} /></div>;
 }
 
-function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNode; label?: string }) {
+type AlternatePanel = { tools: ReactNode; visible: boolean; content: ReactNode };
+function DetailSidePanel({ children, alternate, label = "详情栏" }: {
+  children: ReactNode; alternate?: AlternatePanel; label?: string;
+}) {
   const panel = useContext(PanelContext);
   const [retained, setRetained] = useState<FilePanelContext | null>(null);
   const [pathActions, setPathActions] = useState<HTMLSpanElement | null>(null);
@@ -198,7 +202,7 @@ function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNod
     {files ? <div className="settings-seg" role="group" aria-label="右栏内容">
       <button type="button" className={!fileView ? "on" : ""} aria-pressed={!fileView} onClick={files.details}>{tab}{fileView && <span ref={setBadge} />}</button>
       <button type="button" className={fileView ? "on" : ""} aria-pressed={!!fileView} onClick={event => files.show(event.currentTarget)}>文件</button>
-    </div> : <span className="detail-panel-caption">{tab}</span>}
+    </div> : alternate?.tools ?? <span className="detail-panel-caption">{tab}</span>}
     {fileView && context && <>
       <span ref={setPathActions} />
       <button type="button" className="btn ghost small icon-button" data-file-focus aria-pressed={files.focused}
@@ -225,7 +229,10 @@ function DetailSidePanel({ children, label = "详情栏" }: { children: ReactNod
       <ProjectFilesPane {...mounted} request={files?.request} pathActions={fileView ? pathActions : null} />
     </div>}
     <BadgeContext.Provider value={badge}>
-      <div className="detail-panel-scroll" hidden={fileView}><SectionKindContext.Provider value={panel.group}>{children}</SectionKindContext.Provider></div>
+      <SectionKindContext.Provider value={panel.group}>
+        <div className="detail-panel-scroll" hidden={fileView || alternate?.visible}>{children}</div>
+        {alternate && <div className="detail-panel-scroll" hidden={fileView || !alternate.visible}>{alternate.content}</div>}
+      </SectionKindContext.Provider>
     </BadgeContext.Provider>
   </aside></>;
 }
@@ -236,7 +243,7 @@ export function DetailPanelBadge({ children }: { children: ReactNode }) {
   return target ? createPortal(children, target) : null;
 }
 
-type SideContent = { panel: Panel; content: ReactNode; label?: string };
+type SideContent = { panel: Panel; content: ReactNode; label?: string; alternate?: AlternatePanel };
 const WorkspaceContext = createContext<React.Dispatch<React.SetStateAction<SideContent | null>> | null>(null);
 
 function DetailWorkspace({ children, side }: { children: ReactNode; side: SideContent | null }) {
@@ -255,7 +262,7 @@ function DetailWorkspace({ children, side }: { children: ReactNode; side: SideCo
   return <div className="detail-workspace" ref={workspace}>
     {children}
     {side && <PanelContext.Provider value={side.panel}>
-      <DetailSidePanel label={side.label}>{side.content}</DetailSidePanel>
+      <DetailSidePanel label={side.label} alternate={side.alternate}>{side.content}</DetailSidePanel>
     </PanelContext.Provider>}
   </div>;
 }
@@ -270,7 +277,8 @@ export function DetailWorkspaceHost({ children }: { children: ReactNode }) {
   </WorkspaceContext.Provider>;
 }
 
-export function DetailLayout({ children, panel, mainClassName = "", label }: {
+export function DetailLayout({ children, panel, alternate, mainClassName = "", label }: {
+  alternate?: AlternatePanel;
   children: ReactNode;
   panel: ReactNode;
   mainClassName?: string;
@@ -280,11 +288,11 @@ export function DetailLayout({ children, panel, mainClassName = "", label }: {
   const controls = useDetailPanel();
   useLayoutEffect(() => {
     if (!publish || !controls) return;
-    const side = { panel: controls, content: panel, label };
+    const side = { panel: controls, content: panel, label, alternate };
     publish(side);
     return () => publish(current => current === side ? null : current);
-  }, [publish, controls, panel, label]);
+  }, [publish, controls, panel, label, alternate]);
   if (!controls) throw new Error("详情栏需要 DetailPanelProvider");
   const main = <div className={`detail-main ${mainClassName}`}>{children}</div>;
-  return publish ? main : <DetailWorkspace side={{ panel: controls, content: panel, label }}>{main}</DetailWorkspace>;
+  return publish ? main : <DetailWorkspace side={{ panel: controls, content: panel, label, alternate }}>{main}</DetailWorkspace>;
 }

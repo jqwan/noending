@@ -3,7 +3,8 @@ import { useTaskWrite, type Overview } from "./taskSpace";
 import { clearWorkstreamCardsCache } from "./useWorkstreamCards";
 import PageActionMenu from "../../components/PageActionMenu";
 import { PopupMenuItem } from "../../components/PopupMenu";
-import { DetailPanelProvider, DetailLayout } from "../../components/DetailLayout";
+import TaskAction, { type Intent } from "./TaskAction";
+import { DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
 import { useState } from "react";
@@ -40,6 +41,7 @@ export default function WorkstreamDetailView({
 
   const {data:task,error,refresh} = useOverview(workstreamId);
   const write = useTaskWrite(workstreamId);
+  const [intent,setIntent] = useState<Intent>();
   const [editor,setEditor] = useState<Overview>();
   const [picker,setPicker] = useState<Overview>();
   const [archive,setArchive] = useState<Overview>();
@@ -67,7 +69,7 @@ export default function WorkstreamDetailView({
   const restore = () => change(()=>write({kind:"task_update",version:task.version,visibility:"normal"}));
   const purge = () => change(()=>api.deleteWorkstreamPermanently(workstreamId));
   const archiveTask = () => archive && change(()=>write({kind:"task_update",version:archive.version,visibility:"archived"}));
-  return <DetailPanelProvider kind="task"><div className="main detail-page task-detail">
+  return <DetailPanelProvider kind="task" temporaryDrawer><div className="main detail-page task-detail">
       <PageHeader
         title={workstream.title} icon={<Icon name="tasks" />}
         navigation={<TaskSubpageTabs
@@ -78,11 +80,16 @@ export default function WorkstreamDetailView({
             />}
         actions={task.can_manage &&
           <>
-            {editable && <button className="btn ghost icon-button" title="编辑任务" aria-label="编辑任务"
-              onClick={()=>setEditor(task)}>
-              <Icon name="edit" />
-            </button>}
             <PageActionMenu busy={busy}>
+              {editable && <PopupMenuItem role="menuitem" onClick={() => setEditor(task)}>
+                <Icon name="edit" />编辑任务
+              </PopupMenuItem>}
+              {!archived && <PopupMenuItem role="menuitem" onClick={() => setIntent({type:"configure",task})}>
+                <Icon name="settings" />设置任务
+              </PopupMenuItem>}
+              {!archived && <PopupMenuItem role="menuitem" onClick={() => setIntent({type:"transfer",task})}>
+                <Icon name="chat" />{task.owner_agent_id ? "变更负责会话" : "指定负责人"}
+              </PopupMenuItem>}
               {!archived ? (
                 <PopupMenuItem role="menuitem" title="归档任务并撤销待发调度" onClick={() => setArchive(task)}>
                   <Icon name="archive" />归档
@@ -104,12 +111,21 @@ export default function WorkstreamDetailView({
         )}
       </PageHeader>
 
-      <DetailLayout panel={<><DetailSection sectionId="properties" label="任务信息" title={<>
+      <TaskFlow task={task} navigate={navigate} initialItem={itemId} initialDispatch={dispatchId}
+        documents={entry === "documents" ? <TaskDocuments task={task} taskId={workstreamId}
+          archived={archived || !task.can_edit_documents}/> : null}
+        summary={<TaskSummary taskId={workstreamId}/>}
+        info={<><DetailSection sectionId="properties" label="任务信息" title={<>
               <Icon name="info" />
               <span>任务信息</span>
             </>}>
 
             <DetailFields>
+            <Field label="负责人">{task.owner_name || task.owner_agent_id || "未指定"}</Field>
+            {task.lead_session_id && <Field label="负责会话" copyValue={task.lead_session_id} copyTitle="复制负责会话 ID">
+              <button type="button" className="link mono" title={task.lead_session_id} onClick={() =>
+                navigate({view:"session",sessionId:task.lead_session_id!})}>{task.lead_session_id.slice(0,8)} · 打开会话</button>
+            </Field>}
             <Field label="归档状态"><span className="badge">{archived ? "已归档" : "未归档"}</span></Field>
             <Field label="创建时间">{formatDate(workstream.created_at)}</Field>
             <Field label="最近更新">{timeAgo(task?.updated_at ?? workstream.updated_at)}</Field>
@@ -142,6 +158,13 @@ export default function WorkstreamDetailView({
               />)}
             </DetailList>
           </DetailSection>
+          <DetailSection sectionId="description" label="任务描述" title="需求与验收标准" defaultExpanded={false}>
+            <DetailContent label="任务描述内容">
+              <p className="detail-description">{task.description || "还没有描述。"}</p>
+              {task.scope && <p className="flow-wrap">确认范围 · {task.scope}</p>}
+              {task.criteria && <p className="flow-wrap">验收标准 · {task.criteria}</p>}
+            </DetailContent>
+          </DetailSection>
           <DetailIdentifiers>
             <Field label="任务 ID" copyValue={workstream.id} copyTitle="复制任务 ID">
               <div className="mono" style={{ wordBreak: "break-all", userSelect: "all" }}>
@@ -151,19 +174,8 @@ export default function WorkstreamDetailView({
           </DetailIdentifiers></>}>
 
         {error && <ReadFailure message={error} retry={refresh}/>}
-        {entry === "documents" ? <TaskDocuments task={task} taskId={workstreamId} archived={archived || !task.can_edit_documents}/> : <>
-          <TaskFlow task={task} navigate={navigate} initialItem={itemId} initialDispatch={dispatchId}
-            key={dispatchId ?? itemId ?? workstreamId}/>
-          <DetailSection sectionId="description" label="任务描述" title="需求与验收标准" defaultExpanded={false}>
-            <DetailContent label="任务描述内容">
-              <p className="detail-description">{task.description || "还没有描述。"}</p>
-              {task.scope && <p className="flow-wrap">确认范围 · {task.scope}</p>}
-              {task.criteria && <p className="flow-wrap">验收标准 · {task.criteria}</p>}
-            </DetailContent>
-          </DetailSection>
-          <TaskSummary taskId={workstreamId}/>
-        </>}
-      </DetailLayout>
+      </TaskFlow>
+      {intent && <TaskAction intent={intent} onClose={()=>setIntent(undefined)}/>}
       {picker && <ProjectPickerModal initialSelectedIds={picker.projects.map(p=>p.id)} onClose={()=>setPicker(undefined)}
         onConfirm={async ids=>{await write({kind:"task_update",version:picker.version,project_ids:ids});setPicker(undefined);}}/>}
       {editor && <WorkstreamFormModal workstream={editor} projects={editor.projects} onClose={()=>setEditor(undefined)}/>}
