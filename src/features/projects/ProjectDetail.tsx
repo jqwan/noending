@@ -17,7 +17,6 @@ import AgentPublicCard from "../agents/AgentPublicCard";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
-import ProjectSummary from "./ProjectSummary";
 import SessionMiniList from "../sessions/SessionMiniList";
 import { MailboxComposer } from "../sessions/MailboxMessages";
 import { sessionDisplayTitle } from "../sessions/sessionDisplay";
@@ -40,7 +39,7 @@ import type { ProjectEntry, Route } from "../../app/routes";
  * Project Detail：一次 `get_project_detail` 读到全部真相——它拥有的 WorkspacePaths、
  * 经由这些路径到达的 Workstreams，以及 cwd 落在这些路径上的
  * Sessions 通过工作目录关联到项目。
- * 项目事实由目录派生，当前摘要由用户主动更新或重新生成。
+ * 项目事实由目录派生。
  */
 import { projectDetailCache } from "./projectDetailCache";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
@@ -145,13 +144,12 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const taskSectionTitle = agentView ? "负责的任务" : "关联任务";
   const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
   const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
-  const onAgentSaved = (updated: ProjectAgent, file: AgentFileName | "card") => {
+  const onAgentSaved = (updated: ProjectAgent, file: AgentFileName) => {
     if (removedTargets.projects.has(projectId)) return;
     ++seqRef.current;
     setData(current => {
       if (!current?.agent) return current;
       const next = { ...current, agent: { ...current.agent, [file]: updated[file],
-        ...(file === "card" ? { specialty: updated.specialty, identity: updated.identity } : {}),
       } };
       projectDetailCache.set(projectId, next);
       return next;
@@ -358,8 +356,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       />
 
       <DetailLayout panel={<>
-        {agent && agentView && <AgentPublicCard key={`card-${agent.id}`} agent={agent} name={project.name} projectId={projectId}
-            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />}
+        {agent && agentView && <AgentPublicCard key={`card-${agent.id}`} agent={agent} name={project.name} />}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>
               <Icon name="info" />
@@ -471,7 +468,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
-        {!agentView && <ProjectSummary key={projectId} projectId={projectId} sessions={detail.sessions} />}
           <DetailSection sectionId="tasks" label={taskSectionTitle} title={<>
                 <Icon name="tasks" />
                 <span>{taskSectionTitle}（{relatedTasks.length}）</span>

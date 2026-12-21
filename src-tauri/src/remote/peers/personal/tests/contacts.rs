@@ -57,7 +57,7 @@ fn personal_cards_refresh_without_resending_sessions_and_do_not_confer_authority
     assert_eq!(card["agent_id"], agent);
     assert_eq!(card["agent_name"], "Helper");
     assert_eq!(card["title"], "Helper");
-    assert_eq!(card["specialty"], "故障排查");
+    assert!(card.get("specialty").is_none());
     assert!(card.get("roles").is_none());
     assert_eq!(card["tool"], "codex");
     assert_eq!(card["state"], "running");

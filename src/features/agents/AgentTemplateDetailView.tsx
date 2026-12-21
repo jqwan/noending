@@ -4,7 +4,7 @@ import { invalidateTargets } from "../../app/removedTargets";
 import { ActionDialog, ReadFailure } from "../../components/ActionDialog";
 import { Field } from "../../components/common";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
-import { DetailFields, DetailIdentifiers, DetailLoading, DetailSection } from "../../components/DetailSection";
+import { DetailIdentifiers, DetailLoading, DetailSection } from "../../components/DetailSection";
 import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
 import { useResourceRead } from "../../hooks/useResourceRead";
@@ -37,11 +37,6 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
       {!value && !error && <DetailLoading>正在读取智能体模板…</DetailLoading>}
       {value && !template && <EmptyState title="无法找到此智能体模板" />}
       {template && <DetailLayout panel={<>
-        <DetailSection sectionId="properties" label="模板属性" title={<><Icon name="info" />属性</>}>
-          <DetailFields>
-            <Field label="职业专长">{template.documents.specialty || "未填写"}</Field>
-          </DetailFields>
-        </DetailSection>
         <DetailIdentifiers>
           <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>
         </DetailIdentifiers>

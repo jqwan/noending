@@ -10,7 +10,6 @@ pub(super) struct Member {
     pub key: &'static str,
     pub name: &'static str,
     pub template_id: Uuid,
-    pub specialty: &'static str,
     pub focus: &'static str,
 }
 
@@ -28,7 +27,6 @@ pub(super) const MORA: Member = Member {
     key: "mora",
     name: "Mora",
     template_id: uuid::uuid!("d1d885db-10e2-43f8-9763-755353ba767f"),
-    specialty: "组织协作、需求分析、智能体设计",
     focus: "看一眼手上几件事的交接处。有没有人等着一个决定，或者两边都以为对方会接手？有的话，找当事人把下一步说清。",
 };
 pub(super) const MEMBERS: &[Member] = &[MORA];
@@ -53,7 +51,6 @@ pub(super) fn matches(current: &str, revisions: &str) -> bool {
 pub(super) enum Field {
     Guide,
     Heartbeat,
-    Specialty,
 }
 pub(super) use Field::*;
 
@@ -62,7 +59,6 @@ impl Field {
         match self {
             Guide => "AGENTS.md",
             Heartbeat => "HEARTBEAT.md",
-            Specialty => "IDENTITY.specialty",
         }
     }
 
@@ -75,17 +71,13 @@ impl Field {
         match self {
             Guide => PREVIOUS_ENTRY_REVISIONS,
             Heartbeat => PREVIOUS_HEARTBEATS,
-            Specialty => &[],
         }
     }
 
     pub fn follows(self, current: &str, installed: Option<&str>) -> bool {
         match installed {
             Some(revisions) => matches(current, revisions),
-            None => {
-                self.legacy().contains(&current)
-                    || (self == Specialty && current == fingerprint(""))
-            }
+            None => self.legacy().contains(&current),
         }
     }
 
@@ -127,6 +119,8 @@ const PREVIOUS_HEARTBEATS: &[&str] = &[
     "91913e4286acc7b1ffa72971098e0cb5697211e0550ab8f58d15c0ec1d595de5",
 ];
 const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
+    "998a89fd35bd6c295c18c24551c713c1c9eb3e4f5a7bdd6fb4292497ddcab663",
+    "64ed4bf273a27751e0112aa34033e140a609136dc99d56051101481b19ccaa76",
     "c51c7e9c6e6ca57b4efbf1f651f52542e174cdaefc94e6fb93dfa61cfbfbc62a",
     "47503a802a5cad0de26513d0614a2b271d9d85c12b167392b47fa4c93270863a",
     "e9068d1a39c62a8f206c52cdd667e40276c9edee64657ed73b5ab37c3b55be54",

@@ -100,7 +100,6 @@ ne task list
 ne task show <id>
 ne project list --scope unarchived
 ne project show <id>
-ne project summary <id>
 ```
 
 任务详情中 `owner_agent_id` 和 `lead_session_id` 分别指向负责智能体和具体负责会话。见[任务与调度](#任务与调度)。
@@ -218,9 +217,10 @@ ne mailbox wait [--timeout SECONDS] [--limit 50]
 [后台服务](background.md)运行时，普通来信会优先通知已经在用的会话。
 
 - 已有内嵌终端时，沿用该终端的托管设置。
-- 如果 ChatGPT 或独立 Codex 终端已加载这条会话，NoEnding 会在当前 Codex 数据目录检查该线程的写入锁并核对活动转录。确认匹配后，通过 [Codex 的 `queue` 命令](https://learn.chatgpt.com/docs/developer-commands#codex-queue)只发送 `【来信提醒】`。空闲时可直接开始下一轮，忙碌时等当前轮结束。正文仍由原会话通过信箱接口读取。投递提醒不会自动标记已读。
-- 检测到占用但无法核对转录、缺少支持 `queue` 的 Codex 或无法确认投递结果时，NoEnding 保留未读并提示原因，不另开终端。识别范围限于当前配置的 Codex 数据目录，以及使用该线程写入锁的版本。
-- 没有已加载的会话时，支持续接的工具仍可在后台启动内嵌终端，开启自动托管并带上首条 `【来信提醒】`。会话按 NoEnding Skill 的约定查信。
+- macOS 上，支持本地 App Server 的内嵌 Codex 会在原终端的隔离范围内启动专用服务。外部 Codex CLI 使用默认共享服务时，NoEnding 会核对数据目录、写入锁、线程 ID、转录路径和空闲状态，再把自动提醒作为工具结果交给原会话。事件可见于当前轮次及转录，未要求跨压缩保留。没有确认回执时不会再补发一次文本。
+- ChatGPT 桌面应用或独立运行的 Codex 进程可能没有共享服务连接。此时仍通过 [Codex 的 `queue` 命令](https://learn.chatgpt.com/docs/developer-commands#codex-queue)向原会话发送 `【来信提醒】`，会留下一条用户输入。若无法核对原会话或缺少可用通道，保留未读，不会另开同一会话。
+- macOS 内嵌 Pi 通过当前终端认证过的扩展唤醒，只在本轮向模型提示查信。会话转录中保留空的自定义事件标记。运行过程中，Codex、Claude Code、Pi 和 Antigravity 仍可通过各自的 Hook 或扩展获知来信。
+- 没有已加载的会话时，支持续接的工具可以恢复原会话并开启自动托管。支持事件的终端会等原会话就绪再投递，其余终端沿用原有输入方式。自动提醒只通知查信，正文由会话读取，不会自动标读。
 - 如果启动前需要确认目录，提醒会留在待处理队列。请在桌面端打开原会话并确认目录，托管终端可以接着处理原信，无需重新发信。
 
 NoEnding 启动内嵌 Codex 和 Pi 时会跳过启动版本检查，避免更新提示拦住首条消息。这个设置仅作用于本次内嵌启动，外部终端仍沿用原有配置。更新工具时请先保存工作，再按原安装方式更新。
@@ -247,18 +247,11 @@ ne agent health AGENT_ID
 ne agent start AGENT_ID --tool codex --message "准备独立复核，等待工作指令。" --request-id start-review
 ne agent session-status start-review
 ne agent self
-ne agent publish --file card.json --request-id publish-card
 ```
 
-`ne agent list` 返回同一 Home 内未归档智能体的 `id`、`name` 和 `specialty`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片。名录和名片向每个已核验的会话开放。`contacts` 自动列出有效档案会话，字段见[名片说明](mcp.md)。自行选择 `session_id` 发信。
+`ne agent list` 返回同一 Home 内未归档智能体的 `id` 和 `name`。`--name` 按名称片段匹配，忽略大小写，重名的匹配结果都会返回。使用返回的 ID，通过 `ne agent show` 查阅公开名片。名录和名片向每个已核验的会话开放。`contacts` 自动列出有效档案会话，字段见[名片说明](mcp.md)。自行选择 `session_id` 发信。
 
 `ne agent health` 可检查本人档案、技能和心跳。`ne agent start` 仅可指定本人 ID。长消息用 `--file FILE` 替代 `--message TEXT`。启动时使用登记的档案目录。`binding: pending` 表示仍待真实会话绑定。用 `ne agent session-status` 加原请求号查询，终端 ID 不能充当会话 ID。
-
-在自己的档案会话里，用 `ne agent show` 返回的最新名片版本和职业专长填写 `card.json`，再用 `ne agent publish --file card.json` 更新。传空字符串可清除专长。会话的新增、归档或恢复不更改名片版本。
-
-```json
-{"revision":"名片版本","specialty":"交互设计"}
-```
 
 `ne agent self` 需要运行中的 NoEnding 后台服务验证凭证。内嵌终端自动继承凭证。从已登记智能体档案启动的内嵌终端可立即用 `ne agent self` 核对自己的公开 ID 和名称。私有档案从本地文件读取。见[智能体档案与会话权限](agents.md)。
 
@@ -273,18 +266,17 @@ ne summary search --query "关键词" --project <id> --scope all
 ne summary search --query "关键词" --kind task --limit 8
 ne session summary <id> --item 2 --revision 3
 ne task summary <id>
-ne project summary <id> --item 1 --revision 2
 ```
 
-`summary search` 按事项匹配标题、描述和细则，匹配为字面子串（ASCII 不区分大小写），返回命中事项及所属 `kind`、`id`、对象 `title`、`revision` 和从 1 开始的 `item_number`。支持 `--kind session|task|project`、`--project`、`--scope unarchived|archived|all`（默认 unarchived）和 `--cursor`，默认每页 20 项、最多 50 项。检索不读取原始消息，顶部查找范围也不受影响。
+`summary search` 按事项匹配标题、描述和细则，匹配为字面子串（ASCII 不区分大小写），返回命中事项及所属 `kind`、`id`、对象 `title`、`revision` 和从 1 开始的 `item_number`。支持 `--kind session|task`、`--project`、`--scope unarchived|archived|all`（默认 unarchived）和 `--cursor`，默认每页 20 项、最多 50 项。检索不读取原始消息，顶部查找范围也不受影响。
 
 按序号读取时必须同时提供 `--item` 和检索结果中的 `--revision`，避免摘要重组后读取错位内容。摘要版本变化返回 `stale_result`；分页范围或摘要版本变化返回 `stale_cursor`，需要重新检索。事项序号仅在对应摘要版本内有效。
 
-桌面详情页只提供阅读、细则展开、复制及提取更新／重新生成。会话、任务和项目摘要均由提取维护，没有手工编辑、逐项删除、清空或完整覆盖接口。
+桌面详情页只提供阅读、细则展开、复制及提取更新／重新生成。会话与任务摘要均由提取维护，没有手工编辑、逐项删除、清空或完整覆盖接口。
 
-默认提取要求会话最多 15 个事项，任务和项目最多 10 个事项；建议标题不超过 20 字符、描述不超过 60 字符、每条细则不超过 80 字符、整个事项不超过 300 字符。这些用于指导整理，不据此截断或拒绝结果。延续事项保留 ID，新事项由程序生成 ID。
+默认提取要求会话最多 15 个事项，任务最多 10 个事项；建议标题不超过 20 字符、描述不超过 60 字符、每条细则不超过 80 字符、整个事项不超过 300 字符。这些用于指导整理，不据此截断或拒绝结果。延续事项保留 ID，新事项由程序生成 ID。
 
-桌面后台提取的总运行上限为单会话 30 分钟，任务摘要与项目摘要 90 分钟。增量更新与重新生成使用相同上限，项目的上限包含关联会话摘要的处理。
+桌面后台提取的总运行上限为单会话 30 分钟，任务摘要 90 分钟。增量更新与重新生成使用相同上限。
 
 ## 任务与调度
 
@@ -345,13 +337,13 @@ ne task close TASK_ID --file conclusion.json --request-id close-1
 
 ## 记忆更新状态
 
-`ne freshness` 默认返回本会话的检查状态。也可指定 `--session`、`--task` 或 `--project` 查询该对象的可见统计及摘要覆盖情况。查询只读入库结果，时间未知时返回 `null`。
+`ne freshness` 默认返回本会话的检查状态。也可指定 `--session`、`--task` 或 `--project` 查询可见统计。会话和任务另返回摘要覆盖情况。查询只读入库结果，时间未知时返回 `null`。
 
 - `started_at` / `finished_at` 记录最近已结束检查；`outcome` 为 `success`、`partial`、`failed`、`missing`、`cancelled` 或未知。`checked_at` 是最近成功检查的起始时间，采用保守观察边界；成功但无新消息也推进，失败保留之前的成功时间。它不保证之后源文件没有继续变化。来源缺失时，已有入库材料仍可在权限范围内查阅。
 - `sessions` 汇总范围内会话数量、曾成功检查数、从未成功检查数、最近检查失败／来源缺失数，以及成功检查时间的最早／最晚值；这些计数可交叉，曾成功检查的会话也可能最近失败。查询不验证当前磁盘状态。
 - `summary` 与普通摘要读取返回的 `freshness` 含义相同。`refreshed_at` 是最近成功提取并提交的时间（含保留摘要但确认材料已处理的跳过结果）；`updated_at` 表示摘要记录的更新时间，覆盖状态仍需结合消费位置判断。
-- 会话的 `pending_messages` 是已入库、尚未被摘要消费的 user/assistant 消息数，不计算长消息分页块或工具事件。任务按共享活动核对覆盖范围。项目按自身消费位置计算，单独刷新子会话摘要不会将项目计数归零。新关联会话的未覆盖消息也计入。
-- `summary_changed_sessions` 表示会话摘要版本变化、尚未汇入目标；`scope_changed` 表示关联或元数据输入变化。`history_rewritten_sessions` 表示已消费历史发生改写；`unknown_coverage_sessions` 表示消费位置无法确定。后两者非零时 `pending_messages=null`，不冒充零条新增；结合 `pending` 决定是否更新或重新提取。
+- 会话的 `pending_messages` 是已入库、尚未被摘要消费的 user/assistant 消息数，不计算长消息分页块或工具事件。任务按共享活动核对覆盖范围。
+- `scope_changed` 表示关联或元数据输入变化。`history_rewritten_sessions` 表示已消费历史发生改写；`unknown_coverage_sessions` 表示消费位置无法确定。后两者非零时 `pending_messages=null`，不冒充零条新增；结合 `pending` 决定是否更新或重新提取。
 
 无法确定的同步／提取时间为 `null`。零条待处理只描述已入库材料，尚未检查的源文件可能仍有新内容。
 
@@ -394,15 +386,15 @@ ne summary search-input <context_id> --input <name> --query "关键词"
 ne summary submit <context_id> --file result.json --request-id extraction-1
 ```
 
-`summary context` 返回 `context_id`、提取要求及输入清单。默认 `update`，用户明确要求重提时使用 `regenerate`。单会话和任务摘要重提读取完整历史。项目覆盖项目目录关联的会话，包含已归档会话。项目重提复用会话摘要，从头生成项目汇总。
+`summary context` 返回 `context_id`、提取要求及输入清单。默认 `update`，用户明确要求重提时使用 `regenerate`。单会话和任务摘要重提读取完整历史。
 
 `summary read` 从 cursor=0 开始，跟随 next_cursor 至 end=true，长消息完整拼接。搜索仅供辅助。范围固定截止位置，期间追加消息留待下次。上下文有效期 24 小时，冲突或过期时重新查询。
 
-从桌面摘要卡发给会话的委托，在来信中提供委托编号及收件会话 ID。最终提交时使用 `ne summary submit CONTEXT_ID --file result.json --delegation LETTER --from-session SELF`。项目的子会话分批提交沿用普通命令。原摘要卡展示最近一次委托的收件人、查收状态及最终提交结果。
+从桌面摘要卡发给会话的委托，在来信中提供委托编号及收件会话 ID。最终提交时使用 `ne summary submit CONTEXT_ID --file result.json --delegation LETTER --from-session SELF`。原摘要卡展示最近一次委托的收件人、查收状态及最终提交结果。
 
-`summary submit` 每次提交一个目标。项目提取按 `pending_sessions` 逐个读取并提交，在文件中携带 `session_id`，`results` 仅包含对应的 `session-ID`。会话全部处理完才可读取并提交项目汇总，提交时省略 `session_id`，结果键为 `project-ID`。已提交的会话摘要会在中断后保留。具体回包及跳过、失败规则见[摘要提交协议](../../src-tauri/skills/noending/references/extraction.md#摘要提交协议)。
+`summary submit` 每次提交一个目标。结果键为 `session-ID` 或 `task-ID`。具体回包及跳过、失败规则见[摘要提交协议](../../src-tauri/skills/noending/references/extraction.md#摘要提交协议)。
 
-桌面端点击「更新摘要」或「重新生成」后，可为本次操作选择后台提取，或选择项目和收件会话发送提取请求。收件会话查信后，按信中指定的目标类型、ID 和模式自行读取材料并提交摘要。选择后台提取时，配置的运行工具通过专用连接读取材料和提交。项目只完成部分会话时，已保存的会话摘要会保留，项目汇总仍待完成。会话失败原因可在提取日志中查看。
+桌面端点击「更新摘要」或「重新生成」后，可为本次操作选择后台提取，或选择项目和收件会话发送提取请求。收件会话查信后，按信中指定的目标类型、ID 和模式自行读取材料并提交摘要。选择后台提取时，配置的运行工具通过专用连接读取材料和提交。会话失败原因可在提取日志中查看。
 
 桌面端发起的后台提取使用「设置 → 摘要」中选择的运行工具、模型与推理参数，按次独立运行。
 

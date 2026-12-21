@@ -1018,14 +1018,6 @@ fn permanent_project_deletion_unlinks_tasks_preserving_other_paths_and_disk() {
             noending::workspace::workstream::archive_workstream(&db, id).unwrap();
         }
     }
-    db.tx(|tx| {
-        tx.execute(
-            "INSERT INTO project_context_state (project_id,summary) VALUES (?1,'{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"title\":\"summary\",\"description\":\"\",\"details\":[]}]}')",
-            [&path.project_id],
-        )?;
-        Ok(())
-    })
-    .unwrap();
     set_project_archived(&db, &path.project_id, true).unwrap();
     delete_project_permanently(&db, &path.project_id, &UnrestrictedWorkspace, None).unwrap();
     for (id, visibility) in [("task-active", "normal"), ("task-archived", "archived")] {
@@ -1042,17 +1034,6 @@ fn permanent_project_deletion_unlinks_tasks_preserving_other_paths_and_disk() {
     assert!(db.get_project(&path.project_id).unwrap().is_none());
     assert!(db.get_workspace_path(&path.id).unwrap().is_none());
     assert!(db.get_project(&other.project_id).unwrap().is_some());
-    for table in ["project_context_state"] {
-        let count: i64 = db
-            .read()
-            .query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE project_id=?1"),
-                [&path.project_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
-    }
     assert_eq!(
         std::fs::read_to_string(real.join("keep.txt")).unwrap(),
         "keep"

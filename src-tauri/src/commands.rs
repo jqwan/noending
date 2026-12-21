@@ -216,41 +216,6 @@ pub async fn regenerate_workstream_context(
     .await?
 }
 
-/// Project summary reads never ingest or invoke an agent tool.
-#[tauri::command]
-pub fn get_project_context_state(
-    state: State<AppState>,
-    project_id: String,
-) -> Result<crate::context::ProjectContextView> {
-    with_db(&state, |db| {
-        crate::context::project_context_view(db, &project_id)
-    })
-}
-#[tauri::command]
-pub async fn update_project_context(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    project_id: String,
-) -> Result<crate::context::ProjectUpdateOutcome> {
-    let db = state.db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || crate::context::update_project(&db, &project_id, home.as_ref()))
-        .await?
-}
-#[tauri::command]
-pub async fn regenerate_project_context(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    project_id: String,
-) -> Result<crate::context::ProjectUpdateOutcome> {
-    let db = state.db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || {
-        crate::context::regenerate_project(&db, &project_id, home.as_ref())
-    })
-    .await?
-}
-
 /// Open the active Home's summary extraction log folder.
 #[tauri::command]
 pub fn open_context_extraction_logs(app: AppHandle) -> Result<()> {
@@ -702,6 +667,23 @@ pub(crate) fn wake_mailbox_terminal(
         if let Some(done) = terminal.external_mail(&state.db, &home, session, arrivals)? {
             return Ok(done);
         }
+    }
+    #[cfg(target_os = "macos")]
+    if automatic
+        && state
+            .db
+            .get_session(session)?
+            .is_some_and(|s| matches!(s.agent, AgentTool::Codex | AgentTool::Pi))
+    {
+        // Start the TUI without a synthetic user prompt. The existing unread
+        // batch stays pending until the authenticated terminal accepts it.
+        if resume_if_eligible(app, session, None, arrivals)?.is_some() {
+            if let Some(ids) = arrivals {
+                terminal.attach_waking_batch(ids);
+            }
+            return Ok(false);
+        }
+        return Ok(true);
     }
     if let Some(id) = resume_if_eligible(
         app,

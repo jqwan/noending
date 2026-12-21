@@ -38,9 +38,7 @@ enum Command {
 pub(super) fn run(
     db: &crate::storage::Db,
     extraction: &mut Scope,
-    home: &crate::workspace::home::NoEndingHome,
     root: &Path,
-    activity: &mut crate::operations::Operation,
     invoke: impl FnOnce(&str, &Path) -> Result<()>,
 ) -> Result<()> {
     let files = RunDirectory::create(root, extraction.kind())?;
@@ -58,10 +56,7 @@ pub(super) fn run(
     let requirements = match extraction.kind() {
         "session" => templates.session,
         "task" => templates.task,
-        _ => format!(
-            "项目材料来自目录关联会话（含归档会话）。\n## 会话摘要\n{}\n## 项目摘要\n{}",
-            templates.session, templates.project
-        ),
+        _ => return Err(other("未知提取目标")),
     };
     let requirements_path = skill_dir.join("references/requirements.md");
     crate::cli::transport::private_write(
@@ -101,17 +96,7 @@ pub(super) fn run(
                             cursor,
                             limit,
                         } => extraction.read(db, &name, cursor, limit, Some(&query)),
-                        Command::Submit { submission } => {
-                            let result = extraction.submit(db, home, submission);
-                            if result.is_ok() {
-                                if let Some(progress) = extraction.project_summary_progress() {
-                                    // The checkpoint has already committed. A status file
-                                    // failure must not change the submission receipt.
-                                    let _ = activity.set_project_summary_progress(progress);
-                                }
-                            }
-                            result
-                        }
+                        Command::Submit { submission } => extraction.submit(db, submission),
                     };
                     result.map_err(Into::into)
                 });
@@ -159,20 +144,6 @@ pub(super) fn read_input(path: &Path) -> Vec<Value> {
             None => return rows,
         }
     }
-}
-
-#[cfg(test)]
-pub(super) fn input_available(path: &Path) -> bool {
-    let name = path.file_name().unwrap().to_string_lossy();
-    request(
-        path.parent().unwrap(),
-        serde_json::json!({"action":"inputs"}),
-    )
-    .unwrap()["inputs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|input| input["name"].as_str() == Some(name.as_ref()))
 }
 
 #[cfg(test)]

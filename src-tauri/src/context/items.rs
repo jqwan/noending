@@ -20,7 +20,7 @@ impl SummaryFilter {
         if self
             .kind
             .as_deref()
-            .is_some_and(|kind| !matches!(kind, "session" | "task" | "project"))
+            .is_some_and(|kind| !matches!(kind, "session" | "task"))
             || !matches!(self.scope.as_str(), "unarchived" | "archived" | "all")
         {
             return Err(other("摘要类型或归档范围无效"));
@@ -53,10 +53,6 @@ WITH documents AS (
  FROM workstream_context_state c JOIN workstreams w ON w.id=c.workstream_id
  WHERE w.id IN (SELECT value FROM json_each(?4, '$.task'))
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id=?2))
- UNION ALL
- SELECT 'project',p.id,p.name,p.visibility,c.context_revision,c.summary
- FROM project_context_state c JOIN projects p ON p.id=c.project_id
- WHERE p.id IN (SELECT value FROM json_each(?4, '$.project')) AND (?2 IS NULL OR p.id=?2)
 ), scoped AS (
  SELECT * FROM documents WHERE (?1 IS NULL OR kind=?1)
  AND (?3='all' OR (?3='archived' AND visibility='archived') OR (?3='unarchived' AND visibility='normal'))
@@ -166,7 +162,6 @@ pub fn read_item(
             "workstream_id",
             "context_revision",
         ),
-        "project" => ("project_context_state", "project_id", "context_revision"),
         _ => return Err(other("摘要类型无效")),
     };
     // Select only the requested item's JSON, not the entire summary body.

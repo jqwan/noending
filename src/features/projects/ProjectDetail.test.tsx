@@ -1,6 +1,5 @@
 import { notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
-import { refreshOperationStatus } from "../../hooks/useOperationState";
 import { viewState } from "../../hooks/useViewState";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +7,7 @@ import ProjectDetail from "./ProjectDetail";
 import { clearProjectDetailCache } from "./projectDetailCache";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import { api } from "../../api";
-import type { AgentHeartbeat, SkillInventory, ProjectDetailData, OperationStatus } from "../../types";
+import type { AgentHeartbeat, SkillInventory, ProjectDetailData } from "../../types";
 
 vi.mock("../../api", () => ({
   api: {
@@ -34,9 +33,6 @@ vi.mock("../../api", () => ({
     taskRead: vi.fn(),
     renameProject: vi.fn(),
     cleanMissingProjectPaths: vi.fn(),
-    getProjectContextState: vi.fn(),
-    updateProjectContext: vi.fn(),
-    regenerateProjectContext: vi.fn(),
     getToolStatus: vi.fn(),
     continueSessionDesktop: vi.fn(),
     updateAgentProfile: vi.fn(),
@@ -84,9 +80,6 @@ beforeEach(() => {
   ));
   vi.mocked(api.listSkills).mockReset().mockResolvedValue({ resources: [], locations: [], warnings: [] });
   vi.mocked(api.listSkillCatalog).mockReset().mockResolvedValue({ resources: [], locations: [], warnings: [] });
-  vi.mocked(api.getProjectContextState).mockReset().mockResolvedValue({project_id: "p1", summary: null, context_revision: 0, updated_at: null, pending: true, pending_sessions: 1, pending_session_summaries: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },});
-  vi.mocked(api.updateProjectContext).mockReset();
-  vi.mocked(api.regenerateProjectContext).mockReset();
   vi.mocked(api.getProjectDetail).mockReset();
   vi.mocked(api.listProjectFiles).mockReset();
   vi.mocked(api.readProjectFile).mockReset();
@@ -277,7 +270,7 @@ describe("ProjectDetail", () => {
     const newSessionBtn = screen.getByRole("button", { name: "新建会话" });
     const skills = within(screen.getByRole("complementary", { name: "详情栏" })).getByRole("region", { name: "技能" });
     expect(screen.getByText("Git 项目")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "项目摘要" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "项目摘要" })).toBeNull();
     expect(screen.getByRole("region", { name: "关联任务" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "职位" })).toBeNull();
     const workingDirectories = screen.getByRole("region", { name: "工作目录" });
@@ -333,35 +326,16 @@ describe("ProjectDetail", () => {
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1" });
   });
 
-  it("edits just the specialty and keeps session data out of the identity card", async () => {
+  it("shows a read-only identity with no session data", async () => {
     const detail = agentProject();
-    const specialty = "跨平台回归、用户体验测试";
-    detail.agent.card = { revision: "first", state: "current" };
+    detail.agent.identity = "# Test Project";
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    vi.mocked(api.updateAgentProfile).mockImplementationOnce(async () => {
-      const agent = { ...detail.agent, card: { ...detail.agent.card, revision: "second" },
-        specialty, identity: `# Test Project\n\n- 职业专长：${specialty}` };
-      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent });
-      return agent;
-    });
     render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
     const card = within(await screen.findByRole("region", { name: "公开名片" }));
-    fireEvent.click(card.getByRole("button", { name: "编辑名片" }));
-    const edit = within(screen.getByRole("dialog", { name: "编辑名片" }));
-    expect(edit.queryByRole("button", { name: /添加联系会话/ })).toBeNull();
-    expect(edit.getAllByRole("textbox")).toHaveLength(1);
-    const submit = edit.getByRole("button", { name: "保存修改" });
-    const expertise = edit.getByRole("textbox", { name: "职业专长" });
-    fireEvent.change(expertise, { target: { value: "字".repeat(81) } });
-    expect(submit).toHaveProperty("disabled", true);
-    fireEvent.change(expertise, { target: { value: specialty } });
-    fireEvent.click(submit);
-    expect(await card.findByText(specialty)).toBeTruthy();
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "first", { file: "card", specialty });
-    expect(card.queryByText(/负责人/)).toBeNull();
+    expect(card.queryByRole("button", { name: "编辑名片" })).toBeNull();
     expect(card.queryByText("档案会话")).toBeNull();
     fireEvent.click(card.getByRole("button", { name: "查看 IDENTITY.md" }));
-    expect(card.getByText(/职业专长：跨平台回归/)).toBeTruthy();
+    expect(card.getByText("# Test Project")).toBeTruthy();
   });
 
   it("lets users write to eligible agent sessions, checks the ID on refresh, and keeps drafts if a session moves", async () => {
@@ -791,139 +765,12 @@ describe("ProjectDetail", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("reads structured summary topics without extracting, explicitly updates with partial feedback, and regenerates separately", async () => {
+  it("opens project details without requesting a summary delegation", async () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    vi.mocked(api.getProjectContextState).mockResolvedValue({project_id: "p1", summary: { items: [{ id: "ProjectDetail.test-item-1", title: "项目状态", description: "**当前结论**", details: [] }] }, context_revision: 1, updated_at: null, pending: true, pending_sessions: 1, pending_session_summaries: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },});
     render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const conclusion = await screen.findByText("当前结论");
-    screen.getByRole("heading", { name: "项目摘要（1）" });
-    expect(conclusion.tagName).toBe("STRONG");
-    expect(screen.getByRole("button", { name: "复制摘要" })).toBeTruthy();
-    expect(api.updateProjectContext).not.toHaveBeenCalled();
-    expect(api.regenerateProjectContext).not.toHaveBeenCalled();
-    vi.mocked(api.updateProjectContext).mockResolvedValue({project_id: "p1", status: "partial", context_revision: 1, updated_sessions: [], skipped_session_ids: [], failed_sessions: [{session_id: "s1", error: "读取失败"}], remaining_pending: 1, remaining_session_summaries: 1,});
-    fireEvent.click(screen.getByRole("button", {name: "更新摘要"}));
-    await screen.findByText(/使用 Codex/);
-    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-    await screen.findByText(/1 个会话待提取/);
-    await screen.findByText(/Session 1：读取失败/);
-    expect(screen.getByText("当前结论")).toBeTruthy();
-    expect(api.updateProjectContext).toHaveBeenCalledWith("p1");
-    expect(screen.getAllByRole("alert").some(el => el.textContent?.includes("Session 1：读取失败"))).toBe(true);
-    vi.mocked(api.getProjectContextState).mockResolvedValue({project_id: "p1", summary: { items: [{ id: "ProjectDetail.test-item-3", title: "重新生成的结论", description: "", details: [] }] }, context_revision: 3, updated_at: null, pending: false, pending_sessions: 0, pending_session_summaries: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },});
-    vi.mocked(api.regenerateProjectContext).mockResolvedValue({project_id: "p1", status: "updated", context_revision: 3, updated_sessions: ["s1"], skipped_session_ids: [], failed_sessions: [], remaining_pending: 0, remaining_session_summaries: 0,});
-    fireEvent.click(screen.getByRole("button", {name: "重新生成"}));
-    await screen.findByText(/使用 Codex/);
-    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-    await screen.findByText("重新生成的结论");
-    expect(api.regenerateProjectContext).toHaveBeenCalledWith("p1");
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", {name: "更新摘要"})).toBeNull();
-  });
-
-  it("can delegate regeneration to another project's session even with background extraction disabled", async () => {
-    const detail = mockDetail();
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "none", runtime: { model: null, effort: null, provider: null } });
-    vi.mocked(api.listProjectCards).mockResolvedValue(["p1", "p2"].map(id => ({
-      ...detail.project, id, name: id === "p1" ? "原项目" : "整理项目", kind: "single_directory",
-      path_count: 1, missing_path_count: 0, search_paths: [], representative_paths: [],
-      workstream_count: 0, session_count: 1, last_activity_at: null,
-    })));
-    vi.mocked(api.listSessions).mockImplementation(async projectId => [{
-      ...detail.sessions[0], id: projectId + "-recipient", project_id: projectId!, title: projectId + " 对话",
-    }]);
-    vi.mocked(api.sendSummaryDelegation).mockRejectedValueOnce("投递失败").mockImplementationOnce(async () => {
-      vi.mocked(api.latestSummaryDelegation).mockResolvedValue({
-        message_id: "letter", recipient: "p2-recipient", title: "p2 对话", state: "read", error: null,
-      });
-    });
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const trigger = await screen.findByRole("button", { name: "重新生成" });
-    await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
-    fireEvent.click(trigger);
-    await screen.findByText(/后台提取已停用/);
-    expect(screen.getByRole("radio", { name: "后台提取" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("radio", { name: "发信给会话", checked: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    expect(api.sendSummaryDelegation).not.toHaveBeenCalled();
-
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("radio", { name: "发信给会话" }));
-    const send = screen.getByRole("button", { name: "发送提取请求" });
-    for (const [name, id] of [["原项目", "p1"], ["整理项目", "p2"]]) {
-      const project = screen.getByRole("button", { name: /^收件项目/ });
-      await waitFor(() => expect(project).toHaveProperty("disabled", false));
-      fireEvent.click(project);
-      fireEvent.click(screen.getByRole("option", { name }));
-      expect(send).toHaveProperty("disabled", true);
-      const session = screen.getByRole("button", { name: /^收件会话/ });
-      await waitFor(() => expect(session).toHaveProperty("disabled", false));
-      fireEvent.click(session);
-      fireEvent.click(screen.getByRole("option", { name: id + " 对话" }));
-    }
-    fireEvent.click(send);
-    await screen.findByText("投递失败");
-    fireEvent.click(send);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(api.sendSummaryDelegation).toHaveBeenCalledWith("project", "p1", "regenerate", "p2-recipient", expect.any(String));
-    const attempts = vi.mocked(api.sendSummaryDelegation).mock.calls;
-    expect(attempts[1][4]).toEqual(attempts[0][4]);
-    const status = await screen.findByText(/已读，待提交/);
-    expect(status.textContent).toContain("p2 对话");
-    vi.mocked(api.latestSummaryDelegation).mockResolvedValue({
-      message_id: "letter", recipient: "p2-recipient", title: "p2 对话", state: "saved", error: null,
-    });
-    act(() => notifyDataChanged([]));
-    expect(await screen.findByText(/最近委托.*摘要已保存/)).toBeTruthy();
-    expect(api.regenerateProjectContext).not.toHaveBeenCalled();
-    expect(api.updateProjectContext).not.toHaveBeenCalled();
-  });
-
-  it("shows live summary progress for the current project while preserving its existing summary", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    const view = await api.getProjectContextState("p1");
-    vi.mocked(api.getProjectContextState).mockResolvedValue({
-      ...view,
-      summary: { items: [{ id: "existing", title: "已有项目摘要", description: "", details: [] }] },
-    });
-    const operation: OperationStatus = {
-      id: "project-update", kind: "summary", state: "running", agent: null,
-      targets: [{ kind: "project", id: "p1" }],
-      project_summary_progress: { processed: 0, remaining: 2, summary_saved: false },
-    };
-    vi.mocked(api.getOperationStatus).mockResolvedValue([
-      { ...operation, id: "other-update", targets: [{ kind: "project", id: "other" }] },
-      operation,
-    ]);
-    const first = render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByText("已处理 0 个会话，剩余 2 个");
-    expect(screen.getByText("已有项目摘要")).toBeTruthy();
-
-    operation.project_summary_progress = { processed: 1, remaining: 1, summary_saved: false };
-    await act(() => refreshOperationStatus(true));
-    await screen.findByText("已处理 1 个会话，剩余 1 个");
-
-    first.unmount();
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByText("已处理 1 个会话，剩余 1 个");
-    operation.project_summary_progress = { processed: 2, remaining: 0, summary_saved: false };
-    await act(() => refreshOperationStatus(true));
-    await screen.findByText("正在汇总项目摘要");
-
-    vi.mocked(api.getProjectContextState).mockResolvedValue({
-      ...view, pending: false, pending_session_summaries: 0, pending_sessions: 0,
-      summary: { items: [{ id: "new", title: "新项目摘要", description: "", details: [] }] },
-    });
-    operation.project_summary_progress = { processed: 2, remaining: 0, summary_saved: true };
-    await act(() => refreshOperationStatus(true));
-    await screen.findByText("项目摘要已保存");
-    await screen.findByText("新项目摘要");
-
-    vi.mocked(api.getOperationStatus).mockResolvedValue([]);
-    await act(() => refreshOperationStatus(true));
-    expect(screen.queryByText("项目摘要已保存")).toBeNull();
-    expect(screen.getByText("新项目摘要")).toBeTruthy();
+    await screen.findByRole("heading", {name:"属性"});
+    expect(screen.queryByText("项目摘要")).toBeNull();
+    expect(api.latestSummaryDelegation).not.toHaveBeenCalled();
   });
 
   it("adds skills to this project from the card", async () => {
@@ -1082,29 +929,6 @@ describe("ProjectDetail", () => {
   });
 
 
-  it("retains the current summary on extraction failure and does not show an old project's late result", async () => {
-    vi.mocked(api.getProjectDetail).mockImplementation(async id => ({...mockDetail(), project: {...mockDetail().project, id, name: id}}));
-    vi.mocked(api.getProjectContextState).mockImplementation(async id => ({project_id: id, summary: { items: [{ id: `${id}-item`, title: `${id} 当前结论`, description: "", details: [] }] }, context_revision: 1, updated_at: null, pending: true, pending_sessions: 1, pending_session_summaries: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },}));
-    vi.mocked(api.updateProjectContext).mockRejectedValueOnce("提取失败");
-    const {rerender} = render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByText("p1 当前结论");
-    fireEvent.click(screen.getByRole("button", {name: "更新摘要"}));
-    await screen.findByText(/使用 Codex/);
-    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-    await screen.findByRole("alert");
-    expect(screen.getByText("p1 当前结论")).toBeTruthy();
-    let finish!: (value: Awaited<ReturnType<typeof api.updateProjectContext>>) => void;
-    vi.mocked(api.updateProjectContext).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    fireEvent.click(screen.getByRole("button", {name: "更新摘要"}));
-    await screen.findByText(/使用 Codex/);
-    fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-    await waitFor(() => expect(api.updateProjectContext).toHaveBeenCalledTimes(2));
-    rerender(<ProjectDetail projectId="p2" navigate={navigate} />);
-    await screen.findByText("p2 当前结论");
-    finish({project_id: "p1", status: "partial", context_revision: 1, updated_sessions: [], skipped_session_ids: [], failed_sessions: [{session_id: "s1", error: "旧项目结果"}], remaining_pending: 1, remaining_session_summaries: 1,});
-    await waitFor(() => expect(screen.queryByText(/旧项目结果/)).toBeNull());
-    expect(screen.getByText("p2 当前结论")).toBeTruthy();
-  });
 
 });
 

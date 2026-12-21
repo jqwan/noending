@@ -231,6 +231,8 @@ pub struct TerminalRegistry {
     notification_actions: Mutex<()>,
     notification_worker: std::sync::atomic::AtomicBool,
     notification_dirty: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "macos")]
+    notification_retry: std::sync::atomic::AtomicBool,
     app: Option<AppHandle>,
 }
 /// A pending Resume claim. Every return path, including a failed spawn,
@@ -293,6 +295,8 @@ impl TerminalRegistry {
             notification_actions: Mutex::new(()),
             notification_worker: std::sync::atomic::AtomicBool::new(false),
             notification_dirty: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            notification_retry: std::sync::atomic::AtomicBool::new(false),
             app,
         }
     }

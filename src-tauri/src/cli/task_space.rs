@@ -229,8 +229,7 @@ impl Scope {
         self.agent
             || !matches!(
                 name,
-                "agent_publish"
-                    | "agent_health"
+                "agent_health"
                     | "agent_session_start"
                     | "agent_session_status"
                     | "session_resume"

@@ -99,12 +99,30 @@ fn dispatch(
     } else {
         let home = noending_home(app).ok_or_else(|| other("NoEnding Home 尚未初始化"))?;
         match registry.external_delivery(db, &home, session, |writer| {
-            writer.schedule_when_idle(db, session, &prompt, &mut *claim)
+            if trigger == Trigger::Manual {
+                writer.schedule_when_idle(db, session, &prompt, &mut *claim)
+            } else {
+                writer.automatic_when_idle(db, session, Some(&prompt), || true, &mut *claim)
+            }
         })? {
             Some(true) => (),
             Some(false) => return Ok(Delivery::Waiting("等待投递：外部会话暂时无法接收指令")),
             None => {
                 require_terminal(db, session)?;
+                #[cfg(target_os = "macos")]
+                if trigger == Trigger::Scheduled
+                    && db.get_session(session)?.is_some_and(|s| {
+                        matches!(
+                            s.agent,
+                            crate::domain::AgentTool::Codex | crate::domain::AgentTool::Pi
+                        )
+                    })
+                {
+                    // Leave this occurrence unclaimed through startup. The next
+                    // tick revalidates the definition, user takeover and owner.
+                    resume_in_background(app, session, None)?;
+                    return Ok(Delivery::Waiting("等待投递：正在恢复原会话"));
+                }
                 claim()?;
                 resume_in_background(app, session, Some(&prompt))?;
             }

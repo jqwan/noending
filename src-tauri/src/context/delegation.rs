@@ -41,7 +41,6 @@ pub(crate) fn send(
         return Err(other("摘要委托请求编号无效"));
     }
     let (name, table) = match kind {
-        "project" => ("项目摘要", "projects"),
         "session" => ("会话摘要", "sessions"),
         "task" => ("任务摘要", "workstreams"),
         _ => return Err(other("未知摘要类型")),
@@ -73,7 +72,7 @@ pub(crate) fn send(
          按 NoEnding Skill 读取材料，自行提取并核对保存回执。最终提交命令为\n\
          ne summary submit CONTEXT_ID --file FILE --delegation {mail} --from-session {recipient}\n\
          使用 MCP 时，在 summary_submit 中传入相同的 delegation 和 from_session。\
-         项目的子会话分批提交时省略这两个字段。无法完成时用同一委托提交 failed 和具体原因。"
+         无法完成时用同一委托提交 failed 和具体原因。"
     );
     if !tx.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?1)"),
@@ -112,6 +111,9 @@ pub(crate) fn latest(
     kind: &str,
     target: &str,
 ) -> Result<Option<Status>> {
+    if !matches!(kind, "session" | "task") {
+        return Err(other("未知摘要类型"));
+    }
     let mut status = db
         .read()
         .query_row(

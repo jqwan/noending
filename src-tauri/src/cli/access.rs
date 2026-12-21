@@ -151,7 +151,7 @@ impl Access {
         self.session_read(id)
     }
     pub(crate) fn summary_read(&self, kind: Kind, id: &str) -> bool {
-        self.scoped_ids(kind).contains(id)
+        kind != Kind::Project && self.scoped_ids(kind).contains(id)
     }
     pub(super) fn scoped_ids(&self, kind: Kind) -> &Ids {
         match kind {
@@ -177,14 +177,13 @@ impl Access {
         command: &Command,
     ) -> CliResult<()> {
         let allowed = match command {
-            Command::Show { kind, id } | Command::Summary { kind, id, .. } => {
-                self.summary_read(*kind, id)
-            }
+            Command::Show { kind, id } => self.scoped_ids(*kind).contains(id),
+            Command::Summary { kind, id, .. } => self.summary_read(*kind, id),
             Command::Messages(r) => self.session_read(&r.id),
             Command::Freshness {
                 kind: Some(kind),
                 id: Some(id),
-            } => self.summary_read(*kind, id),
+            } => self.scoped_ids(*kind).contains(id),
             Command::Freshness {
                 kind: None,
                 id: None,
@@ -207,7 +206,7 @@ impl Access {
     pub(crate) fn can_extract(&self, kind: Kind, id: &str) -> bool {
         self.active_session
             && match kind {
-                Kind::Project => self.active_agent && self.project_read(id),
+                Kind::Project => false,
                 Kind::Session => self.session_read(id) && (self.active_agent || id == self.session),
                 Kind::Task => self.manages_task(id),
             }

@@ -331,11 +331,6 @@ fn validate(conn: &Connection) -> Result<()> {
             "workstream_context_state",
             &["refreshed_at", "processed_through_seq"][..],
         ),
-        ("project_context_state", &["refreshed_at"][..]),
-        (
-            "project_session_frontiers",
-            &["ingest_generation", "processed_through_seq"][..],
-        ),
     ] {
         for column in columns {
             let exists: bool = conn.query_row(
@@ -615,25 +610,6 @@ const CURRENT_SCHEMA: &str = r#"
       updated_at TEXT,
       refreshed_at TEXT
     );
-    -- One current project summary, an input fingerprint and consumed session
-    -- summary revisions. Metadata changes mark pending, never discard a summary.
-    CREATE TABLE IF NOT EXISTS project_context_state (
-      project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
-      context_revision INTEGER NOT NULL DEFAULT 0,
-      input_fingerprint TEXT NOT NULL DEFAULT '',
-      summary TEXT NOT NULL DEFAULT '{"items":[]}'
-        CHECK(json_valid(summary) AND json_type(summary) = 'object' AND json_type(summary, '$.items') IS 'array'),
-      updated_at TEXT,
-      refreshed_at TEXT
-    );
-    CREATE TABLE IF NOT EXISTS project_session_frontiers (
-      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      session_context_revision INTEGER NOT NULL DEFAULT 0,
-      ingest_generation INTEGER,
-      processed_through_seq INTEGER,
-      PRIMARY KEY (project_id, session_id)
-    );
     CREATE TABLE IF NOT EXISTS agent_tool_installations (
       agent_tool TEXT PRIMARY KEY,
       executable_path TEXT,
@@ -685,8 +661,6 @@ END;
       ON sessions(COALESCE(last_conversation_at, last_activity_at, started_at) DESC, id)
       WHERE archived_at IS NULL;
     CREATE INDEX IF NOT EXISTS idx_sessions_fork_parent ON sessions(forked_from_session_id);
-    CREATE INDEX IF NOT EXISTS idx_project_frontiers_session
-      ON project_session_frontiers(session_id);
 
     CREATE TABLE IF NOT EXISTS git_identities (
       id TEXT PRIMARY KEY,
@@ -800,7 +774,7 @@ CREATE TABLE IF NOT EXISTS summary_delegations (
   message_id TEXT PRIMARY KEY,
   event_key TEXT NOT NULL UNIQUE,
   recipient_session_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('session','task')),
   target_id TEXT NOT NULL,
   mode TEXT NOT NULL
 );

@@ -2,7 +2,7 @@
 //! or task-local activity, never to unseen bytes or private correspondence.
 use crate::error::{other, Result};
 use crate::storage::{freshness as repo, Db};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -12,7 +12,6 @@ pub struct SummaryFreshness {
     pub pending_messages: Option<i64>,
     pub history_rewritten_sessions: usize,
     pub unknown_coverage_sessions: usize,
-    pub summary_changed_sessions: usize,
     pub scope_changed: bool,
     pub pending: bool,
 }
@@ -21,87 +20,28 @@ pub fn summary(conn: &Connection, kind: &str, id: &str) -> Result<SummaryFreshne
     if kind == "task" {
         return super::task::freshness(conn, id);
     }
-    let (state, key, scope) = match kind {
-        "session" => ("session_contexts", "session_id", "s.id=?1"),
-        "project" => ("project_context_state", "project_id", "EXISTS(SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?1)"),
-        _ => return Err(other("无效的记忆范围")),
-    };
-    let refreshed_at: Option<String> = conn
-        .query_row(
-            &format!("SELECT refreshed_at FROM {state} WHERE {key}=?1"),
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let frontier = match kind {
-        "project" => {
-            "LEFT JOIN project_session_frontiers f ON f.session_id=s.id AND f.project_id=?1"
-        }
-        _ => "",
-    };
-    let columns = if kind == "session" {
-        "c.session_id,c.ingest_generation,c.processed_through_seq,c.revision"
-    } else {
-        "f.session_id,f.ingest_generation,f.processed_through_seq,f.session_context_revision"
-    };
-    let sql = format!("SELECT s.fact_generation,s.latest_message_seq,COALESCE(c.revision,0),{columns} FROM sessions s LEFT JOIN session_contexts c ON c.session_id=s.id {frontier} WHERE {scope}");
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([id], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, Option<i64>>(4)?,
-            r.get::<_, Option<i64>>(5)?,
-            r.get::<_, Option<i64>>(6)?,
-        ))
-    })?;
-    let mut result = SummaryFreshness {
-        refreshed_at,
-        pending_messages: Some(0),
-        ..Default::default()
-    };
-    let mut total = 0;
-    for row in rows {
-        let (
-            generation,
-            latest,
-            revision,
-            consumed,
-            consumed_generation,
-            through,
-            consumed_revision,
-        ) = row?;
-        if kind != "session" && consumed_revision.unwrap_or(0) != revision {
-            result.summary_changed_sessions += 1;
-        }
-        if consumed.is_none() {
-            total += latest;
-            if kind != "session" {
-                result.scope_changed = true;
-            }
-        } else if consumed_generation.is_none() || through.is_none() {
-            result.unknown_coverage_sessions += 1;
-        } else if consumed_generation != Some(generation) || through.is_some_and(|p| p > latest) {
-            result.history_rewritten_sessions += 1;
-        } else {
-            total += latest - through.unwrap();
-        }
+    if kind != "session" {
+        return Err(other("无效的记忆范围"));
     }
-    if kind == "project" {
-        result.scope_changed |= super::project::input_changed(conn, id)?;
-    }
-    if result.history_rewritten_sessions > 0 || result.unknown_coverage_sessions > 0 {
-        result.pending_messages = None;
-    } else {
-        result.pending_messages = Some(total);
-    }
-    result.pending = total > 0
-        || result.pending_messages.is_none()
-        || result.summary_changed_sessions > 0
-        || result.scope_changed;
+    let mut result = SummaryFreshness::default();
+    let (generation,latest,consumed,through,exists,refreshed) = conn.query_row(
+        "SELECT s.fact_generation,s.latest_message_seq,c.ingest_generation,c.processed_through_seq,c.session_id IS NOT NULL,c.refreshed_at
+         FROM sessions s LEFT JOIN session_contexts c ON c.session_id=s.id WHERE s.id=?1",
+        [id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,bool>(4)?,r.get(5)?)))?;
+    result.refreshed_at = refreshed;
+    result.pending_messages = match (exists, consumed, through) {
+        (false, ..) => Some(latest),
+        (true, Some(g), Some(n)) if g == generation && n <= latest => Some(latest - n),
+        (true, Some(_), Some(_)) => {
+            result.history_rewritten_sessions = 1;
+            None
+        }
+        _ => {
+            result.unknown_coverage_sessions = 1;
+            None
+        }
+    };
+    result.pending = result.pending_messages != Some(0);
     Ok(result)
 }
 
@@ -241,6 +181,7 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
             None
         },
         summary: kind
+            .filter(|k| *k != "project")
             .zip(id)
             .map(|(kind, id)| summary(&tx, kind, id))
             .transpose()?,

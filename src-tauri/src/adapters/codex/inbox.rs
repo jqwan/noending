@@ -141,7 +141,60 @@ impl Writer {
         session: &str,
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        self.queue_when_idle(db, session, None, still_eligible, || Ok(()), || Ok(true))
+        self.automatic_when_idle(db, session, None, still_eligible, || Ok(()))
+    }
+
+    pub(crate) fn automatic_when_idle(
+        &self,
+        db: &Db,
+        session: &str,
+        prompt: Option<&str>,
+        still_eligible: impl FnOnce() -> bool,
+        claim: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            let socket = self.root.join("app-server-control/app-server-control.sock");
+            if socket.exists() {
+                use super::events::{Destination, Turn};
+                let path = self.current_source(db, session)?;
+                let source = StableFile::open(&path)?;
+                if !held(&self.root, self.thread)? || !can_queue(&source, is_compressed(&path))? {
+                    return Ok(false);
+                }
+                // A newly resumed daemon takes the writer lock before publishing
+                // its thread. Give it a chance to finish loading before deciding
+                // the owner is a different (e.g. stdio) host.
+                let mut route = Turn::prepare(&socket, &self.root, self.thread, &path);
+                if matches!(route, Destination::Unavailable) {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if !held(&self.root, self.thread)? || source.validate().is_err() {
+                        return Ok(false);
+                    }
+                    route = Turn::prepare(&socket, &self.root, self.thread, &path);
+                }
+                match route {
+                    Destination::Ready(client) => {
+                        if !still_eligible() {
+                            return Ok(true);
+                        }
+                        claim()?;
+                        if self.current_source(db, session)? != path
+                            || source.validate().is_err()
+                            || !held(&self.root, self.thread)?
+                        {
+                            return Ok(false);
+                        }
+                        client.submit(prompt.unwrap_or(INCOMING_MAIL_REMINDER))?;
+                        return Ok(true);
+                    }
+                    Destination::Waiting => return Ok(false),
+                    // A closed stdio host (e.g. desktop ChatGPT) isn't a client of this daemon.
+                    Destination::Unavailable => {}
+                }
+            }
+        }
+        self.queue_when_idle(db, session, prompt, still_eligible, claim, || Ok(true))
     }
 
     pub(crate) fn schedule_when_idle(

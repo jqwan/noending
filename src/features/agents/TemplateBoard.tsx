@@ -47,11 +47,10 @@ function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void })
   const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
   const entries = value?.templates.map((template): BoardEntry => {
     const documents = agentDocuments.filter(({ file }) => template.documents[file] != null);
-    const specialty = template.documents.specialty?.trim() ?? "";
     return {
-      id: template.id, name: template.name, description: specialty || documents.map(({ filename }) => filename).join(" · "),
+      id: template.id, name: template.name, description: documents.map(({ filename }) => filename).join(" · "),
       meta: `${documents.length} 份文档`, category: documents.length ? "written" : "blank",
-      search: [template.name, specialty, ...documents.map(({ filename }) => filename)],
+      search: [template.name, ...documents.map(({ filename }) => filename)],
       route: { view: "agent-template", templateId: template.id, initialTitle: template.name },
     };
   });
@@ -66,7 +65,7 @@ function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void })
   const rows = entries?.filter(entry => (category === "all" || entry.category === category)
     && (entry.id.toLocaleLowerCase() === term || entry.search.some(value => value.toLocaleLowerCase().includes(term))));
   return <div className="board-scroll" ref={scrollRef}>
-    <BoardToolbar searchLabel="搜索智能体模板" placeholder="搜索智能体模板…（名称、专长、文件名或 ID）" query={query} onQueryChange={setQuery}>
+    <BoardToolbar searchLabel="搜索智能体模板" placeholder="搜索智能体模板…（名称、文件名或 ID）" query={query} onQueryChange={setQuery}>
       <div className="toolbar ws-controls">
         <div className="ws-controls-group">
           <div className="ws-control">

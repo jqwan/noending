@@ -2,7 +2,6 @@ import { useId, useState } from "react";
 import DialogActions from "../../components/DialogActions";
 import type { AgentTemplateDocuments, AgentTemplateInput } from "../../types";
 import { agentDocuments } from "./agentTemplates";
-import SpecialtyField, { validSpecialty } from "./SpecialtyField";
 
 export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
   initial?: AgentTemplateInput;
@@ -15,11 +14,11 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
   const [documents, setDocuments] = useState<AgentTemplateDocuments>(initial?.documents ?? {
     agents: null, soul: null, heartbeat: null, user: null, peers: null,
   });
-  const valid = Boolean(name.trim()) && validSpecialty(documents.specialty ?? "");
+  const valid = Boolean(name.trim());
 
   return <form className="ui-form" onSubmit={event => {
     event.preventDefault();
-    if (!busy && valid) onSave({ name: name.trim(), documents: { ...documents, specialty: documents.specialty?.trim() || null } });
+    if (!busy && valid) onSave({ name: name.trim(), documents });
   }}>
     <div className="dialog-form-columns">
       <div className="dialog-field">
@@ -27,8 +26,6 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
         <input id={`${id}-name`} className="input" type="text" value={name} disabled={busy} data-dialog-autofocus required
           onChange={event => setName(event.target.value)} />
       </div>
-      <SpecialtyField value={documents.specialty ?? ""} disabled={busy}
-        onChange={specialty => setDocuments(current => ({ ...current, specialty }))} />
     </div>
     <div className="dialog-form-columns">
       {agentDocuments.map(({ file, filename }) => (

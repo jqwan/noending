@@ -83,7 +83,7 @@ export default function ContextSettings() {
             <span>摘要</span>
           </h3>
           <p className="muted small" style={{ margin: "4px 0 0" }}>
-            会话、任务与项目摘要的后台提取运行配置与更新诊断。设置自动生效。
+            会话与任务摘要的后台提取运行配置与更新诊断。设置自动生效。
           </p>
         </div>
       </div>

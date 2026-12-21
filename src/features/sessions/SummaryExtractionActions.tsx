@@ -13,7 +13,7 @@ import { AGENT_TOOL_LABELS } from "../../types";
 import { sessionDisplayTitle } from "./sessionDisplay";
 import "./summaryExtraction.css";
 
-const summaryNames = { project: "项目摘要", session: "会话摘要", task: "任务摘要" };
+const summaryNames = { session: "会话摘要", task: "任务摘要" };
 type Kind = keyof typeof summaryNames;
 type Mode = "update" | "regenerate";
 

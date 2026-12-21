@@ -67,11 +67,6 @@ pub(super) fn record_created_defaults(
             None,
             documents.heartbeat.as_deref().unwrap_or(STANDARD_HEARTBEAT),
         )?;
-        record(
-            preset::Specialty,
-            None,
-            documents.specialty.as_deref().unwrap_or_default(),
-        )?;
     } else {
         record(
             preset::Heartbeat,
@@ -209,7 +204,7 @@ pub(crate) fn read_document(root: &Path, name: &str) -> Result<Option<(String, S
 }
 
 pub fn inspect(root: &Path) -> ProjectAgent {
-    let (card, specialty) = super::card::inspect(root);
+    let card = super::card::inspect(root);
     ProjectAgent {
         agents: inspect_document(root, AGENTS),
         soul: inspect_document(root, SOUL),
@@ -217,7 +212,6 @@ pub fn inspect(root: &Path) -> ProjectAgent {
         user: inspect_document(root, USER),
         peers: inspect_document(root, PEERS),
         card,
-        specialty,
         identity: String::new(),
     }
 }
@@ -315,7 +309,6 @@ pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Re
         AgentPatch::Heartbeat { content } => (HEARTBEAT, content),
         AgentPatch::User { content } => (USER, content),
         AgentPatch::Peers { content } => (PEERS, content),
-        AgentPatch::Card { .. } => return Err(other("名片必须通过智能体身份更新")),
     };
     match write_document(root, name, revision, &content) {
         Err(AppError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {

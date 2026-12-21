@@ -141,7 +141,6 @@ impl Service {
             AgentHealth { id } => {
                 require(access.active_agent && uuid::Uuid::parse_str(id).ok() == access.agent_id)
             }
-            AgentPublish(_) => require(access.active_agent),
             // The task service rechecks precise rights (including takeover and
             // document edits) against current links in the write transaction.
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => {
@@ -206,7 +205,7 @@ pub(super) fn permissions(_db: &Db, a: &Access, p: Permissions) -> CliResult<ser
     use serde_json::json;
     let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
         "own_schedules":a.active_session,"agent_session_start":a.active_agent,
-        "own_session_resume":a.active_agent,"agent_publish":a.active_agent,
+        "own_session_resume":a.active_agent,
         "can_dispatch":a.active_agent,"mailbox_scope":"self",
         "requires_user_authorization":["schedule_changes"]});
     match (p.task, p.project) {

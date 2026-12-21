@@ -123,6 +123,14 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "updated_at",
         ]
     );
+    for name in [
+        "project_context_state",
+        "project_session_frontiers",
+        "idx_project_frontiers_session",
+    ] {
+        assert!(!object_exists(&db.read(), name));
+    }
+    assert!(db.write().execute("INSERT INTO summary_delegations VALUES('mail','event','session','project','p','update')",[]).is_err());
     let sources = db.list_ingest_sources().unwrap();
     assert!(!sources.is_empty());
     assert!(sources.iter().all(|source| source.origin == "default"));

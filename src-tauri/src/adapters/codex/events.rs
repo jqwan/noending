@@ -1,0 +1,226 @@
+//! A second client of the *existing* Codex App Server. Never load a thread,
+//! change its permissions, open a second writer or write Codex's queue DB.
+use crate::error::{other, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, WebSocket};
+use uuid::Uuid;
+
+pub(crate) struct Turn {
+    ws: WebSocket<UnixStream>,
+    thread: Uuid,
+}
+pub(crate) enum Destination {
+    Unavailable,
+    Waiting,
+    Ready(Box<Turn>),
+}
+
+fn event(thread: Uuid, text: &str) -> Value {
+    json!({"threadId":thread,"input":[],"toolOutput":{
+        "namespace":"noending","name":"event","output":text,"retain":false
+    }})
+}
+
+/// The macOS CLI publishes a symlink to this short socket. Both launch
+/// policy and client check the same name, independent of the symlink target.
+pub(crate) fn endpoint(link: &Path) -> PathBuf {
+    let uid = unsafe { libc::geteuid() };
+    let name = format!("{:x}", Sha256::digest(link.as_os_str().as_encoded_bytes()));
+    PathBuf::from(format!("/private/tmp/codex-daemon-{uid}/{name}"))
+}
+
+fn socket_path(link: &Path) -> Option<PathBuf> {
+    let path = link.canonicalize().ok()?;
+    if path != endpoint(link) && path != link {
+        return None;
+    }
+    let meta = path.metadata().ok()?;
+    let parent = path.parent()?.metadata().ok()?;
+    let uid = unsafe { libc::geteuid() };
+    (meta.file_type().is_socket()
+        && meta.uid() == uid
+        && parent.uid() == uid
+        && parent.mode() & 0o077 == 0
+        && meta.mode() & 0o077 == 0)
+        .then_some(path)
+}
+
+impl Turn {
+    fn response(&mut self, id: u32) -> io::Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let msg = self.ws.read().map_err(io::Error::other)?;
+            if let Message::Text(data) = msg {
+                let packet: Value = serde_json::from_str(&data)?;
+                if packet["id"] == id && packet.get("method").is_none() {
+                    return packet
+                        .get("result")
+                        .cloned()
+                        .ok_or_else(|| io::Error::other("Codex 拒绝请求"));
+                }
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+    fn rpc(&mut self, id: u32, method: &str, params: Value) -> io::Result<Value> {
+        self.ws
+            .send(Message::text(
+                json!({"id":id,"method":method,"params":params}).to_string(),
+            ))
+            .map_err(io::Error::other)?;
+        self.response(id)
+    }
+
+    fn open(link: &Path, root: &Path, thread: Uuid) -> Option<Self> {
+        let path = socket_path(link)?;
+        let stream = UnixStream::connect(path).ok()?;
+        let timeout = Some(Duration::from_secs(2));
+        stream.set_read_timeout(timeout).ok()?;
+        stream.set_write_timeout(timeout).ok()?;
+        let (ws, _) = tungstenite::client("ws://localhost/", stream).ok()?;
+        let mut client = Self { ws, thread };
+        let init = client
+            .rpc(
+                1,
+                "initialize",
+                json!({
+                    "clientInfo":{"name":"noending","version":env!("CARGO_PKG_VERSION")},
+                    "capabilities":{"experimentalApi":true}
+                }),
+            )
+            .ok()?;
+        if Path::new(init["codexHome"].as_str()?).canonicalize().ok()?
+            != root.canonicalize().ok()?
+        {
+            return None;
+        }
+        client
+            .ws
+            .send(Message::text(r#"{"method":"initialized","params":{}}"#))
+            .ok()?;
+        Some(client)
+    }
+    pub(crate) fn prepare(link: &Path, root: &Path, thread: Uuid, source: &Path) -> Destination {
+        use Destination::*;
+        let Some(mut client) = Self::open(link, root, thread) else {
+            return Unavailable;
+        };
+        let Ok(read) = client.rpc(
+            2,
+            "thread/read",
+            json!({"threadId":thread,"includeTurns":false}),
+        ) else {
+            return Unavailable;
+        };
+        let row = &read["thread"];
+        if row["status"]["type"] == "notLoaded" {
+            return Unavailable;
+        }
+        if row["id"] != thread.to_string()
+            || row["status"]["type"] != "idle"
+            || !row["path"]
+                .as_str()
+                .is_some_and(|p| super::history::same_path(Path::new(p), source))
+        {
+            return Waiting;
+        }
+        Ready(Box::new(client))
+    }
+    // Past this boundary even a timeout can mean the turn already ran.
+    pub(crate) fn submit(mut self, text: &str) -> Result<String> {
+        let result = self
+            .rpc(3, "turn/start", event(self.thread, text))
+            .map_err(|_| other("Codex 事件投递结果未确认，请检查原会话，勿重复投递"))?;
+        if !matches!(
+            result["turn"]["status"].as_str(),
+            Some("inProgress" | "completed")
+        ) {
+            return Err(other("Codex 未确认事件，已停止自动重发"));
+        }
+        result["turn"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| other("Codex 未返回轮次 ID"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    #[test]
+    fn only_idle_matching_server_can_receive_a_non_retained_turn() {
+        let tmp = tempfile::tempdir_in("/private/tmp").unwrap();
+        let home = tmp.path();
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = home.join("server.sock");
+        let listener = UnixListener::bind(&link).unwrap();
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let thread = Uuid::new_v4();
+        let source = home.join("session.jsonl");
+        let server = std::thread::scope(|scope| {
+            let worker=scope.spawn(||{
+                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack"]{
+                    let start=Instant::now();
+                    let stream=loop{
+                        if let Ok((s,_))=listener.accept(){break s}
+                        assert!(start.elapsed()<Duration::from_secs(5));
+                        std::thread::sleep(Duration::from_millis(5));
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut ws=tungstenite::accept(stream).unwrap();
+                    let read=|ws:&mut WebSocket<UnixStream>|->Value{serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()};
+                    assert_eq!(read(&mut ws)["method"],"initialize");
+                    let root=if case=="wrong-home"{home.parent().unwrap()}else{home};
+                    ws.send(Message::text(json!({"id":1,"result":{"codexHome":root}}).to_string())).unwrap();
+                    if case=="wrong-home"{continue}
+                    assert_eq!(read(&mut ws)["method"],"initialized");
+                    assert_eq!(read(&mut ws)["method"],"thread/read");
+                    let id=if case=="wrong-thread"{Uuid::new_v4()}else{thread};
+                    let path=if case=="wrong-path"{&link}else{&source};
+                    let status=match case{"notLoaded"|"active"=>case,_=>"idle"};
+                    ws.send(Message::text(json!({"id":2,"result":{"thread":{"id":id,"path":path,"status":{"type":status}}}}).to_string())).unwrap();
+                    if matches!(case,"idle"|"lost-ack"){
+                        let request=read(&mut ws);
+                        assert_eq!(request["method"],"turn/start");
+                        assert_eq!(request["params"],json!({"threadId":thread,"input":[],"toolOutput":{
+                            "name":"event","namespace":"noending","output":"【心跳】","retain":false}}));
+                        if case=="idle"{
+                            ws.send(Message::text(json!({"id":3,"result":{"turn":{"id":"start","status":"inProgress"}}}).to_string())).unwrap()
+                        }
+                    }
+                }
+            });
+            let get = || Turn::prepare(&link, home, thread, &source);
+            for _ in 0..2 {
+                assert!(matches!(get(), Destination::Unavailable))
+            }
+            for _ in 0..3 {
+                assert!(matches!(get(), Destination::Waiting))
+            }
+            let Destination::Ready(ok) = get() else {
+                panic!()
+            };
+            assert_eq!(ok.submit("【心跳】").unwrap(), "start");
+            let Destination::Ready(lost) = get() else {
+                panic!()
+            };
+            assert!(lost.submit("【心跳】").is_err());
+            worker.join()
+        });
+        server.unwrap();
+    }
+}

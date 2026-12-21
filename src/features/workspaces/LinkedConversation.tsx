@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { DetailLoading, DetailSection } from "../../components/DetailSection";
+import { DetailLoading } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
-import type { ConversationMessage, HistoryPage, MobileApi } from "../../mobile/contracts";
+import type { ConversationMessage, MobileApi } from "../../mobile/contracts";
 import { mergeHistory } from "../../mobile/History";
 import type { WorkspaceMemory } from "../../mobile/MobileApp";
 import type { AgentTool } from "../../types";
@@ -24,27 +24,6 @@ function message(m: ConversationMessage, agent?: AgentTool, anchor?: Anchor) {
     role: m.role === "user" ? "user" : "assistant",
     who: m.role === "user" ? "用户" : agent ? agentDisplayLabel(agent) : "智能体",
   }} />;
-}
-
-export function LinkedRecent({ agent, id, api, onError, epoch, online, open }: Props & { open: () => void }) {
-  const [page, setPage] = useState<HistoryPage>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!online) return;
-    let current = true;
-    void api.history(id).then(result => {
-      if (current) { setPage(result); setError(""); }
-    }, e => { if (current) { setError(String(e)); onError(e); } });
-    return () => { current = false; };
-  }, [epoch, online, api, id, onError]);
-  return <DetailSection sectionId="messages" label="最近消息"
-    title={<><Icon name="chatLines" /><span>最近消息</span></>}
-    actions={page && page.total > 0 && <button className="btn small ghost" onClick={open}>查看全部历史消息（共 {page.total} 条）</button>}>
-    {error && <Notice>{error}</Notice>}
-    {!page && !error && <DetailLoading>正在读取消息…</DetailLoading>}
-    {page?.messages.slice(-5).map(m => message(m, agent))}
-    {page && !page.messages.length && <div className="empty">还没有同步消息。</div>}
-  </DetailSection>;
 }
 
 type Move = { kind: "position"; top?: number; height?: number } | { kind: "anchor"; seq: number };

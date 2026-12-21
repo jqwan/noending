@@ -19,7 +19,6 @@ import PageHeader from "../../layout/PageHeader";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import { contextUpdateErrorCopyText, contextUpdateErrorDetails, copyToClipboard, useRefreshSignal } from "../../components/common";
 import { showToast } from "../../components/Toast";
-import SessionMessage, { messageData } from "./SessionMessage";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import SessionHeaderActions from "./SessionHeaderActions";
 import SessionSearchButton from "./SessionSearchButton";
@@ -155,8 +154,6 @@ export default function SessionDetailView({
           ? "没有新内容，摘要保持不变"
           : out.status === "skipped"
             ? "没有新的摘要内容"
-            : out.status === "partial"
-            ? "已更新摘要（还有内容待下次更新）"
             : regenerate ? "已重新生成摘要" : "已更新摘要",
       );
       refresh();
@@ -199,10 +196,7 @@ export default function SessionDetailView({
   };
   /** 派生链自带的路径与 Project。 */
   const workspacePath = detail.workspace_path;
-  /** Conversation：只有 root 的 user/assistant prose。仅展示最近 3 条消息。 */
-  const messages = detail.messages;
-  const recentMessages = messages.slice(-3);
-  const hasMessages = messages.length > 0 || detail.ingested_message_sequence > 0;
+  const hasMessages = detail.ingested_message_sequence > 0;
 
   /** 更新处理增量；重新生成即使没有增量也可从完整历史重建。归档不影响这两项操作。 */
   const canUpdateSummary =
@@ -305,44 +299,7 @@ export default function SessionDetailView({
               </div>
             )}
           </DetailSection>
-<DetailSection sectionId="messages" label="最近消息" title={<>
-                <Icon name="chatLines" />
-                <span>最近消息</span>
-              </>} actions={<>{detail.ingested_message_sequence > 0 && (
-                <button
-                  className="btn small ghost"
-                  onClick={() =>
-                    navigate({
-                      view: "session",
-                      sessionId,
-                      entry: "conversation",
-                      initialTitle: title,
-                      initialTool: session.agent,
-                      initialTotal: detail.ingested_message_sequence,
-                    })
-                  }
-                >
-                  查看全部历史消息（共 {detail.ingested_message_sequence} 条）
-                </button>
-              )}</>}>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {recentMessages.map((m) => (
-                <SessionMessage key={m.sequence} msg={messageData(m, session.agent)} ordinal={m.ordinal} />
-              ))}
-              {messages.length === 0 && (
-                <div className="empty">
-                  还没有同步消息。
-                  <div className="small" style={{ marginTop: 4 }}>
-                    重新读取以加载已同步的原始会话。
-                  </div>
-                  <div className="invite">
-                    <button className="btn small" onClick={refresh}>重新读取</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </DetailSection></DetailLayout>
+      </DetailLayout>
 
       {/* 危险操作：删除只在正常状态下出现；已归档的动作在顶部横幅。
           归档的确认弹窗在 SessionHeaderActions 里。 */}

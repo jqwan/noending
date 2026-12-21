@@ -9,8 +9,6 @@ import type {
   SessionContextView,
   LocalDeletePreview,
   SessionDetail,
-  SessionMessage,
-  SessionWindowMessage,
 
 } from "../../types";
 
@@ -40,7 +38,7 @@ vi.mock("../../api", () => ({
       revision: 0,
       ingest_generation: 0,
       processed_through_seq: 0,
-      latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },
+      latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false },
       updated_at: null,
       pending: false,
     }),
@@ -70,7 +68,7 @@ beforeEach(() => {
   vi.mocked(api.terminalList).mockResolvedValue([]);
   vi.mocked(api.mailboxList).mockResolvedValue({items:[],total:0,unread:0,next_cursor:null});
   vi.mocked(api.getToolStatus).mockResolvedValue({});
-  vi.mocked(api.getSessionContext).mockResolvedValue({ session_id: "", fields: null, revision: 0, ingest_generation: 0, processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false }, updated_at: null, pending: false });
+  vi.mocked(api.getSessionContext).mockResolvedValue({ session_id: "", fields: null, revision: 0, ingest_generation: 0, processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false }, updated_at: null, pending: false });
   vi.mocked(api.updateSessionContext).mockResolvedValue({ session_id: "", status: "updated", revision: 1 });
   vi.mocked(api.regenerateSessionContext).mockResolvedValue({ session_id: "", status: "updated", revision: 2 });
   vi.mocked(api.listProjects).mockResolvedValue([]);
@@ -120,29 +118,9 @@ function session(id: string, over: Partial<Session> = {}): Session {
 }
 
 
-function message(
-  sessionId: string,
-  sequence: number,
-  role: SessionMessage["role"],
-  content: string,
-): SessionWindowMessage {
-  return {
-    ordinal: sequence,
-    id: `m${sequence}`,
-    session_id: sessionId,
-    sequence,
-    role,
-    content,
-    ts: null,
-    turn_final: true,
-    source_identity_hash: "",
-  };
-}
-
 function detail(me: Session, over: Partial<SessionDetail> = {}): SessionDetail {
   return {
     session: me,
-    messages: [],
     workspace_path: null,
     ingested_message_sequence: 0,
     processed_message_sequence: 0,
@@ -271,34 +249,12 @@ it("shows only terminal continue button for terminal-only formats and desktop fo
 
 // 消息
 
-it("previews the newest messages and links to the whole conversation", async () => {
-  const me = session("me");
-  const { navigate } = await renderDetail(detail(me, {
-    messages: [{ ...message("me", 1173, "user", "最近的一句话"), ordinal: 419 }],
+it("keeps history accessible without a recent messages preview", async () => {
+  await renderDetail(detail(session("me"), {
     ingested_message_sequence: 420,
   }));
-
-  screen.getByText("最近消息");
-  screen.getByText("最近的一句话");
-  expect(screen.getByText("#419")).toBeTruthy();
-  expect(screen.queryByText("#1173")).toBeNull();
-  expect(screen.queryByText(/以上是最近/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "查看全部历史消息（共 420 条）" }));
-  expect(navigate).toHaveBeenCalledWith({
-    view: "session",
-    sessionId: "me",
-    entry: "conversation",
-    initialTitle: "未命名会话",
-    initialTool: "codex",
-    initialTotal: 420,
-  });
-});
-
-it("offers no conversation entry for a session that has no messages", async () => {
-  await renderDetail(detail(session("me")));
-
-  expect(screen.queryByRole("button", { name: /查看全部历史消息/ })).toBeNull();
-  screen.getByText(/还没有同步消息/);
+  expect(screen.getByRole("button", {name: "历史消息"})).toBeTruthy();
+  expect(screen.queryByText("最近消息")).toBeNull();
 });
 
 // Fork
@@ -390,7 +346,7 @@ function contextView(over: Partial<SessionContextView> = {}): SessionContextView
     revision: 0,
     ingest_generation: 0,
     processed_through_seq: 0,
-    latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },
+    latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false },
     updated_at: null,
     pending: false,
     ...over,
@@ -406,7 +362,7 @@ it("renders summary, supports copying, and updates context on pending increment"
     revision: 3,
   }));
   await renderDetail(detail(session("me"), {
-    messages: [message("me", 1, "user", "继续")],
+    ingested_message_sequence: 1,
   }));
 
   screen.getByText("会话摘要（1）");
@@ -435,7 +391,7 @@ it("allows regenerating a current summary without pending messages", async () =>
     revision: 1,
   }));
   await renderDetail(detail(session("me"), {
-    messages: [message("me", 1, "user", "好了")],
+    ingested_message_sequence: 1,
   }));
 
   expect(screen.queryByRole("button", { name: "更新摘要" })).toBeNull();
@@ -463,7 +419,7 @@ it("shows and copies structured Context failure details, retains across sync, an
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 
   const { navigate, rerender } = await renderDetail(detail(session("session-a"), {
-    messages: [message("session-a", 1, "user", "开始吧")],
+    ingested_message_sequence: 1,
   }));
   expect(screen.queryByRole("button", { name: "复制摘要" })).toBeNull();
 
@@ -556,7 +512,7 @@ it("copies a labeled NoEnding session ID and preserves the raw AgentTool ID", as
 it("allows archived sessions to sync and generate summaries while blocking continue", async () => {
   vi.mocked(api.updateSessionContext).mockResolvedValue({ status: "updated" } as never);
   vi.mocked(api.getSessionContext).mockResolvedValue(contextView({ pending: true }));
-  await renderDetail(archivedDetail({ messages: [message("me", 1, "user", "归档后依然可生成摘要")] }));
+  await renderDetail(archivedDetail({ ingested_message_sequence: 1 }));
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   screen.getByRole("menuitem", { name: "增量同步" });
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });

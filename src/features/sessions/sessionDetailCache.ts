@@ -12,7 +12,6 @@ export const sessionContextCache = new Map<string, SessionContextView>();
 
 export const summaryReceipts = {
   session: createReadResource(id => api.latestSummaryDelegation("session", id)),
-  project: createReadResource(id => api.latestSummaryDelegation("project", id)),
   task: createReadResource(id => api.latestSummaryDelegation("task", id)),
 };
 

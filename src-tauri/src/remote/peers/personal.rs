@@ -15,6 +15,9 @@ use tauri::{AppHandle, Manager};
 // An old server ignores this header. An old client never receives new fields
 // in its strict Packet. Live metadata has its own revision so changing activity
 // doesn't resend every ordinary session in a large directory.
+// Version 3 omits the old profile field. Other versions still exchange the
+// base directory, messages and receipts without optional contact metadata.
+pub(in crate::remote) const CONTACTS_PREFIX: &str = "3-";
 pub(in crate::remote) const CONTACTS_HEADER: &str = "x-noending-contacts";
 
 #[derive(Serialize, Deserialize)]
@@ -442,7 +445,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 .get(&grant)
                 .map(|c| c.detail_revision.as_str())
                 .unwrap_or_default();
-            Ok((path, format!("2-{details}")))
+            Ok((path, format!("{CONTACTS_PREFIX}{details}")))
         })
     })
     .await

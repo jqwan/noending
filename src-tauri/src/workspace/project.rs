@@ -295,7 +295,7 @@ pub fn ensure_workspace_path_conn(
                         let paths = list_workspace_paths_for_project_conn(conn, &mine.id)?;
                         let existing = find_directory_group_project_conn(conn, label, policy)?;
                         if paths.len() == 1 {
-                            // Preserve this project's name and summary. If
+                            // Preserve this project's name. If
                             // its directory group exists, fold the two non-Git projects.
                             clear_git_identity_conn(conn, &mine.id)?;
 
@@ -1156,13 +1156,6 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         project_link_changed(conn, task, &loser.id, Some(&survivor.id))?;
     }
     conn.execute("INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) SELECT workstream_id,?1 FROM workstream_projects WHERE project_id=?2",rusqlite::params![survivor.id,loser.id])?;
-    let old = crate::storage::project_context_repo::state(conn, &loser.id)?;
-    let current = crate::storage::project_context_repo::state(conn, &survivor.id)?;
-    if current.summary.is_empty() && !old.summary.is_empty() {
-        // Carry the only available summary, but leave its inputs pending for
-        // the user's next explicit update. Never overwrite B's valid summary.
-        crate::storage::project_context_repo::commit(conn, &survivor.id, "", &old.summary, &[])?;
-    }
     // Preserve the canonical Git owner's lifecycle during identity merges.
     delete_merged_project_conn(conn, &loser.id)?;
     record_project_merge_conn(conn, &loser.id, &survivor.id)?;

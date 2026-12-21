@@ -36,11 +36,8 @@ fn operations_are_visible_to_other_database_connections_and_clear_after_failure(
     let f = Fixture::new();
     let other = Db::open(&f.root.join("test.db")).unwrap();
     let result: Result<(), &str> = (|| {
-        let mut operation =
+        let _operation =
             Operation::start(f.db(), OperationStatus::summary("task", "task-one")).unwrap();
-        operation
-            .add_sessions(["session-one".into(), "session-two".into()])
-            .unwrap();
         let statuses = operations::list(&other).unwrap();
         assert_eq!(statuses.len(), 1);
         assert_eq!(statuses[0].state, State::Running);
@@ -50,11 +47,7 @@ fn operations_are_visible_to_other_database_connections_and_clear_after_failure(
                 .iter()
                 .map(|t| (t.kind.as_str(), t.id.as_str()))
                 .collect::<Vec<_>>(),
-            vec![
-                ("task", "task-one"),
-                ("session", "session-one"),
-                ("session", "session-two")
-            ]
+            vec![("task", "task-one")]
         );
         let unrelated = Fixture::new();
         assert!(operations::list(unrelated.db()).unwrap().is_empty());

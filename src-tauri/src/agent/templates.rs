@@ -57,16 +57,6 @@ pub struct AgentTemplateDocuments {
     pub heartbeat: Option<String>,
     pub user: Option<String>,
     pub peers: Option<String>,
-    pub specialty: Option<String>,
-}
-
-impl AgentTemplateDocuments {
-    fn validate(&self) -> Result<()> {
-        if let Some(specialty) = &self.specialty {
-            super::card::validate_specialty(specialty)?;
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,30 +103,58 @@ fn filename(id: Uuid) -> String {
 }
 
 fn load(root: &Path, id: Uuid) -> Result<Option<AgentTemplate>> {
+    read_template(root, id, false)
+}
+
+fn read_template(root: &Path, id: Uuid, clean: bool) -> Result<Option<AgentTemplate>> {
     let file = filename(id);
     let Some((text, revision)) = files::read_document(root, &file)? else {
         return Ok(None);
     };
-    // Only the on-disk reader accepts the retired field. Keep API inputs strict.
+    // Only the on-disk reader accepts retired fields. Keep API inputs strict.
     let mut raw = text
         .parse::<toml_edit::Document>()
         .map_err(|e| other(format!("{file}：{e}")))?;
     if let Some(tbl) = raw.get_mut("template").and_then(|t| t.as_table_like_mut()) {
         tbl.remove("allow_team_create");
     }
+    let mut retired = false;
     if let Some(docs) = raw
         .get_mut("template")
         .and_then(|t| t.get_mut("documents"))
         .and_then(|d| d.as_table_like_mut())
     {
         docs.remove("intro");
+        retired = docs.remove("specialty").is_some();
+        // Older preset templates outlive their preset. Update only a known
+        // shipped guide, never an edited copy or an intentionally empty field.
+        if clean
+            && retired
+            && docs
+                .get("agents")
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| {
+                    let digest = preset::fingerprint(v);
+                    preset::Guide.follows(&digest, None)
+                })
+        {
+            docs.insert("agents", toml_edit::value(files::STANDARD_ENTRY));
+        }
     }
     let stored: StoredTemplate = parse(&file, &raw.to_string())?;
     if stored.schema_version != FORMAT_VERSION || stored.id != id {
         return Err(other(format!("{file} 的格式版本或模板 ID 无效。")));
     }
     name(&stored.template.name, "模板名称")?;
-    stored.template.documents.validate()?;
+    // Only rewrite a verified, unchanged file during startup under the archive lock.
+    // Preserve the rest of the TOML, including user notes and custom documents.
+    let revision = if clean && retired {
+        let text = raw.to_string();
+        files::write_document(root, &file, Some(&revision), &text)?;
+        files::document_hash(&text)
+    } else {
+        revision
+    };
     Ok(Some(AgentTemplate {
         version: AgentTemplateVersion { id, revision },
         input: stored.template,
@@ -217,7 +235,6 @@ fn store(
     input: AgentTemplateInput,
     revision: Option<&str>,
 ) -> Result<AgentTemplate> {
-    input.documents.validate()?;
     let stored = StoredTemplate {
         schema_version: FORMAT_VERSION,
         id,
@@ -235,6 +252,19 @@ pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let root = directory(home);
     create_storage_directory(&root)?;
+    for entry in fs::read_dir(&root)? {
+        let file = entry?.file_name();
+        let Some(id) = file
+            .to_str()
+            .and_then(|n| n.strip_suffix(".toml"))
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        if let Err(error) = read_template(&root, id, true) {
+            eprintln!("[noending] preserving unreadable agent template {id}: {error}");
+        }
+    }
     for member in preset::MEMBERS {
         refresh_template(&root, member)?;
     }
@@ -260,6 +290,7 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
             None,
         ),
     };
+    installed.remove("IDENTITY.specialty");
     let mut changed = installed.remove("INTRO.md").is_some();
     let documents = &mut input.documents;
     if let Some(old) = installed.remove("SOUL.md") {
@@ -280,11 +311,6 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
             &mut documents.heartbeat,
             heartbeat.as_str(),
         ),
-        (
-            preset::Specialty,
-            &mut documents.specialty,
-            member.specialty,
-        ),
     ] {
         let current = value.as_deref().map(preset::fingerprint);
         let desired = preset::fingerprint(default);
@@ -292,11 +318,7 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
             let follows = match current.as_deref() {
                 Some(hash) => field.follows(hash, installed.get(field.name()).map(String::as_str)),
                 // Version 1 did not have a guide. Later empty fields are intentional.
-                None => {
-                    revision.is_none()
-                        || (marker == Some("1") && field == preset::Guide)
-                        || (field == preset::Specialty && !installed.contains_key(field.name()))
-                }
+                None => revision.is_none() || (marker == Some("1") && field == preset::Guide),
             };
             if !follows {
                 // An omitted or edited field must never be mistaken for a
@@ -339,6 +361,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_template_field_is_removed_once_without_losing_user_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Uuid::new_v4();
+        let file = root.join(filename(id));
+        let text=format!("# note\nschema_version = 1\nid = '{id}'\n[template]\nname = 'custom'\n[template.documents]\nspecialty = 'old'\nuser = 'keep'\n");
+        fs::write(&file, &text).unwrap();
+        let current = read_template(root, id, true).unwrap().unwrap();
+        assert_eq!(current.input.documents.user.as_deref(), Some("keep"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            text.replace("specialty = 'old'\n", "")
+        );
+        assert_eq!(
+            read_template(root, id, true)
+                .unwrap()
+                .unwrap()
+                .version
+                .revision,
+            current.version.revision
+        );
+    }
+
+    #[test]
     fn v2_template_keeps_cleared_fields_and_only_advances_recorded_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -348,7 +394,6 @@ mod tests {
             name: "已改名".into(),
             documents: AgentTemplateDocuments {
                 agents: None,
-                specialty: Some("本地专长".into()),
                 heartbeat: Some("old heartbeat\r\n".into()),
                 soul: Some("自定义性格".into()),
                 user: Some("保留用户印象".into()),
@@ -374,7 +419,6 @@ mod tests {
         assert_eq!(updated.input.name, "已改名");
         assert_eq!(docs.heartbeat, Some(member.heartbeat()));
         assert_eq!(docs.soul.as_deref(), Some("自定义性格"));
-        assert_eq!(docs.specialty.as_deref(), Some("本地专长"));
         assert_eq!(docs.user.as_deref(), Some("保留用户印象"));
         assert_eq!(docs.peers.as_deref(), Some("保留协作者印象"));
         assert!(docs.agents.is_none());

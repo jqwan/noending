@@ -75,6 +75,7 @@ struct Envelope {
 #[derive(Default)]
 struct BridgeState {
     stopped: bool,
+    pi_inbox: Option<(String, TcpStream)>,
     pending: VecDeque<PendingEvent>,
     callback: Option<HookCallback>,
 }
@@ -122,6 +123,16 @@ impl IdentityBridge {
             #[cfg(windows)]
             _hook_root: root_pin,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn pi_inbox(&self, native: &str) -> Option<TcpStream> {
+        let state = self.state.lock().ok()?;
+        let (id, stream) = state.pi_inbox.as_ref()?;
+        if id != native || state.stopped {
+            return None;
+        }
+        stream.try_clone().ok()
     }
 
     pub fn activate(&self, callback: IdentityCallback) {
@@ -517,6 +528,32 @@ fn windows_hook_command(
     ))
 }
 
+// Accepted only on the authenticated Pi extension connection for this
+// terminal and native session. An explicit refusal is safe to retry.
+#[cfg(target_os = "macos")]
+pub(super) fn submit_pi_event(
+    mut stream: TcpStream,
+    native: &str,
+    text: &str,
+) -> std::io::Result<bool> {
+    let timeout = Some(Duration::from_secs(2));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    let id = crate::storage::new_id();
+    let packet = serde_json::json!({"session":native,"text":text,"id":id});
+    writeln!(stream, "{packet}")?;
+    let mut ack = vec![0; id.len() + 3];
+    stream.read_exact(&mut ack)?;
+    let Some(status) = ack.strip_prefix(id.as_bytes()) else {
+        return Err(std::io::Error::other("Pi 回执与事件不符"));
+    };
+    match status {
+        b"ok\n" => Ok(true),
+        b"no\n" => Ok(false),
+        _ => Err(std::io::Error::other("Pi 事件未获确认")),
+    }
+}
+
 fn pi_extension(
     address: SocketAddr,
     token: &str,
@@ -524,6 +561,7 @@ fn pi_extension(
     empty_start: bool,
 ) -> Result<String> {
     let hint = serde_json::to_string(super::notifications::MAIL_CONTEXT)?;
+    let events = include_str!("identity/pi-events.mjs");
     let settings = serde_json::json!({
         "host": address.ip().to_string(),
         "port": address.port(),
@@ -537,6 +575,7 @@ export default function(pi) {{
   let turn = 0;
   let failed = false;
   let notice;
+  {events}
   const report = (source, ctx, activity = null, input = null) => new Promise((resolve) => {{
     const native_id = ctx.sessionManager.getSessionId();
     if (!native_id) {{ resolve(); return; }}
@@ -558,18 +597,19 @@ export default function(pi) {{
   pi.on("context", async (event, ctx) => {{
     // Pi rebuilds the model context after each tool. Preserve a single
     // logical notice at its original boundary while this turn still needs it.
-    const messages = event.messages;
+    const messages = wakeContext(event.messages);
+    const filtered = messages === event.messages ? undefined : {{messages}};
     const session = ctx.sessionManager.getSessionId();
     const previous = notice;
     const matches = previous && previous.session === session && previous.turn === turn
       && messages.length >= previous.index
       && messages[previous.index - 1]?.timestamp === previous.anchor;
     const source = matches ? "mailbox_context_continue" : "mailbox_context";
-    if (!await report(source, ctx)) {{ notice = undefined; return; }}
+    if (!await report(source, ctx)) {{ notice = undefined; return filtered; }}
     if (!matches) notice = {{ session, turn, index: messages.length,
-      anchor: messages.at(-1)?.timestamp, item: {{role: "custom", customType: "noending-mail",
+      anchor: messages.at(-1)?.timestamp, item: {{role: "system", customType: "noending-mail",
         content: {hint}, display: false, timestamp: Date.now()}} }};
-    if (messages.some(m => m.customType === "noending-mail")) return;
+    if (messages.some(m => m.customType === "noending-mail")) return filtered;
     const copy = messages.slice();
     copy.splice(notice.index, 0, notice.item);
     return {{messages: copy}};
@@ -585,6 +625,7 @@ export default function(pi) {{
         && ctx.hasPendingMessages() === false && ctx.ui.getEditorText() === ""
         && !!ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model) === true;
     }} catch {{ /* Keep the identity hook usable on unsupported versions. */ }}
+    listen(ctx);
     return report(event.reason, ctx, ready ? {{state:"idle"}} : null);
   }});
   pi.on("agent_start", (_event, ctx) => {{
@@ -603,6 +644,7 @@ export default function(pi) {{
   pi.on("ui_prompt_end", (_event, ctx) => report("ui_prompt_end", ctx,
     {{state: "working", turn_id: String(turn)}}));
   pi.on("agent_end", (event, ctx) => {{
+    active = undefined;
     notice = undefined;
     const last = event.messages.filter(m => m.role === "assistant").at(-1);
     failed = last?.stopReason === "error";
@@ -638,6 +680,12 @@ fn receive_events(
                         && valid_native_id(&envelope.event.native_id)
                     {
                         if let Ok(mut state) = state.lock() {
+                            if agent == AgentTool::Pi
+                                && envelope.event.source.as_deref() == Some("pi_inbox")
+                            {
+                                state.pi_inbox = Some((envelope.event.native_id, stream));
+                                continue;
+                            }
                             // Keep the latest identity if a CLI changes often
                             // before registration; never grow without a bound.
                             if state.pending.len() == MAX_PENDING_EVENTS {
@@ -765,7 +813,10 @@ fn read_envelope(stream: &mut TcpStream) -> Result<Envelope> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     let mut bytes = Vec::new();
-    stream.take(MAX_EVENT_BYTES + 1).read_to_end(&mut bytes)?;
+    // Initial authentication is one JSON line. Pi keeps the connection
+    // open for future event deliveries after the authenticated handshake.
+    use std::io::BufRead;
+    std::io::BufReader::new(stream.take(MAX_EVENT_BYTES + 1)).read_until(b'\n', &mut bytes)?;
     if bytes.len() as u64 > MAX_EVENT_BYTES {
         return Err(other("identity notification exceeds size limit"));
     }
@@ -1502,6 +1553,78 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
         let received = received.expect("notification with BOM must reach the terminal");
         assert_eq!(received.terminal_id, "terminal");
         assert_eq!(received.event.native_id, "native");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pi_wakes_use_only_scoped_events_and_refuse_an_editor_draft() {
+        let mut cmd = command();
+        cmd.args.clear();
+        let prepared = prepare(&cmd, AgentTool::Pi, "terminal").unwrap().unwrap();
+        let (tx, rx) = mpsc::channel();
+        prepared.bridge.activate(Arc::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        let script = r#"
+const {pathToFileURL} = await import('node:url');
+const {default:extension}=await import(pathToFileURL(process.argv[1]).href);
+const handlers=new Map();
+let tool, sends=0;
+const run=(name,e={})=>handlers.get(name)(e,ctx);
+let draft=true;
+const ctx={sessionManager:{getSessionId:()=>"target",getCwd:()=>"/fixture",getSessionFile:()=>null},
+  mode:"tui",hasUI:true,isIdle:()=>true,hasPendingMessages:()=>false,ui:{getEditorText:()=>draft ? "draft":""},
+  model:{},modelRegistry:{hasConfiguredAuth:()=>true}};
+extension({on:(k,h)=>handlers.set(k,h),registerTool:t=>tool=t,
+  sendMessage(message,opts){
+    if(!opts.triggerTurn || message.content || message.display) throw Error("bad trigger");
+    setImmediate(async()=>{
+      await run("agent_start");
+      const messages=[{role:"custom",...message}];
+      const visible=(await run("context",{messages})).messages;
+      if(visible.length!==1 || visible[0].role!=="system" || visible[0].content.includes("secret"))throw Error("invalid event context");
+      if(++sends===3 && (await tool.execute()).content[0].text!=="【定时指令】\n\nsecret")throw Error("wrong instruction");
+      await run("agent_end",{messages:[]});
+      if((await run("context",{messages})).messages.length)throw Error("stale event");
+      await run("agent_settled",{aborted:false});
+      if(sends===3) { clearTimeout(timer); await run("session_shutdown"); }
+    });
+  }});
+const timer=setTimeout(()=>process.exit(2),8000);
+await run("session_start",{reason:"startup"});
+process.stdin.once("data",async()=>{draft=false;await run("session_start",{reason:"resume"});});
+"#;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("node")
+            .args(["--input-type=module", "--eval", script])
+            .arg(&prepared.command.args[1])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let wait = |source: &str| loop {
+            if rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .source
+                .as_deref()
+                == Some(source)
+            {
+                break;
+            }
+        };
+        let send = |text: &str| {
+            submit_pi_event(prepared.bridge.pi_inbox("target").unwrap(), "target", text).unwrap()
+        };
+        wait("startup");
+        assert!(prepared.bridge.pi_inbox("another").is_none());
+        assert!(!send("【来信提醒】"));
+        child.stdin.take().unwrap().write_all(b"continue").unwrap();
+        wait("resume");
+        for text in ["【来信提醒】", "【心跳】", "【定时指令】\n\nsecret"] {
+            assert!(send(text));
+            wait("agent_settled");
+        }
+        assert!(child.wait().unwrap().success());
     }
 
     /// Node is a prerequisite (also used by the app frontend and installed in CI).

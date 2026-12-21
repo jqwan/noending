@@ -118,6 +118,21 @@ struct Freshness {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+enum SummaryKind {
+    Session,
+    Task,
+}
+impl From<SummaryKind> for Kind {
+    fn from(kind: SummaryKind) -> Self {
+        match kind {
+            SummaryKind::Session => Self::Session,
+            SummaryKind::Task => Self::Task,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 enum ObjectKind {
     Session,
     Project,
@@ -240,7 +255,7 @@ struct Search {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Summary {
-    kind: Kind,
+    kind: SummaryKind,
     id: String,
     /// One-based item number; requires revision. Omit both to read the summary.
     item: Option<usize>,
@@ -253,7 +268,7 @@ struct Summary {
 #[serde(deny_unknown_fields)]
 struct SummarySearch {
     query: String,
-    kind: Option<Kind>,
+    kind: Option<SummaryKind>,
     project: Option<String>,
     #[serde(default)]
     scope: Scope,
@@ -266,7 +281,7 @@ struct SummarySearch {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ExtractionContext {
-    kind: Kind,
+    kind: SummaryKind,
     id: String,
     #[serde(default = "update_mode")]
     mode: crate::context::interactive::Mode,
@@ -296,7 +311,6 @@ struct ExtractionSubmit {
     /// Recipient session ID from that letter. Required with delegation.
     from_session: Option<String>,
     context_id: String,
-    session_id: Option<String>,
     /// Object with status completed, skipped (reason), or failed (error).
     reply: serde_json::Map<String, Value>,
     results: std::collections::HashMap<String, Value>,
@@ -365,7 +379,6 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
                 | "session_start"
                 | "agent_session_start"
                 | "session_terminals"
-                | "agent_publish"
                 | "freshness"
                 | "session_resolve"
                 | "summary_context"
@@ -420,10 +433,9 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_start", "Start a fresh session for your own active agent only. The host chooses the registered archive. Use request_id on retries.", true, true, |p: crate::session_control::StartAgentSession| Command::SessionControl {command: crate::session_control::ControlCommand::StartAgent(p)}),
         Spec::new("session_start", "Start an ordinary session at an existing absolute registered project directory. Wait for binding before dispatching an instruction.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
 
-        Spec::new("agent_publish", "Update only your own public specialty with the revision from agent_get. Empty string clears it. Contacts are automatic.", true, false, Command::AgentPublish),
 
-        Spec::new("agent_list", "List active agents by ID, name and specialty. Optionally filter by name.", false, false, |p: AgentList| Command::AgentList { name:p.name }),
-        Spec::new("agent_get", "Omit id for your own agent ID and name. Supply id for specialty and current contact sessions. Choose a session_id for mail.", false,false, |p:AgentLookup| match p.id {None=>Command::AgentSelf,Some(id)=>Command::AgentGet{id}}),
+        Spec::new("agent_list", "List active agents by ID and name. Optionally filter by name.", false, false, |p: AgentList| Command::AgentList { name:p.name }),
+        Spec::new("agent_get", "Omit id for your own agent ID and name. Supply id for current contact sessions. Choose a session_id for mail.", false,false, |p:AgentLookup| match p.id {None=>Command::AgentSelf,Some(id)=>Command::AgentGet{id}}),
 
         Spec::new("agent_health", "Check your own initialization, skill, heartbeat and contact count.",false,false,|p:Id|Command::AgentHealth{id:p.id}),
 
@@ -440,12 +452,12 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("mailbox_wait", "Wait for unread mail in one mailbox instead of re-polling mailbox_list. Existing unread mail returns immediately as a full-message page with status=messages. Otherwise the server waits until unread mail arrives, cancellation, disconnect, recipient session deletion (not_found), or the optional timeout_seconds elapses (status=timeout). Use a timeout that fits the host for a short wait when a reply is expected soon. Stop when the expected reply arrives or the overall waiting window expires. For continuous listening requested by the user, follow their stopping condition. The tool never marks mail read. Use mailbox_list next_cursor for subsequent pages and mailbox_mark to mark a message.",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
         Spec::new("session_messages", "Read the newest page of stored session messages, ordered oldest to newest within the page. Pass only id and cursor for the next page. Use from/to for an inclusive ordinal range, query for matching snippets, or content_cursor to continue one long message. Does not synchronize source files.", false, false, |p: messages::Request| Command::Messages(p)),
-        Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind,id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),
-        Spec::new("summary_search", "Search summary items across sessions, tasks and projects. Results include kind, object ID, item number and revision for summary_get.", false, false, |p: SummarySearch| Command::SearchSummaries {query:p.query,kind:p.kind.map(|k| serde_json::to_value(k).unwrap().as_str().unwrap().to_owned()),project:p.project,scope:p.scope.name(),cursor:p.cursor,limit:p.limit}),
+        Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind.into(),id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),
+        Spec::new("summary_search", "Search summary items across sessions and tasks. Results include kind, object ID, item number and revision for summary_get.", false, false, |p: SummarySearch| Command::SearchSummaries {query:p.query,kind:p.kind.map(|k| Kind::from(k).name().to_owned()),project:p.project,scope:p.scope.name(),cursor:p.cursor,limit:p.limit}),
 
-        Spec::new("summary_context", "Query extraction scope for the current session to perform itself. mode update reads retained summaries and pending history; regenerate exposes full history. Returns context_id, requirements and scoped input names. No AgentTool or worker starts.", false, false, |p: ExtractionContext| Command::ExtractionContext {kind:p.kind,id:p.id,mode:p.mode}),
+        Spec::new("summary_context", "Query extraction scope for the current session to perform itself. mode update reads retained summaries and pending history; regenerate exposes full history. Returns context_id, requirements and scoped input names. No AgentTool or worker starts.", false, false, |p: ExtractionContext| Command::ExtractionContext {kind:p.kind.into(),id:p.id,mode:p.mode}),
         Spec::new("summary_input", "Read scoped extraction input pages. Start at cursor 0 and follow next_cursor to end. Optional query searches messages and does not count as complete reading. Never mix contexts.", false, false, |p: ExtractionRead| Command::ReadExtraction {context_id:p.context_id,input:p.input,cursor:p.cursor,limit:p.limit,query:p.query}),
-        Spec::new("summary_submit", "Submit extraction produced by the calling session. Read all required scoped input first. results maps session-ID/task-ID/project-ID keys to {summary:{items:[...]}}. reply follows the extraction status protocol. For a project, pass session_id to submit one pending session immediately; omit it to submit the project after all pending sessions are saved. Backend validates versions and reading coverage.", true, false, |p: ExtractionSubmit| Command::SubmitExtraction {context_id:p.context_id,delegation:p.delegation,from_session:p.from_session,submission:crate::context::summary::Submission {session_id:p.session_id,reply:Value::Object(p.reply),results:p.results}}),
+        Spec::new("summary_submit", "Submit extraction produced by the calling session. Read all required scoped input first. results maps session-ID/task-ID keys to {summary:{items:[...]}}. reply follows the extraction status protocol. Backend validates versions and reading coverage.", true, false, |p: ExtractionSubmit| Command::SubmitExtraction {context_id:p.context_id,delegation:p.delegation,from_session:p.from_session,submission:crate::context::summary::Submission {reply:Value::Object(p.reply),results:p.results}}),
 
         Spec::new("request_get", "Inspect a durable write receipt by its request ID after a timeout or disconnect. Running/interrupted requests must not be blindly repeated with a new ID.", false, false, |p: Id| Command::Receipt {id:p.id}),
     ];

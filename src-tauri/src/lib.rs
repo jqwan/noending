@@ -148,7 +148,7 @@ pub fn run() {
             {
                 let state = app.state::<commands::AppState>();
                 let handle = app.handle().clone();
-                let watcher = cli::watch_with_tick(state.db.clone(), &home, move || {
+                let watcher = cli::watch_with_tick(state.db.clone(), move || {
                     let state = handle.state::<commands::AppState>();
                     let registry = handle.state::<terminal::TerminalRegistry>();
                     registry.bind_discovered(&state.db);
@@ -291,9 +291,6 @@ pub fn run() {
             commands::workstream::task_read,
             commands::workstream::task_write,
             commands::get_workstream_context_state,
-            commands::get_project_context_state,
-            commands::update_project_context,
-            commands::regenerate_project_context,
             commands::update_session_context,
             commands::regenerate_session_context,
             commands::update_workstream_context,

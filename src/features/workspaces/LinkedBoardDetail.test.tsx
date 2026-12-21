@@ -30,7 +30,7 @@ function fixture() {
     origin, name: "desk", api: createMobileApi(<T,>(...args: Parameters<typeof call>) => call(...args) as Promise<T>, origin),
     grant: "grant", memory: createMemory(), state: "online",
     access: { authorized: true, allow_project_files: true, device_id: "grant", device_name: "desk", pairing_state: "approved" },
-    agents: [{ id: "a", name: "行舟", specialty: "图形", project_id: "p2", task_ids: ["t"] }],
+    agents: [{ id: "a", name: "行舟", project_id: "p2", task_ids: ["t"] }],
     projects: [{ id: "p", name: "代码" }, { id: "p2", name: "行舟" }],
     sessions: [{ id: "s", project_id: "p", agent: "codex", activity: null, archived_at: null,
       last_activity_at: null, live: true, title: "检查工作" }],
@@ -63,7 +63,7 @@ it("uses desktop rows and the grant-bound file tree, and drops previews on revoc
   board.rerender(element({ kind: "task", id: "t" }));
   await screen.findByText("验收互联");
   board.rerender(element({ kind: "agent", id: "a" }));
-  await screen.findByText("图形");
+  await screen.findByText("智能体 ID");
   expect(screen.getByText("检查")).toBeTruthy();
   expect(call.mock.calls.some(([path]) => path.includes("p2"))).toBe(false);
 });

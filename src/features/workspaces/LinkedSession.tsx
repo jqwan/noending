@@ -22,7 +22,7 @@ import { SessionPageButtons } from "../sessions/SessionSubpageTabs";
 import { agentDisplayLabel, sessionDisplayTitle } from "../sessions/sessionDisplay";
 import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
-import LinkedConversation, { LinkedRecent } from "./LinkedConversation";
+import LinkedConversation from "./LinkedConversation";
 import { LinkedComposer, LinkedMailbox } from "./LinkedMailbox";
 import { useLinkedFiles } from "./useLinkedFiles";
 
@@ -165,7 +165,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
           <button className="btn small ghost" onClick={reconnect}>重新连接</button></Notice>}
         {error && online && <Notice>{error} <button className="btn small ghost" onClick={update}>重试</button></Notice>}
         <OperationStatus intents={intents} online={online} />
-        {detail ? <>{mailbox}<LinkedRecent {...props} open={() => select("conversation")} /></>
+        {detail ? mailbox
           : <LinkedConversation {...props} anchor={target.messageAnchor} />}
         {showComposer && <LinkedComposer source={source} id={id} intents={intents}
           resume={resume ? { start: startResume, busy: disabled || !!intents.record } : undefined}

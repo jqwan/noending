@@ -1,5 +1,5 @@
-//! Desktop refresh after a database commit or a public agent card change.
-use crate::{storage::Db, workspace::home::NoEndingHome};
+//! Desktop refresh after a database commit.
+use crate::storage::Db;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -23,23 +23,15 @@ impl Drop for ChangeWatcher {
         self.shutdown();
     }
 }
-pub fn watch_changes(
-    db: Arc<Db>,
-    home: &NoEndingHome,
-    changed: impl Fn() + Send + 'static,
-) -> ChangeWatcher {
-    watch_with_tick(db, home, changed, || {})
+pub fn watch_changes(db: Arc<Db>, changed: impl Fn() + Send + 'static) -> ChangeWatcher {
+    watch_with_tick(db, changed, || {})
 }
 
 pub(crate) fn watch_with_tick(
     db: Arc<Db>,
-    home: &NoEndingHome,
     changed: impl Fn() + Send + 'static,
     mut tick: impl FnMut() + Send + 'static,
 ) -> ChangeWatcher {
-    let marker = home.runtime_dir.join("agent-card-changed");
-    let card_stamp = move || std::fs::read_to_string(&marker).ok();
-    let mut previous_card = card_stamp();
     // Compare on the writer connection, so this process's own commits don't
     // cause duplicate UI notifications. No scan or connection file is needed.
     let version = || {
@@ -59,15 +51,12 @@ pub(crate) fn watch_with_tick(
             let current = db
                 .write()
                 .pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));
-            let card = card_stamp();
-            let mut refresh = card != previous_card;
-            previous_card = card;
             if let Ok(current) = current {
-                refresh |= previous.is_some_and(|previous| previous != current);
+                let refresh = previous.is_some_and(|previous| previous != current);
                 previous = Some(current);
-            }
-            if refresh {
-                changed();
+                if refresh {
+                    changed();
+                }
             }
         }
     });

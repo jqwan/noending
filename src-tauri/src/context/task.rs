@@ -312,7 +312,7 @@ mod tests {
             assert_eq!(rows[0]["title"], "当前目标");
             assert_eq!(rows[1]["marker"], "END_OF_TASK_INPUT");
             assert!(!json!(rows).to_string().contains("其他任务"));
-            submit_result(dir, "task", &id, summary("保留结论"), false).unwrap();
+            submit_result(dir, "task", &id, summary("保留结论")).unwrap();
             Ok(())
         };
         let out = extract_task(db, &id, Some(&f.home()), false, &mut run).unwrap();
@@ -356,7 +356,7 @@ mod tests {
             assert!(!json!(rows).to_string().contains("内部数据"));
             record();
             assert_eq!(
-                submit_result(dir, "task", &id, summary("旧快照"), false)
+                submit_result(dir, "task", &id, summary("旧快照"))
                     .unwrap_err()
                     .code,
                 "stale_result"
@@ -371,7 +371,7 @@ mod tests {
         let mut regenerate = |_: &CliExtractor, _: &str, dir: &Path| {
             let rows = tools::read_input(&dir.join(format!("task-{id}.jsonl")));
             assert!(rows[0]["current_summary"].is_null());
-            submit_result(dir, "task", &id, summary("重建成功"), false).unwrap();
+            submit_result(dir, "task", &id, summary("重建成功")).unwrap();
             Ok(())
         };
         assert_eq!(

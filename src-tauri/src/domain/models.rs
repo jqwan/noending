@@ -478,8 +478,6 @@ pub struct WorkstreamContextState {
 pub enum ContextUpdateStatus {
     /// Everything the snapshot covered was written.
     Updated,
-    /// Some session work was submitted; the project summary still needs a final submission.
-    Partial,
     /// Nothing to do — no new messages. The model was NOT called.
     NoChange,
     /// Materials were inspected and contained no meaningful summary update.

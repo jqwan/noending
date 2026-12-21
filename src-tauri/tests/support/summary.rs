@@ -19,9 +19,6 @@ pub fn seed_summary(
         "task" => {
             conn.execute("INSERT INTO workstream_context_state(workstream_id,summary,context_revision) VALUES(?1,?2,?3) ON CONFLICT(workstream_id) DO UPDATE SET summary=?2,context_revision=?3",rusqlite::params![id,summary,revision])?;
         }
-        "project" => {
-            conn.execute("INSERT INTO project_context_state(project_id,summary,context_revision) VALUES(?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET summary=?2,context_revision=?3",rusqlite::params![id,summary,revision])?;
-        }
         _ => panic!("invalid fixture kind"),
     }
     Ok(summary)

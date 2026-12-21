@@ -487,6 +487,13 @@ async fn personal_mail_requires_an_existing_owner_grant_and_never_accepts_a_push
     let status = data(get(&remote, &h, "/api/v1/status")).await;
     let grant = status["device_id"].as_str().unwrap();
     h.insert(DEVICE, grant.parse().unwrap());
+    let legacy = data(get(&remote, &h, path)).await;
+    assert_eq!(legacy["device"], grant);
+    assert!(legacy.get("details").is_none());
+    h.insert(
+        crate::remote::peers::personal::CONTACTS_HEADER,
+        "3-".parse().unwrap(),
+    );
     assert_eq!(data(get(&remote, &h, path)).await["device"], grant);
     assert!(
         !call(&remote, &h, Method::POST, path, json!({"from":"forged"}))

@@ -504,10 +504,8 @@ pub(super) fn dispatch(
                         .query_map([profile.id.to_string()], |r| r.get::<_, String>(0))
                         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
                         .map_err(|_| rejected())?;
-                    rows.push(
-                        json!({"id":profile.id,"name":project.name,"specialty":profile.specialty,
-                        "project_id":project.id,"task_ids":task_ids}),
-                    );
+                    rows.push(json!({"id":profile.id,"name":project.name,
+                        "project_id":project.id,"task_ids":task_ids}));
                 }
             }
             Ok(json!(rows))

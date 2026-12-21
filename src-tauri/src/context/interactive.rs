@@ -6,7 +6,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -42,20 +42,11 @@ pub(super) struct Scope {
     kind: String,
     target: String,
     mode: Mode,
-    project: Option<ProjectGuard>,
     sessions: Vec<SessionSnapshot>,
     task: Option<task::Snapshot>,
     delivered: HashMap<String, HashSet<usize>>,
-    saved: BTreeMap<String, SubmissionReceipt>,
-    failures: BTreeMap<String, String>,
     final_receipt: Option<SubmissionReceipt>,
     expires_at: chrono::DateTime<chrono::Utc>,
-}
-#[derive(Serialize, Deserialize)]
-struct ProjectGuard {
-    fingerprint: String,
-    header: Value,
-    revision: i64,
 }
 #[derive(Serialize, Deserialize)]
 struct SubmissionReceipt {
@@ -110,24 +101,15 @@ fn load(path: &Path) -> CliResult<Scope> {
 }
 
 impl Scope {
-    pub(super) fn new(
-        db: &Db,
-        home: &NoEndingHome,
-        kind: &str,
-        id: &str,
-        mode: Mode,
-    ) -> Result<Self> {
+    pub(super) fn new(db: &Db, kind: &str, id: &str, mode: Mode) -> Result<Self> {
         let mut scope = Self {
             owner_session: None,
             kind: kind.into(),
             target: id.into(),
             mode,
-            project: None,
             sessions: vec![],
             task: None,
             delivered: HashMap::new(),
-            saved: BTreeMap::new(),
-            failures: BTreeMap::new(),
             final_receipt: None,
             expires_at: chrono::Utc::now() + chrono::Duration::hours(24),
         };
@@ -143,36 +125,6 @@ impl Scope {
                 scope.task = Some(task::Snapshot::read(&tx, id, mode.regenerate())?);
                 tx.commit()?;
             }
-            "project" => {
-                let (input, revision) = {
-                    let conn = db.read();
-                    (
-                        project::ProjectInput::read(&conn, id)?,
-                        crate::storage::project_context_repo::state(&conn, id)?.revision,
-                    )
-                };
-                scope.project = Some(ProjectGuard {
-                    fingerprint: input.fingerprint.clone(),
-                    header: input.header(home),
-                    revision,
-                });
-                for sid in input.session_ids {
-                    scope.sessions.push(SessionSnapshot::read(
-                        db,
-                        db.get_session(&sid)?.ok_or_else(stale)?,
-                        false,
-                    )?);
-                }
-                scope.sessions.sort_by(|a, b| {
-                    a.last_message_at()
-                        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-                        .cmp(
-                            &b.last_message_at()
-                                .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok()),
-                        )
-                        .then_with(|| a.session.id.cmp(&b.session.id))
-                });
-            }
             _ => return Err(other("未知提取目标")),
         }
         scope.validate_target(db)?;
@@ -185,24 +137,6 @@ impl Scope {
 
     fn target_key(&self) -> String {
         format!("{}-{}", self.kind, self.target)
-    }
-
-    pub(super) fn pending_session_ids(&self) -> impl Iterator<Item = &str> {
-        self.sessions
-            .iter()
-            .filter(|s| s.pending())
-            .map(|s| s.session.id.as_str())
-    }
-
-    pub(super) fn project_summary_progress(
-        &self,
-    ) -> Option<crate::operations::ProjectSummaryProgress> {
-        self.project.as_ref()?;
-        Some(crate::operations::ProjectSummaryProgress {
-            processed: self.saved.len(),
-            remaining: self.pending_session_ids().count(),
-            summary_saved: self.final_receipt.is_some(),
-        })
     }
 
     pub(super) fn refresh_empty_session(&self, db: &Db) -> Result<Option<Value>> {
@@ -227,27 +161,9 @@ impl Scope {
         })))
     }
 
-    fn validate_project(&self, conn: &rusqlite::Connection, project: &ProjectGuard) -> Result<()> {
-        if crate::storage::project_context_repo::state(conn, &self.target)?.revision
-            != project.revision
-            || project::ProjectInput::read(conn, &self.target)
-                .map_err(|error| match error {
-                    AppError::Other(_) => stale(),
-                    error => error,
-                })?
-                .fingerprint
-                != project.fingerprint
-        {
-            return Err(stale());
-        }
-        Ok(())
-    }
-
     pub(super) fn validate_target(&self, db: &Db) -> Result<()> {
         let conn = db.read();
-        if let Some(project) = &self.project {
-            self.validate_project(&conn, project)
-        } else if let Some(snapshot) = &self.task {
+        if let Some(snapshot) = &self.task {
             snapshot.validate(&conn)
         } else {
             self.sessions[0].validate(&conn)
@@ -255,14 +171,7 @@ impl Scope {
     }
 
     fn input_names(&self) -> Vec<String> {
-        let mut names = vec![format!("{}.jsonl", self.target_key())];
-        if self.project.is_some() {
-            names.extend(
-                self.pending_session_ids()
-                    .map(|id| format!("session-{id}.jsonl")),
-            );
-        }
-        names
+        vec![format!("{}.jsonl", self.target_key())]
     }
 
     pub(super) fn describe(&self, db: &Db) -> Result<Value> {
@@ -275,42 +184,18 @@ impl Scope {
                 Ok(json!({"name":name,"record_count":record_count}))
             })
             .collect::<Result<Vec<_>>>()?;
-        let pending_sessions = if self.project.is_some() {
-            self.sessions.iter().filter(|s| s.pending()).map(|s| json!({
-                "session_id":s.session.id,"title":s.session.title,"input":format!("session-{}.jsonl",s.session.id)
-            })).collect::<Vec<_>>()
-        } else {
-            vec![]
-        };
         Ok(
             json!({"kind":self.kind,"id":self.target,"mode":self.mode,"expires_at":self.expires_at,
-            "inputs":inputs,"pending_sessions":pending_sessions,"result_key":self.target_key()}),
+            "inputs":inputs,"result_key":self.target_key()}),
         )
     }
 
     fn input(&self, name: &str) -> Result<query::Input<'_>> {
         if name == format!("{}.jsonl", self.target_key()) {
-            if let Some(project) = &self.project {
-                return Ok(query::Input::Batch {
-                    id: &self.target,
-                    header: &project.header,
-                    revision: project.revision,
-                    regenerate: self.mode.regenerate(),
-                    sessions: &self.sessions,
-                });
-            }
             if let Some(snapshot) = &self.task {
                 return Ok(query::Input::Task { snapshot });
             }
             return Ok(self.session_input(&self.sessions[0]));
-        }
-        if self.project.is_some() {
-            if let Some(id) = name
-                .strip_prefix("session-")
-                .and_then(|s| s.strip_suffix(".jsonl"))
-            {
-                return Ok(self.session_input(self.pending_session(id)?));
-            }
         }
         Err(invalid("输入不在本次提取范围内"))
     }
@@ -318,16 +203,9 @@ impl Scope {
     fn session_input<'a>(&self, session: &'a SessionSnapshot) -> query::Input<'a> {
         query::Input::Session {
             snapshot: session,
-            include_summary: (self.project.is_some() || !self.mode.regenerate())
+            include_summary: !self.mode.regenerate()
                 && session.summary_generation == Some(session.generation),
         }
-    }
-
-    fn pending_session(&self, id: &str) -> Result<&SessionSnapshot> {
-        self.sessions
-            .iter()
-            .find(|s| s.session.id == id && s.pending())
-            .ok_or_else(|| invalid("会话不在本次待处理范围内"))
     }
 
     pub(super) fn read(
@@ -340,10 +218,6 @@ impl Scope {
     ) -> Result<Value> {
         if !(1..=50).contains(&limit) || search.is_some_and(|text| text.trim().is_empty()) {
             return Err(invalid("limit 必须为 1～50，搜索内容不能为空"));
-        }
-        if self.project.is_some() && name == format!("{}.jsonl", self.target_key()) {
-            self.validate_target(db)?;
-            self.require_project_ready()?;
         }
         let page = self.input(name)?.page(db, cursor, limit, search)?;
         if search.is_none() {
@@ -366,86 +240,15 @@ impl Scope {
         Ok(())
     }
 
-    fn require_project_ready(&self) -> Result<()> {
-        if self.pending_session_ids().next().is_some() {
-            return Err(invalid("仍有会话摘要待提交，请先处理待更新会话"));
-        }
-        Ok(())
-    }
-
-    pub(super) fn submit(
-        &mut self,
-        db: &Db,
-        home: &NoEndingHome,
-        submission: Submission,
-    ) -> Result<Value> {
+    pub(super) fn submit(&mut self, db: &Db, submission: Submission) -> Result<Value> {
         let canonical = serde_json::to_value(&submission)?;
         let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&canonical)?));
-        let Submission {
-            session_id,
-            reply,
-            results,
-        } = submission;
-        if let Some(receipt) = session_id.as_deref().and_then(|id| self.saved.get(id)) {
-            return receipt.replay(&hash);
-        }
+        let Submission { reply, results } = submission;
         if let Some(receipt) = &self.final_receipt {
             return receipt.replay(&hash);
         }
         let reply = summary::parse_session_reply(&reply.to_string()).map_err(invalid)?;
         self.validate_target(db)?;
-        if let Some(id) = session_id {
-            let project = self
-                .project
-                .as_ref()
-                .ok_or_else(|| invalid("只有项目上下文可提交子会话"))?;
-            let snapshot = self.pending_session(&id)?;
-            if let SessionReply::Failed { error } = reply {
-                if !results.is_empty() {
-                    return Err(invalid("失败会话不应附带摘要"));
-                }
-                let reason = error
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(240)
-                    .collect::<String>();
-                if self.failures.get(&id) != Some(&reason) {
-                    diagnostics::record_checkpoint(
-                        home,
-                        &self.target,
-                        &SessionFailure {
-                            session_id: id.clone(),
-                            error: reason.clone(),
-                        },
-                    );
-                    self.failures.insert(id.clone(), reason);
-                }
-                return Ok(json!({"session_id":id,"status":"failed","saved":false}));
-            }
-            let saved = self.commit_session(db, snapshot, &reply, results, Some(project))?;
-            let session = self
-                .sessions
-                .iter_mut()
-                .find(|s| s.session.id == id)
-                .unwrap();
-            session.revision = saved.revision;
-            session.summary_generation = Some(session.generation);
-            session.from = session.latest;
-            session.summary_through_at = session.last_message_at.clone();
-            self.delivered.remove(&format!("session-{id}.jsonl"));
-            self.failures.remove(&id);
-            let value = json!(saved);
-            self.saved.insert(
-                id,
-                SubmissionReceipt {
-                    hash,
-                    value: value.clone(),
-                },
-            );
-            return Ok(value);
-        }
         if let SessionReply::Failed { error } = reply {
             if !results.is_empty() {
                 return Err(invalid("失败的提取不应附带摘要"));
@@ -459,29 +262,6 @@ impl Scope {
                 return Err(invalid("当前范围没有需要保存的摘要"));
             }
             value
-        } else if let Some(project) = &self.project {
-            self.require_project_ready()?;
-            let fields = {
-                let conn = db.read();
-                self.require_read(&conn, &format!("{}.jsonl", self.target_key()))?;
-                summary::fields(
-                    &conn,
-                    "project",
-                    &self.target,
-                    project.revision,
-                    &reply,
-                    results,
-                )?
-            };
-            let revision = project::commit(
-                db,
-                &self.target,
-                &project.fingerprint,
-                project.revision,
-                &self.sessions,
-                &fields.summary,
-            )?;
-            json!(self.project_outcome(db, submitted_status(&reply), revision)?)
         } else if let Some(snapshot) = &self.task {
             let fields = {
                 let conn = db.read();
@@ -497,7 +277,7 @@ impl Scope {
             };
             json!(snapshot.commit(db, &fields.summary, submitted_status(&reply))?)
         } else {
-            json!(self.commit_session(db, &self.sessions[0], &reply, results, None)?)
+            json!(self.commit_session(db, &self.sessions[0], &reply, results)?)
         };
         self.final_receipt = Some(SubmissionReceipt {
             hash,
@@ -512,13 +292,9 @@ impl Scope {
         snapshot: &SessionSnapshot,
         reply: &SessionReply,
         results: HashMap<String, Value>,
-        project: Option<&ProjectGuard>,
     ) -> Result<SessionUpdateOutcome> {
         let id = &snapshot.session.id;
         let revision = db.tx(|tx| {
-            if let Some(project) = project {
-                self.validate_project(tx, project)?;
-            }
             self.require_read(tx, &format!("session-{id}.jsonl"))?;
             let fields = summary::fields(tx, "session", id, snapshot.revision(), reply, results)?;
             snapshot.commit(tx, &fields)
@@ -530,64 +306,12 @@ impl Scope {
         })
     }
 
-    pub(super) fn failures(&self) -> Vec<SessionFailure> {
-        self.failures
-            .iter()
-            .map(|(id, error)| SessionFailure {
-                session_id: id.clone(),
-                error: error.clone(),
-            })
-            .collect()
-    }
-
-    fn project_outcome(
-        &self,
-        db: &Db,
-        status: ContextUpdateStatus,
-        revision: i64,
-    ) -> Result<ProjectUpdateOutcome> {
-        let (skipped, updated) = self
-            .saved
-            .iter()
-            .partition::<Vec<_>, _>(|(_, receipt)| receipt.value["status"] == "skipped");
-        let view = project_context_view(db, &self.target)?;
-        Ok(ProjectUpdateOutcome {
-            project_id: self.target.clone(),
-            status,
-            context_revision: revision,
-            updated_sessions: updated.into_iter().map(|(id, _)| id.clone()).collect(),
-            skipped_session_ids: skipped.into_iter().map(|(id, _)| id.clone()).collect(),
-            failed_sessions: self.failures(),
-            remaining_pending: view.pending_sessions,
-            remaining_session_summaries: view.pending_session_summaries,
-        })
-    }
-
-    pub(super) fn outcome(&self, db: &Db) -> Result<Option<Value>> {
-        if let Some(receipt) = &self.final_receipt {
-            return Ok(Some(receipt.value.clone()));
-        }
-        if let Some(project) = &self.project {
-            if !self.saved.is_empty() || !self.failures.is_empty() {
-                return Ok(Some(json!(self.project_outcome(
-                    db,
-                    ContextUpdateStatus::Partial,
-                    project.revision
-                )?)));
-            }
-        }
-        Ok(None)
+    pub(super) fn outcome(&self) -> Option<Value> {
+        self.final_receipt.as_ref().map(|r| r.value.clone())
     }
 
     pub(super) fn no_change(&self, db: &Db) -> Result<Option<Value>> {
-        let value = if let Some(project) = &self.project {
-            if self.mode.regenerate()
-                || project::needs_update(db, &self.target, &project.fingerprint, &self.sessions)?
-            {
-                return Ok(None);
-            }
-            json!(self.project_outcome(db, ContextUpdateStatus::NoChange, project.revision)?)
-        } else if let Some(snapshot) = &self.task {
+        let value = if let Some(snapshot) = &self.task {
             if snapshot.needs_update(db)? {
                 return Ok(None);
             }
@@ -622,15 +346,8 @@ fn submitted_status(reply: &SessionReply) -> ContextUpdateStatus {
     }
 }
 
-pub(super) fn lock_scope(root: &Path, scope: &Scope) -> Result<Vec<fs::File>> {
-    summary::lock_targets(
-        root,
-        &scope.target_key(),
-        &scope
-            .pending_session_ids()
-            .map(str::to_owned)
-            .collect::<Vec<_>>(),
-    )
+pub(super) fn lock_scope(root: &Path, scope: &Scope) -> Result<fs::File> {
+    summary::lock_target(root, &scope.target_key())
 }
 
 fn target_kind(kind: &str) -> CliResult<crate::cli::service::Kind> {
@@ -638,7 +355,6 @@ fn target_kind(kind: &str) -> CliResult<crate::cli::service::Kind> {
     match kind {
         "session" => Ok(Kind::Session),
         "task" => Ok(Kind::Task),
-        "project" => Ok(Kind::Project),
         _ => Err(crate::cli::access::denied()),
     }
 }
@@ -686,7 +402,7 @@ pub(crate) fn session_context(
     mode: Mode,
     access: &crate::cli::access::Access,
 ) -> CliResult<Value> {
-    let mut scope = Scope::new(db, home, kind, id, mode)?;
+    let mut scope = Scope::new(db, kind, id, mode)?;
     scope.owner_session = Some(access.session.clone());
     if let Some(snapshot) = &mut scope.task {
         snapshot.authorize_session(&db.read(), &access.session)?;
@@ -703,7 +419,7 @@ pub(crate) fn context(
     id: &str,
     mode: Mode,
 ) -> CliResult<Value> {
-    publish(db, home, Scope::new(db, home, kind, id, mode)?)
+    publish(db, home, Scope::new(db, kind, id, mode)?)
 }
 
 fn publish(db: &Db, home: &NoEndingHome, scope: Scope) -> CliResult<Value> {
@@ -764,25 +480,16 @@ pub(crate) fn submit_with_delegation(
     let path = directory(home, id)?;
     let _lock = lock_snapshot(&path)?;
     let mut scope = load(&path)?;
-    // Keep the project lock for the membership guard, but only acquire the
-    // session lock for the checkpoint being saved.
-    let session = submission.session_id.iter().cloned().collect::<Vec<_>>();
-    let _targets = summary::lock_targets(
-        &diagnostics::runtime_dir(home),
-        &scope.target_key(),
-        &session,
-    )
-    .map_err(|error| {
-        if matches!(&error, AppError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
-            CliError::new("summary_busy", "相关摘要正在提取，请稍后重试")
-        } else {
-            error.into()
-        }
-    })?;
+    let _targets = summary::lock_target(&diagnostics::runtime_dir(home), &scope.target_key())
+        .map_err(|error| {
+            if matches!(&error, AppError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
+                CliError::new("summary_busy", "相关摘要正在提取，请稍后重试")
+            } else {
+                error.into()
+            }
+        })?;
     if let Some(mail) = mail {
-        if submission.session_id.is_some()
-            || !super::delegation::matches(db, mail, &scope.kind, &scope.target, scope.mode)?
-        {
+        if !super::delegation::matches(db, mail, &scope.kind, &scope.target, scope.mode)? {
             return Err(CliError::new(
                 "invalid_arguments",
                 "委托仅适用于指定目标、模式的最终提交",
@@ -799,7 +506,7 @@ pub(crate) fn submit_with_delegation(
                         "这个上下文已完成，请为本次委托重新取得提取范围",
                     ));
                 }
-                let value = scope.submit(db, home, submission)?;
+                let value = scope.submit(db, submission)?;
                 save(&path, &scope).map_err(|error| {
                     CliError::new(
                         "request_interrupted",
@@ -810,7 +517,7 @@ pub(crate) fn submit_with_delegation(
             },
         );
     }
-    let value = scope.submit(db, home, submission)?;
+    let value = scope.submit(db, submission)?;
     save(&path, &scope)?;
     Ok(value)
 }
@@ -860,7 +567,6 @@ mod tests {
     }
     fn complete(results: HashMap<String, Value>) -> Submission {
         Submission {
-            session_id: None,
             reply: json!({"status":"completed"}),
             results,
         }
@@ -940,7 +646,6 @@ mod tests {
         let third = latest().unwrap();
         let c = context(db, &home, "session", &target, Mode::Regenerate).unwrap();
         let report = Submission {
-            session_id: None,
             reply: json!({"status":"failed","error":"材料缺页"}),
             results: HashMap::new(),
         };
@@ -1103,112 +808,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn project_context_keeps_scope_partial_failures_and_independent_task_items() {
-        let kind = "project";
-        let f = ServiceFixture::new();
-        let a = f.add_session(2, 20);
-        let b = f.add_session(1, 20);
-        let outside = f.add_session(1, 20);
-        let task =
-            crate::workspace::workstream::create_workstream(f.db(), "task-test", "", &[]).unwrap();
-        let (project, _) = crate::context::tests::project_fixture(&f, "direct-scope", &[&a, &b]);
-        let target = &project.id;
-        let item = crate::workspace::task_items::create(
-            f.db(),
-            &task.id,
-            crate::workspace::task_items::CreateItem {
-                title: "验收事项".into(),
-                description: None,
-            },
-        )
-        .unwrap();
-        let c = context(f.db(), &f.home(), kind, target, Mode::Regenerate).unwrap();
-        assert!(!c["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["name"].as_str().unwrap().contains(&outside)));
-        let cid = c["context_id"].as_str().unwrap();
-        let project_name = format!("project-{target}.jsonl");
-        let project_result = || {
-            HashMap::from([(
-                format!("project-{target}"),
-                json!({"summary":{"items":[{"title":"完整范围结论","description":"A 与 B","details":[]}]}}),
-            )])
-        };
-        assert!(read(f.db(), &f.home(), cid, &project_name, 0, 8, None).is_err());
-        assert!(submit(f.db(), &f.home(), cid, complete(project_result())).is_err());
-        let child = |id: &str| Submission {
-            session_id: Some(id.into()),
-            ..complete(result(id, "已保存的会话结论"))
-        };
-        assert!(submit(f.db(), &f.home(), cid, child(&outside)).is_err());
-        assert!(submit(f.db(), &f.home(), cid, child(&a)).is_err());
-        read_input(&f, &c, &format!("session-{a}.jsonl"));
-        let saved = submit(f.db(), &f.home(), cid, child(&a)).unwrap();
-        assert_eq!(submit(f.db(), &f.home(), cid, child(&a)).unwrap(), saved);
-        assert_eq!(session_context_view(f.db(), &a).unwrap().revision, 1);
-        submit(
-            f.db(),
-            &f.home(),
-            cid,
-            Submission {
-                session_id: Some(b.clone()),
-                reply: json!({"status":"failed","error":"材料不完整"}),
-                results: HashMap::new(),
-            },
-        )
-        .unwrap();
-        assert!(submit(f.db(), &f.home(), cid, complete(project_result())).is_err());
-        assert_eq!(session_context_view(f.db(), &b).unwrap().revision, 0);
-        assert!(project_context_view(f.db(), target)
-            .unwrap()
-            .summary
-            .is_none());
-        assert_eq!(
-            crate::workspace::task_items::list(f.db(), &task.id).unwrap(),
-            vec![item]
-        );
-        let next = context(f.db(), &f.home(), kind, target, Mode::Update).unwrap();
-        assert_eq!(next["pending_sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(next["pending_sessions"][0]["session_id"], b);
-        read_input(&f, &next, &format!("session-{b}.jsonl"));
-        let next_id = next["context_id"].as_str().unwrap();
-        let latest = || {
-            crate::context::delegation::latest(f.db(), &f.home(), kind, target)
-                .unwrap()
-                .unwrap()
-        };
-        crate::context::delegation::send(
-            f.db(),
-            kind,
-            target,
-            Mode::Update,
-            &outside,
-            &crate::storage::new_id(),
-        )
-        .unwrap();
-        let mail = latest().message_id;
-        assert!(
-            submit_with_delegation(f.db(), &f.home(), next_id, child(&b), Some(&mail)).is_err()
-        );
-        submit(f.db(), &f.home(), next_id, child(&b)).unwrap();
-        assert_eq!(latest().state, "delivered");
-        read_input(&f, &next, &project_name);
-        let out = submit_with_delegation(
-            f.db(),
-            &f.home(),
-            next_id,
-            complete(project_result()),
-            Some(&mail),
-        )
-        .unwrap();
-        assert_eq!(latest().state, "saved");
-        assert_eq!(out["status"], "updated");
-        assert_eq!(out["remaining_pending"], 0);
-        assert_eq!(session_context_view(f.db(), &outside).unwrap().revision, 0);
-    }
     #[test]
     fn scope_changes_expiry_and_other_input_names_are_rejected() {
         let f = ServiceFixture::new();

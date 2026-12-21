@@ -39,7 +39,7 @@ vi.mock("../api", () => ({ api: {
   desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), getSessionContext: vi.fn(), taskRead: vi.fn(),
   listProjectCards: vi.fn(), listWorkstreamCards: vi.fn(), getDefaultTool: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
   listSkillCatalog: vi.fn(), listPackages: vi.fn(),  getWorkstreamContextState: vi.fn(), mailboxList: vi.fn(), getOperationStatus: vi.fn(),
-  getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), getProjectContextState: vi.fn(),
+  getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), getProjectDetail: vi.fn(),
 } }));
 // 导航用例默认 运行工具 数据已预热，首次读取的等待由下面的独立用例覆盖。
 vi.mock("../features/agent-tools/agentToolsCache", async importOriginal => ({
@@ -79,7 +79,6 @@ beforeEach(() => {
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
   vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.getWorkspaceSettings).mockReset().mockResolvedValue({} as never);
-  vi.mocked(api.getProjectContextState).mockReset().mockResolvedValue(null as never);
   Object.values(removedTargets).forEach(ids => ids.clear());
   vi.mocked(listen).mockClear();
   sessionDetailCache.clear();
@@ -89,7 +88,7 @@ beforeEach(() => {
   vi.mocked(api.getSessionDetail).mockReset();
   vi.mocked(api.getSessionContext).mockReset().mockImplementation(async session_id => ({
     session_id, fields: null, revision: 0, ingest_generation: 0,
-    processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false }, updated_at: null, pending: false,
+    processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false }, updated_at: null, pending: false,
   }));
   sessionPages.clear(); sessionTerminals.clear();
   localStorage.clear();
@@ -214,10 +213,8 @@ it("keeps project and agent views of the same project in navigation history", as
   const currentRoute = () => JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!);
   await act(async () => { pageNavigation.navigate!(agent); });
   expect(currentRoute()).toEqual(agent);
-  expect(api.getProjectContextState).not.toHaveBeenCalled();
   await act(async () => { pageNavigation.navigate!(project); });
   expect(currentRoute()).toEqual(project);
-  expect(api.getProjectContextState).toHaveBeenCalledWith(project.projectId);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
   expect(currentRoute()).toEqual(agent);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "前进到下一页" })); });
@@ -389,8 +386,7 @@ it("keeps the old page visible with delayed progress until the first board list 
 });
 
 it("clears pending feedback when an unopened destination is removed", async () => {
-  projectDetailCache.set("pending", { project: { id: "pending", name: "待打开项目" } } as never);
-  vi.mocked(api.getProjectContextState).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(api.getProjectDetail).mockImplementationOnce(() => new Promise(() => {}));
   render(<AppShell />);
   await act(async () => { pageNavigation.navigate!({ view: "project", projectId: "pending" }); });
   await screen.findByRole("status", { name: "正在打开页面" });

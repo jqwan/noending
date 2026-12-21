@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.mocked(api.getToolStatus).mockResolvedValue({});
   vi.mocked(api.getSessionContext).mockResolvedValue({ session_id: "me", fields: null, revision: 0, ingest_generation: 0,
     processed_through_seq: 0, latest_message_seq: 0, updated_at: null, pending: false,
-    freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false } });
+    freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false } });
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
   viewState.clear(); localStorage.clear(); sessionDetailCache.clear(); sessionContextCache.clear();
 });
@@ -94,7 +94,6 @@ function session(id: string): Session {
 function detail(me: Session): SessionDetail {
   return {
     session: me,
-    messages: [],
     workspace_path: null,
     ingested_message_sequence: 0,
     processed_message_sequence: 0,

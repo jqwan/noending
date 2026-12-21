@@ -14,13 +14,6 @@ pub(super) enum Input<'a> {
         snapshot: &'a SessionSnapshot,
         include_summary: bool,
     },
-    Batch {
-        id: &'a str,
-        header: &'a Value,
-        revision: i64,
-        regenerate: bool,
-        sessions: &'a [SessionSnapshot],
-    },
 }
 
 pub(super) fn message_time(conn: &Connection, id: &str, ordinal: i64) -> Result<Option<String>> {
@@ -47,9 +40,6 @@ pub(super) fn target_summary(
         "task" => {
             "SELECT context_revision,summary FROM workstream_context_state WHERE workstream_id=?1"
         }
-        "project" => {
-            "SELECT context_revision,summary FROM project_context_state WHERE project_id=?1"
-        }
         _ => return Err(other("未知提取目标")),
     };
     let row: Option<(i64, crate::domain::Summary)> = conn
@@ -74,7 +64,6 @@ impl Input<'_> {
                     snapshot.latest,
                 )? + 2)
             }
-            Self::Batch { sessions, .. } => Ok(sessions.len() + 2),
         }
     }
     pub fn page(
@@ -111,48 +100,6 @@ impl Input<'_> {
                     search,
                     checked_count()?,
                 )?
-            }
-            Self::Batch {
-                id,
-                header,
-                revision,
-                regenerate,
-                sessions,
-            } => {
-                if search.is_some() {
-                    return Err(other("搜索仅用于消息输入"));
-                }
-                let summary = target_summary(&tx, "project", id, *revision)?;
-                for s in *sessions {
-                    s.validate(&tx)?;
-                }
-                let total = checked_count()?;
-                let end = (cursor + limit).min(total);
-                let mut records = Vec::new();
-                for position in cursor..end {
-                    let record = if position == 0 {
-                        let mut header = (*header).clone();
-                        header["current_summary"] = if *regenerate {
-                            Value::Null
-                        } else {
-                            json!(summary)
-                        };
-                        header["item_identities"] =
-                            json!(summary.as_ref().map(|s| s.identities()).unwrap_or_default());
-                        header
-                    } else if position == total - 1 {
-                        json!({"type":"end","marker":"END_OF_PROJECT_INPUT"})
-                    } else {
-                        let s = &sessions[position - 1];
-                        let current = target_summary(&tx, "session", &s.session.id, s.revision())?;
-                        json!({"type":"session","session_id":s.session.id,"project_id":s.session.project_id,"title":s.session.title,
-                            "started_at":s.session.started_at,"last_message_at":s.last_message_at(),"summary_through_at":s.summary_through_at,
-                            "current_summary":current,
-                            "item_identities":current.as_ref().map(|s|s.identities()).unwrap_or_default()})
-                    };
-                    records.push(json!({"cursor":position,"record":record}));
-                }
-                json!({"records":records,"next_cursor":(end<total).then_some(end),"end":end==total,"total_records":total})
             }
         };
         tx.commit()?;

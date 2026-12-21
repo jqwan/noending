@@ -66,7 +66,7 @@ function contextState(over: Partial<WorkstreamContextView> = {}): WorkstreamCont
     updated_at: null,
     context_revision: 1,
     pending: false,
-    processed_through_seq: 1, pending_messages: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },
+    processed_through_seq: 1, pending_messages: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false },
     ...over,
   };
 }
@@ -131,7 +131,7 @@ it("shows 更新摘要 with the pending task message count and calls the explici
   const state: WorkstreamContextView = contextState({
     context_revision: 2,
     pending: true,
-    pending_messages: 2, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false },
+    pending_messages: 2, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false },
   });
   vi.mocked(api.getWorkstreamContextState).mockResolvedValue(state);
   vi.mocked(api.updateWorkstreamContext).mockResolvedValue({
@@ -153,7 +153,7 @@ it("shows 更新摘要 with the pending task message count and calls the explici
 
 it("offers a copyable operation id after a structured Context update failure", async () => {
   vi.mocked(api.taskRead).mockResolvedValue(context());
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState({ pending: true, pending_messages: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, summary_changed_sessions: 0, scope_changed: false, pending: false }, }));
+  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState({ pending: true, pending_messages: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false }, }));
   vi.mocked(api.updateWorkstreamContext).mockRejectedValue({
     code: "cli_timeout",
     message: "运行工具 CLI 超时，请重试或检查 CLI 状态。",

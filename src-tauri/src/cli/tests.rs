@@ -652,11 +652,7 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
         {"title":"窗口修复","description":"路径同步后的行为","details":[]}
     ]});
     let topic = json!({"items":[{"title":"项目与任务","description":"路径同步","details":["CaseSensitiveWord"]}]});
-    for (kind, id, body) in [
-        ("session", sid.as_str(), &session),
-        ("task", tid, &topic),
-        ("project", pid.as_str(), &topic),
-    ] {
+    for (kind, id, body) in [("session", sid.as_str(), &session), ("task", tid, &topic)] {
         seed_summary(
             f.db(),
             kind,
@@ -687,7 +683,21 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
             .unwrap();
         hits.extend(page["items"].as_array().unwrap().clone());
     }
-    assert_eq!(hits.len(), 4);
+    assert_eq!(hits.len(), 3);
+    assert!(hits.iter().all(|h| h["kind"] != "project"));
+    assert!(f.call(&["project", "summary", &pid]).is_err());
+    assert!(f.call(&["summary", "context", "project", &pid]).is_err());
+    assert!(f
+        .call(&[
+            "summary",
+            "search",
+            "--kind",
+            "project",
+            "--query",
+            "路径同步"
+        ])
+        .is_err());
+    assert!(f.call(&["agent", "publish"]).is_err());
     assert_eq!(
         hits.iter().filter(|hit| hit["kind"] == "session").count(),
         2
@@ -892,9 +902,6 @@ pub fn seed_summary(
         }
         "task" => {
             conn.execute("INSERT INTO workstream_context_state(workstream_id,summary,context_revision) VALUES(?1,?2,?3) ON CONFLICT(workstream_id) DO UPDATE SET summary=?2,context_revision=?3",rusqlite::params![id,summary,revision])?;
-        }
-        "project" => {
-            conn.execute("INSERT INTO project_context_state(project_id,summary,context_revision) VALUES(?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET summary=?2,context_revision=?3",rusqlite::params![id,summary,revision])?;
         }
         _ => panic!("invalid fixture kind"),
     }

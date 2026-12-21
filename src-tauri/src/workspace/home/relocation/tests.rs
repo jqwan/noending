@@ -183,7 +183,6 @@ fn move_profile(destination: &Path, managed: bool) {
             template: None,
             name: "Owner".into(),
             soul_md: None,
-            specialty: None,
         },
     )
     .unwrap();

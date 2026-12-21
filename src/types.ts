@@ -419,7 +419,6 @@ interface SummaryFreshness {
   pending_messages: number | null;
   history_rewritten_sessions: number;
   unknown_coverage_sessions: number;
-  summary_changed_sessions: number;
   scope_changed: boolean;
   pending: boolean;
 }
@@ -444,26 +443,6 @@ export interface SessionContextView {
   pending: boolean;
 }
 
-export interface ProjectContextView {
-  project_id: string;
-  summary: SummaryDocument | null;
-  context_revision: number;
-  updated_at: string | null;
-  pending: boolean;
-  pending_sessions: number;
-  pending_session_summaries: number;
-  freshness: SummaryFreshness;
-}
-export interface ProjectUpdateOutcome {
-  project_id: string;
-  status: ContextUpdateStatus;
-  context_revision: number;
-  updated_sessions: string[];
-  skipped_session_ids: string[];
-  failed_sessions: { session_id: string; error: string }[];
-  remaining_pending: number;
-  remaining_session_summaries: number;
-}
 export interface WorkstreamContextView {
   workstream_id: string;
   summary: SummaryDocument | null;
@@ -476,7 +455,7 @@ export interface WorkstreamContextView {
 }
 
 /** 显式更新的结果词汇（后端 `ContextUpdateStatus`）。全部是成功。 */
-type ContextUpdateStatus = "updated" | "partial" | "no_change" | "skipped";
+type ContextUpdateStatus = "updated" | "no_change" | "skipped";
 
 export interface SessionUpdateOutcome {
   session_id: string;
@@ -525,8 +504,6 @@ export interface TerminalResumeState {
 
 export interface SessionDetail {
   session: Session;
-  /** Conversation：根源的 user/assistant 消息，带当前会话顺序编号。 */
-  messages: SessionWindowMessage[];
   /** 会话消息统计：用户消息与 模型回复总数。 */
   message_stats?: SessionMessageStats;
   workspace_path: SessionWorkspacePath | null;
@@ -694,7 +671,7 @@ export interface AgentRuntimeOverrides {
   effort: string | null;
 }
 
-export type SummaryTargetKind = "project" | "session" | "task";
+export type SummaryTargetKind = "session" | "task";
 export interface SummaryDelegation {
   message_id: string;
   recipient: string;
@@ -844,7 +821,6 @@ export interface OperationStatus {
   state: "queued" | "running";
   targets: { kind: string; id: string }[];
   agent: AgentTool | null;
-  project_summary_progress?: { processed: number; remaining: number; summary_saved: boolean };
 }
 
 
@@ -858,11 +834,10 @@ export interface AgentFile {
 }
 
 export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "peers";
-export type AgentPatch = { file: AgentFileName; content: string } | { file: "card"; specialty: string };
+export type AgentPatch = { file: AgentFileName; content: string };
 
 export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, string | null> & {
   peers?: string | null;
-  specialty?: string | null;
 };
 export type AgentTemplateVersion = { id: string; revision: string };
 export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };
@@ -876,14 +851,12 @@ export interface ProjectAgent {
   user: AgentFile;
   peers: AgentFile;
   card: Pick<AgentFile, "revision" | "state">;
-  specialty?: string;
   identity?: string;
 }
 
 export interface AgentBoardProfile {
   id: string;
   project_id: string;
-  specialty?: string;
   warning: string | null;
 }
 

@@ -74,7 +74,6 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
             template: None,
             name: "Resume".into(),
             soul_md: None,
-            specialty: None,
         },
     )
     .unwrap();
@@ -690,12 +689,22 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             "mail",
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
         ),
+        (
+            "external-mail",
+            crate::terminal::notifications::INCOMING_MAIL_REMINDER,
+        ),
+        ("external-heartbeat", "【心跳】"),
+        ("external-schedule", "【定时指令】\n\n外部测试"),
+        ("heartbeat", "【心跳】"),
         ("schedule", "【定时指令】\n\n本地验证"),
         (
             "work",
             "【NoEnding 工作指令】\n\n核对原信与目标，保留 \"原文\"\n\n回执 123",
         ),
     ] {
+        // Keep the provider port, control socket, trust and client caches
+        // separate. A preceding provider's endpoint must never be reused.
+        let host = fixture_roots(&root.join(case));
         let state = stage_at(
             home.root
                 .join("terminal-state")
@@ -724,20 +733,87 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 &id,
                 Some(&cwd),
                 None,
-                (case != "work").then_some(prompt),
+                None,
             )
             .unwrap();
+        let registry = crate::terminal::TerminalRegistry::new(None);
+        let terminal = crate::terminal::tests::identity_terminal(
+            &registry,
+            agent,
+            Some(&id),
+            Some(&stored.id),
+        );
+        registry.initialize_mailboxes(&db).unwrap();
+        if case == "mail" {
+            db.mailbox_send_user(
+                &home,
+                None,
+                &stored.id,
+                "unread body, not an event",
+                &crate::storage::new_id(),
+            )
+            .unwrap();
+        }
         let mut reserve = || {
             let Some(writer) =
                 crate::adapters::codex::inbox::Writer::detect(&host.codex, &id).unwrap()
             else {
                 return false;
             };
-            writer
-                .schedule_when_idle(&db, &stored.id, prompt, || Ok(()))
-                .unwrap()
+            if case.starts_with("external-") {
+                return writer
+                    .automatic_when_idle(
+                        &db,
+                        &stored.id,
+                        (case != "external-mail").then_some(prompt),
+                        || true,
+                        || Ok(()),
+                    )
+                    .unwrap();
+            }
+            if case == "work" {
+                return writer
+                    .schedule_when_idle(&db, &stored.id, prompt, || Ok(()))
+                    .unwrap();
+            }
+            {
+                let records = registry.records.lock().unwrap();
+                let mut r = records[&terminal].lock().unwrap();
+                if r.identity_bridge.is_none() {
+                    r.restricted_identity =
+                        Some(RestrictedIdentity::new(&state, &scope, Some(&stored.id)));
+                    r.identity_bridge = Some(Arc::new(
+                        crate::terminal::identity::prepare_at(
+                            &cmd,
+                            agent,
+                            &terminal,
+                            None,
+                            Path::new("/usr/bin/true"),
+                        )
+                        .unwrap()
+                        .unwrap()
+                        .bridge,
+                    ));
+                    r.notification.managed = true;
+                }
+            }
+            if case == "mail" {
+                registry.check_mailboxes(&db).unwrap();
+                assert_eq!(db.mailbox_unread(&stored.id).unwrap(), 1);
+                registry.for_session(&stored.id).unwrap().activity.state
+                    == crate::terminal::activity::ActivityState::Working
+            } else {
+                registry
+                    .submit_scheduled_prompt(
+                        &db,
+                        &registry.for_session(&stored.id).unwrap(),
+                        prompt,
+                        || Ok(()),
+                    )
+                    .unwrap()
+            }
         };
-        if case == "work" {
+        if case == "work" || case.starts_with("external-") {
             db.write()
                 .execute(
                     "UPDATE sessions SET source_kind='codex_rollout' WHERE id=?",
@@ -749,9 +825,9 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             &host,
             &scope,
             &state,
-            cmd,
+            cmd.clone(),
             case,
-            (case == "work").then_some(&mut reserve),
+            Some(&mut reserve),
             &[
                 "first-page-text",
                 "second-page-text",
@@ -857,6 +933,14 @@ fn check_codex_prompt(
     // Simulate an external install with a pending update. The launch must
     // reach the provider without a keystroke or editing the host preference.
     let config = format!("check_for_update_on_startup=true\n{config}");
+    let config = if case.starts_with("external-") {
+        format!(
+            "{config}\n[projects.{}]\ntrust_level='trusted'\n",
+            serde_json::to_string(scope.cwd.parent().unwrap()).unwrap()
+        )
+    } else {
+        config
+    };
     fs::write(host.codex.join("config.toml"), &config).unwrap();
     let version = serde_json::json!({
         "latest_version": "99.0.0",
@@ -874,15 +958,62 @@ fn check_codex_prompt(
     )
     .unwrap()
     .unwrap();
-    let mut command = Prepared::with_resources(
-        &launch.command,
-        scope,
-        state,
-        Some(launch.bridge.resource_dir()),
-        &[],
-    )
-    .unwrap()
-    .command;
+    let mut server = None;
+    let mut command = if case.starts_with("external-") {
+        // An independently started CLI owns this thread. Use a disposable
+        // home and no host credentials. No NoEnding hooks or PTY delivery.
+        let path = std::env::var_os("PATH").unwrap();
+        let control = host
+            .codex
+            .join("app-server-control/app-server-control.sock");
+        fs::create_dir_all(control.parent().unwrap()).unwrap();
+        let url = format!("unix://{}", control.display());
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new(&cmd.program)
+            .process_group(0)
+            .env_clear()
+            .current_dir(&scope.cwd)
+            .env("HOME", &host.home)
+            .env("CODEX_HOME", &host.codex)
+            .env("PATH", &path)
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .args(["app-server", "--listen", &url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !control.exists() && Instant::now() < deadline && child.try_wait().unwrap().is_none()
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        server = Some(child);
+        let mut command = CommandBuilder::new(&cmd.program);
+        command.env_clear();
+        command.cwd(&scope.cwd);
+        command.env("HOME", &host.home);
+        command.env("PATH", path);
+        command.env("CODEX_HOME", &host.codex);
+        command.args([
+            "--remote",
+            &url,
+            "-c",
+            "check_for_update_on_startup=false",
+            "resume",
+            cmd.args.last().unwrap(),
+        ]);
+        command
+    } else {
+        Prepared::with_resources(
+            &launch.command,
+            scope,
+            state,
+            Some(launch.bridge.resource_dir()),
+            &[],
+        )
+        .unwrap()
+        .command
+    };
     assert_eq!(command.get_env("CODEX_HOME"), Some(host.codex.as_os_str()));
     for name in [
         "OPENAI_API_KEY",
@@ -960,7 +1091,33 @@ fn check_codex_prompt(
                                     .copied()
                                     .filter(|t| t.ends_with("-page-text") || *t == prompt)
                                     .collect();
-                                delivered = selected == expected;
+                                delivered = if case.starts_with("external-")
+                                    || matches!(case, "schedule" | "mail" | "heartbeat")
+                                {
+                                    let events: Vec<_> = body["input"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .filter(|item| item["output"] == prompt)
+                                        .collect();
+                                    selected == expected[..expected.len() - 1]
+                                        && events.len() == 1
+                                        && events[0]["type"] == "function_call_output"
+                                        && events[0]["namespace"] == "noending"
+                                } else {
+                                    selected == expected
+                                };
+                                if !delivered {
+                                    eprintln!(
+                                        "{case}: selected={selected:?}, input kinds={:?}",
+                                        body["input"]
+                                            .as_array()
+                                            .unwrap()
+                                            .iter()
+                                            .map(|x| (&x["type"], &x["role"]))
+                                            .collect::<Vec<_>>()
+                                    );
+                                }
                                 held = fs::read_dir(host.codex.join("thread-writer-locks"))
                                     .unwrap()
                                     .flatten()
@@ -982,8 +1139,54 @@ fn check_codex_prompt(
         }
     }
     let _ = group.kill_group();
+    if let Some(mut server) = server {
+        // npm shims can have a live child holding the socket. Reap this
+        // private process group before the next case creates its provider.
+        if server.try_wait().unwrap().is_none() {
+            unsafe {
+                libc::killpg(server.id() as i32, libc::SIGKILL);
+            }
+            let _ = server.wait();
+        }
+    }
     let _ = child.wait();
+    if case.starts_with("external-") {
+        crate::terminal::isolation::macos::codex_events::cleanup(
+            &host
+                .codex
+                .join("app-server-control/app-server-control.sock"),
+        );
+    }
     output.join().unwrap();
+    if case.starts_with("external-") || matches!(case, "schedule" | "mail" | "heartbeat") {
+        let mut count = 0;
+        for source in fs::read_dir(host.codex.join("sessions/2026/01/02"))
+            .unwrap()
+            .flatten()
+        {
+            for line in fs::read_to_string(source.path()).unwrap().lines() {
+                let value: Value = serde_json::from_str(line).unwrap();
+                let item = &value["payload"];
+                if value["type"] == "response_item" && item["output"] == prompt {
+                    assert_eq!(item["type"], "function_call_output");
+                    assert_eq!(item["namespace"], "noending");
+                    assert_ne!(value["metadata"]["retain_across_windows"], true);
+                    count += 1;
+                }
+                if item["role"] == "user" {
+                    assert!(!item["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v["text"] == prompt));
+                }
+                if !delivered && item["type"] == "error" {
+                    eprintln!("fixture input error {item}");
+                }
+            }
+        }
+        assert_eq!(count, 1, "{case}: expected exactly one non-retained event");
+    }
     let stored = fs::read_to_string(host.codex.join("config.toml"))
         .unwrap()
         .parse::<toml_edit::Document>()

@@ -12,7 +12,7 @@
 
 ## 档案与分身
 
-- `agent_list {name?}` 查姓名和专长。`agent_get {id}` 取名片、版本和具体联系会话，`agent_get {}` 查本人。有效分身自动列出。公开信息不授予其他智能体档案访问权。
-- `agent_publish {revision,specialty}` 改本人专长，单行最多 80 字，空串清除。可选 `SOUL.md` 自主维护。新建智能体和改名在桌面办理，修改心跳指南需用户授权。
+- `agent_list {name?}` 查姓名和智能体 ID。`agent_get {id}` 取名片、版本和具体联系会话，`agent_get {}` 查本人。有效分身自动列出。公开信息不授予其他智能体档案访问权。
+- 可选 `SOUL.md` 自主维护。新建智能体和改名在桌面办理，修改心跳指南需用户授权。
 - 需要并行先看[原会话和已有会话](task.md#选择与调度)。智能体用 `agent_session_start {agent_id,tool,message}` 新建本人分身，普通项目用 `session_start`。用 `session_resume {id}` 续接本人或普通项目会话。`session_terminals {}` 核对实际绑定。`agent_session_status {id}` 用本人原启动请求号查绑定。`agent_health {id}` 查本人档案与心跳。终端 ID 不能当会话 ID。新建时不要提前发送正式指令。
 - 其他智能体自主决定是否协作。经授权向明确的联系会话[发信](mailbox.md)，不代为启动、续接或接管。

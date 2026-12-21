@@ -16,7 +16,7 @@
 
 按问题选最小范围。用[实际目录和身份](identity.md)定位。需要归档时加 `scope:"all"`。未命中仅说明当前范围内未找到。
 
-- 恢复背景用 `summary_get {kind,id}` 或 `summary_search {query,project?}`。项目筛选可能含跨项目任务，限会话传 `kind:"session"`。按事项读需 `item_id,revision`。
+- 恢复背景用 `summary_get {kind,id}` 或 `summary_search {query,project?}`。摘要类型仅支持会话和任务。项目筛选可能含跨项目任务，限会话传 `kind:"session"`。按事项读需 `item_id,revision`。
 - 核对原话用 `session_search {query,project}` 搜项目，`session_messages {id,query}` 在会话内区分大小写。最近消息用 `{id,limit}`。
 - 按命中的 `sequence` 用 `session_messages {id,from,to,limit}` 读上下文。编号从 1 开始含端点，指定范围从旧到新，默认续页查更早内容。长消息按 `next_content_cursor` 传 `content_cursor` 拼接，游标失效重新定位。
 

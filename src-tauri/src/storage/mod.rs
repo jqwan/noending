@@ -17,7 +17,6 @@ pub mod context_repo;
 pub mod freshness;
 pub mod mailbox;
 pub mod message_query;
-pub mod project_context_repo;
 pub mod schema;
 pub mod session_lifecycle;
 pub mod session_paths;

@@ -1,3 +1,4 @@
+mod codex_events;
 mod directory_confirmation;
 mod native;
 mod workspace_trust;
@@ -78,6 +79,7 @@ const CONTROL_RULES: &str = r##"
 "##;
 
 pub(in crate::terminal) struct NativeState {
+    events: OnceLock<PathBuf>,
     base: PathBuf,
     user_home: PathBuf,
     host_home: PathBuf,
@@ -294,6 +296,7 @@ impl NativeState {
             }
         }
         Ok(Self {
+            events: OnceLock::new(),
             base,
             host_home: roots.home,
             user_home,
@@ -578,6 +581,9 @@ impl Drop for NativeState {
         if self.retained {
             return;
         }
+        if let Some(path) = self.events.get() {
+            codex_events::cleanup(path);
+        }
         let _ = fs::remove_dir_all(&self.base);
     }
 }
@@ -730,6 +736,7 @@ impl TranscriptAdmission {
 }
 
 pub(in crate::terminal) struct RestrictedIdentity {
+    pub(in crate::terminal) events: Option<(PathBuf, PathBuf)>,
     base: PathBuf,
     tool_home: PathBuf,
     cwd: PathBuf,
@@ -746,6 +753,11 @@ impl RestrictedIdentity {
         session: Option<&str>,
     ) -> Self {
         Self {
+            events: state
+                .events
+                .get()
+                .zip(state.store.as_ref())
+                .map(|(p, s)| (p.clone(), s.root.clone())),
             base: state.base.clone(),
             tool_home: state.tool_home.clone(),
             cwd: scope.cwd.clone(),
@@ -1589,12 +1601,26 @@ impl Prepared {
             ));
         }
         profile.push_str(CONTROL_RULES);
+        // A terminal must never become a client of another terminal's server
+        // or the user's unsandboxed CLI daemon.
+        profile.push_str(&format!("(deny network-outbound (remote unix-socket (subpath \"/private/tmp/codex-daemon-{}\")))\n",unsafe{libc::geteuid()}));
         if let Some(hook) = hook {
             let hook = hook.canonicalize()?;
             grant(&mut profile, &hook, READ)?;
             rule(&mut profile, "deny file-write*", "subpath", &hook)?;
         }
         // sandbox-exec reports profile/OS failures before the CLI can execute.
+        let path = std::env::join_paths(path).map_err(other)?;
+        let (no_daemon, remote) = if state.agent == AgentTool::Codex {
+            codex_capabilities(&executable, state, &path, node_bin.as_deref())
+        } else {
+            (false, false)
+        };
+        let events = if no_daemon && remote && hook.is_some() {
+            codex_events::launch_args(cmd, state, &mut profile, &executable)?
+        } else {
+            None
+        };
         let capability = Command::new(SANDBOX)
             .args(["-p", &profile, "/usr/bin/true"])
             .current_dir(&scope.cwd)
@@ -1606,59 +1632,57 @@ impl Prepared {
         if !capability.success() {
             return Err(other("macOS 无法应用终端文件隔离，已拒绝启动。"));
         }
-        let path = std::env::join_paths(path).map_err(other)?;
-        let no_daemon = state.agent == AgentTool::Codex
-            && codex_supports_no_daemon(&executable, state, &path, node_bin.as_deref());
         let mut command = CommandBuilder::new(SANDBOX);
         // Installed-tool tests must not inherit host credentials.
         #[cfg(test)]
         command.env_clear();
         command.cwd(&scope.cwd);
-        command.args([
-            OsString::from("-p"),
-            OsString::from(profile),
-            executable.into_os_string(),
-        ]);
-        if no_daemon {
-            // Codex's daemon inspects the process table via ps. A supported
-            // foreground app-server stays inside the terminal's OS session.
-            command.arg("--no-daemon");
-        }
-        if let Some(store) = &state.store {
-            command.args(&store.args);
-        }
-        if let Some(resume) = &state.pi_resume {
-            // Pi receives option/value pairs (including its identity extension)
-            // followed by an optional literal message. Replace only the selector.
-            let index = cmd
-                .args
-                .chunks_exact(2)
-                .take_while(|pair| pair[0] != "--")
-                .position(|pair| pair[0] == "--session")
-                .ok_or_else(|| other("Pi 续接命令缺少会话选择参数。"))?
-                * 2
-                + 1;
-            let sessions = resume.parent().ok_or_else(|| other("Pi 续接目录无效"))?;
-            if state.store.is_some() || sessions == state.tool_home.join("sessions") {
-                command.args(&cmd.args[..index]);
-                command.arg(resume);
-            } else {
-                let entries = fs::read_dir(sessions)?.collect::<std::io::Result<Vec<_>>>()?;
-                if sessions.parent() != Some(state.tool_home.join("sessions").as_path())
-                    || entries.len() != 1
-                    || entries[0].path() != *resume
-                    || !entries[0].file_type()?.is_file()
-                {
-                    return Err(other("Pi 续接目录中出现其他会话，已停止启动。"));
-                }
-                command.args(&cmd.args[..index - 1]);
-                command.arg("--continue");
-                command.arg("--session-dir");
-                command.arg(sessions);
-            }
-            command.args(&cmd.args[index + 1..]);
+        command.args([OsString::from("-p"), OsString::from(profile)]);
+        if let Some(args) = events {
+            command.args(args);
         } else {
-            command.args(&cmd.args);
+            command.arg(executable.into_os_string());
+            if no_daemon {
+                // Codex's daemon inspects the process table via ps. A supported
+                // foreground app-server stays inside the terminal's OS session.
+                command.arg("--no-daemon");
+            }
+            if let Some(store) = &state.store {
+                command.args(&store.args);
+            }
+            if let Some(resume) = &state.pi_resume {
+                // Pi receives option/value pairs (including its identity extension)
+                // followed by an optional literal message. Replace only the selector.
+                let index = cmd
+                    .args
+                    .chunks_exact(2)
+                    .take_while(|pair| pair[0] != "--")
+                    .position(|pair| pair[0] == "--session")
+                    .ok_or_else(|| other("Pi 续接命令缺少会话选择参数。"))?
+                    * 2
+                    + 1;
+                let sessions = resume.parent().ok_or_else(|| other("Pi 续接目录无效"))?;
+                if state.store.is_some() || sessions == state.tool_home.join("sessions") {
+                    command.args(&cmd.args[..index]);
+                    command.arg(resume);
+                } else {
+                    let entries = fs::read_dir(sessions)?.collect::<std::io::Result<Vec<_>>>()?;
+                    if sessions.parent() != Some(state.tool_home.join("sessions").as_path())
+                        || entries.len() != 1
+                        || entries[0].path() != *resume
+                        || !entries[0].file_type()?.is_file()
+                    {
+                        return Err(other("Pi 续接目录中出现其他会话，已停止启动。"));
+                    }
+                    command.args(&cmd.args[..index - 1]);
+                    command.arg("--continue");
+                    command.arg("--session-dir");
+                    command.arg(sessions);
+                }
+                command.args(&cmd.args[index + 1..]);
+            } else {
+                command.args(&cmd.args);
+            }
         }
         command.env("PATH", path);
         command.env("TMPDIR", state.base.join("tmp"));
@@ -1670,20 +1694,20 @@ impl Prepared {
     }
 }
 
-type CodexCapabilities = HashMap<PathBuf, (SystemTime, u64, bool)>;
+type CodexCapabilities = HashMap<PathBuf, (SystemTime, u64, (bool, bool))>;
 
-fn codex_supports_no_daemon(
+fn codex_capabilities(
     executable: &Path,
     state: &NativeState,
     path: &std::ffi::OsStr,
     node_bin: Option<&Path>,
-) -> bool {
+) -> (bool, bool) {
     static CACHE: OnceLock<Mutex<CodexCapabilities>> = OnceLock::new();
     let Ok(metadata) = executable.metadata() else {
-        return false;
+        return (false, false);
     };
     let Ok(modified) = metadata.modified() else {
-        return false;
+        return (false, false);
     };
     let cache = CACHE.get_or_init(Mutex::default);
     if let Ok(cache) = cache.lock() {
@@ -1694,8 +1718,8 @@ fn codex_supports_no_daemon(
             return *supported;
         }
     }
-    let Ok(supported) = probe_codex_no_daemon(executable, state, path, node_bin) else {
-        return false;
+    let Ok(supported) = probe_codex_capabilities(executable, state, path, node_bin) else {
+        return (false, false);
     };
     if let Ok(mut cache) = cache.lock() {
         cache.insert(executable.into(), (modified, metadata.len(), supported));
@@ -1703,12 +1727,12 @@ fn codex_supports_no_daemon(
     supported
 }
 
-fn probe_codex_no_daemon(
+fn probe_codex_capabilities(
     executable: &Path,
     state: &NativeState,
     path: &std::ffi::OsStr,
     node_bin: Option<&Path>,
-) -> std::io::Result<bool> {
+) -> std::io::Result<(bool, bool)> {
     let temp = state.base.join("tmp");
     let stdout_path = temp.join(crate::storage::new_id());
     let mut stdout = fs::OpenOptions::new()
@@ -1785,9 +1809,14 @@ fn probe_codex_no_daemon(
     stdout.seek(SeekFrom::Start(0))?;
     let mut help = String::new();
     stdout.take(128 * 1024).read_to_string(&mut help)?;
-    Ok(help
-        .lines()
-        .any(|line| line.split_whitespace().next() == Some("--no-daemon")))
+    let supports = |flag: &str| {
+        help.lines()
+            .any(|line| line.split_whitespace().next() == Some(flag))
+    };
+    Ok((
+        supports("--no-daemon"),
+        supports("--remote") && supports("app-server") && supports("queue"),
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -2025,6 +2054,7 @@ pub(super) mod tests {
         fs::create_dir_all(&tool_home).unwrap();
         fs::create_dir(base.join("tmp")).unwrap();
         NativeState {
+            events: OnceLock::new(),
             host_home: base.join("home"),
             base,
             user_home,
@@ -2467,7 +2497,6 @@ pub(super) mod tests {
                     template: None,
                     name: "Owner".into(),
                     soul_md: None,
-                    specialty: None,
                 },
             )
             .unwrap()

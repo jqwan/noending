@@ -15,7 +15,7 @@ function mock(initial = authorized) {
     status: vi.fn(async () => status),
     discover: vi.fn(async () => ({ service: "noending", version: 1 })),
     requestAccess: vi.fn(async () => status = { ...denied, pairing_state: "pending" as const }),
-    agents: vi.fn(async () => [{ id: "agent", name: "测试智能体", specialty: "", project_id: null }]),
+    agents: vi.fn(async () => [{ id: "agent", name: "测试智能体", project_id: null }]),
     sessions: vi.fn(async () => [session]), session: vi.fn(async () => session),
     history: vi.fn(async (_id, params) => params?.after_ordinal == null ? page([message(1, "历史消息甲")]) : page([], 1, 1)),
     mailbox: vi.fn(async () => ({ items: [], unread: 0, next_cursor: null })),
@@ -253,8 +253,8 @@ it("labels remote workspace users and sessions separately from local senders wit
 it("only resumes on explicit tap and routes contact from an agent profile to its session", async () => {
   const { api } = mock();
   vi.mocked(api.agents).mockResolvedValue([
-    { id: "agent", name: "测试智能体", specialty: "职业专长".repeat(30), project_id: "agent-project" },
-    { id: "agent-2", name: "其他伙伴", specialty: "", project_id: null },
+    { id: "agent", name: "测试智能体", project_id: "agent-project" },
+    { id: "agent-2", name: "其他伙伴", project_id: null },
   ]);
   vi.mocked(api.session).mockResolvedValue({ ...session, live: false, activity: null, can_resume: true });
   render(<MobileApp api={api} />);

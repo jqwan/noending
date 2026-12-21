@@ -303,9 +303,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     },
                 ),
             },
-            "agent" if action == "publish" && words.len() == 2 => Command::AgentPublish(
-                serde_json::from_slice(&std::fs::read(options.required("file")?)?)?,
-            ),
             "agent" if action == "list" && words.len() == 2 => Command::AgentList {
                 name: options.take("name"),
             },
@@ -404,7 +401,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                         kind,
                         id: id(&words)?,
                     },
-                    "summary" => Command::Summary {
+                    "summary" if kind != Kind::Project => Command::Summary {
                         kind,
                         id: id(&words)?,
                         item_id: options.take("item-id"),
@@ -446,8 +443,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                 let kind = match words[2].as_str() {
                     "session" => Kind::Session,
                     "task" => Kind::Task,
-                    "project" => Kind::Project,
-                    _ => return Err(invalid("目标类型必须为 session/task/project")),
+                    _ => return Err(invalid("目标类型必须为 session/task")),
                 };
                 let mode = match options.take("mode").as_deref().unwrap_or("update") {
                     "update" => crate::context::interactive::Mode::Update,
@@ -651,7 +647,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
     let mut usage = match words.first().map(String::as_str) {
         None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne dispatch --help", "ne summary --help", "ne request --help", "ne cli --help"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
-        Some("agent") => vec!["ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent health ID", "ne agent session-status REQUEST_ID", "ne agent publish --file CARD.json [--request-id ID]"],
+        Some("agent") => vec!["ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent health ID", "ne agent session-status REQUEST_ID"],
         Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id FULL_UUID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox reply --message-id FULL_UUID --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id FULL_UUID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
         Some("schedule") => vec![
             "仅当前核验会话的普通指令。写入可带 --request-id，重试时保持不变。",
@@ -684,8 +680,8 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "ne dispatch get TASK_ID (--input JSON | --file FILE)  dispatch_id",
             "ne dispatch cancel TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
         ],
-        Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID", "ne project summary ID [--item-id ID | --item NUMBER] [--revision REVISION]"],
-        Some("summary") => vec!["ne summary context session|task|project ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session|task|project] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
+        Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID"],
+        Some("summary") => vec!["ne summary context session|task ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session|task] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
         Some("runtime") => vec!["ne runtime list"],
         Some("search")=>vec!["ne search --query TEXT [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
         Some("request")=>vec!["ne request show ID", "写操作可用 --request-id ID 重试相同操作；查询操作不接受该选项"],

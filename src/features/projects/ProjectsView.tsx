@@ -156,10 +156,8 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   const search = useObjectMatches("project", query, cards, candidateIds);
   const list = useMemo(() => {
     if (!candidates || search.pending || search.error) return null;
-    const term = query.trim().toLocaleLowerCase();
-    return candidates
-      .filter(c => !search.ids || search.ids.has(c.id) || agentDetails?.get(c.id)?.profile.specialty?.toLocaleLowerCase().includes(term));
-  }, [candidates, search, query, agentDetails]);
+    return candidates.filter(c => !search.ids || search.ids.has(c.id));
+  }, [candidates, search]);
   const rows = boardRows(list, linked, sort);
 
   const handleDeleteTarget = async (p: LifecycleProject) => {
@@ -212,7 +210,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
       />
 
       <div className="board-scroll" ref={scrollRef}>
-        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "专长、档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
+        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
         <div className="toolbar ws-controls">
           <div className="ws-controls-group">
             {!agentOnly && <>

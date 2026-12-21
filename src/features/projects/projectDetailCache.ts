@@ -1,5 +1,4 @@
 import type { ProjectDetailData } from "../../types";
-import { clearProjectSummaryCache } from "./projectSummaryCache";
 
 
 /**
@@ -11,5 +10,4 @@ export const projectDetailCache = new Map<string, ProjectDetailData>();
 
 export function clearProjectDetailCache() {
   projectDetailCache.clear();
-  clearProjectSummaryCache();
 }

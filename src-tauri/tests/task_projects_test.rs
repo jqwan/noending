@@ -155,35 +155,13 @@ fn archived_task_deletion_preserves_other_tasks_and_sessions() {
     assert!(f.db().get_workspace_path(&f.path).unwrap().is_some());
 }
 #[test]
-fn project_merge_folds_task_links_and_keeps_surviving_summary() {
+fn project_merge_folds_task_links_and_reassigns_sessions() {
     let f = Fixture::new();
     let task = f.task("Shared", &["a", "b"]);
-    f.db()
-        .tx(|tx| {
-            noending::storage::project_context_repo::commit(
-                tx,
-                "a",
-                "old",
-                &noending_lib::domain::Summary::single("A summary"),
-                &[],
-            )?;
-            noending::storage::project_context_repo::commit(
-                tx,
-                "b",
-                "old",
-                &noending_lib::domain::Summary::single("B summary"),
-                &[],
-            )?;
-            Ok(())
-        })
-        .unwrap();
     let revision_before =
         noending::storage::get_workstream_context_state_conn(&f.db().read(), &task)
             .unwrap()
             .input_revision;
-    let expected_summary = noending::storage::project_context_repo::state(&f.db().read(), "b")
-        .unwrap()
-        .summary;
     let merged = project::merge_projects(f.db(), "a", "b").unwrap();
     assert_eq!(merged.survivor, "b");
     assert!(
@@ -197,12 +175,6 @@ fn project_merge_folds_task_links_and_keeps_surviving_summary() {
         vec!["b"]
     );
     assert_eq!(
-        noending::storage::project_context_repo::state(&f.db().read(), "b")
-            .unwrap()
-            .summary,
-        expected_summary
-    );
-    assert_eq!(
         f.db()
             .get_session(&f.sid)
             .unwrap()
@@ -212,37 +184,6 @@ fn project_merge_folds_task_links_and_keeps_surviving_summary() {
         Some("b")
     );
 }
-#[test]
-fn project_merge_adopts_a_summary_only_when_b_has_none() {
-    let f = Fixture::new();
-    f.db()
-        .tx(|tx| {
-            noending::storage::project_context_repo::commit(
-                tx,
-                "a",
-                "old",
-                &noending_lib::domain::Summary::single("A summary"),
-                &[],
-            )
-        })
-        .unwrap();
-    let expected_summary = noending::storage::project_context_repo::state(&f.db().read(), "a")
-        .unwrap()
-        .summary;
-    project::merge_projects(f.db(), "a", "b").unwrap();
-    assert_eq!(
-        noending::storage::project_context_repo::state(&f.db().read(), "b")
-            .unwrap()
-            .summary,
-        expected_summary
-    );
-    assert!(
-        noending::context::project_context_view(f.db(), "b")
-            .unwrap()
-            .pending
-    );
-}
-
 #[test]
 fn archive_restore_and_stale_object_edits_preserve_task_memberships_and_summary() {
     let f = Fixture::new();

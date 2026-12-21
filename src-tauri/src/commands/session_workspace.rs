@@ -8,10 +8,6 @@ use crate::error::{other, Result};
 
 use super::{with_db, AppState};
 
-/// How many Conversation messages the detail page previews. The conversation
-/// itself is read through `get_session_messages`, never wholesale.
-const DETAIL_MESSAGE_PREVIEW: i64 = 3;
-
 /// Page size for the conversation reader: what one upward scroll asks for.
 const MESSAGE_PAGE_DEFAULT: i64 = 60;
 const MESSAGE_PAGE_MAX: i64 = 200;
@@ -21,8 +17,6 @@ const TURN_INTERMEDIATES_MAX: i64 = 400;
 #[derive(Serialize)]
 pub struct SessionDetail {
     pub session: Session,
-    /// Root user/assistant messages with their current conversation ordinals.
-    pub messages: Vec<SessionWindowMessage>,
     /// Message count statistics (user messages vs agent replies).
     pub message_stats: SessionMessageStats,
     /// Session Detail shows the WorkspacePath and the Project behind it,
@@ -119,13 +113,6 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
         let mut session = db
             .get_session(&session_id)?
             .ok_or_else(|| other("Session 不存在"))?;
-        // 详情页预览只保留对话的骨架：用户消息 + 每轮的最终回复。
-        let messages = db
-            .message_window(&session_id, None, DETAIL_MESSAGE_PREVIEW)?
-            .messages
-            .into_iter()
-            .map(SessionWindowMessage::from)
-            .collect();
         let message_stats = db.session_message_stats(&session_id)?;
         let adapter = crate::adapters::adapter_for(session.agent);
         let source_status = adapter.inspect_session_source(&session)?;
@@ -171,7 +158,6 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
         };
         Ok(SessionDetail {
             session,
-            messages,
             message_stats,
             workspace_path: workspace_path.transpose()?,
             ingested_message_sequence,

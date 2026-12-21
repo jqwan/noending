@@ -99,7 +99,7 @@ describe("Projects Board", () => {
     }
   });
 
-  it("filters agents by specialty and ignores old project filters", async () => {
+  it("filters agents by name and ignores old project filters", async () => {
     viewState.set("agents.kindFilter", "directory_group");
     viewState.set("agents.filter", "missing");
     viewState.set("agents.sort", "paths");
@@ -107,13 +107,14 @@ describe("Projects Board", () => {
       card({ id: "one", name: "验收员", is_agent: true }), card({ id: "two", name: "记录员", is_agent: true }),
     ]);
     vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([
-      { id: "archive-a", project_id: "one", specialty: "质量验证", warning: null },
+      { id: "archive-a", project_id: "one", warning: null },
       { id: "archive-b", project_id: "two", warning: null },
     ]);
     render(<ProjectsView navigate={navigate} agentOnly />);
     await screen.findByText("验收员");
     expect(screen.getByText("共 2 项")).toBeTruthy();
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "质量" } });
+    vi.mocked(api.matchObjects).mockResolvedValue(["one"]);
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "验收" } });
     expect(await screen.findByText("验收员")).toBeTruthy();
     expect(screen.queryByText("记录员")).toBeNull();
   });
@@ -121,7 +122,7 @@ describe("Projects Board", () => {
   it("creates agents from a selected template or the default empty template and opens their projects", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
-      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null, specialty: "工程验收" } }],
+      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null } }],
       unreadable_templates: [],
     });
     const stamp = "2026-11-19T00:00:00Z";
@@ -135,7 +136,6 @@ describe("Projects Board", () => {
     fireEvent.click(screen.getByRole("button", { name: "智能体模板：空模板" }));
     fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
     expect(screen.getByText("写入 AGENTS.md、SOUL.md")).toBeTruthy();
-    expect(screen.getByText(/职业专长\s+工程验收/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
     expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, template: { id: "review", revision: "v1" } });
@@ -161,6 +161,7 @@ describe("Projects Board", () => {
     render(<ProjectsView navigate={navigate} agentOnly scope="archived" />);
     expect(await screen.findByText("可删除智能体")).toBeTruthy();
     expect(screen.queryByText("普通归档项目")).toBeNull();
+    vi.mocked(api.matchObjects).mockResolvedValue(["one"]);
     fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "有会话" } });
     await waitFor(() => expect(screen.queryByText("可删除智能体")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "删除全部" }));

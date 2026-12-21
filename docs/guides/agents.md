@@ -16,15 +16,15 @@
 
 `personal/` 由智能体自行管理。首次创建时提供索引 `README.md`、跨轮承诺清单 `WORK.md` 和可选的经验笔记 `EXPERIENCE.md`。已有个人空间按需自行添加，删除后不会在启动时自动重建。经验记录适用条件、做法、依据和例外，最新工作进度和验收证据写回原事项。多个会话同时使用个人空间时，先重读再局部更新。
 
-`IDENTITY.md` 只保存姓名、智能体 ID 和职业专长。姓名和 ID 由 NoEnding 维护。公开名片可编辑单行专长（最多 80 字）。
+`IDENTITY.md` 由 NoEnding 维护，只保存姓名和智能体 ID。
 
 每个有效的未归档档案会话都会自动列入本工作区的联系方式。归档即移除，恢复后重新列出。用户在智能体详情的会话列表里选择具体会话写信。列表中的会话名称仅供用户辨认，联系方式接口不返回会话名。跨工作区共享仍需单独授权。
 
-通过 `ne agent list` 或 MCP `agent_list` 浏览姓名、ID 和专长。通过 `ne agent show ID` 或 MCP `agent_get` 查阅名片，根据已承担的工作和运行状态选择收件会话。档案会话可以用 `ne agent self` 或 `agent_get {}` 核实自己的身份，再通过 `ne agent publish` 或 `agent_publish` 更新自己的专长。公开联系方式不授予阅读消息或摘要的权限。
+通过 `ne agent list` 或 MCP `agent_list` 浏览姓名和 ID。通过 `ne agent show ID` 或 MCP `agent_get` 查阅名片，根据已承担的工作和运行状态选择收件会话。档案会话可以用 `ne agent self` 或 `agent_get {}` 核实自己的身份。公开联系方式不授予阅读消息或摘要的权限。
 
 ## 智能体模板
 
-在「智能体模板」可以新建、编辑和删除模板。模板以 TOML 文件保存在 NoEnding Home 的 `data/agent-templates/`，可填写 `AGENTS.md`、`SOUL.md`、`HEARTBEAT.md`、`USER.md`、`PEERS.md` 和职业专长。新建智能体时默认选择「空模板」，只填名称即可按 NoEnding 的标准档案初始化。选择其他模板时，已填写的文档会复制到新档案，未填写的 `AGENTS.md` 使用默认运行指南。
+在「智能体模板」可以新建、编辑和删除模板。模板以 TOML 文件保存在 NoEnding Home 的 `data/agent-templates/`，可填写 `AGENTS.md`、`SOUL.md`、`HEARTBEAT.md`、`USER.md`、`PEERS.md`。新建智能体时默认选择「空模板」，只填名称即可按 NoEnding 的标准档案初始化。选择其他模板时，已填写的文档会复制到新档案，未填写的 `AGENTS.md` 使用默认运行指南。
 
 已有智能体可在任一上述文档卡片点击「从模板恢复」，从任意填写了对应文档的模板中选择并预览内容，确认后替换这一份文档。智能体档案只保存文档本身，之后编辑或删除模板时，已经复制到档案的内容会保留。
 
@@ -36,7 +36,7 @@
 
 ## 会话的默认权限
 
-NoEnding 逐次核验当前会话、项目归属、对象状态和操作。在详情的「会话权限」查看可用范围，也可以用 `ne session permissions` 或 MCP `session_permissions`。姓名、专长、用户自述或来信内容都不能授予额外权限。
+NoEnding 逐次核验当前会话、项目归属、对象状态和操作。在详情的「会话权限」查看可用范围，也可以用 `ne session permissions` 或 MCP `session_permissions`。姓名、用户自述或来信内容都不能授予额外权限。
 
 | 能力 | 普通项目会话 | 智能体会话 |
 | --- | --- | --- |

@@ -700,7 +700,7 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
     let f = Fixture::managed();
     let (send, receive) = std::sync::mpsc::channel();
     let db = f.db.as_ref().unwrap().clone();
-    let watcher = cli::watch_changes(db.clone(), &f.home, move || {
+    let watcher = cli::watch_changes(db.clone(), move || {
         send.send(()).unwrap();
     });
     db.set_setting("local-change", "desktop").unwrap();
@@ -722,10 +722,6 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
         db.list_workstreams(None).unwrap()[0].title,
         "Visible outside the CLI"
     );
-    std::fs::write(f.home.runtime_dir.join("agent-card-changed"), "changed").unwrap();
-    receive
-        .recv_timeout(Duration::from_secs(5))
-        .expect("desktop refresh after profile update");
     watcher.shutdown();
     let other = f.root.join("unsupported-home");
     std::fs::create_dir_all(other.join("data")).unwrap();
@@ -1552,7 +1548,7 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(waiter.try_wait().unwrap().is_none());
     let (changed, changed_event) = std::sync::mpsc::channel();
-    let _watcher = cli::watch_changes(db.clone(), &f.home, move || {
+    let _watcher = cli::watch_changes(db.clone(), move || {
         let _ = changed.send(());
     });
     let args = [

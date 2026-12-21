@@ -53,7 +53,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 直接查阅项目和会话 | `project_resolve`、`object_list`、`object_get`、`session_search`、`session_messages`、`summary_search`、`summary_get` |
 | 直接管理后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
 | 按需入口 | `workspace_tools`、`workspace_read`、`workspace_write` |
-| 按需管理智能体 | `agent_publish`、`agent_health`、`agent_session_start`、`agent_session_status` |
+| 按需管理智能体 | `agent_health`、`agent_session_start`、`agent_session_status` |
 | 按需查阅任务与维护文档 | `task_list`、`task_get`、`document_list`、`document_get`、`document_save`、`document_restore` |
 | 按需管理任务 | `task_create`、`task_update`、`task_transfer`、`task_close`、`item_create`、`item_update`、`item_review` |
 | 按需调度 | `dispatch_create`、`dispatch_get`、`dispatch_cancel` |
@@ -68,7 +68,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 查询
 
-- `freshness` 默认查询调用会话的检查状态。传 `kind=session|task|project` 和 `id` 可查询相应对象的可见统计与摘要覆盖情况。未知时间为 `null`，材料只覆盖已摄入的记录。见 [CLI 记忆更新状态](cli.md#记忆更新状态)。
+- `freshness` 默认查询调用会话的检查状态。传 `kind=session|task|project` 和 `id` 可查询相应对象的可见统计。会话与任务另返回摘要覆盖情况。未知时间为 `null`，材料只覆盖已摄入的记录。见 [CLI 记忆更新状态](cli.md#记忆更新状态)。
 
 - `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
@@ -277,19 +277,14 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 ### 智能体身份
 
-智能体的创建与改名在受信桌面界面办理。专长、名称和创建次序均不授予管理权。
+智能体的创建与改名在受信桌面界面办理。名称和创建次序均不授予管理权。
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id`、`name` 和 `specialty`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、职业专长 `specialty`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_get {}` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案由本人从本地文件读取。见[智能体档案与会话权限](agents.md)。
+`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get` 按 ID 返回公开名片，字段有 `id`、`name`、联系会话 `contacts` 和 `revision`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_get {}` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。私有档案由本人从本地文件读取。见[智能体档案与会话权限](agents.md)。
 
 | 工具 | 参数 |
 | --- | --- |
 | `agent_list` | `{name?}` |
 | `agent_get` | `{}` 查本人 ID 和名称，`{id}` 查公开名片 |
-| `agent_publish` | `{revision,specialty,request_id?}` |
-
-`agent_publish` 仅修改本人专长，使用 `agent_get` 返回的名片版本。收到 `stale_revision` 时重读名片，合并后使用新的请求编号提交。
-
-档案会话可用最新名片版本修改自己的职业专长，传空字符串清除。联系方式不接受手动编辑。
 
 `contacts` 列出有效且未归档的会话，包含 `session_id`、`tool`、`state` 和 `last_activity_at`。工作线索按读取者权限裁剪。会话名、路径、历史和摘要不在名片内。
 
@@ -312,9 +307,9 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 事项定位优先使用稳定 ID。CLI 在现有 `--item NUMBER` 的位置改传 `--item-id ITEM_ID`，MCP 在 `item` 的位置改传 `item_id`，两者不能同时提供。读取单个摘要事项需要当前摘要 `revision`。序号仍只属于对应摘要版本。摘要查询返回事项 ID。提取延续事项保留原有 ID，新事项由 NoEnding 分配 ID。ID 不代替并发版本检查，已删除或被合并掉的 ID 不再有效。
 
-桌面摘要委托的最终 `summary_submit` 须同时传入来信中的 `delegation`（委托编号）和 `from_session`（收件会话 ID）。项目的子会话提交省略这两个字段。原摘要卡根据最终回执显示保存结果或失败原因。
+桌面摘要委托的最终 `summary_submit` 须同时传入来信中的 `delegation`（委托编号）和 `from_session`（收件会话 ID）。原摘要卡根据最终回执显示保存结果或失败原因。
 
-`summary_context {kind,id,mode}` 返回固定范围、输入名称、提取要求和 `context_id`。用 `summary_input {context_id,input,cursor,limit}` 分页读到结束。随后调用 `summary_submit {context_id,session_id?,reply,results,request_id}` 提交单个目标。项目提取按 `pending_sessions` 逐个处理并传入 `session_id`。待处理清单为空后读取项目汇总输入，提交项目摘要时省略 `session_id`。两个入口共享覆盖与版本校验，已保存的会话摘要可跨轮次复用。
+`summary_context {kind,id,mode}` 返回固定范围、输入名称、提取要求和 `context_id`。用 `summary_input {context_id,input,cursor,limit}` 分页读到结束。随后调用 `summary_submit {context_id,reply,results,request_id}` 提交单个目标。摘要目标仅支持 `session` 和 `task`。两个入口共享覆盖与版本校验，已保存的会话摘要可跨轮次复用。
 
 提取期间新增消息留待下次处理。上下文有效期 24 小时，冲突或过期需重新查询。详见[摘要提交协议](../../src-tauri/skills/noending/references/extraction.md#摘要提交协议)。
 

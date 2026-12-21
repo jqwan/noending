@@ -1,5 +1,7 @@
 //! Best-effort mailbox reminders and explicit terminal message submission.
 mod delivery;
+#[cfg(target_os = "macos")]
+mod events;
 use super::{activity::ActivityState, messaging, TerminalRegistry};
 use crate::{
     error::{other, Result},
@@ -434,6 +436,32 @@ impl TerminalRegistry {
         *self.delivery.lock().unwrap() = Delivery::open(db)?;
         Ok(())
     }
+    // A resumed Codex server can load the thread without firing any
+    // hooks. Coalesce checks across terminals until a pending batch is
+    // consumed, taken over or the original process exits.
+    #[cfg(target_os = "macos")]
+    fn retry_event_mail(&self, kind: ReminderKind<'_>) {
+        let Some(app) = self.app.clone() else { return };
+        if kind != ReminderKind::Automatic || self.notification_retry.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let registry = app.state::<TerminalRegistry>();
+            registry.notification_retry.store(false, Ordering::Release);
+            registry.kick_notifications("");
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn attach_waking_batch(&self, ids: &[String]) {
+        self.delivery
+            .lock()
+            .unwrap()
+            .attached
+            .extend(ids.iter().cloned());
+    }
+
     pub(crate) fn kick_notifications(&self, _terminal: &str) {
         self.notification_dirty.store(true, Ordering::Release);
         let Some(app) = self.app.clone() else { return };
@@ -1009,6 +1037,27 @@ impl TerminalRegistry {
             }
             return Ok(None);
         }
+        #[cfg(target_os = "macos")]
+        let route = events::Route::prepare(db, &record, &summary, session, kind)?;
+        #[cfg(target_os = "macos")]
+        if matches!(route, events::Route::Wait) {
+            self.retry_event_mail(kind);
+            return Ok(None);
+        }
+        #[cfg(target_os = "macos")]
+        let native = !matches!(route, events::Route::Keyboard);
+        #[cfg(not(target_os = "macos"))]
+        let native = false;
+        if native
+            && (!session_valid()?
+                || (mailbox
+                    && !db
+                        .mailbox_unread_ids(session)?
+                        .iter()
+                        .any(|v| batch.contains(v))))
+        {
+            return Ok(None);
+        }
         let key = messaging::submit_key(summary.agent, kind.delivery(), native_root.as_deref())
             .map_err(|e| other(e.message))?;
         // Persist an automatic occurrence only after the readiness checks.
@@ -1036,6 +1085,8 @@ impl TerminalRegistry {
             r.notification.input_revision += 1;
         }
         self.emit_notifications();
+        #[cfg(target_os = "macos")]
+        let mut deferred = false;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
                 ReminderKind::AgyStartup(_, prompt, _)
@@ -1045,6 +1096,12 @@ impl TerminalRegistry {
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
+            #[cfg(target_os = "macos")]
+            if native {
+                deferred = !route.submit(prompt, &record, &summary)?;
+                self.emit_activity();
+                return Ok(());
+            }
             input.write_all(
                 messaging::paste_frame(summary.agent, prompt, cfg!(windows)).as_bytes(),
             )?;
@@ -1105,6 +1162,13 @@ impl TerminalRegistry {
             let mut r = record.lock().unwrap();
             r.notification.writing = false;
             r.notification.input_revision += 1;
+            #[cfg(target_os = "macos")]
+            if deferred {
+                drop(r);
+                self.retry_event_mail(kind);
+                self.emit_notifications();
+                return Ok(None);
+            }
             if result.is_ok() && mailbox && r.summary.identity_revision == summary.identity_revision
             {
                 // A takeover only changes who types. It must not cause another
@@ -1118,6 +1182,7 @@ impl TerminalRegistry {
             }
             if let Err(e) = &result {
                 let retry = mailbox
+                    && !native
                     && r.notification.managed
                     && r.summary.identity_revision == summary.identity_revision;
                 r.notification.reset();
@@ -1125,7 +1190,11 @@ impl TerminalRegistry {
                     r.notification.pending = batch.clone();
                 }
                 r.notification.mark_manual_input(None);
-                r.notification.error = Some(format!("消息写入失败，请检查终端输入框：{e}"));
+                r.notification.error = Some(if native {
+                    format!("事件投递未确认，请检查会话：{e}")
+                } else {
+                    format!("消息写入失败，请检查终端输入框：{e}")
+                });
             }
         }
         self.emit_notifications();

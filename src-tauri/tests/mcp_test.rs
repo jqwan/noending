@@ -544,7 +544,6 @@ impl Client {
             "session_resume"
             | "session_start"
             | "agent_session_start"
-            | "agent_publish"
             | "schedule_create"
             | "mailbox_reply"
             | "summary_submit"
@@ -1351,7 +1350,7 @@ fn current_session_extraction_uses_scoped_mcp_pages_and_commits_without_an_agent
 }
 
 #[test]
-fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
+fn mcp_rejects_retired_project_summaries_and_card_publication() {
     use noending_lib::domain::{Project, SessionMessageRole};
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
@@ -1376,11 +1375,7 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
         )],
     );
     support::workspace_manager(&db, &f.home, "lead");
-    let mail = noending_lib::storage::new_id();
-    let event = format!("summary:{}", noending_lib::storage::new_id());
     db.tx(|tx| {
-        tx.execute("INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at,origin,event_key) VALUES(?1,?2,'请更新项目摘要',?3,'user',?4)",rusqlite::params![mail,"lead", project.created_at,event])?;
-        tx.execute("INSERT INTO summary_delegations(message_id,kind,target_id,mode,event_key,recipient_session_id) VALUES(?1,'project',?2,'update',?3,'lead')",rusqlite::params![mail,project.id,event])?;
         let path = noending_lib::storage::workspace::insert_workspace_path_conn(
             tx,
             f.root.to_str().unwrap(),
@@ -1397,54 +1392,47 @@ fn project_extraction_over_mcp_reuses_session_submissions_after_disconnect() {
     drop(db);
     let _host = support::session_desktop(&f.home, &["lead"]);
     let mut client = f.start_as("lead");
-    let plan = client.ok("summary_context", json!({"kind":"project","id":project.id}));
-    let pending = &plan["pending_sessions"][0];
-    assert_eq!(pending["session_id"], session.id);
-    let page = client.ok(
-        "summary_input",
-        json!({"context_id":plan["context_id"],"input":pending["input"]}),
-    );
-    assert_eq!(page["records"][1]["record"]["content"], "Decision");
-    let receipt = client.ok("summary_submit", json!({
-        "context_id":plan["context_id"], "session_id":session.id,
-        "reply":{"status":"completed"},
-        "results":{format!("session-{}",session.id):{"summary":{"items":[{"title":"Saved decision","description":"","details":[]}]}}}
-    }));
-    assert_eq!(receipt["revision"], 1);
-    client.finish();
-
-    #[cfg(unix)]
-    let mut client = {
-        let mut command =
-            support::restricted_session_command(&f.home, &_host, env!("CARGO_BIN_EXE_ne"), "lead");
-        command.args(["mcp", "serve"]);
-        Client::start(command)
-    };
-    #[cfg(not(unix))]
-    let mut client = f.start_as("lead");
-    let prior = client.ok("summary_get", json!({"kind":"project","id":project.id}));
-    assert!(prior["summary"].is_null());
-    let mut run = |name: &str, arguments: Value| client.ok(name, arguments);
-
-    let next = run("summary_context", json!({"kind":"project","id":project.id}));
-    assert_eq!(next["pending_sessions"], json!([]));
-    let input = run(
-        "summary_input",
-        json!({"context_id":next["context_id"],"input":format!("project-{}.jsonl",project.id)}),
-    );
     assert_eq!(
-        input["records"][1]["record"]["current_summary"]["items"][0]["title"],
-        "Saved decision"
+        client.ok("object_get", json!({"kind":"project","id":project.id}))["project"]["id"],
+        project.id
     );
-    let receipt = run(
-        "summary_submit",
-        json!({
-            "context_id":next["context_id"], "delegation":mail, "from_session":"lead", "reply":{"status":"completed"},
-            "results":{format!("project-{}",project.id):{"summary":{"items":[{"title":"Project decision","description":"","details":[]}]}}}
-        }),
-    );
-    assert_eq!(receipt["context_revision"], 1);
-    assert_eq!(receipt["remaining_pending"], 0);
+    for (tool, args) in [
+        ("summary_context", json!({"kind":"project","id":project.id})),
+        ("summary_get", json!({"kind":"project","id":project.id})),
+        (
+            "summary_search",
+            json!({"kind":"project","query":"Decision"}),
+        ),
+        (
+            "summary_submit",
+            json!({"context_id":"retired","session_id":session.id,"reply":{},"results":{},"request_id":"legacy-submit"}),
+        ),
+        (
+            "agent_publish",
+            json!({"revision":"old","specialty":"retired","request_id":"legacy-agent"}),
+        ),
+    ] {
+        let response = if matches!(tool, "summary_get" | "summary_search") {
+            client.request("tools/call", json!({"name":tool,"arguments":args}))
+        } else {
+            let envelope = if tool == "summary_context" {
+                "workspace_read"
+            } else {
+                "workspace_write"
+            };
+            let mut args = args;
+            let id = args.as_object_mut().unwrap().remove("request_id");
+            let mut input = json!({"name":tool,"arguments":args});
+            if let Some(id) = id {
+                input["request_id"] = id;
+            }
+            client.request("tools/call", json!({"name":envelope,"arguments":input}))
+        };
+        assert!(
+            response.get("error").is_some() || response["result"]["isError"] == true,
+            "{tool}: {response}"
+        );
+    }
     client.finish();
 }
 
@@ -1494,8 +1482,8 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     }
 
     let matches = json!([
-        {"id":first,"name":duplicate_name,"specialty":""},
-        {"id":second,"name":duplicate_name,"specialty":""}
+        {"id":first,"name":duplicate_name},
+        {"id":second,"name":duplicate_name}
     ]);
     let mut public = f.start();
     for (tool, args) in [
@@ -1526,7 +1514,7 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     assert_eq!(
         client.ok("agent_list", json!({})),
         json!([
-            {"id":other,"name":"A 发布顾问","specialty":""},
+            {"id":other,"name":"A 发布顾问"},
             matches[0],
             matches[1]
         ])

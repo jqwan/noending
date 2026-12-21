@@ -90,23 +90,14 @@ pub(crate) fn session_agent_id_conn(
     .map_err(Into::into)
 }
 
-pub(crate) fn list_public_agents(
-    db: &Db,
-    home: &NoEndingHome,
-    name: Option<&str>,
-) -> Result<Vec<DirectoryEntry>> {
+pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
     let filter = name.unwrap_or_default().trim().to_lowercase();
     Ok(repo::registered_agents(&db.read(), false)?
         .into_iter()
         .filter(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter))
-        .map(|row| DirectoryEntry {
-            agent: Agent {
-                id: row.id,
-                name: row.name,
-            },
-            specialty: validated_archive_root(home, Path::new(&row.path))
-                .map(|root| card::inspect(&root).1)
-                .unwrap_or_default(),
+        .map(|row| Agent {
+            id: row.id,
+            name: row.name,
         })
         .collect())
 }
@@ -119,13 +110,11 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
             let mut profile = AgentBoardProfile {
                 id: row.id,
                 project_id: row.project_id,
-                specialty: String::new(),
                 warning: None,
             };
             match validated_archive_root(home, Path::new(&row.path)) {
                 Ok(root) => {
-                    let (status, specialty) = card::inspect(&root);
-                    profile.specialty = specialty;
+                    let status = card::inspect(&root);
                     if status.state == "unavailable" {
                         profile.warning = Some("无法读取名片".into());
                     }
@@ -375,7 +364,6 @@ pub(crate) fn create_user_profile(
         Some(version) => templates::load_current(home, &version)?.input.documents,
         None => AgentTemplateDocuments::default(),
     };
-    docs.specialty = input.specialty.or(docs.specialty);
     docs.soul = input.soul_md.or(docs.soul);
     create_profile_locked(db, home, layer, roots, &input.name, docs, None)
 }
@@ -459,7 +447,6 @@ pub fn prepare_preset_profiles(
                 member.name,
                 AgentTemplateDocuments {
                     heartbeat: Some(member.heartbeat()),
-                    specialty: Some(member.specialty.into()),
                     ..Default::default()
                 },
                 Some(MORA_PRESET_ID),
@@ -487,12 +474,7 @@ fn create_profile_locked(
     fs::create_dir(&staging)?;
     let preparation = (|| {
         files::initialize_profile(&staging, &documents)?;
-        card::initialize(
-            &staging,
-            agent_id,
-            name.trim(),
-            documents.specialty.as_deref().unwrap_or_default(),
-        )?;
+        card::initialize(&staging, agent_id, name.trim())?;
         prepare_default_skill(db, home, roots, &staging)
     })();
     if let Err(error) = preparation {
@@ -571,11 +553,7 @@ pub fn update_profile(
     let project = db
         .get_project(project_id)?
         .ok_or_else(|| other("智能体项目不存在"))?;
-    let edit = |patch| card::edit(db, home, &root, id, revision, patch, None);
-    match patch {
-        AgentPatch::Card { specialty } => edit(specialty)?,
-        patch => files::save(&root, revision, patch)?,
-    }
+    files::save(&root, revision, patch)?;
     card::inspect_project(&root, id, &project.name)
 }
 
@@ -657,29 +635,6 @@ fn registered_archive(
         Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-pub(crate) fn publish_as_session(
-    db: &Db,
-    home: &NoEndingHome,
-    id: uuid::Uuid,
-    session: &str,
-    input: PublishCard,
-) -> Result<()> {
-    let _guard = lock(home)?;
-    let Some((_project, path)) = project_archive_by_id(db, home, id)? else {
-        return Err(other("智能体不存在"));
-    };
-    let root = validate_directory(home, &path)?;
-    card::edit(
-        db,
-        home,
-        &root,
-        id,
-        Some(&input.revision),
-        input.specialty,
-        Some(session),
-    )
 }
 
 fn preset_members(

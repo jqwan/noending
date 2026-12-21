@@ -7,7 +7,7 @@ import type {
 
   CwdResolution, IngestTaskStatus, LaunchResult, LocalDeletePreview, PathProbe,
   PermanentDeleteResult,
-  Project, ProjectCardData, ProjectDetailData, ProjectContextView, ProjectFileRoots, ProjectFileListing, ProjectFilePreview, ProjectUpdateOutcome,
+  Project, ProjectCardData, ProjectDetailData, ProjectFileRoots, ProjectFileListing, ProjectFilePreview,
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
@@ -223,12 +223,6 @@ export const api = {
   updateWorkstreamContext: (workstreamId: string) =>
     invoke<WorkstreamUpdateOutcome>("update_workstream_context", { workstreamId }),
 
-  getProjectContextState: (projectId: string) =>
-    invoke<ProjectContextView>("get_project_context_state", { projectId }),
-  updateProjectContext: (projectId: string) =>
-    invoke<ProjectUpdateOutcome>("update_project_context", { projectId }),
-  regenerateProjectContext: (projectId: string) =>
-    invoke<ProjectUpdateOutcome>("regenerate_project_context", { projectId }),
 
   regenerateWorkstreamContext: (workstreamId: string) =>
     invoke<WorkstreamUpdateOutcome>("regenerate_workstream_context", { workstreamId }),

@@ -82,7 +82,6 @@ pub(crate) fn valid_contact_directory(
 pub(crate) struct ContactProfile {
     path: WorkspacePath,
     root: std::path::PathBuf,
-    pub(crate) specialty: String,
 }
 
 impl ContactProfile {
@@ -97,12 +96,7 @@ impl ContactProfile {
         let Ok(root) = profiles::validate_directory(home, &path) else {
             return Ok(None);
         };
-        let specialty = card::inspect(&root).1;
-        Ok(Some(Self {
-            path,
-            root,
-            specialty,
-        }))
+        Ok(Some(Self { path, root }))
     }
 
     pub(crate) fn matches(&self, cwd: Option<&str>) -> bool {
@@ -233,7 +227,6 @@ pub(crate) fn public_card(
             id,
             name: project.name,
         },
-        specialty: String::new(),
         revision: None,
         contacts: Vec::new(),
     };
@@ -244,9 +237,8 @@ pub(crate) fn public_card(
         }
         Err(e) => return Err(e.into()),
     };
-    let (status, specialty) = card::inspect(&root);
+    let status = card::inspect(&root);
     result.revision = status.revision;
-    result.specialty = specialty;
     let (sessions, access, mut tasks) = {
         let conn = db.read();
         let tx = conn.unchecked_transaction()?;

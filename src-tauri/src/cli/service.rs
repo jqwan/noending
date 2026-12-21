@@ -18,7 +18,7 @@ pub(crate) enum Kind {
     Project,
 }
 impl Kind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Session => "session",
             Self::Task => "task",
@@ -91,7 +91,6 @@ pub(crate) enum Command {
     MailboxReply(crate::mailbox::Reply),
     MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
-    AgentPublish(crate::agent::PublishCard),
     AgentList {
         name: Option<String>,
     },
@@ -217,7 +216,6 @@ impl Command {
                 | AgentGet { .. }
                 | AgentHealth { .. }
                 | SessionPermissions(_)
-                | AgentPublish(_)
                 | Freshness { .. }
                 | ResolveProject { .. }
                 | ResolveSession { .. }
@@ -248,7 +246,6 @@ impl Command {
             Self::MailboxSend(_)
                 | Self::MailboxReply(_)
                 | Self::MailboxMark(_)
-                | Self::AgentPublish(_)
                 | Self::TaskSpaceWrite { .. }
                 | Self::SubmitExtraction { .. }
         )
@@ -483,18 +480,8 @@ impl Service {
                     self.verified_session(Some(&session)).map(|_| ())
                 })
             }
-            Command::AgentPublish(input) => {
-                let session = self.verified_session(None)?;
-                let id = self.verified_profile()?;
-                crate::agent::publish_as_session(&self.db, &self.home, id, &session, input)?;
-                let _ = super::transport::publish_private(
-                    &self.home.runtime_dir.join("agent-card-changed"),
-                    &crate::storage::new_id(),
-                );
-                Ok(json!({"id":id,"published":true}))
-            }
             Command::AgentList { name } => Ok(serde_json::to_value(
-                crate::agent::list_public_agents(&self.db, &self.home, name.as_deref())?,
+                crate::agent::list_public_agents(&self.db, name.as_deref())?,
             )?),
             Command::AgentGet { id } => {
                 let id = uuid::Uuid::parse_str(&id)
@@ -826,8 +813,7 @@ impl Service {
                 json!({"kind":kind,"id":id,"summary":view.summary,"revision":view.context_revision,"updated_at":view.updated_at,"pending":view.pending,"freshness":view.freshness,"pending_messages":view.pending_messages,"processed_through_seq":view.processed_through_seq})
             }
             Kind::Project => {
-                let view = context::project_context_view(&self.db, id)?;
-                json!({"kind":kind,"id":id,"summary":view.summary,"revision":view.context_revision,"updated_at":view.updated_at,"pending":view.pending,"freshness":view.freshness,"pending_sessions":view.pending_sessions,"pending_session_summaries":view.pending_session_summaries})
+                return Err(CliError::new("invalid_arguments", "摘要只支持会话和任务"))
             }
         })
     }

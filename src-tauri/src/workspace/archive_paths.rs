@@ -112,8 +112,7 @@ pub(crate) fn retire_legacy_project(db: &Db) -> Result<()> {
         }
         let in_use: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM project_agents WHERE project_id=?1)
-                OR EXISTS(SELECT 1 FROM workstream_projects WHERE project_id=?1)
-                OR EXISTS(SELECT 1 FROM project_context_state WHERE project_id=?1 AND context_revision>0)",
+                OR EXISTS(SELECT 1 FROM workstream_projects WHERE project_id=?1)",
             [OLD],
             |row| row.get(0),
         )?;
@@ -127,8 +126,12 @@ pub(crate) fn retire_legacy_project(db: &Db) -> Result<()> {
         }
         let paths = store::list_workspace_paths_for_project_conn(tx, OLD)?;
         if !paths.is_empty() || in_use {
-            let name = paths.first().and_then(|path| std::path::Path::new(&path.canonical_path).file_name())
-                .and_then(|n| n.to_str()).filter(|name| !name.trim().is_empty()).unwrap_or("历史工作目录");
+            let name = paths
+                .first()
+                .and_then(|path| std::path::Path::new(&path.canonical_path).file_name())
+                .and_then(|n| n.to_str())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("历史工作目录");
             store::rename_project_conn(tx, OLD, name)?;
         } else {
             tx.execute("DELETE FROM projects WHERE id=?1", [OLD])?;

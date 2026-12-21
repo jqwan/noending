@@ -5,7 +5,6 @@ import { prepareNavigation } from "./navigation";
 import { clearReadResources } from "../hooks/readResource";
 import { viewState } from "../hooks/useViewState";
 import { clearProjectCardsCache } from "../features/projects/projectCardsCache";
-import { clearProjectSummaryCache } from "../features/projects/projectSummaryCache";
 import { clearProjectDetailCache } from "../features/projects/projectDetailCache";
 import SessionSchedules from "../features/schedules/SessionSchedules";
 import AgentHeartbeats from "../features/agents/AgentHeartbeats";
@@ -25,7 +24,7 @@ import { setPackageCatalogCache } from "../features/packages/packageDetailCache"
 
 vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
-  getProjectDetail: vi.fn(), getProjectContextState: vi.fn(), listAgentHeartbeats: vi.fn(), listSessionSchedules: vi.fn(),
+  getProjectDetail: vi.fn(), listAgentHeartbeats: vi.fn(), listSessionSchedules: vi.fn(),
   getSessionTerminalStates: vi.fn(), latestSummaryDelegation: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
   getToolStatus: vi.fn(), listIngestSources: vi.fn(), getIngestionStatus: vi.fn(), getSessionCountsByTool: vi.fn(), getToolLatestActivities: vi.fn(),
   getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(), getWorkstreamContextState: vi.fn(),
@@ -37,7 +36,7 @@ const pending = () => new Promise<never>(() => {});
 const task = { id: "task", title: "统一首屏加载", description: "目标：稳定首屏。\n现状：已接入公共导航。", visibility: "normal" as const, created_at: "2026-11-08", updated_at: "2026-11-08" };
 
 beforeEach(() => {
-  cleanup(); vi.resetAllMocks(); clearReadResources(); clearProjectCardsCache(); clearProjectSummaryCache(); viewState.clear(); localStorage.clear();
+  cleanup(); vi.resetAllMocks(); clearReadResources(); clearProjectCardsCache(); viewState.clear(); localStorage.clear();
   sessionDetailCache.clear(); sessionContextCache.clear(); clearProjectDetailCache(); clearAgentToolsCache();
   vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
   vi.mocked(api.listSessionSchedules).mockResolvedValue([]);

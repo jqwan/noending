@@ -121,7 +121,6 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
             heartbeat: Some("复查到期的验收。\n".into()),
             user: Some("用户喜欢先看验收结果。\n".into()),
             peers: Some("和宁协作时，先核对复现条件。\n".into()),
-            specialty: Some("发布验收".into()),
         },
     };
     let template = agent::save_agent_template(&f.home, input.clone(), None).unwrap();
@@ -165,79 +164,28 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     assert!(identity.contains(&profile.id.to_string()));
     assert!(identity.contains("验收员"));
     assert!(!identity.contains("## 简介"));
-    assert!(identity.contains("- 职业专长：发布验收\n"));
-    assert_eq!(profile.files.specialty, "发布验收");
-    assert_eq!(
-        agent::board_profiles(f.db(), &f.home).unwrap()[0].specialty,
-        "发布验收"
-    );
+    assert!(!identity.contains("职业专长"));
     assert!(!root.join("INTRO.md").exists());
 
     let mut edited = listed.input.clone();
-    edited.documents.specialty = Some("新版专长".into());
+    edited.documents.user = Some("新版专长".into());
     let updated =
         agent::save_agent_template(&f.home, edited, Some(listed.version.clone())).unwrap();
     assert!(create(listed.version.clone()).is_err());
     assert_eq!(f.db().list_projects().unwrap().len(), 1);
     let current = f.project_detail(&project.id).unwrap().agent.unwrap().files;
-    assert_eq!(current.specialty, "发布验收");
-    let replacement = "我也可以帮助复查发布手册。";
-    let other = agent::save_agent_template(
-        &f.home,
-        agent::AgentTemplateInput {
-            name: "发布手册模板".into(),
-            documents: agent::AgentTemplateDocuments {
-                specialty: Some(replacement.into()),
-                ..Default::default()
-            },
-        },
-        None,
-    )
-    .unwrap();
-    let catalog = agent::list_agent_templates(&f.home).unwrap();
-    let other = catalog
-        .templates
-        .iter()
-        .find(|item| item.version.id == other.version.id)
-        .unwrap();
-    assert!(other.input.documents.soul.is_none());
-    let version = current.card.revision.as_deref();
-    assert!(agent::update_profile(
-        f.db(),
-        &f.home,
-        &project.id,
-        version,
-        agent::AgentPatch::Card {
-            specialty: "字".repeat(81),
-        }
-    )
-    .is_err());
-    let restored = agent::update_profile(
-        f.db(),
-        &f.home,
-        &project.id,
-        version,
-        agent::AgentPatch::Card {
-            specialty: other.input.documents.specialty.clone().unwrap(),
-        },
-    )
-    .unwrap();
-    assert_eq!(restored.specialty, replacement);
-    assert_eq!(restored.agents.revision, current.agents.revision);
-    assert_eq!(restored.heartbeat.revision, current.heartbeat.revision);
-    assert_eq!(restored.soul.revision, current.soul.revision);
-    assert_eq!(restored.user.revision, current.user.revision);
-    assert_eq!(restored.peers.revision, current.peers.revision);
+    assert_eq!(current.identity, identity);
+    assert_eq!(current.user.content, "用户喜欢先看验收结果。\n");
     assert!(agent::delete_agent_template(&f.home, listed.version.clone()).is_err());
     agent::delete_agent_template(&f.home, updated.version).unwrap();
-    agent::delete_agent_template(&f.home, other.version.clone()).unwrap();
     assert!(agent::list_agent_templates(&f.home)
         .unwrap()
         .templates
         .is_empty());
-    assert!(std::fs::read_to_string(root.join("IDENTITY.md"))
-        .unwrap()
-        .contains(replacement));
+    assert_eq!(
+        std::fs::read_to_string(root.join("IDENTITY.md")).unwrap(),
+        identity
+    );
     assert!(!root.join("INTRO.md").exists());
 }
 
@@ -257,7 +205,6 @@ fn mora_template_is_seeded_once_from_shipped_archive_without_private_impressions
     );
     for template in &catalog.templates {
         let docs = &template.input.documents;
-        assert!(docs.specialty.as_deref().is_some_and(|s| !s.is_empty()));
         assert!(docs.soul.is_none());
         assert!(docs.user.is_none());
         assert!(docs.peers.is_none());
@@ -302,13 +249,11 @@ fn mora_template_is_seeded_once_from_shipped_archive_without_private_impressions
     assert_eq!(current.input.documents.soul, edited.input.documents.soul);
     let mut input = current.input;
     input.documents.agents = None;
-    input.documents.specialty = None;
     let cleared = agent::save_agent_template(&f.home, input, Some(current.version)).unwrap();
     prepare();
     let current = mora();
     assert_eq!(current.version.revision, cleared.version.revision);
     assert!(current.input.documents.agents.is_none());
-    assert!(current.input.documents.specialty.is_none());
     agent::delete_agent_template(&f.home, current.version).unwrap();
     std::fs::write(&marker, "1\n").unwrap();
     prepare();
@@ -508,27 +453,25 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
     let repair = || agent::prepare_profile_files(f.db(), &f.home, &owner.project.id).unwrap();
     let old = repair();
     assert!(!old.identity.contains(text));
-    assert!(old.specialty.is_empty());
     assert!(!old.identity.contains("联系会话"));
     assert_eq!(
         std::fs::read_to_string(root.join("INTRO.md")).unwrap(),
         text
     );
     assert_eq!(old.card.revision, repair().card.revision);
-    let update = || {
-        agent::update_profile(
-            f.db(),
-            &f.home,
-            &owner.project.id,
-            old.card.revision.as_deref(),
-            agent::AgentPatch::Card {
-                specialty: "  跨平台测试  ".into(),
-            },
+    std::fs::write(&path, format!("{}- 职业专长：旧标签\n", old.identity)).unwrap();
+    assert_eq!(repair().identity, old.identity);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old.identity);
+    assert_eq!(
+        std::fs::read_to_string(
+            f.home
+                .data_dir
+                .join("agent-card-recovery")
+                .join(format!("{id}.bak"))
         )
-    };
-    let ready = update().unwrap();
-    assert_eq!(ready.specialty, "跨平台测试");
-    assert!(update().is_err());
+        .unwrap(),
+        old.identity
+    );
     assert!(
         serde_json::from_value::<agent::AgentPatch>(serde_json::json!({
             "file":"card","specialty":"改写","contacts":[]
@@ -538,7 +481,6 @@ fn card_migration_and_contact_lifecycle_preserve_text_and_reject_invalid_replace
     project::rename_project(f.db(), &f.home, &owner.project.id, "新名字").unwrap();
     let next = repair();
     assert!(next.identity.starts_with("# 新名字"));
-    assert_eq!(next.specialty, "跨平台测试");
     assert!(!next.identity.contains("## 简介"));
     assert!(!next.identity.contains("联系会话"));
     // Simulate a pre-card desktop opening this profile and overwriting its file.

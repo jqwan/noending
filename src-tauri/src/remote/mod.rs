@@ -729,7 +729,7 @@ fn route(
                 headers
                     .get(peers::personal::CONTACTS_HEADER)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.strip_prefix("2-")),
+                    .and_then(|s| s.strip_prefix(peers::personal::CONTACTS_PREFIX)),
             )
         },
         |path| asset(app, path),

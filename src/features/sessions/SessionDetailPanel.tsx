@@ -152,8 +152,8 @@ export default function SessionDetailPanel({ detail, navigate }: {
 <DetailIdentifiers label="标识与统计">
     <Field label="会话统计">
       <span className="row" style={{ gap: 12, flexWrap: "wrap" }}>
-        <span>用户消息 {detail.message_stats?.user_messages ?? detail.messages.filter((m) => m.role === "user").length}</span>
-        <span>助手回复 {detail.message_stats?.assistant_messages ?? detail.messages.filter((m) => m.role === "assistant").length}</span>
+        <span>用户消息 {detail.message_stats?.user_messages ?? 0}</span>
+        <span>助手回复 {detail.message_stats?.assistant_messages ?? 0}</span>
       </span>
     </Field>
     {/* 源会话：会话自己的源文件。

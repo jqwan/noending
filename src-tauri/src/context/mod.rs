@@ -5,7 +5,6 @@ pub(crate) mod diagnostics;
 pub mod freshness;
 pub(crate) mod interactive;
 pub mod items;
-mod project;
 pub mod prompts;
 mod query;
 pub mod summary;
@@ -16,13 +15,9 @@ use crate::error::{other, AppError, Result};
 use crate::storage::context_repo::commit_session_context_conn;
 use crate::storage::Db;
 use crate::sync::extractor::{self, CliExtractor, ExtractionSettings};
-pub use project::{
-    project_context_view, regenerate_project, update_project, ProjectContextView,
-    ProjectUpdateOutcome,
-};
 use serde::{Deserialize, Serialize};
 
-use summary::{SessionFailure, SessionReply};
+use summary::SessionReply;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionContextView {
@@ -251,7 +246,7 @@ fn extract<T: serde::de::DeserializeOwned>(
     regenerate: bool,
     runner: &mut ContextRunner<'_>,
 ) -> Result<T> {
-    let mut activity = crate::operations::Operation::start(
+    let _activity = crate::operations::Operation::start(
         db,
         crate::operations::OperationStatus::summary(kind, id),
     )?;
@@ -268,7 +263,7 @@ fn extract<T: serde::de::DeserializeOwned>(
         })?;
         operation.set_stage("input_preparation");
         let root = diagnostics::prepare_runtime_dir(home)?;
-        let mut scope = interactive::Scope::new(db, home, kind, id, regenerate.into())?;
+        let mut scope = interactive::Scope::new(db, kind, id, regenerate.into())?;
         let _locks = interactive::lock_scope(&root, &scope).map_err(|error| {
             if matches!(&error, AppError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
                 operation.fail_with(
@@ -286,40 +281,29 @@ fn extract<T: serde::de::DeserializeOwned>(
         if let Some(outcome) = scope.refresh_empty_session(db)? {
             return Ok(outcome);
         }
-        activity.add_sessions(scope.pending_session_ids().map(str::to_owned))?;
-        if let Some(progress) = scope.project_summary_progress() {
-            activity.set_project_summary_progress(progress)?;
-        }
         let settings = ExtractionSettings::from_settings(db)?;
         let mut cli = require_cli(&settings, &mut operation)?;
         cli.timeout_secs = if kind == "session" { 30 * 60 } else { 90 * 60 };
         operation.set_stage("model_call");
-        let execution =
-            tools::run(
-                db,
-                &mut scope,
-                home,
-                &root,
-                &mut activity,
-                |prompt, dir| match runner(&cli, prompt, dir) {
-                    Ok(()) => {
-                        operation.set_cli_result(true, Some(0), None);
-                        Ok(())
-                    }
-                    Err(failure) => {
-                        operation.set_cli_result(
-                            failure.spawned,
-                            failure.exit_code,
-                            failure.io_error_kind,
-                        );
-                        let (code, message) = diagnostics::cli_failure(failure.kind);
-                        operation.record_cli_failure(code, message);
-                        Err(other("context model call failed"))
-                    }
-                },
-            );
-        operation.record_session_failures(scope.failures());
-        if let Some(outcome) = scope.outcome(db)? {
+        let execution = tools::run(db, &mut scope, &root, |prompt, dir| {
+            match runner(&cli, prompt, dir) {
+                Ok(()) => {
+                    operation.set_cli_result(true, Some(0), None);
+                    Ok(())
+                }
+                Err(failure) => {
+                    operation.set_cli_result(
+                        failure.spawned,
+                        failure.exit_code,
+                        failure.io_error_kind,
+                    );
+                    let (code, message) = diagnostics::cli_failure(failure.kind);
+                    operation.record_cli_failure(code, message);
+                    Err(other("context model call failed"))
+                }
+            }
+        });
+        if let Some(outcome) = scope.outcome() {
             return Ok(outcome);
         }
         execution?;
@@ -330,7 +314,6 @@ fn extract<T: serde::de::DeserializeOwned>(
         Ok(outcome) => {
             let status = match outcome["status"].as_str() {
                 Some("updated") => "updated",
-                Some("partial") => "partial",
                 Some("skipped") => "skipped",
                 _ => "no_change",
             };

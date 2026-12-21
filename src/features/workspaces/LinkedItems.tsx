@@ -57,7 +57,7 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
           projectKey: s.project_id ? linkedKey(origin, s.project_id) : "none", date: s.last_activity_at ?? s.started_at });
       }
       if (!kind || kind === "agent") for (const a of agents) items.push({
-        ...entry("agent", a.id, a.name, a.specialty ?? ""), ...projectFields(byId.get(a.project_id ?? "")),
+        ...entry("agent", a.id, a.name, ""), ...projectFields(byId.get(a.project_id ?? "")),
       });
       if (!kind || kind === "project") {
         for (const p of projects) items.push({

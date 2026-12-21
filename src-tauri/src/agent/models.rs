@@ -1,4 +1,3 @@
-use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
@@ -15,17 +14,9 @@ pub(crate) struct Agent {
 }
 
 #[derive(Serialize)]
-pub(crate) struct DirectoryEntry {
-    #[serde(flatten)]
-    pub agent: Agent,
-    pub specialty: String,
-}
-
-#[derive(Serialize)]
 pub struct AgentBoardProfile {
     pub id: uuid::Uuid,
     pub project_id: String,
-    pub specialty: String,
     pub warning: Option<String>,
 }
 
@@ -33,18 +24,8 @@ pub struct AgentBoardProfile {
 pub(crate) struct AgentCard {
     #[serde(flatten)]
     pub agent: Agent,
-    pub specialty: String,
     pub revision: Option<String>,
     pub contacts: Vec<super::contacts::CardContact>,
-}
-
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PublishCard {
-    /// Current revision from agent_get.
-    pub revision: String,
-    /// One line, at most 80 characters. Send "" to clear.
-    pub specialty: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,7 +42,6 @@ pub struct ProjectAgent {
     pub user: AgentFile,
     pub peers: AgentFile,
     pub card: CardStatus,
-    pub specialty: String,
     pub identity: String,
 }
 
@@ -89,7 +69,6 @@ pub enum AgentPatch {
     Heartbeat { content: String },
     User { content: String },
     Peers { content: String },
-    Card { specialty: String },
 }
 
 #[cfg(test)]
@@ -97,5 +76,4 @@ pub(crate) struct AgentProfileInput {
     pub template: Option<super::AgentTemplateVersion>,
     pub name: String,
     pub soul_md: Option<String>,
-    pub specialty: Option<String>,
 }

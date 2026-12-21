@@ -358,7 +358,6 @@ mod tests {
                 ("task_get", scope.tasks),
                 ("document_save", scope.documents),
                 ("dispatch_create", scope.agent),
-                ("agent_publish", scope.agent),
                 ("session_start", scope.agent),
                 ("mailbox_reply", true),
             ] {

@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Submission {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
     pub reply: Value,
     pub results: HashMap<String, Value>,
 }
@@ -23,12 +21,6 @@ pub enum SessionReply {
     Completed {},
     Skipped { reason: String },
     Failed { error: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionFailure {
-    pub session_id: String,
-    pub error: String,
 }
 
 #[derive(Deserialize)]
@@ -108,26 +100,14 @@ pub(super) fn fields(
 }
 
 /// Locks coordinate autonomous and background submits, even across processes.
-pub(super) fn lock_targets(
-    root: &Path,
-    target: &str,
-    session_ids: &[String],
-) -> Result<Vec<std::fs::File>> {
-    let mut keys = vec![target.to_owned()];
-    keys.extend(session_ids.iter().map(|id| format!("session-{id}")));
-    keys.sort();
-    keys.dedup();
+pub(super) fn lock_target(root: &Path, target: &str) -> Result<std::fs::File> {
+    use sha2::{Digest, Sha256};
     let directory = root.join(".locks");
     std::fs::create_dir_all(&directory)?;
-    keys.into_iter()
-        .map(|key| {
-            use sha2::{Digest, Sha256};
-            let name = format!("{:x}.lock", Sha256::digest(key.as_bytes()));
-            Ok(crate::platform::file_lock::exclusive(
-                &directory.join(name),
-            )?)
-        })
-        .collect()
+    let name = format!("{:x}.lock", Sha256::digest(target.as_bytes()));
+    Ok(crate::platform::file_lock::exclusive(
+        &directory.join(name),
+    )?)
 }
 
 pub(super) struct RunDirectory(pub PathBuf);

@@ -46,7 +46,6 @@ pub struct ContextOperation {
     cli_start_error: Option<&'static str>,
     failure: Option<(&'static str, &'static str)>,
     cli_failure_code: Option<&'static str>,
-    failed_sessions: Vec<super::summary::SessionFailure>,
 }
 
 impl ContextOperation {
@@ -66,7 +65,6 @@ impl ContextOperation {
             cli_start_error: None,
             failure: None,
             cli_failure_code: None,
-            failed_sessions: Vec::new(),
         }
     }
 
@@ -89,13 +87,6 @@ impl ContextOperation {
         if let Some(opts) = opts {
             self.model_override = Some(opts.override_summary());
         }
-    }
-
-    pub(super) fn record_session_failures(
-        &mut self,
-        failures: Vec<super::summary::SessionFailure>,
-    ) {
-        self.failed_sessions = failures;
     }
 
     pub fn set_cli_result(
@@ -159,7 +150,6 @@ impl ContextOperation {
             outcome,
             error_code,
             message,
-            failed_sessions: &self.failed_sessions,
         };
         let _ = append_record(&dir, &date, &record);
     }
@@ -184,21 +174,6 @@ struct ContextLogRecord<'a> {
     outcome: &'a str,
     error_code: Option<&'a str>,
     message: Option<&'a str>,
-    #[serde(skip_serializing_if = "<[super::summary::SessionFailure]>::is_empty")]
-    failed_sessions: &'a [super::summary::SessionFailure],
-}
-
-pub(super) fn record_checkpoint(
-    home: &NoEndingHome,
-    project_id: &str,
-    failure: &super::summary::SessionFailure,
-) {
-    let now = Utc::now();
-    let record = serde_json::json!({
-        "operation_type":"project", "target_id":project_id, "finished_at":now.to_rfc3339(),
-        "stage":"session_submission", "outcome":"session_failed", "failed_sessions":[failure],
-    });
-    let _ = append_record(&log_dir(home), &now.format("%Y-%m-%d").to_string(), &record);
 }
 
 fn append_record(dir: &Path, date: &str, record: &impl Serialize) -> std::io::Result<()> {

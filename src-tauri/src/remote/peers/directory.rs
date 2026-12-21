@@ -11,7 +11,9 @@ pub(super) type Details = BTreeMap<String, Detail>;
 #[serde(deny_unknown_fields)]
 pub(super) struct Detail {
     agent_id: Uuid,
-    specialty: String,
+    // Accept retired metadata from older peers without forwarding it.
+    #[serde(default, rename = "specialty", skip_serializing)]
+    _legacy: Option<serde::de::IgnoredAny>,
     tool: AgentTool,
     state: State,
     last_activity_at: Option<String>,
@@ -30,10 +32,7 @@ enum State {
 
 impl Detail {
     pub(super) fn valid(&self) -> bool {
-        !self.agent_id.is_nil()
-            && self.specialty.chars().count() <= 80
-            && !self.specialty.chars().any(char::is_control)
-            && self.last_activity_at.as_deref().is_none_or(valid_date)
+        !self.agent_id.is_nil() && self.last_activity_at.as_deref().is_none_or(valid_date)
     }
 }
 
@@ -145,7 +144,7 @@ pub(super) fn read(
             session.clone(),
             Detail {
                 agent_id: id,
-                specialty: profile.specialty.clone(),
+                _legacy: None,
                 tool,
                 state,
                 last_activity_at: row.get::<_, Option<String>>(5)?.filter(|v| valid_date(v)),

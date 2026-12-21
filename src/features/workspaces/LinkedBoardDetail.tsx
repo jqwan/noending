@@ -87,17 +87,16 @@ function LinkedProject({ project, source, open, agent, agentView }: Pick<Detail,
             onClick={() => agentView || open({ kind: "agent", id: agent.id, title: agent.name })}><Icon name="spark" /></button>
         </div>} actions={<><DeviceMark {...source} /><FileTab /></>} />
       <DetailLayout panel={<>
-        <DetailSection sectionId={agentView ? "agent-archive" : "properties"} label={agentView ? "档案" : "属性"}
+        {(!agentView || project.last_activity_at) && <DetailSection sectionId={agentView ? "agent-archive" : "properties"} label={agentView ? "档案" : "属性"}
           title={<><Icon name={agentView ? "folder" : "info"} />{agentView ? "档案" : "属性"}</>}>
           <DetailFields>
-            {agentView && agent ? <Field label="职业专长">{agent.specialty || "暂无说明"}</Field>
-              : <Field label="类型与状态"><div className="row detail-field-badges">
+            {!agentView && <Field label="类型与状态"><div className="row detail-field-badges">
                 {project.kind && <span className={project.kind === "git" ? "badge accent" : "badge"}>{projectKindLabels[project.kind as ProjectKind]}</span>}
                 {agent && <span className="badge accent">智能体</span>}<span className="badge">未归档</span>
               </div></Field>}
             {project.last_activity_at && <Field label="最近活跃时间">{formatDateTime(project.last_activity_at)}</Field>}
           </DetailFields>
-        </DetailSection>
+        </DetailSection>}
         {!agent && <DetailSection sectionId="workspace-paths" label="工作目录" title={<><Icon name="folder" />工作目录（{project.path_count ?? paths?.length ?? 0}）</>}>
           {error ? <Notice>{error}</Notice> : paths?.length ? <DetailList label="工作目录列表">
             {paths.map(p => <DetailListRow key={p.id} title={p.canonical_path} icon={<Icon name="folder" />} />)}

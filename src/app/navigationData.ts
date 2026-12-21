@@ -16,7 +16,6 @@ import { workstreamCardsCache } from "../features/workstreams/useWorkstreamCards
 import { sessionsCache } from "../features/sessions/sessionsCache";
 import { skillDetailCache, skillProjectsCache, setSkillProjectsCache } from "../features/skills/skillDetailCache";
 import { packageDetailCache } from "../features/packages/packageDetailCache";
-import { projectSummaryCache } from "../features/projects/projectSummaryCache";
 import { taskOverview } from "../features/workstreams/taskSpace";
 import { mailboxes } from "../features/sessions/mailboxResources";
 import { liveTerminals } from "../features/sessions/terminalCache";
@@ -176,12 +175,6 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
       add(taskSummaryResource.ensure(route.workstreamId));
       add(summaryReceipts.task.ensure(route.workstreamId));
     }
-  }
-  if (route.view === "project" && route.entry !== "agent") add(summaryReceipts.project.ensure(route.projectId));
-  if (route.view === "project" && route.entry !== "agent" && !projectSummaryCache.has(route.projectId)) {
-    add(Promise.resolve().then(() => api.getProjectContextState(route.projectId)).then(summary => {
-      if (!isRemovedRoute(route)) projectSummaryCache.set(route.projectId, summary);
-    }));
   }
   if (route.view === "skills") {
     if (skillProjectsCache === null) add(Promise.resolve().then(() => api.listProjects()).then(setSkillProjectsCache));

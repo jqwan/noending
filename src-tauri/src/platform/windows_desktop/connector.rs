@@ -1155,7 +1155,7 @@ mod tests {
                 let after = description(rpc);
                 eprintln!("agent_list: {before} -> {after}");
                 assert_ne!(before, after);
-                assert!(after.contains("specialty"));
+                assert!(after.contains("ID and name"));
             });
         }
         let image = next;
