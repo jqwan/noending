@@ -939,7 +939,7 @@ fn check_codex_prompt(
             serde_json::to_string(scope.cwd.parent().unwrap()).unwrap()
         )
     } else {
-        config
+        format!("{config}\n[tui]\nresume_cwd='current'\n")
     };
     fs::write(host.codex.join("config.toml"), &config).unwrap();
     let version = serde_json::json!({
