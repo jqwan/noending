@@ -464,7 +464,7 @@ impl Store {
                 if old.desktop == desktop
                     && old.current == *m
                     && old.build != build
-                    && self.check(&self.plain(rev), m).is_ok()
+                    && self.check(&self.plain(m.revision), m).is_ok()
                 {
                     old.build = build;
                     self.publish(&self.old_record(), &old)?;
@@ -924,14 +924,14 @@ mod tests {
     }
 
     #[test]
-    fn same_api_migrates_plain_image_and_keeps_conflicting_profile() {
+    fn v1_migrates_plain_image_and_keeps_conflicting_profile() {
         let f = Fixture::new();
-        let dir = f.store.plain(CONNECTOR_PROTOCOL);
+        let dir = f.store.plain(1);
         fs::create_dir(&dir).unwrap();
         let old = dir.join("ne.exe");
         fs::write(&old, "plain").unwrap();
         let current = Manifest {
-            revision: CONNECTOR_PROTOCOL,
+            revision: 1,
             hash: digest(&pinned(&old).unwrap()).unwrap(),
         };
         f.store
@@ -993,12 +993,12 @@ mod tests {
         let store = Store::open(&root, &f.desktop, true).unwrap();
         let image = if let Some(previous) = previous {
             // Reproduce the exact pre-hash v1 layout with a trusted older release.
-            let dir = store.plain(CONNECTOR_PROTOCOL);
+            let dir = store.plain(1);
             fs::create_dir(&dir).unwrap();
             let path = dir.join("ne.exe");
             fs::copy(previous, &path).unwrap();
             let current = Manifest {
-                revision: CONNECTOR_PROTOCOL,
+                revision: 1,
                 hash: digest(&pinned(&path).unwrap()).unwrap(),
             };
             store.publish(&dir.join("manifest.json"), &current).unwrap();
@@ -1087,8 +1087,8 @@ mod tests {
         let mut published = None;
         let mut before = None;
         run(&image, &mut |rpc, pid| {
-            // No tool has run yet. Replace the installation CLI, re-publish the
-            // same wire version and make the *existing* MCP wake the desktop.
+            // No tool has run yet. Publish the new CLI and make the existing
+            // MCP process wake the updated desktop.
             if previous.is_none() {
                 fs::rename(&f.source, f.source.with_extension("old")).unwrap();
                 fs::write(&f.source, b"different CLI").unwrap();
@@ -1107,7 +1107,11 @@ mod tests {
                     &ProcessIdentity::for_pid(pid).unwrap()
                 )
                 .unwrap(),
-                CONNECTOR_PROTOCOL
+                if previous.is_some() {
+                    1
+                } else {
+                    CONNECTOR_PROTOCOL
+                }
             );
             if previous.is_some() {
                 before = Some(description(rpc));
