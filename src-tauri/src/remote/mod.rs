@@ -10,7 +10,7 @@ mod personal;
 #[cfg(target_os = "macos")]
 mod serve_macos;
 #[cfg(windows)]
-mod serve_windows;
+pub(crate) mod serve_windows;
 mod tailscale;
 
 use crate::{

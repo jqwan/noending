@@ -668,7 +668,7 @@ pub(crate) fn wake_mailbox_terminal(
             return Ok(done);
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if automatic
         && state
             .db

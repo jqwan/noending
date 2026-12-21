@@ -1,6 +1,6 @@
 //! Best-effort mailbox reminders and explicit terminal message submission.
 mod delivery;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod events;
 use super::{activity::ActivityState, messaging, TerminalRegistry};
 use crate::{
@@ -439,7 +439,7 @@ impl TerminalRegistry {
     // A resumed Codex server can load the thread without firing any
     // hooks. Coalesce checks across terminals until a pending batch is
     // consumed, taken over or the original process exits.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn retry_event_mail(&self, kind: ReminderKind<'_>) {
         let Some(app) = self.app.clone() else { return };
         if kind != ReminderKind::Automatic || self.notification_retry.swap(true, Ordering::AcqRel) {
@@ -453,7 +453,7 @@ impl TerminalRegistry {
         });
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn attach_waking_batch(&self, ids: &[String]) {
         self.delivery
             .lock()
@@ -951,7 +951,13 @@ impl TerminalRegistry {
                     {
                         return Err(crate::error::AppError::TerminalAwaitingIdentity);
                     }
-                } else if mailbox {
+                } else if mailbox
+                    || (matches!(kind, ReminderKind::Scheduled(..)) && binding.events.is_some())
+                {
+                    // A resumed Codex may have no user hook yet. Only an automatic
+                    // event can use its pinned resume proof. Route::prepare also
+                    // requires the private worker, loaded thread and exact rollout.
+                    // This never enables manual input or session RPC.
                     if !binding.may_remind() {
                         return Err(other("当前终端的会话授权已失效"));
                     }
@@ -1037,16 +1043,16 @@ impl TerminalRegistry {
             }
             return Ok(None);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if matches!(route, events::Route::Wait) {
             self.retry_event_mail(kind);
             return Ok(None);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let native = !matches!(route, events::Route::Keyboard);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let native = false;
         if native
             && (!session_valid()?
@@ -1085,7 +1091,7 @@ impl TerminalRegistry {
             r.notification.input_revision += 1;
         }
         self.emit_notifications();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let mut deferred = false;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
@@ -1096,7 +1102,7 @@ impl TerminalRegistry {
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if native {
                 deferred = !route.submit(prompt, &record, &summary)?;
                 self.emit_activity();
@@ -1162,7 +1168,7 @@ impl TerminalRegistry {
             let mut r = record.lock().unwrap();
             r.notification.writing = false;
             r.notification.input_revision += 1;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if deferred {
                 drop(r);
                 self.retry_event_mail(kind);

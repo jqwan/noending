@@ -152,7 +152,7 @@ impl Writer {
         still_eligible: impl FnOnce() -> bool,
         claim: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let socket = self.root.join("app-server-control/app-server-control.sock");
             if socket.exists() {
@@ -165,13 +165,30 @@ impl Writer {
                 // A newly resumed daemon takes the writer lock before publishing
                 // its thread. Give it a chance to finish loading before deciding
                 // the owner is a different (e.g. stdio) host.
-                let mut route = Turn::prepare(&socket, &self.root, self.thread, &path);
+                #[cfg(windows)]
+                let cli = db
+                    .get_installation(AgentTool::Codex)?
+                    .map(|i| PathBuf::from(i.executable_path))
+                    .or_else(|| exec_resolver::resolve_executable("codex"))
+                    .unwrap_or_default();
+                let prepare = || {
+                    Turn::prepare(
+                        #[cfg(target_os = "macos")]
+                        &socket,
+                        #[cfg(windows)]
+                        super::events::windows::Endpoint::Shared(&socket, &cli),
+                        &self.root,
+                        self.thread,
+                        &path,
+                    )
+                };
+                let mut route = prepare();
                 if matches!(route, Destination::Unavailable) {
                     std::thread::sleep(std::time::Duration::from_millis(300));
                     if !held(&self.root, self.thread)? || source.validate().is_err() {
                         return Ok(false);
                     }
-                    route = Turn::prepare(&socket, &self.root, self.thread, &path);
+                    route = prepare();
                 }
                 match route {
                     Destination::Ready(client) => {

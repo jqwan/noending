@@ -31,6 +31,35 @@ impl Route {
         if !matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..)) {
             return Ok(Self::Keyboard);
         }
+        #[cfg(windows)]
+        let (binding, id) = {
+            let r = record.lock().unwrap();
+            if !matches!(summary.agent, AgentTool::Codex | AgentTool::Pi)
+                || r.windows_binding.is_none()
+            {
+                return Ok(Self::Keyboard);
+            }
+            let Some(b) = r.windows_binding.as_ref().and_then(|w| w.upgrade()) else {
+                return Ok(Self::Wait);
+            };
+            if !b.matches(&r) || r.notification.queued_inputs != 0 || r.session_access.is_empty() {
+                return Ok(Self::Wait);
+            }
+            let Some(id) = r.root_native_session_id.clone() else {
+                return Ok(Self::Wait);
+            };
+            if summary.agent == AgentTool::Pi {
+                return Ok(b.pi_inbox(&id).map_or(Self::Wait, |s| Self::Pi(s, id)));
+            }
+            let Some(server) = b.events.clone() else {
+                return Ok(Self::Keyboard);
+            };
+            let Some(root) = b.native_root() else {
+                return Ok(Self::Wait);
+            };
+            (Some((server, root.to_owned())), id)
+        };
+        #[cfg(target_os = "macos")]
         let (binding, id) = {
             let r = record.lock().unwrap();
             if r.identity_bridge.is_none()
@@ -70,7 +99,15 @@ impl Route {
         }
         let thread = uuid::Uuid::parse_str(&id).map_err(other)?;
         Ok(
-            match Turn::prepare(&socket, &root, thread, Path::new(&row.source_path)) {
+            match Turn::prepare(
+                #[cfg(target_os = "macos")]
+                &socket,
+                #[cfg(windows)]
+                crate::adapters::codex::events::windows::Endpoint::Embedded(&socket),
+                &root,
+                thread,
+                Path::new(&row.source_path),
+            ) {
                 Destination::Ready(turn) => Self::Codex(turn),
                 _ => Self::Wait,
             },

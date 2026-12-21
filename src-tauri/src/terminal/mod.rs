@@ -231,7 +231,7 @@ pub struct TerminalRegistry {
     notification_actions: Mutex<()>,
     notification_worker: std::sync::atomic::AtomicBool,
     notification_dirty: std::sync::atomic::AtomicBool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     notification_retry: std::sync::atomic::AtomicBool,
     app: Option<AppHandle>,
 }
@@ -295,7 +295,7 @@ impl TerminalRegistry {
             notification_actions: Mutex::new(()),
             notification_worker: std::sync::atomic::AtomicBool::new(false),
             notification_dirty: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             notification_retry: std::sync::atomic::AtomicBool::new(false),
             app,
         }
@@ -1762,6 +1762,14 @@ fn spawn_prepared(
     let writer = pty.take_writer()?;
     let child = pty.spawn_command(&wrapped)?;
     let pid = child.process_id();
+    #[cfg(windows)]
+    if let Some(server) = binding.as_ref().and_then(|b| b.events.as_ref()) {
+        if let Some(owner) =
+            pid.and_then(crate::platform::connector_process::ProcessIdentity::for_pid)
+        {
+            let _ = server.worker.set(owner);
+        }
+    }
     #[cfg(target_os = "macos")]
     let (child, group) = {
         let mut child = child;

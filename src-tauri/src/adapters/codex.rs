@@ -19,7 +19,7 @@
 //! model state events (`turn_context`, `thread_settings_applied`) — is not
 //! conversation and contributes nothing since the provenance retirement.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod events;
 mod history;
 pub(crate) mod inbox;

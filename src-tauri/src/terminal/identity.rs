@@ -125,7 +125,7 @@ impl IdentityBridge {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn pi_inbox(&self, native: &str) -> Option<TcpStream> {
         let state = self.state.lock().ok()?;
         let (id, stream) = state.pi_inbox.as_ref()?;
@@ -530,7 +530,7 @@ fn windows_hook_command(
 
 // Accepted only on the authenticated Pi extension connection for this
 // terminal and native session. An explicit refusal is safe to retry.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn submit_pi_event(
     mut stream: TcpStream,
     native: &str,
@@ -1555,7 +1555,7 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
         assert_eq!(received.event.native_id, "native");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn pi_wakes_use_only_scoped_events_and_refuse_an_editor_draft() {
         let mut cmd = command();

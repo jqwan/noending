@@ -2,14 +2,22 @@
 //! change its permissions, open a second writer or write Codex's queue DB.
 use crate::error::{other, Result};
 use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(windows)]
+use socket2::Socket as UnixStream;
+#[cfg(target_os = "macos")]
+use std::os::unix::{
+    fs::{FileTypeExt, MetadataExt},
+    net::UnixStream,
+};
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::{
     io,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        net::UnixStream,
-    },
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 use tungstenite::{Message, WebSocket};
@@ -33,12 +41,14 @@ fn event(thread: Uuid, text: &str) -> Value {
 
 /// The macOS CLI publishes a symlink to this short socket. Both launch
 /// policy and client check the same name, independent of the symlink target.
+#[cfg(target_os = "macos")]
 pub(crate) fn endpoint(link: &Path) -> PathBuf {
     let uid = unsafe { libc::geteuid() };
     let name = format!("{:x}", Sha256::digest(link.as_os_str().as_encoded_bytes()));
     PathBuf::from(format!("/private/tmp/codex-daemon-{uid}/{name}"))
 }
 
+#[cfg(target_os = "macos")]
 fn socket_path(link: &Path) -> Option<PathBuf> {
     let path = link.canonicalize().ok()?;
     if path != endpoint(link) && path != link {
@@ -81,13 +91,24 @@ impl Turn {
         self.response(id)
     }
 
-    fn open(link: &Path, root: &Path, thread: Uuid) -> Option<Self> {
+    fn open(
+        #[cfg(windows)] link: windows::Endpoint,
+        #[cfg(target_os = "macos")] link: &Path,
+        root: &Path,
+        thread: Uuid,
+    ) -> Option<Self> {
+        #[cfg(windows)]
+        let (stream, request) = link.open()?;
+        #[cfg(target_os = "macos")]
+        let request = "ws://localhost/";
+        #[cfg(target_os = "macos")]
         let path = socket_path(link)?;
+        #[cfg(target_os = "macos")]
         let stream = UnixStream::connect(path).ok()?;
         let timeout = Some(Duration::from_secs(2));
         stream.set_read_timeout(timeout).ok()?;
         stream.set_write_timeout(timeout).ok()?;
-        let (ws, _) = tungstenite::client("ws://localhost/", stream).ok()?;
+        let (ws, _) = tungstenite::client(request, stream).ok()?;
         let mut client = Self { ws, thread };
         let init = client
             .rpc(
@@ -110,7 +131,13 @@ impl Turn {
             .ok()?;
         Some(client)
     }
-    pub(crate) fn prepare(link: &Path, root: &Path, thread: Uuid, source: &Path) -> Destination {
+    pub(crate) fn prepare(
+        #[cfg(windows)] link: windows::Endpoint,
+        #[cfg(target_os = "macos")] link: &Path,
+        root: &Path,
+        thread: Uuid,
+        source: &Path,
+    ) -> Destination {
         use Destination::*;
         let Some(mut client) = Self::open(link, root, thread) else {
             return Unavailable;
@@ -155,7 +182,7 @@ impl Turn {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};

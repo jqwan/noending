@@ -216,31 +216,143 @@ fn npm_multiline(cmd: &AgentToolCommand) -> Option<String> {
         return None;
     }
     let (node, path) = crate::platform::exec_resolver::npm_entry(shim)?;
-    let args = std::iter::once(path.to_str()?)
-        .chain(cmd.args.iter().map(String::as_str))
-        .map(|value| {
-            let mut arg = String::from("\"");
-            let mut slashes = 0;
-            for c in value.chars() {
-                if c == '\\' {
-                    slashes += 1;
-                    continue;
-                }
-                let count = if c == '"' { slashes * 2 + 1 } else { slashes };
-                arg.extend(std::iter::repeat_n('\\', count));
-                slashes = 0;
-                arg.push(c);
-            }
-            arg.extend(std::iter::repeat_n('\\', slashes * 2));
-            arg.push('"');
-            arg
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let args =
+        windows_args(std::iter::once(path.to_str()?).chain(cmd.args.iter().map(String::as_str)));
     Some(format!(
         "$p = [Diagnostics.ProcessStartInfo]::new({}, {})\n$p.UseShellExecute = $false\n$p.WorkingDirectory = (Get-Location).ProviderPath\n$child = [Diagnostics.Process]::Start($p)\n$child.WaitForExit()\nexit $child.ExitCode",
         ps_quote(node.to_str()?), ps_quote(&args)))
 }
+#[cfg(windows)]
+fn windows_args<'a>(args: impl Iterator<Item = &'a str>) -> String {
+    args.map(|value| {
+        let mut arg = String::from("\"");
+        let mut slashes = 0;
+        for c in value.chars() {
+            if c == '\\' {
+                slashes += 1;
+                continue;
+            }
+            let count = if c == '"' { slashes * 2 + 1 } else { slashes };
+            arg.extend(std::iter::repeat_n('\\', count));
+            slashes = 0;
+            arg.push(c);
+        }
+        arg.extend(std::iter::repeat_n('\\', slashes * 2));
+        arg.push('"');
+        arg
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+// PSEC denies AF_UNIX bind. Keep both children in the same restricted
+// worker job. Only the digest enters argv. Never pass the capability to the
+// server or any of its tools. Wait for the exact listener before launching
+// the TUI; a failed launch must not replay the initial prompt.
+#[cfg(windows)]
+pub(super) fn codex_pair(
+    cmd: &AgentToolCommand,
+) -> Option<(String, std::path::PathBuf, u16, String)> {
+    use crate::platform::{launcher::ps_quote, paths::normalize_external_path};
+    let bin = crate::adapters::codex::events::windows::binary(std::path::Path::new(&cmd.program))?;
+    use sha2::{Digest, Sha256};
+    let token =
+        uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string();
+    let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .ok()?
+        .local_addr()
+        .ok()?
+        .port();
+    let url = format!("ws://127.0.0.1:{port}");
+    let mut server = Vec::new();
+    let mut tui = vec![
+        "--remote",
+        url.as_str(),
+        "--remote-auth-token-env",
+        "NOENDING_WAKE_TOKEN",
+    ];
+    let mut args = cmd.args.iter().map(String::as_str);
+    let mut embedded = false;
+    while let Some(arg) = args.next() {
+        match arg {
+            "-c" => {
+                let v = args.next()?;
+                server.extend([arg, v]);
+                if v.starts_with("check_for_update_on_startup=") {
+                    tui.extend([arg, v])
+                }
+            }
+            "--dangerously-bypass-approvals-and-sandbox" => embedded = true,
+            "-m" | "--model" => tui.extend([arg, args.next()?]),
+            "--" => {
+                tui.push(arg);
+                tui.extend(args);
+                break;
+            }
+            "resume" => tui.push(arg),
+            id if uuid::Uuid::parse_str(id).is_ok() => tui.push(id),
+            _ => return None,
+        }
+    }
+    if !embedded {
+        return None;
+    }
+    // Same effective settings as the original embedded CLI, only inside the worker job.
+    server.extend([
+        "-c",
+        "approval_policy='never'",
+        "-c",
+        "sandbox_mode='danger-full-access'",
+        "app-server",
+        "--listen",
+        &url,
+        "--ws-auth",
+        "capability-token",
+        "--ws-token-sha256",
+        &hash,
+    ]);
+    let script = format!(
+        r#"
+$ErrorActionPreference='Stop'
+$p=[Diagnostics.ProcessStartInfo]::new({exe},{server})
+$p.UseShellExecute=$false
+$p.WorkingDirectory=(Get-Location).ProviderPath
+$p.RedirectStandardInput=$true
+$p.RedirectStandardOutput=$true
+$token=$env:NOENDING_WAKE_TOKEN
+Remove-Item Env:NOENDING_WAKE_TOKEN
+$p.EnvironmentVariables.Remove('NOENDING_WAKE_TOKEN')
+$p.RedirectStandardError=$true
+$server=[Diagnostics.Process]::Start($p)
+$server.StandardInput.Close()
+$server.BeginOutputReadLine()
+$ready=$false
+$deadline=[DateTime]::UtcNow.AddSeconds(12)
+while(!$server.HasExited -and [DateTime]::UtcNow -lt $deadline) {{
+  $line=$server.StandardError.ReadLineAsync()
+  if(!$line.Wait(12000) -or $null -eq $line.Result) {{break}}
+  if($line.Result.Trim() -eq 'listening on: {url}') {{$ready=$true;break}}
+}}
+if(!$ready -or $server.HasExited) {{throw 'Codex 本地事件服务未就绪'}}
+$drain=$server.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+$p.EnvironmentVariables['NOENDING_WAKE_TOKEN']=$token
+$p.RedirectStandardInput=$false
+$p.RedirectStandardOutput=$false
+$p.RedirectStandardError=$false
+$p.Arguments={tui}
+$client=[Diagnostics.Process]::Start($p)
+$client.WaitForExit()
+exit $client.ExitCode
+"#,
+        exe = ps_quote(normalize_external_path(&bin).to_str()?),
+        server = ps_quote(&windows_args(server.into_iter())),
+        tui = ps_quote(&windows_args(tui.into_iter())),
+        url = url
+    );
+    Some((script, bin, port, token))
+}
+
 /// Windows wrapper: PowerShell (mirroring `platform::launcher::render_ps`)
 /// so npm-style `.cmd` shims resolve and the user PATH applies. `-NoProfile`
 /// keeps startup fast. The guarded `Set-Location` reports directory failures.
@@ -249,7 +361,7 @@ pub(crate) fn wrapped_command(
     cmd: &AgentToolCommand,
     require_cwd: bool,
 ) -> portable_pty::CommandBuilder {
-    windows_command(cmd, require_cwd, false)
+    windows_command(cmd, require_cwd, false, None)
 }
 
 #[cfg(windows)]
@@ -257,6 +369,7 @@ fn windows_command(
     cmd: &AgentToolCommand,
     require_cwd: bool,
     isolated_root: bool,
+    pair: Option<String>,
 ) -> portable_pty::CommandBuilder {
     use crate::platform::launcher::ps_quote;
 
@@ -282,7 +395,7 @@ fn windows_command(
             ));
         }
     }
-    if let Some(launch) = npm_multiline(cmd) {
+    if let Some(launch) = pair.or_else(|| npm_multiline(cmd)) {
         script.push_str(&launch);
     } else {
         script.push_str(&format!("& {}", ps_quote(&cmd.program)));
@@ -310,8 +423,9 @@ pub(super) fn windows_worker_command(
     worker: &std::path::Path,
     marker: uuid::Uuid,
     isolated_root: bool,
+    pair: Option<String>,
 ) -> Result<portable_pty::CommandBuilder> {
-    let mut wrapped = windows_command(cmd, true, isolated_root);
+    let mut wrapped = windows_command(cmd, true, isolated_root, pair);
     super::windows_token::wrap(&mut wrapped, worker, marker)?;
     Ok(wrapped)
 }
@@ -365,6 +479,27 @@ pub(crate) fn process_tree_killer(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn private_codex_keeps_capabilities_out_of_argv_and_requires_embedded_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("codex.exe");
+        std::fs::write(&path, []).unwrap();
+        let mut cmd = super::AgentToolCommand {
+            program: path.to_str().unwrap().into(),
+            args: vec![],
+            cwd: None,
+        };
+        assert!(super::codex_pair(&cmd).is_none());
+        cmd.args
+            .push("--dangerously-bypass-approvals-and-sandbox".into());
+        let (script, _, port, token) = super::codex_pair(&cmd).unwrap();
+        assert!(!script.contains(&token));
+        assert!(script.contains("--ws-token-sha256"));
+        assert!(script.contains(&format!("ws://127.0.0.1:{port}")));
+        cmd.args.push("--remote".into());
+        assert!(super::codex_pair(&cmd).is_none());
+    }
     #[test]
     fn embedded_display_drops_parent_color_overrides_only() {
         let mut cmd = portable_pty::CommandBuilder::new("fixture");

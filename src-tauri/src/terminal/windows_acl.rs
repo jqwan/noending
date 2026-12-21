@@ -97,6 +97,7 @@ pub(super) struct Binding {
     projection: Option<trust::Projection>,
     pi: Option<pi::Admission>,
     native: Option<native::Admission>,
+    pub(super) events: Option<Arc<crate::adapters::codex::events::windows::Private>>,
     codex_tls: Option<codex_tls::Bundle>,
     _scratch: Option<tempfile::TempDir>,
     _project_pins: Vec<File>,
@@ -199,13 +200,17 @@ impl Binding {
         !self.revoked.load(Ordering::Acquire)
     }
 
+    pub(super) fn pi_inbox(&self, id: &str) -> Option<std::net::TcpStream> {
+        self.pi.as_ref()?.bridge.pi_inbox(id)
+    }
     pub(super) fn native_root(&self) -> Option<&Path> {
         self.native.as_ref().map(native::Admission::root)
     }
 
     /// Codex and agy can wait for the first input before firing any hook.
     /// A pinned, explicitly selected resume may receive the standard reminder.
-    /// Arbitrary text and all session RPCs still require the native event.
+    /// Scheduled events additionally require a private Codex worker and
+    /// an exact loaded rollout. Manual text and RPC still need the hook.
     pub(super) fn may_remind(&self) -> bool {
         if self
             .native
@@ -670,6 +675,7 @@ fn prepare(
         projection: None,
         pi: None,
         native: None,
+        events: None,
         codex_tls: None,
         _scratch: None,
         _project_pins: pins,
@@ -726,7 +732,19 @@ fn prepare(
         runtime
     };
     let (marker, checks) = boundary.policy(layout, false)?;
-    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, true)?;
+    let mut pair = None;
+    if target.agent == AgentTool::Codex && binding.native.is_some() {
+        if let Some((script, binary, port, token)) = super::spawn::codex_pair(runtime) {
+            binding.events = Some(Arc::new(crate::adapters::codex::events::windows::Private {
+                binary,
+                port,
+                token,
+                worker: Default::default(),
+            }));
+            pair = Some(script);
+        }
+    }
+    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, true, pair)?;
     if let Some(root) = sandbox {
         cmd.env_clear();
         // Pi resolves Git Bash from ProgramFiles before searching PATH,
@@ -858,6 +876,9 @@ fn prepare(
         cmd.env(key, value);
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
+    if let Some(server) = &binding.events {
+        cmd.env("NOENDING_WAKE_TOKEN", &server.token);
+    }
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
     // Native admission and ACL setup may outlive the launch identity.
     if !binding.valid() {

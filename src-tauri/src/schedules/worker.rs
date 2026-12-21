@@ -109,7 +109,7 @@ fn dispatch(
             Some(false) => return Ok(Delivery::Waiting("等待投递：外部会话暂时无法接收指令")),
             None => {
                 require_terminal(db, session)?;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if trigger == Trigger::Scheduled
                     && db.get_session(session)?.is_some_and(|s| {
                         matches!(

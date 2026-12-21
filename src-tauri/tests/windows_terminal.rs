@@ -843,3 +843,170 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     wait(&guest, "");
     assert_eq!(registry.attach(&guest).unwrap().summary.exit_code, Some(0));
 }
+
+#[test]
+#[ignore = "requires NOENDING_TEST_CODEX and NOENDING_TEST_RESPONSES_PORT (loopback mock)"]
+fn restricted_codex_resumes_and_sends_one_non_user_event() {
+    let program = std::path::PathBuf::from(std::env::var_os("NOENDING_TEST_CODEX").unwrap());
+    assert!(program.is_absolute() && program.is_file());
+    let temp = physical_tempdir();
+    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
+    let cwd = temp.path().join("test project");
+    fs::create_dir(&cwd).unwrap();
+    let workspace = support::register_directory(&db, &home, &cwd);
+    let store = temp.path().join(".codex");
+    fs::create_dir(&store).unwrap();
+    let port = std::env::var("NOENDING_TEST_RESPONSES_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let project = serde_json::to_string(cwd.to_str().unwrap()).unwrap();
+    fs::write(
+        store.join("config.toml"),
+        format!(
+            r#"model="gpt-5.4"
+model_provider="mock"
+cli_auth_credentials_store="file"
+check_for_update_on_startup=false
+[model_providers.mock]
+name="mock"
+base_url="http://127.0.0.1:{port}/v1"
+wire_api="responses"
+[projects.{project}]
+trust_level="trusted"
+"#
+        ),
+    )
+    .unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
+    let fence = HomeFence::new(&temp).unwrap();
+    let target = EmbeddedTarget {
+        registry: &registry,
+        agent: AgentTool::Codex,
+        session_id: None,
+        root_native_session_id: None,
+        require_cwd: true,
+        launch_agent_id: None,
+        user_initiated: true,
+    };
+
+    let cmd = AgentToolCommand {
+        program: program.to_str().unwrap().into(),
+        args: vec![
+            "--dangerously-bypass-approvals-and-sandbox".into(),
+            "--".into(),
+            "PROBE_A".into(),
+        ],
+        cwd: Some(cwd.clone()),
+    };
+    let id = fence
+        .launch_native(
+            &cmd,
+            Path::new(env!("CARGO_BIN_EXE_ne")),
+            &host,
+            &target,
+            &registry,
+        )
+        .unwrap()
+        .terminal_id
+        .unwrap();
+
+    let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+    fn find(p: &Path) -> Option<std::path::PathBuf> {
+        for e in fs::read_dir(p).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if let Some(x) = find(&p) {
+                    return Some(x);
+                }
+            } else if p.extension() == Some("jsonl".as_ref()) {
+                return Some(p);
+            }
+        }
+        None
+    }
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let path = loop {
+        assert!(registry.attach(&id).unwrap().summary.live && Instant::now() < deadline);
+        if let Some(path) = find(&store.join("sessions")) {
+            if fs::read_to_string(&path)
+                .unwrap_or_default()
+                .contains("task_complete")
+            {
+                break path;
+            }
+        }
+        pause(200);
+    };
+    let before = fs::read_to_string(&path).unwrap();
+    let stem = path.file_stem().unwrap().to_str().unwrap();
+    let native = &stem[stem.len() - 36..];
+    registry.close(&id);
+    pause(1100);
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd) VALUES('test','codex',?1,'codex_rollout',?2,?3,?4)",[native,path.to_str().unwrap(),&workspace.id,cwd.to_str().unwrap()]).unwrap();
+    let cmd = AgentToolCommand {
+        args: vec![
+            "resume".into(),
+            "--dangerously-bypass-approvals-and-sandbox".into(),
+            native.into(),
+        ],
+        ..cmd
+    };
+    let target = EmbeddedTarget {
+        session_id: Some("test"),
+        root_native_session_id: Some(native),
+        ..target
+    };
+    let id = fence
+        .launch_native(
+            &cmd,
+            Path::new(env!("CARGO_BIN_EXE_ne")),
+            &host,
+            &target,
+            &registry,
+        )
+        .unwrap()
+        .terminal_id
+        .unwrap();
+
+    registry.initialize_mailboxes(&db).unwrap();
+    db.mailbox_send("test", None, "fixture").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let entries = || {
+        fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .skip(before.lines().count())
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|v| v["type"] == "response_item")
+            .map(|v| v["payload"].clone())
+            .collect::<Vec<_>>()
+    };
+    loop {
+        assert!(registry.attach(&id).unwrap().summary.live && Instant::now() < deadline);
+        registry.check_mailboxes(&db).unwrap();
+        if entries().iter().any(|m| m["role"] == "assistant") {
+            break;
+        }
+        pause(300);
+    }
+    for _ in 0..3 {
+        registry.check_mailboxes(&db).unwrap();
+        pause(350);
+    }
+    let items = entries();
+    assert_eq!(
+        items
+            .iter()
+            .filter(
+                |v| v["type"] == "function_call_output" && v.to_string().contains("【来信提醒】")
+            )
+            .count(),
+        1
+    );
+    assert!(!items
+        .iter()
+        .any(|v| v["role"] == "user" && v.to_string().contains("【来信提醒】")));
+}

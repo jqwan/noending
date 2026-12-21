@@ -53,6 +53,18 @@ fn find_owner(rows: &[TcpRow], peer: SocketAddrV4, local: SocketAddrV4) -> Optio
     )
 }
 
+pub(crate) fn loopback_server(stream: &std::net::TcpStream) -> Option<u32> {
+    let (SocketAddr::V4(peer), SocketAddr::V4(local)) =
+        (stream.peer_addr().ok()?, stream.local_addr().ok()?)
+    else {
+        return None;
+    };
+    if *peer.ip() != Ipv4Addr::LOCALHOST || *local.ip() != Ipv4Addr::LOCALHOST {
+        return None;
+    }
+    Some(socket_owner(peer, local)?.pid)
+}
+
 fn socket_owner(peer: SocketAddrV4, local: SocketAddrV4) -> Option<Owner> {
     let mut len = 64 * 1024u32;
     for _ in 0..3 {
