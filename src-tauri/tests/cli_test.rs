@@ -18,7 +18,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        // Keep the resolved temp directory, but strip Windows' verbatim prefix for Git and CLI paths.
+        let temp = noending::workspace::normalize_path(temp.to_str().unwrap()).unwrap();
+        let root = PathBuf::from(temp).join(format!(
             "noending-cli-process-{}",
             noending::storage::new_id()
         ));
