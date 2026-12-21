@@ -847,6 +847,8 @@ fn restricted_codex_resumes_and_sends_one_non_user_event() {
 model_provider="mock"
 cli_auth_credentials_store="file"
 check_for_update_on_startup=false
+[tui]
+resume_cwd="current"
 [model_providers.mock]
 name="mock"
 base_url="http://127.0.0.1:{port}/v1"

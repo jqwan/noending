@@ -109,7 +109,7 @@ export function reloader(ops = { build, status, open, discard, delay }) {
       if (owner.state === "running" && owner.build_id === candidate.id) {
         if (active) return;
       } else if (owner.state === "running" && (owner.busy_reason || (owner.terminals && owner.busy_reason !== null))) {
-        if (!waiting) console.warn("[dev] 新构建待生效，内嵌终端空闲后再切换。");
+        if (!waiting) console.warn("[dev] 新构建待生效，等待当前后台允许切换。");
         waiting = owner.instance_id;
         await ops.delay(1500);
         continue;

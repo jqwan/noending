@@ -272,6 +272,7 @@ pub(super) fn codex_pair(
         "--remote-auth-token-env",
         "NOENDING_WAKE_TOKEN",
     ];
+    let cwd = cmd.cwd.as_deref().map(normalize_external_path);
     let mut args = cmd.args.iter().map(String::as_str);
     let mut embedded = false;
     while let Some(arg) = args.next() {
@@ -290,7 +291,9 @@ pub(super) fn codex_pair(
                 tui.extend(args);
                 break;
             }
-            "resume" => tui.push(arg),
+            // The remote TUI cannot infer the verified worker directory
+            // when the user selects tui.resume_cwd = "current".
+            "resume" => tui.extend(["--cd", cwd.as_ref()?.to_str()?, arg]),
             id if uuid::Uuid::parse_str(id).is_ok() => tui.push(id),
             _ => return None,
         }

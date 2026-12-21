@@ -11,7 +11,13 @@ use crate::{
         identity, TerminalRecord, TerminalSummary,
     },
 };
-use std::{net::TcpStream, path::Path, sync::Mutex};
+use std::{
+    net::TcpStream,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri::Manager;
 
 pub(super) enum Route {
     Keyboard,
@@ -117,8 +123,9 @@ impl Route {
     pub(super) fn submit(
         self,
         prompt: &str,
-        record: &Mutex<TerminalRecord>,
+        record: &Arc<Mutex<TerminalRecord>>,
         summary: &TerminalSummary,
+        app: Option<&tauri::AppHandle>,
     ) -> std::io::Result<bool> {
         match self {
             Self::Pi(inbox, native) => identity::submit_pi_event(inbox, &native, prompt),
@@ -133,13 +140,83 @@ impl Route {
                 {
                     r.summary.activity.apply(&ActivitySignal {
                         state: ActivityState::Working,
-                        turn_id: Some(turn_id),
+                        turn_id: Some(turn_id.clone()),
                         starts_turn: true,
                     });
+                    if let Some(app) = app {
+                        watch_completion(app, record, r.summary.clone(), turn_id);
+                    }
                 }
                 Ok(true)
             }
             _ => unreachable!("only native events reach this path"),
         }
     }
+}
+
+// Some Codex configurations omit Stop on tool-output turns. Never submit
+// a second prompt to discover whether the first one finished.
+fn watch_completion(
+    app: &tauri::AppHandle,
+    record: &Arc<Mutex<TerminalRecord>>,
+    expected: TerminalSummary,
+    turn: String,
+) {
+    let Some(session) = expected.session_id.clone() else {
+        return;
+    };
+    let weak = Arc::downgrade(record);
+    let app = app.clone();
+    let current = |r: &TerminalRecord, expected: &TerminalSummary| {
+        r.summary.live
+            && r.summary.identity_revision == expected.identity_revision
+            && r.summary.session_id == expected.session_id
+            && r.summary.activity.revision == expected.activity.revision
+            && r.summary.activity.state == ActivityState::Working
+    };
+    let _ = std::thread::Builder::new()
+        .name("codex-event-completion".into())
+        .spawn(move || {
+            let mut delay = 2;
+            loop {
+                std::thread::sleep(Duration::from_secs(delay));
+                delay = (delay + 2).min(10);
+                let Some(record) = weak.upgrade() else { return };
+                if !current(&record.lock().unwrap(), &expected) {
+                    return;
+                }
+                let state = app.state::<crate::commands::AppState>();
+                let Ok(Route::Codex(client)) = Route::prepare(
+                    &state.db,
+                    &record,
+                    &expected,
+                    &session,
+                    ReminderKind::Automatic,
+                ) else {
+                    continue;
+                };
+                if !client.completed(&turn) {
+                    return;
+                }
+                let mut r = record.lock().unwrap();
+                if !current(&r, &expected)
+                    || !r.summary.activity.apply(&ActivitySignal {
+                        state: ActivityState::Completed,
+                        turn_id: Some(turn),
+                        starts_turn: false,
+                    })
+                {
+                    return;
+                }
+                drop(r);
+                let registry = app.state::<crate::terminal::TerminalRegistry>();
+                registry.emit_activity();
+                crate::commands::ingestion::enqueue(
+                    &app,
+                    crate::commands::ingestion::IngestScope::RefreshSession(session),
+                );
+                registry.kick_notifications(&expected.terminal_id);
+                return;
+            }
+        });
 }

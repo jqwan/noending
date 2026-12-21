@@ -65,14 +65,14 @@ fn decide(owner: &serde_json::Value, build: &str) -> Result<Action> {
             if let Some(reason) = owner["busy_reason"].as_str().filter(|s| !s.is_empty()) {
                 return Err(other(reason));
             }
-            // Only an explicit null from a running owner confirms idle.
+            // Only an explicit null from a running owner permits handoff.
             // The owner repeats the check after closing input admission.
             if owner["terminals"].as_u64().is_none()
                 || !owner
                     .get("busy_reason")
                     .is_some_and(serde_json::Value::is_null)
             {
-                return Err(other("无法确认当前后台空闲，已保留原进程。"));
+                return Err(other("无法确认后台是否允许切换，已保留原进程。"));
             }
             Ok(Action::Replace(running.to_owned()))
         }
@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_idle_resident_with_a_different_verified_build_can_be_replaced() {
+    fn replacement_requires_a_different_verified_build_and_explicit_clearance() {
         use serde_json::json;
         let mut owner = json!({"state":"running","build_id":"release","terminals":1});
         assert_eq!(decide(&owner, "release").unwrap(), Action::Show);

@@ -103,9 +103,11 @@ pub(super) fn launch_args(
         .map(|i| format!(r#""${{{i}}}""#))
         .collect::<Vec<_>>()
         .join(" ");
+    // The private server and TUI share the verified PTY directory. Remote
+    // resume with tui.resume_cwd = "current" requires an explicit --cd.
     let script = RUN.replace("__START__", &format!("start_server {positional}"))
         + r#"
-"$exe" --remote "unix://$socket" "$@"
+"$exe" --remote "unix://$socket" --cd "$PWD" "$@"
 "#;
     let mut args = vec![
         OsString::from("/bin/sh"),
