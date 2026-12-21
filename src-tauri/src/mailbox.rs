@@ -142,6 +142,13 @@ pub(crate) fn read_with_context(
             };
             if let Some(dispatch) = &message.dispatch_id {
                 info["dispatch_id"] = json!(dispatch);
+                if message.reply_to.is_none() {
+                    info["actionable"] = json!(crate::workspace::dispatch::actionable(
+                        &db.read(),
+                        session,
+                        message_id
+                    )?);
+                }
                 info["message_kind"] = json!(if message.reply_to.is_some() {
                     "feedback"
                 } else {

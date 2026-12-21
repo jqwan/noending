@@ -26,32 +26,6 @@ const PAGE_SIZE: usize = 200;
 const PREVIEW_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 128;
 
-/// Personal devices can only see ordinary project roots. A desktop grant
-/// to browse an agent's own archive does not extend to remote file reads.
-pub(crate) fn remote_root_allowed(home: &NoEndingHome, path: &str) -> bool {
-    use super::project::WorkspacePolicy;
-    let policy = HomePolicy::new(home);
-    let root = Path::new(path);
-    if root.parent().is_none()
-        || !root.is_absolute()
-        || policy.is_reserved(path)
-        || policy.in_storage_home(path)
-    {
-        return false;
-    }
-    let Ok(physical) = root.canonicalize() else {
-        return false;
-    };
-    let Ok(storage) = home.root.canonicalize() else {
-        return false;
-    };
-    !within(&physical, &storage.to_string_lossy())
-        && !within(&storage, &physical.to_string_lossy())
-        && dirs::home_dir()
-            .and_then(|p| p.canonicalize().ok())
-            .is_some_and(|user| !within(&user, &physical.to_string_lossy()))
-}
-
 /// A session's file sidebar needs registered roots without loading the project's
 /// session history, workstreams or agent profile.
 #[derive(Serialize)]

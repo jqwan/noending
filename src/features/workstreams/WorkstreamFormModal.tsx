@@ -60,7 +60,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
           ...Object.fromEntries(changes),...(projectsChanged && {project_ids:selected})});
         onSaved?.();
       } else {
-        const created = await write({kind:"task_create",title:title.trim(),description:description.trim(),goal,scope,criteria,project_ids:selected});
+        const created = await write({kind:"task_create",title:title.trim(),description:description.trim(),project_ids:selected});
         const id = created.id || created.task_id;
         if (id) onCreated?.({id,title:title.trim()});
       }
@@ -94,12 +94,14 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             onChange={(e) => setDescription(e.target.value)}
             disabled={busy}
             rows={5}
-            placeholder={"目标：要解决的问题、希望达到的结果\n\n现状：当前已做到哪里、主要还缺什么"}
+            placeholder="记录需求、已确认的方案和验收标准"
           />
         </label>
-        <label className="field">目标<input disabled={busy} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
-        <label className="field">已确认范围<textarea rows={2} disabled={busy} value={scope} onChange={e=>setScope(e.target.value)}/></label>
-        <label className="field">验收标准<textarea rows={2} disabled={busy} value={criteria} onChange={e=>setCriteria(e.target.value)}/></label>
+        {workstream && (workstream.goal || workstream.scope || workstream.criteria) && <>
+          <label className="field">目标<input disabled={busy} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+          <label className="field">已确认范围<textarea rows={2} disabled={busy} value={scope} onChange={e=>setScope(e.target.value)}/></label>
+          <label className="field">验收标准<textarea rows={2} disabled={busy} value={criteria} onChange={e=>setCriteria(e.target.value)}/></label>
+        </>}
         {!!workstream?.pending_count && <p className="small flow-warn">变更要求或关联项目会撤销尚未投递的调度，请先核实。</p>}
         {!workstream && <p className="small muted">先保存为草稿，在任务详情指定负责会话后开始执行。</p>}
         <div className="field workstream-projects-field">

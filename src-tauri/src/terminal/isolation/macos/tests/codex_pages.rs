@@ -106,7 +106,7 @@ fn only_current_page_can_report_a_resumed_session() {
         project: "test".into(),
         agent: None,
         cwd: cwd.clone(),
-        grants: std::collections::BTreeMap::from([(cwd.clone(), (0, 0))]),
+        cwd_identity: (0, 0),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),

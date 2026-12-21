@@ -217,3 +217,15 @@ it("withholds delivery until pending reply links are resolved even after a verif
   ui.rerender(<TaskFlow task={{ ...done, reconcile_pending: [] }} navigate={vi.fn()} />);
   expect(screen.getByRole("button", { name: "交付任务" })).toBeTruthy();
 });
+
+it("creates an item from just its name and the requirements used in the work letter", async () => {
+  render(<TaskFlow task={task} navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", {name:"新建事项"}));
+  const form = within(screen.getByRole("dialog", {name:"新建事项"}));
+  expect(form.getAllByRole("textbox")).toHaveLength(2);
+  fireEvent.change(form.getByLabelText("事项标题"), {target:{value:"重连"}});
+  fireEvent.change(form.getByLabelText(/事项描述/), {target:{value:"断线后保留草稿"}});
+  fireEvent.click(form.getByRole("button", {name:"保存"}));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith(
+    "item_create", {task_id:"task",title:"重连",description:"断线后保留草稿"}, expect.any(String)));
+});

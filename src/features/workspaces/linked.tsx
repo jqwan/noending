@@ -147,17 +147,10 @@ function Reader({ source, publish, resume }: { source: Source; publish: Publish;
         const bound = api.forDevice(status.device_id);
         memory.grant = status.device_id;
         memory.intentKey = bound.workspaceKey;
-        // Revoke access before waiting for a potentially slow directory refresh.
-        if (cached?.access?.allow_project_files && !status.allow_project_files && cached.grant === status.device_id) {
-          version = undefined;
-          cached = { ...cached, access: status };
-          publish(origin, cached);
-        }
         const revision = status.history_search && bound.directoryVersion ? await bound.directoryVersion() : undefined;
         if (cancelled()) return;
-        // A periodic full check also picks up changes outside SQLite (CLI availability, files).
+        // A periodic full check also picks up changes outside SQLite (CLI availability).
         if (revision && revision === version && cached && cached.grant === status.device_id &&
-            cached.access?.allow_project_files === status.allow_project_files &&
             Date.now() - fullReadAt < 90000) return;
         const [sessions, projects, agents, tasks] = await Promise.all([
           sessionDirectory(bound, cancelled, resume), bound.projects(), bound.agents(), bound.tasks(),

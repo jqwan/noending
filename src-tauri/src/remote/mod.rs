@@ -346,7 +346,6 @@ pub(crate) async fn remote_set_access(
     account: String,
     enabled: bool,
     device_id: Option<String>,
-    allow_project_files: Option<bool>,
 ) -> Result<RemoteStatus, String> {
     desktop_work(remote, move |remote| {
         remote.probe(Probe::Manual, tailscale::probe)?;
@@ -368,7 +367,6 @@ pub(crate) async fn remote_set_access(
                 } else {
                     Access::Blocked
                 },
-                allow_project_files.unwrap_or(false),
             )?;
         } else {
             auth.set_auto(&owner, enabled)?;
@@ -879,7 +877,7 @@ fn route_api(
         return json_response(Ok(
             json!({"authorized":grant.is_some(),"pairing_state":state,
             "history_search":true,
-            "device_id":grant.map(|v|&v.id),"device_name":node.name,"allow_project_files":grant.is_some_and(|v|v.allow_project_files)}),
+            "device_id":grant.map(|v|&v.id),"device_name":node.name}),
         ));
     }
     let Some(device) = auth
@@ -925,8 +923,8 @@ fn route_api(
     {
         return json_response(Err(fail("not_found", "未知接口。")));
     }
-    if matches!(segments.as_slice(), ["projects", _, "files", ..]) && !device.allow_project_files {
-        return json_response(Err(fail("forbidden", "该设备未获项目文件访问权限。")));
+    if matches!(segments.as_slice(), ["projects", _, "files", ..]) {
+        return json_response(Err(fail("not_found", "未知接口。")));
     }
     json_response(dispatch(&device.id, &segments))
 }

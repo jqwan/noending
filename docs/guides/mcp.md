@@ -56,7 +56,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 按需管理智能体 | `agent_health`、`agent_session_start`、`agent_session_status` |
 | 按需查阅任务与维护文档 | `task_list`、`task_get`、`document_list`、`document_get`、`document_save`、`document_restore` |
 | 按需管理任务 | `task_create`、`task_update`、`task_transfer`、`task_close`、`item_create`、`item_update`、`item_review` |
-| 按需调度 | `dispatch_create`、`dispatch_get`、`dispatch_cancel` |
+| 事项指派 | `task_assign`、`task_review`、`task_stop` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 按需操作会话与摘要 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`freshness`、`summary_context`、`summary_input`、`summary_submit` |
 | 按需通信 | `mailbox_peers`、`mailbox_reply` |
@@ -122,28 +122,28 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 查询 | 参数及返回值 |
 | --- | --- |
 | `task_list` | `{project_id?,mine?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。智能体可用 `mine:true` 筛本人负责。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
-| `task_get` | `{task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。返回任务字段、调度所需的 `workspace_id` 及 `items,projects,activities,dispatches`。核对 `can_manage,can_edit_documents,needs_takeover` |
+| `task_get` | `{task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。返回任务字段、所在工作区的 `workspace_id` 及 `items,projects,activities,dispatches`。核对 `can_manage,can_edit_documents,needs_takeover` |
 | `document_list` | `{task_id,search?,item_id?,limit?,offset?,snapshot?}` 按任务查目录，翻页沿用快照 |
 | `document_get` | `{task_id,id,version?,section?}` 按版本或 Markdown 章节读取 |
-| `dispatch_get` | `{task_id,dispatch_id}` 按轮次核对投递和反馈 |
 
 | 写入 | 参数与使用条件 |
 | --- | --- |
 | `document_save` | `{task_id,title,body,item_ids?,summary?,id?,base_version?}` 新建时省略文档 ID，编辑带 ID 和当前版本。跨作者修改无需调度凭证 |
 | `document_restore` | `{task_id,id,base_version,version}` 恢复指定内容，保留历史并生成新版 |
-| `task_create` | `{title,description,project_ids,scope?,goal?,criteria?,owner_agent_id?,lead_session_id?}` 智能体为自己建任务 |
+| `task_create` | `{title,description,project_ids?,items?,scope?,goal?,criteria?}` 自动绑定当前智能体和会话，items 可传多条 `{title,description}` |
 | `task_update` | `{task_id,version,...}` 维护目标、范围、标准、关联项目和状态。草稿进入执行前需绑定一名智能体和本人的具体会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。核对未关联原信时，单独提交 `{task_id,version,reconcile_message_id}`，完整 UUID 取自 `task_get` 返回的 `reconcile_pending[].message_id` |
 | `task_transfer` | `{task_id,version,action,owner_agent_id?,lead_session_id?,text}` 本人其他分身接续用 `takeover`，跨智能体移交用 `request` 和 `accept`，用户直接指定仅限受信界面 |
 | `item_create` | `{task_id,title,description?,criteria?}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,...}` 更新 `progress,blocker,next_step,status`，送验时传 `status:"review",result_version,evidence` |
 | `item_review` | `{task_id,item_id,revision,result_version,approved,text}` 验收当前版本，退回保留证据和理由 |
-| `dispatch_create` | `{task_id,item_id,version,revision,workspace_id,target_session_id,instruction}` 指定当前工作区关联项目会话或本人其他分身 |
-| `dispatch_cancel` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
+| `task_assign` | `{task_id,assignments:[{item_id,session_id,revision?}],version?}` 仅当前负责会话。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
+| `task_review` | `{task_id,item_id,reply_id,approved,text}` 负责人确认本轮已收尾后，按最新回信通过或打回。打回自动向原执行会话指派新一轮。可补充 `revision,result_version,evidence`，自办时不传回信，须提供这三项且只能通过 |
+| `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
 | `task_close` | `{task_id,version,conclusion}` 事项验收与调度处理完毕后记录整体验收结论 |
 
 任务的 `status` 支持 `draft`、`active`、`paused`、`cancelled`，交付后为 `completed`。归档单独使用 `visibility:"archived"`。更新期限传 RFC 3339 时间，清空用 `due_at:null`。
 
-事项由 `pending` 进入 `active`，受阻用 `blocked` 并注明 `blocker`。取消用 `cancelled` 并在 `text` 说明原因。送验前先核实和结束调度，重读事项版本。送验 `review` 时提供新的成果版本和证据，验收通过为 `completed`，退回后为 `active`。
+事项由 `pending` 进入 `active`，受阻用 `blocked` 并注明 `blocker`。取消用 `cancelled` 并在 `text` 说明原因。用 `task_review` 可直接核对回信并验收。手动送验前先核实和结束调度，重读事项版本。送验 `review` 时提供新的成果版本和证据，验收通过为 `completed`，退回后为 `active`。
 
 任务 `version`、事项 `revision`、成果 `result_version` 和文档 `base_version` 分别核对。遇到 `version_conflict` 保留本地草稿，对照最新状态再决定。`permission_denied` 停止相关操作。`invalid_state` 先复核当前状态。`unsupported_target` 表示目标不支持此次操作，不能自行改投。
 

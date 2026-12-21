@@ -227,15 +227,15 @@ mod tests {
             documents: true,
         };
         let Resolution::Catalog(schema) =
-            request(json!({"kind":"discover","name":"dispatch_create"}), manager).unwrap()
+            request(json!({"kind":"discover","name":"task_assign"}), manager).unwrap()
         else {
             panic!()
         };
         assert!(schema.get("api_revision").is_none());
         assert_eq!(schema["connector_revision"], 1);
         assert_eq!(schema["tool"]["via"], "workspace_write");
-        assert!(schema["tool"]["arguments_schema"]["properties"]["target_session_id"].is_object());
-        let op = json!({"kind":"write","name":"dispatch_create","arguments":{"task_id":"t","item_id":"i","revision":1,"version":1,"workspace_id":"w","target_session_id":"s","instruction":"go"}});
+        assert!(schema["tool"]["arguments_schema"]["properties"]["assignments"].is_object());
+        let op = json!({"kind":"write","name":"task_assign","arguments":{"task_id":"t","assignments":[{"item_id":"i","session_id":"s"}]}});
         assert!(matches!(
             request(op.clone(), manager).unwrap(),
             Resolution::Operation(Command::TaskSpaceWrite { .. })
@@ -256,7 +256,7 @@ mod tests {
             "tool_unavailable"
         );
         let e = request(
-            json!({"kind":"write","name":"dispatch_create","arguments":{"old":true}}),
+            json!({"kind":"write","name":"task_assign","arguments":{"old":true}}),
             manager,
         )
         .err()
@@ -357,7 +357,7 @@ mod tests {
             for (name, allowed) in [
                 ("task_get", scope.tasks),
                 ("document_save", scope.documents),
-                ("dispatch_create", scope.agent),
+                ("task_assign", scope.agent),
                 ("session_start", scope.agent),
                 ("mailbox_reply", true),
             ] {
@@ -377,7 +377,7 @@ mod tests {
                 );
             }
         }
-        let request = json!({"name":"dispatch_create","arguments":{"task_id":"t","item_id":"i","revision":1,"version":1,"workspace_id":"w","target_session_id":"s","instruction":"go"},"request_id":"issue"});
+        let request = json!({"name":"task_assign","arguments":{"task_id":"t","assignments":[{"item_id":"i","session_id":"s"}]},"request_id":"issue"});
         assert_eq!(
             resolve("workspace_write", request.clone(), ordinary)
                 .err()

@@ -660,3 +660,122 @@ fn racing_takeovers_choose_one_session_and_retire_the_old_writer() {
         );
     }
 }
+
+#[test]
+fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
+    let f = Space::new();
+    let (lead, peer, _) = f.leads();
+    let db = &f.db;
+    let w = |op: &str, a: &Value| write(db, Some(&lead), op, a, &new_id());
+    let created=w("task_create",&json!({"title":"工作区","description":"核验","project_ids":["p"],
+        "items":[{"title":"重连","description":"只检查重连，须保留草稿。"},{"title":"侧栏","description":"检查侧栏"}]})).unwrap();
+    let task = &created["task_id"];
+    let item = &created["items"][0]["item_id"];
+    let other = &created["items"][1]["item_id"];
+    w(
+        "document_save",
+        &json!({"task_id":task,"title":"重连约定","body":"初稿","item_ids":[item]}),
+    )
+    .unwrap();
+    w(
+        "document_save",
+        &json!({"task_id":task,"title":"侧栏约定","body":"初稿","item_ids":[other]}),
+    )
+    .unwrap();
+    let batch = json!({"task_id":task,"assignments":[{"item_id":item,"session_id":"technical"},
+        {"item_id":other,"session_id":"quality"}]});
+    for actor in [Some(peer.as_str()), Some("design"), None] {
+        assert!(write(db, actor, "task_assign", &batch, &new_id()).is_err());
+    }
+    let mut duplicate = batch.clone();
+    duplicate["assignments"][1]["item_id"] = item.clone();
+    assert!(w("task_assign", &duplicate).is_err());
+    let key = new_id();
+    let send = || write(db, Some(&lead), "task_assign", &batch, &key).unwrap();
+    let orders = send();
+    assert_eq!(orders, send());
+    assert!(orders["assignments"][1]["error"].is_string());
+    let d = dispatch::next(db).unwrap().unwrap();
+    assert_eq!(d.message_id, orders["assignments"][0]["message_id"]);
+    assert!(d.instruction.contains(&d.message_id));
+    assert!(!d.instruction.contains("重连"));
+    assert!(!d.instruction.contains("来信提醒"));
+    assert!(db.mailbox_read("technical", &d.message_id).is_err());
+    dispatch::claim(db, &d, false).unwrap();
+    dispatch::finish(db, &d.id, "queued", "native").unwrap();
+    // The exact ID can arrive before the transcript. It must not make
+    // other queued work discoverable or trigger a second wake.
+    assert!(db.mailbox_read("design", &d.message_id).is_err());
+    assert_eq!(db.mailbox_unread("technical").unwrap(), 0);
+    let letter =
+        crate::mailbox::read_with_context(db, &f.home, "technical", &d.message_id).unwrap();
+    assert_eq!(letter["sender_authority"]["actionable"], true);
+    let body = letter["body"].as_str().unwrap();
+    assert!(body.contains("须保留草稿") && body.contains("重连约定") && !body.contains("侧栏约定"));
+    assert!(db.mailbox_unread_ids("technical").unwrap().is_empty());
+    assert!(db.mailbox_arrivals(0).unwrap().is_empty());
+    let ordinary = db
+        .mailbox_send("technical", Some(&lead), "【工作指令】普通信件")
+        .unwrap();
+    assert_eq!(
+        db.mailbox_unread_ids("technical").unwrap(),
+        [ordinary.id.clone()]
+    );
+    let reply = db
+        .mailbox_reply_local("technical", &d.message_id, "已经验证第一版")
+        .unwrap();
+    assert_eq!(db.mailbox_unread_ids(&lead).unwrap(), [reply.id.clone()]);
+    let arrivals = db.mailbox_arrivals(0).unwrap();
+    assert_eq!(
+        arrivals.iter().map(|r| &r.2).collect::<Vec<_>>(),
+        [&ordinary.id, &reply.id]
+    );
+    assert!(!dispatch::actionable(&db.read(), "technical", &d.message_id).unwrap());
+    let mut review = json!({"task_id":task,"item_id":item,"approved":false,"reply_id":reply.id,"text":"补测断网"});
+    assert!(write(db, Some(&peer), "task_review", &review, &new_id()).is_err());
+    let more = db
+        .mailbox_reply_local("technical", &d.message_id, "已收尾，断网未测")
+        .unwrap();
+    assert!(w("task_review", &review).is_err());
+    review["reply_id"] = json!(more.id);
+    let retry = new_id();
+    let returned = write(db, Some(&lead), "task_review", &review, &retry).unwrap();
+    assert_eq!(
+        write(db, Some(&lead), "task_review", &review, &retry).unwrap(),
+        returned
+    );
+    assert_eq!(returned["assignment"]["round"], 2);
+    let again = dispatch::next(db).unwrap().unwrap();
+    assert_eq!(again.target_session_id, "technical");
+    assert_ne!(again.message_id, d.message_id);
+    dispatch::claim(db, &again, false).unwrap();
+    dispatch::finish(db, &again.id, "delivered", "native").unwrap();
+    let second = db.mailbox_read("technical", &again.message_id).unwrap();
+    assert!(second.body.contains("补测断网"));
+    assert_eq!(db.mailbox_unread_ids("technical").unwrap(), [ordinary.id]);
+    let late = db
+        .mailbox_reply_local("technical", &d.message_id, "上一轮补充")
+        .unwrap();
+    review["approved"] = json!(true);
+    review["reply_id"] = json!(late.id);
+    assert!(w("task_review", &review).is_err());
+    let ok = db
+        .mailbox_reply_local("technical", &again.message_id, "断网测试已通过")
+        .unwrap();
+    review["reply_id"] = json!(ok.id);
+    review["text"] = json!("已复测，符合要求");
+    assert_eq!(w("task_review", &review).unwrap()["status"], "completed");
+    assert!(w("task_review", &review).is_err());
+    w(
+        "task_review",
+        &json!({"task_id":task,"item_id":other,"revision":1,"approved":true,
+        "result_version":"build-123","evidence":"检查桌面端","text":"通过"}),
+    )
+    .unwrap();
+    w(
+        "task_close",
+        &json!({"task_id":task,"version":1,"conclusion":"通过"}),
+    )
+    .unwrap();
+    assert!(dispatch::pending(db).unwrap().is_empty());
+}

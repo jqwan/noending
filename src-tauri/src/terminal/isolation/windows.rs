@@ -36,6 +36,25 @@ pub(in crate::terminal) const CODEX_TREES: &[&str] = &[
     "agents",
 ];
 
+impl super::FileScope {
+    pub(in crate::terminal) fn covered_by_codex_acl(
+        &self,
+        home: &Path,
+        previous: &[std::path::PathBuf],
+    ) -> bool {
+        self.excluded.iter().all(|path| {
+            std::iter::once(home)
+                .chain(previous.iter().map(|p| p.as_path()))
+                .any(|root| {
+                    CODEX_TREES
+                        .iter()
+                        .any(|tree| path.starts_with(root.join(tree)))
+                        && self.own_archives.iter().all(|own| !path.starts_with(own))
+                })
+        })
+    }
+}
+
 pub(in crate::terminal) const PROTECT_NAMES: u32 = FILE_ADD_FILE
     | FILE_ADD_SUBDIRECTORY
     | FILE_DELETE_CHILD

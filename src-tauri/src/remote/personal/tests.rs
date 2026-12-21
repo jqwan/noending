@@ -340,7 +340,7 @@ async fn serve_self_uses_normal_device_access_without_discovering_itself() {
     let device = data(get(&remote, &h, status)).await;
     assert_eq!(device["authorized"], true);
     assert_eq!(device["device_name"], "server");
-    assert_eq!(device["allow_project_files"], false);
+    assert!(device.get("allow_project_files").is_none());
     h.insert("x-forwarded-for", "fd7a:115c:a1e0::1".parse().unwrap());
     assert_eq!(data(get(&remote, &h, status)).await, device);
     h.insert(
@@ -379,18 +379,14 @@ async fn owner_auto_access_is_explicit_and_block_is_durable() {
     );
     assert_eq!(remote.lock().unwrap().status().devices.len(), 1);
     h.insert(DEVICE, id.parse().unwrap());
-    assert_eq!(files(&remote, &h).status(), StatusCode::FORBIDDEN);
-    control(&remote, |a, o| {
-        a.change(o, id, Access::Approved, true).unwrap()
-    });
+    assert_eq!(files(&remote, &h).status(), StatusCode::NOT_FOUND);
+    control(&remote, |a, o| a.change(o, id, Access::Approved).unwrap());
     assert_ne!(files(&remote, &h).status(), StatusCode::OK);
     let access = data(get(&remote, &h, status)).await;
     let next = access["device_id"].as_str().unwrap();
     h.insert(DEVICE, next.parse().unwrap());
-    assert_eq!(files(&remote, &h).status(), StatusCode::OK);
-    control(&remote, |a, o| {
-        a.change(o, next, Access::Blocked, false).unwrap()
-    });
+    assert_eq!(files(&remote, &h).status(), StatusCode::NOT_FOUND);
+    control(&remote, |a, o| a.change(o, next, Access::Blocked).unwrap());
     drop(remote);
     let remote = site(dir.path());
     assert_eq!(
@@ -430,9 +426,7 @@ async fn other_account_requires_request_and_approval_and_cannot_inherit_owner_or
     let devices = remote.lock().unwrap().status().devices;
     assert_eq!(devices.len(), 1);
     let id = &devices[0].id;
-    control(&remote, |a, o| {
-        a.change(o, id, Access::Approved, false).unwrap()
-    });
+    control(&remote, |a, o| a.change(o, id, Access::Approved).unwrap());
     assert_eq!(data(get(&remote, &h, status)).await["authorized"], true);
     assert_eq!(
         get(&remote, &h, "/api/v1/sessions").status(),
@@ -523,7 +517,7 @@ async fn personal_mail_requires_an_existing_owner_grant_and_never_accepts_a_push
     .await;
     control(&remote, |a, o| {
         let id = a.summary(o).1.into_iter().find(|d| !d.own).unwrap().id;
-        a.change(o, &id, Access::Approved, false).unwrap();
+        a.change(o, &id, Access::Approved).unwrap();
     });
     assert_eq!(
         data(get(&remote, &guest, "/api/v1/status")).await["authorized"],

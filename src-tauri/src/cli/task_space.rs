@@ -39,6 +39,15 @@ macro_rules! operations {
     };
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Assignment {
+    item_id: String,
+    session_id: String,
+    revision: Option<i64>,
+}
+
 operations! {
     "task_list", "List shared tasks visible to this session. Set pending_changes for unreviewed changes or pending reply reconciliation. Continue with next_cursor as after.",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
@@ -46,7 +55,7 @@ operations! {
     };
     "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create a task led by your own agent. Include the original request and linked ordinary project IDs.",true,true,TaskCreate {
-        title:String,description:String,project_ids:Vec<String>,scope:Option<String>,goal:Option<String>,criteria:Option<String>,
+        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<crate::workspace::task_items::CreateItem>>,scope:Option<String>,goal:Option<String>,criteria:Option<String>,
         owner_agent_id:Option<String>,lead_session_id:Option<String>
     };
     "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. To reconcile one original letter, send only task_id, version and reconcile_message_id (full UUID from task_get.reconcile_pending). Use task_close for delivery.",true,true,TaskUpdate {
@@ -83,13 +92,13 @@ operations! {
     "document_restore","Restore a historical document version as a new version using the current base_version.",true,false,DocumentRestore {
         task_id:String,id:String,base_version:i64,version:i64
     };
-    "dispatch_create","Queue one instruction for a specific local session. Use current task version and item revision. Queued does not confirm delivery.",true,true,DispatchCreate {
-        task_id:String,item_id:String,version:i64,revision:i64,workspace_id:String,target_session_id:String,instruction:String
+    "task_assign","As current lead, assign local items. The system mails each item's description and delivers only a short notice. Inspect each result for errors.",true,true,TaskAssign {
+        task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "dispatch_get","Check a dispatch's delivery and feedback separately. Read correspondence in your own mailbox.",false,false,DispatchGet {
-        task_id:String,dispatch_id:String
+    "task_review","Confirm the latest reply ends the round, then approve or return it to the original session with public feedback. For self-completed work provide revision, result_version and evidence.",true,true,TaskReview {
+        task_id:String,item_id:String,reply_id:Option<String>,approved:bool,text:String,revision:Option<i64>,result_version:Option<String>,evidence:Option<String>
     };
-    "dispatch_cancel","Resolve or cancel an active round, recording the reason. Already delivered instructions cannot be recalled.",true,true,DispatchCancel {
+    "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
     };
 }

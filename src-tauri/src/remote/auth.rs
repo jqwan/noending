@@ -30,7 +30,6 @@ pub(super) struct Device {
     pub created_at: String,
     pub own: bool,
     pub access: Access,
-    pub allow_project_files: bool,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,9 +86,10 @@ impl Auth {
                 let policy = serde_json::from_slice(&bytes)?;
                 // Drop retired grants on upgrade so rolling back cannot revive them.
                 if saved["devices"].as_object().is_some_and(|devices| {
-                    devices
-                        .values()
-                        .any(|d| d.get("allow_terminal_control").is_some())
+                    devices.values().any(|d| {
+                        d.get("allow_terminal_control").is_some()
+                            || d.get("allow_project_files").is_some()
+                    })
                 }) {
                     result.commit(policy)?;
                 } else {
@@ -135,21 +135,17 @@ impl Auth {
         }
         self.commit(p)
     }
-    pub fn change(&mut self, owner: &Node, id: &str, access: Access, files: bool) -> CliResult<()> {
+    pub fn change(&mut self, owner: &Node, id: &str, access: Access) -> CliResult<()> {
         let mut p = self.scoped(owner);
         let d = p
             .devices
             .values_mut()
             .find(|v| v.id == id)
             .ok_or_else(super::unavailable)?;
-        if access == Access::Pending
-            || (files && access != Access::Approved)
-            || (d.own && !p.auto && access == Access::Approved)
-        {
+        if access == Access::Pending || (d.own && !p.auto && access == Access::Approved) {
             return Err(super::unavailable());
         }
         d.id = Uuid::new_v4().to_string();
-        d.allow_project_files = files;
         d.access = access;
         self.commit(p)
     }
@@ -198,7 +194,6 @@ impl Auth {
             } else {
                 Access::Pending
             },
-            allow_project_files: false,
         };
         p.devices.insert(node.key.clone(), d.clone());
         self.commit(p)?;
@@ -231,7 +226,7 @@ mod tests {
         assert!(Auth::load(&path).unwrap().policy.devices.is_empty());
     }
     #[test]
-    fn upgrade_forgets_terminal_grants_without_changing_device_or_file_access() {
+    fn upgrade_removes_retired_grants_and_preserves_device_access() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("devices.json");
         let mut old = serde_json::json!({"owner":"owner","auto":true,"devices":{
@@ -244,6 +239,10 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("allow_terminal_control");
+        old["devices"]["node"]
+            .as_object_mut()
+            .unwrap()
+            .remove("allow_project_files");
         assert_eq!(serde_json::to_value(auth.policy).unwrap(), old);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
@@ -287,8 +286,8 @@ mod tests {
         let id = auth.visit(&owner, &a, false).unwrap().unwrap().id;
         let old = auth.visit(&owner, &b, false).unwrap().unwrap().id;
         assert!(auth.current(&node("other"), &a).is_none());
-        auth.change(&owner, &id, Access::Blocked, false).unwrap();
-        assert!(auth.change(&owner, &id, Access::Approved, true).is_err());
+        auth.change(&owner, &id, Access::Blocked).unwrap();
+        assert!(auth.change(&owner, &id, Access::Approved).is_err());
         auth.set_auto(&owner, false).unwrap();
         assert!(auth.visit(&owner, &b, true).unwrap().is_none());
         auth.set_auto(&owner, true).unwrap();

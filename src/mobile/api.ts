@@ -64,7 +64,6 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     directoryVersion: () => request("/directory-version"),
     searchHistory: (q, session_id) => request("/history-search" + query({ q, session_id })),
     hosts: () => request("/hosts"),
-    files: (id, body) => request("/projects/" + enc(id) + "/files", body),
     status: signal => send("/status", undefined, device, signal),
     discover: () => request("/discover"),
     requestAccess: () => request("/access", {}),

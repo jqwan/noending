@@ -8,6 +8,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+mod assignments;
 pub(crate) mod documents;
 mod mutations;
 mod projection;

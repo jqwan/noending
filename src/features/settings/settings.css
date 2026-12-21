@@ -259,14 +259,6 @@
   margin: var(--space-xs) 0;
 }
 .remote-access-hint { margin-inline-start: calc(var(--icon-size-sm) + var(--space-sm)); }
-.remote-file-consent {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-sm);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.remote-file-consent input { margin: 0; }
 .remote-settings .detail-list-description { color: var(--text-secondary); }
 @container remote-settings (max-width: 400px) {
   .remote-settings .detail-list-compact .detail-list-row { flex-wrap: wrap; gap: var(--space-xs); }

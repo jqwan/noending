@@ -17,8 +17,8 @@
 
 ## 负责会话
 
-- `task_create {title,description,project_ids,scope?,goal?,criteria?}` 保留原始要求。关联可跨项目。进入执行须绑定有效智能体和该智能体的一条具体会话。`task_update {task_id,version,...}` 维护范围、目标、标准、优先级、期限和状态。归档后只读。
-- `item_create {task_id,title,description?,criteria?}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
+- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前智能体和会话自动负责。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 维护范围、目标、标准、优先级、期限和状态。归档后只读。
+- `item_create {task_id,title,description}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
 
 ## 选择与调度
 
@@ -26,17 +26,24 @@
 2. 再用 `object_list {kind:"session",project}` 查项目已有会话，结合摘要及覆盖时间、工具、状态、占用和工作内容判断。缺失或过期须明示，必要时才定向查原文。不能仅凭标题、活跃度或排序派工。
 3. 没有合适会话或需要独立视角时，选定目录、工具和可用模型，按[身份与权限](identity.md)新建。绑定真实会话 ID 后再调度。
 
-`dispatch_create {task_id,item_id,version,revision,workspace_id,target_session_id,instruction}` 用 `task_get` 返回的 `workspace_id`、当前任务版本及事项版本。目标仅本工作区关联普通项目会话或本人其他分身。一次一条完整指令，由系统附原信和回报方式。不要另发同一封信。
+只有当前负责会话可以用 `task_assign`。目标限同一工作区的关联普通项目会话或本人其他分身。事项描述即工作要求，写明限制、验收标准和允许改动的文档。任务通用文档及关联本事项的文档按当时版本附引用。一次可指派 1 至 100 个不同事项。
 
-`dispatch_get {task_id,dispatch_id}` 核实 `delivery` 和 `feedback`。排队、投递中都未确认送达。待核实 `uncertain` 时核对原会话和证据，禁止自动重发。未反馈先查证，不能代造回复。仅通信、手动接管或有草稿时尊重现状，不抢占或换目标。
+```json
+{"task_id":"任务ID","assignments":[{"item_id":"事项ID","session_id":"执行会话ID"}]}
+```
+
+逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。系统只向执行会话投递短指令，不再发来信提醒。不要另发同一封信。用 `task_get` 的 `dispatches` 核对投递和反馈。排队不等于送达，待核实时禁止自动重发。尊重手动接管和草稿。
 
 负责会话检查 `task_get` 的 `reconcile_pending`。若回信已到但关联失败，逐条用 `task_update {task_id,version,reconcile_message_id}`，传待核对条目的完整 `message_id`。此操作仅补原轮次的关联，不发新信。已失效轮次的反馈仅留历史，已送达的事实和停止核实要求仍保留。
 
-每个事项至多一轮有效。已送达的工作可能仍在继续，先联系原会话确认收尾。用 `dispatch_cancel {task_id,dispatch_id,reason,verified_stop?}` 结束原轮次。已收反馈时写明 `reason`。投递中、待核实、已尝试发送但仍在排队、已投递（含已反馈）时，须先确认原会话已停止，再用 `verified_stop` 记录依据。改派或返工另开一轮。迟到反馈归原轮次，不能替换最新成果。
+一个事项同时仅一轮有效。异常撤销或改派用 `task_stop {task_id,dispatch_id,reason,verified_stop?}`。已尝试投递时必须核实原会话已停止并传 `verified_stop` 依据。迟到反馈只记入旧轮。正常验收不需额外结束调度。
 
 ## 验收
 
-收到回信只表示有反馈。核对来源、轮次和证据，自办也要验证。送验前先核实并结束现有调度，重读事项版本。用 `item_update` 提交 `status:"review",result_version,evidence`，注明项目、相对路径、提交号或文档版本及验证边界。`item_review {task_id,item_id,revision,result_version,approved,text}` 只验当前版本。退回写明缺口，保留原证据，补齐后复测。所有事项通过或注明取消原因，至少有一项通过，未决轮次处理完，整体验收后用 `task_close {task_id,version,conclusion}` 交付。
+- 查阅[回信](mailbox.md)，用 `sender_authority.dispatch_id` 对照本轮。自然语言回信不会自动完成事项。受阻先协调，未确认停止时不打回。
+- 核实已收尾后用 `task_review {task_id,item_id,reply_id,approved,text}`。传本轮最新回信 ID，区别于指令原信 ID。`text` 写公开验收结论或补做要求，按需提供 `result_version,evidence`。通过即完成。打回自动向原会话发新一轮指令，原目标失效时整次回滚。
+- 自办事项用 `task_review {task_id,item_id,revision,result_version,evidence,approved:true,text}`。已单独送验的事项用 `item_review {task_id,item_id,revision,result_version,approved,text}` 核对指定版本。
+- 全部事项通过或注明取消原因，至少一项通过，未决轮次处理完，整体验收后用 `task_close {task_id,version,conclusion}` 交付。
 
 ## 心跳和接续
 

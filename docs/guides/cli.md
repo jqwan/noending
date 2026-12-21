@@ -45,7 +45,7 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 内嵌终端受[终端文件权限](agents.md#终端文件权限)和运行工具自身的访问设置约束。内嵌终端中的 `ne` 和 MCP 通过桌面端的本地连接访问工作区，桌面端逐次核验会话身份和当前操作权限。
 
-在 macOS 和 Windows 上，内嵌终端默认信任当前工作区已登记的未归档项目目录和智能体本人的档案目录。自动发现的项目也适用。Codex、Claude Code、Pi、Antigravity 可以在启动时加载这些目录的项目配置和扩展。重装或切换版本后，使用原数据目录即可沿用。此规则只适用于登记目录本身，未单独登记的子目录不会继承它，终端的文件访问范围也不会扩大。
+在 macOS 和 Windows 上，内嵌终端默认信任当前工作区已登记的未归档项目目录和智能体本人的档案目录。自动发现的项目也适用。Codex、Claude Code、Pi、Antigravity 可以在启动时加载这些目录的项目配置和扩展。重装或切换版本后，使用原数据目录即可沿用。此规则只适用于登记目录本身，未单独登记的子目录不会继承它。访问其他普通目录的文件无需登记目录。
 
 在项目详情里重置目录信任，或同一路径下的原目录被替换后，请先从桌面端手动打开该目录并确认。运行工具明确拒绝时仍以其设置为准。NoEnding 不会把项目自动写入工具的全局信任列表。工具登录和其他风险确认仍由用户完成。
 
@@ -306,32 +306,19 @@ ne task list --mine --pending-changes
 ne task list --dispatch-id DISPATCH_ID
 ne task create --input '{"title":"断线重连","description":"重连后仍打开同一会话","project_ids":["PROJECT_ID"]}' --request-id create-1
 ne task update TASK_ID --file scope.json --request-id scope-1
-ne task item create TASK_ID --input '{"title":"恢复阅读位置","criteria":"重新连接后停留在原消息"}' --request-id item-1
+ne task item create TASK_ID --input '{"title":"恢复阅读位置","description":"修复重连后阅读位置丢失，验证同名会话与断线恢复。"}' --request-id item-1
+ne task assign TASK_ID --input '{"assignments":[{"item_id":"ITEM_ID","session_id":"SESSION_ID"}]}' --request-id assign-1
 ne task show TASK_ID
-ne dispatch create TASK_ID --file dispatch.json --request-id dispatch-1
-ne dispatch get TASK_ID --input '{"dispatch_id":"DISPATCH_ID"}'
-ne dispatch cancel TASK_ID --input '{"dispatch_id":"DISPATCH_ID","reason":"已核实原会话停止"}' --request-id cancel-1
-ne task item update TASK_ID --file result.json --request-id result-1
-ne task item review TASK_ID --file review.json --request-id review-1
+ne task review TASK_ID --input '{"item_id":"ITEM_ID","reply_id":"REPLY_ID","approved":false,"text":"请补测窄屏"}' --request-id review-1
+ne task review TASK_ID --input '{"item_id":"ITEM_ID","reply_id":"NEW_REPLY_ID","approved":true,"text":"复测通过"}' --request-id review-2
 ne task close TASK_ID --file conclusion.json --request-id close-1
 ```
 
-上面的命令分别展示各项操作，执行时按实际需要选用。任务可自办，无需调度。选择原会话时核对工具能力、占用和工作内容。下例 `dispatch.json` 中的`workspace_id` 取自 `ne task show TASK_ID`，事项和目标均需替换为真实本地 ID，`version`、`revision` 分别取最新任务和事项版本。
-
-```json
-{
-  "workspace_id": "WORKSPACE_ID",
-  "item_id": "ITEM_ID",
-  "version": 2,
-  "revision": 1,
-  "target_session_id": "SESSION_ID",
-  "instruction": "修复会话列表重连后丢失阅读位置的问题。只改列表和对应测试。验证同名会话、断线恢复，回报结果与未覆盖项。"
-}
-```
+可在创建任务时用 `items` 一次列出多个事项。正式指派限当前负责会话，批量指派时逐项检查 `assignments` 中的结果。信件包含工作要求、参考文档及返工意见。执行方只收到简短查信指令，按原信自然回复。负责人核实本轮已收尾后用最新回信 ID 验收，退回会自动给原会话发送下一轮工作指令。
 
 任务列表用 `--after` 续页，任务详情中的活动用 `--before` 读取更早内容。两者分别传上次查询的 `next_cursor`。
 
-创建调度后先查 `delivery`。只入队时不要认定已送达。待核实时查原会话和投递依据，不重复发送。收到反馈后，核对成果版本和证据再验收。取消或改派时，已送达的工作可能仍在执行，先确认收尾。已反馈的轮次用 `reason` 说明结束原因。投递中、待核实、已尝试发送但仍在排队或已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据。提交验收前先结束调度，重读事项版本。
+创建调度后先查 `delivery`。只入队时不要认定已送达。待核实时查原会话和投递依据，不重复发送。收到反馈后，核对成果版本和证据再验收。异常取消或改派时，已送达的工作可能仍在执行，先确认收尾，再用 `ne task stop TASK_ID --file stop.json --request-id stop-1`。已反馈的轮次用 `reason` 说明结束原因。投递中、待核实、已尝试发送但仍在排队或已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据。正常验收无需另行停止本轮。
 
 用 `ne task transfer TASK_ID --file transfer.json --request-id transfer-1` 办理接续或移交。接管后重新查阅详情。跨智能体移交需要对方明确接受。原信回复仍返回原发起会话。详见[任务、调度与验收](tasks.md)。
 

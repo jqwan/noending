@@ -90,7 +90,7 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|tool| tool["name"] == "dispatch_create"));
+        .any(|tool| tool["name"] == "task_assign"));
     assert_eq!(client.ok("mailbox_list", json!({}))["unread"], 0);
     client.ok("object_list", json!({"kind":"project"}));
     assert_eq!(
@@ -107,7 +107,7 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|tool| tool["name"] == "dispatch_create"));
+        .any(|tool| tool["name"] == "task_assign"));
     assert_eq!(
         client.ok("workspace_write", args)["task_id"],
         task["task_id"]
@@ -296,7 +296,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         "manager"
     );
     // Changing the outer method cannot bypass discovery or grant permissions.
-    for name in ["item_create", "task_update", "dispatch_create"] {
+    for name in ["item_create", "task_update", "task_assign"] {
         let error = reply.call(
             "workspace_write",
             json!({"name":name,"arguments":{"task_id":task["task_id"]}}),
@@ -540,7 +540,7 @@ impl Client {
         let via = match name {
             "session_resolve" | "session_terminals" | "schedule_list" | "mailbox_peers"
             | "summary_context" | "summary_input" | "task_get" | "task_list" | "document_get"
-            | "document_list" | "dispatch_get" => "workspace_read",
+            | "document_list" => "workspace_read",
             "session_resume"
             | "session_start"
             | "agent_session_start"
@@ -550,8 +550,8 @@ impl Client {
             | "task_create"
             | "task_update"
             | "item_create"
-            | "dispatch_create"
-            | "dispatch_cancel"
+            | "task_assign"
+            | "task_stop"
             | "document_save" => "workspace_write",
             _ => return self.call_with_meta(name, arguments, None),
         };
@@ -2039,24 +2039,24 @@ fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
         manager.call("task_update", checked)["error"]["code"],
         "version_conflict"
     );
-    let mut issue = json!({"task_id":task,"item_id":item["item_id"],"revision":item["revision"],"version":manager_task["version"],
-        "target_session_id":"worker","instruction":"verify private instruction","workspace_id":manager_task["workspace_id"],"request_id":"dispatch"});
-    let queued = manager.ok("dispatch_create", issue.clone());
+    let mut issue = json!({"task_id":task,"assignments":[{"item_id":item["item_id"],"session_id":"worker"}],"request_id":"dispatch"});
+    let batch = manager.ok("task_assign", issue.clone());
+    let queued = &batch["assignments"][0];
     assert_eq!(queued["delivery"], "queued");
-    assert_eq!(manager.ok("dispatch_create", issue.clone()), queued);
-    issue["instruction"] = json!("changed");
+    assert_eq!(manager.ok("task_assign", issue.clone()), batch);
+    issue["assignments"][0]["session_id"] = json!("changed");
     assert_eq!(
-        manager.call("dispatch_create", issue)["error"]["code"],
+        manager.call("task_assign", issue)["error"]["code"],
         "request_conflict"
     );
     let dispatch = json!({"task_id":task,"dispatch_id":queued["dispatch_id"]});
-    let shared = worker.ok("dispatch_get", dispatch.clone());
-    assert_eq!(shared["delivery"], "queued");
-    assert!(!shared.to_string().contains("verify private instruction"));
+    let shared = worker.ok("task_get", json!({"task_id":task}));
+    assert_eq!(shared["dispatches"][0]["delivery"], "queued");
+    assert!(shared["dispatches"][0].get("message_id").is_none());
     assert_eq!(worker.ok("mailbox_list", json!({}))["unread"], 0);
     let mut cancel = dispatch;
     cancel["reason"] = json!("changed scope");
-    assert_eq!(manager.ok("dispatch_cancel", cancel)["delivery"], "revoked");
+    assert_eq!(manager.ok("task_stop", cancel)["delivery"], "revoked");
 
     let base = manager.ok(
         "document_save",

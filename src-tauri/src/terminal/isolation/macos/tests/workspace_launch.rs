@@ -684,6 +684,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         "worktree",
     )
     .unwrap();
+    let order = crate::workspace::dispatch::prompt(&crate::storage::new_id());
     for (case, prompt) in [
         (
             "mail",
@@ -697,10 +698,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         ("external-schedule", "【定时指令】\n\n外部测试"),
         ("heartbeat", "【心跳】"),
         ("schedule", "【定时指令】\n\n本地验证"),
-        (
-            "work",
-            "【NoEnding 工作指令】\n\n核对原信与目标，保留 \"原文\"\n\n回执 123",
-        ),
+        ("work", order.as_str()),
     ] {
         // Keep the provider port, control socket, trust and client caches
         // separate. A preceding provider's endpoint must never be reused.
@@ -1321,7 +1319,7 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
         project: "main".into(),
         agent: None,
         cwd: cwd.clone(),
-        grants: std::collections::BTreeMap::from([(cwd.clone(), (0, 0))]),
+        cwd_identity: (0, 0),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),
@@ -1423,7 +1421,7 @@ fn native_launch_removes_only_temporary_configuration() {
         project: "main".into(),
         agent: None,
         cwd: root.clone(),
-        grants: std::collections::BTreeMap::from([(root.clone(), (0, 0))]),
+        cwd_identity: (0, 0),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),
@@ -1478,7 +1476,7 @@ fn embedded_login_survives_relaunch_without_sharing_launch_settings() {
         project: "main".into(),
         agent: None,
         cwd: root.clone(),
-        grants: std::collections::BTreeMap::from([(root.clone(), (0, 0))]),
+        cwd_identity: (0, 0),
         excluded: BTreeSet::new(),
         archive_root: None,
         own_archives: BTreeSet::new(),

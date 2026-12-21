@@ -147,10 +147,10 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
     });
   }
 
-  function change(enabled: boolean, id?: string, files?: boolean) {
+  function change(enabled: boolean, id?: string) {
     if (!state?.account) return;
     const account = state.account;
-    void perform(async () => setState(await client.setAccess(account, enabled, id, files)));
+    void perform(async () => setState(await client.setAccess(account, enabled, id)));
   }
 
   const devices = [...(state?.devices ?? [])].sort((a, b) =>
@@ -197,7 +197,6 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
           <button className="btn small" disabled={busy || !state.enabled || !state.access_url} onClick={() => setPanel("address")}>
             手机访问</button></div>
         {devices.length ? <>
-          <p className="remote-device-hint">文件预览默认关闭。开启后可查看普通项目中的文件，包括隐藏文件。</p>
           <DetailList label="设备访问" compact>{devices.map(device => {
             const pending = device.access === "pending";
             const approved = device.access === "approved";
@@ -206,12 +205,6 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
             return <DetailListRow key={device.id} icon={<Icon name={pending ? "userPlus" : approved ? "shieldCheck" : "shield"} />}
               title={device.name}
               description={device.own ? status : device.account + " · " + status}
-              meta={approved && <label className="remote-file-consent" title="允许预览普通项目文件（含隐藏文件）">
-                文件预览
-                <input type="checkbox" className="setting-switch" checked={device.allow_project_files} disabled={disabled}
-                  aria-label={`允许预览普通项目文件（含隐藏文件）· ${device.name}`}
-                  onChange={event => change(true, device.id, event.currentTarget.checked)} />
-              </label>}
               actions={<>
                 {(pending || approved) && <button className="btn small ghost danger" disabled={disabled}
                   onClick={() => change(false, device.id)}>{pending ? "拒绝" : "阻止"}</button>}

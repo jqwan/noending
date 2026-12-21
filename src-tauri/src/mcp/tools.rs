@@ -466,7 +466,7 @@ pub(super) fn catalog() -> Vec<Spec> {
             op.name,
             op.description,
             op.write,
-            op.name == "dispatch_create",
+            matches!(op.name, "task_assign" | "task_review"),
             |args: Value| crate::cli::task_space::command(op.name, args),
         );
         spec.tool.input_schema = std::sync::Arc::new((op.schema)().as_object().unwrap().clone());

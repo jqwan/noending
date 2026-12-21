@@ -3878,6 +3878,7 @@ mod tests {
         use crate::workspace::dispatch;
         use activity::ActivityState::*;
         let (_dir, db, args) = dispatch::tests::fixture();
+        let mut inbox = notifications::Delivery::open(&db).unwrap();
         db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
             .unwrap();
         let d = dispatch::next(&db).unwrap().unwrap();
@@ -3927,6 +3928,26 @@ mod tests {
         denied();
         let expected =
             messaging::paste_frame(AgentTool::Codex, &d.instruction, cfg!(windows)) + "\t";
+        dispatch::finish(&db, &d.id, "delivered", "test").unwrap();
+        assert!(db
+            .mailbox_read(&session, &d.message_id)
+            .unwrap()
+            .body
+            .contains("核对"));
+        assert!(inbox.collect(&db).unwrap().is_empty());
+        assert!(notifications::hint_candidates(&db, &session)
+            .unwrap()
+            .is_empty());
+        registry.check_mailboxes(&db).unwrap();
+        let mut reopened = notifications::Delivery::open(&db).unwrap();
+        assert!(reopened.collect(&db).unwrap().is_empty());
+        let ordinary = db.mailbox_send(&session, None, "普通来信").unwrap();
+        let reply = db
+            .mailbox_reply_local(&session, &d.message_id, "已核实")
+            .unwrap();
+        let batches = reopened.collect(&db).unwrap();
+        assert_eq!(batches[&session], [ordinary.id]);
+        assert_eq!(batches["s"], [reply.id]);
         assert_eq!(&*bytes.lock().unwrap(), expected.as_bytes());
     }
 

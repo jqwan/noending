@@ -71,6 +71,10 @@ const INBOX: &str = "(SELECT m.*, (m.dispatch_id IS NOT NULL AND EXISTS (
         OR EXISTS (SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
     )
 )) AS dispatch_answered FROM visible_mailbox_messages m) AS inbox";
+// Reopening a session and processing new arrivals must use the same filter.
+// Replies are normal arrivals even though they have a dispatch_id.
+const REMINDABLE: &str = "NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id)
+    AND NOT EXISTS(SELECT 1 FROM dispatch_silent_mail WHERE message_id=m.id)";
 const UNREAD: &str = "read_at IS NULL AND NOT dispatch_answered";
 
 struct Projection<T> {
@@ -133,13 +137,27 @@ fn require_session(c: &Connection, id: &str) -> Result<()> {
 }
 fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     require_id(id)?;
-    c.query_row(
-        &format!("SELECT {MESSAGE_COLUMNS} FROM {INBOX} WHERE recipient_session_id=?1 AND id=?2"),
-        params![session, id],
-        row,
-    )
-    .optional()?
-    .ok_or_else(|| other("信箱消息不存在"))
+    if let Some(mail) = c
+        .query_row(
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM {INBOX} WHERE recipient_session_id=?1 AND id=?2"
+            ),
+            params![session, id],
+            row,
+        )
+        .optional()?
+    {
+        return Ok(mail);
+    }
+    if !crate::workspace::dispatch::actionable(c, session, id)? {
+        return Err(other("信箱消息不存在"));
+    }
+    Ok(c.query_row(
+        "SELECT m.id,m.recipient_session_id,m.sender_session_id,m.body,m.created_at,m.read_at,m.revision,d.id,
+                m.reply_to,m.origin,m.peer_id,m.remote_id,0
+         FROM mailbox_messages m JOIN dispatches d ON d.message_id=m.id
+         WHERE m.recipient_session_id=?1 AND m.id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL",
+        params![session,id],row)?)
 }
 fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
     let ids: BTreeSet<_> = items
@@ -605,7 +623,9 @@ impl Db {
         Ok(result)
     }
     pub fn mailbox_read(&self, session: &str, id: &str) -> Result<MailboxMessage> {
-        message(&self.read(), session, id)
+        let conn = self.read();
+        let tx = conn.unchecked_transaction()?;
+        message(&tx, session, id)
     }
     pub(crate) fn mailbox_read_with_sender(
         &self,
@@ -613,7 +633,8 @@ impl Db {
         id: &str,
     ) -> Result<MailboxMessage> {
         let conn = self.read();
-        let mut item = message(&conn, session, id)?;
+        let tx = conn.unchecked_transaction()?;
+        let mut item = message(&tx, session, id)?;
         attach_senders(&conn, std::slice::from_mut(&mut item))?;
         Ok(item)
     }
@@ -722,12 +743,10 @@ impl Db {
 
     fn reminder_ids(&self, session: &str, user_only: bool) -> Result<Vec<String>> {
         let conn = self.read();
-        let mut stmt = conn.prepare_cached(
-            "SELECT id FROM mailbox_messages m WHERE recipient_session_id=?1 AND read_at IS NULL
-             AND NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id)
-             AND NOT EXISTS(SELECT 1 FROM dispatch_silent_mail WHERE message_id=m.id)
-             AND (NOT ?2 OR sender_session_id IS NULL) ORDER BY seq",
-        )?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id FROM mailbox_messages m WHERE recipient_session_id=?1 AND read_at IS NULL AND {REMINDABLE}
+             AND (NOT ?2 OR sender_session_id IS NULL) ORDER BY seq"
+        ))?;
         let rows = stmt.query_map(params![session, user_only], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -736,7 +755,7 @@ impl Db {
     pub(crate) fn mailbox_still_unread(&self, ids: &HashSet<String>) -> Result<HashSet<String>> {
         let conn = self.read();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id FROM {INBOX} WHERE {UNREAD}
+            "SELECT id FROM mailbox_messages m WHERE read_at IS NULL AND {REMINDABLE}
              AND id IN (SELECT value FROM json_each(?1))"
         ))?;
         let rows = stmt.query_map([serde_json::to_string(ids)?], |row| row.get(0))?;
@@ -852,7 +871,7 @@ impl Db {
     }
     pub fn mailbox_arrivals(&self, after: i64) -> Result<Vec<(i64, String, String)>> {
         let c = self.read();
-        let mut stmt=c.prepare("SELECT seq,recipient_session_id,id FROM mailbox_messages m WHERE seq>?1 AND NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id) AND NOT EXISTS(SELECT 1 FROM dispatch_silent_mail WHERE message_id=m.id) ORDER BY seq LIMIT 256")?;
+        let mut stmt=c.prepare(&format!("SELECT seq,recipient_session_id,id FROM mailbox_messages m WHERE seq>?1 AND {REMINDABLE} ORDER BY seq LIMIT 256"))?;
         let rows = stmt
             .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;

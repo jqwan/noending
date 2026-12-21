@@ -132,24 +132,9 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
             .into(),
         cwd: Some(cwd.clone()),
     };
-    let launch = fence.launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target);
-    // Server runners may lack PSEC. They must refuse launch altogether.
-    if !HomeFence::supports_file_isolation() {
-        let Err(err) = launch else {
-            panic!("terminal launched without filesystem isolation");
-        };
-        assert_eq!(
-            err.to_string(),
-            "此 Windows 版本缺少按项目限制文件访问所需的 PSEC，无法安全启动内嵌终端。"
-        );
-        assert!(registry.for_session("chief").is_none());
-        assert!(!cwd.join("verified").exists());
-        for file in controls {
-            assert_eq!(fs::read(file).unwrap(), b"control");
-        }
-        return;
-    }
-    let result = launch.unwrap();
+    let result = fence
+        .launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target)
+        .unwrap();
     let id = result.terminal_id.unwrap();
     let start = Instant::now();
     loop {
@@ -733,14 +718,6 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     let ordinary = tmp.path().join("ordinary");
     fs::create_dir(&ordinary).unwrap();
     let workspace = support::register_directory(&db, &home, &ordinary);
-    // The child reads an attached directory in this synthetic ordinary project.
-    let extra = support::register_directory(&db, &home, external.path());
-    db.write()
-        .execute(
-            "UPDATE workspace_paths SET project_id=? WHERE id=?",
-            rusqlite::params![workspace.project_id, extra.id],
-        )
-        .unwrap();
     for (session, workspace, cwd) in [
         ("owner", &member, &owner),
         ("guest", &workspace.id, &ordinary),

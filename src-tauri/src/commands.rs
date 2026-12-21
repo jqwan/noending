@@ -648,7 +648,7 @@ pub(crate) fn wake_mailbox_terminal(
     if terminal.for_session(session).is_some() {
         return Ok(!automatic);
     }
-    let unread = state.db.mailbox_unread(session)?;
+    let unread = state.db.mailbox_unread_ids(session)?.len();
     if unread == 0 && automatic {
         return Ok(true);
     }

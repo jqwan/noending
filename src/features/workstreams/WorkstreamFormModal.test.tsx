@@ -11,6 +11,7 @@ beforeEach(()=>{vi.clearAllMocks();vi.mocked(api.listProjectCards).mockResolvedV
 afterEach(cleanup);
 it("creates with explicit project ids, including chat projects",async()=>{
   render(<WorkstreamFormModal onClose={vi.fn()} initialProjectId="p"/>);
+  expect(screen.getAllByRole("textbox")).toHaveLength(2);
   fireEvent.change(screen.getByRole("textbox",{name:"标题"}),{target:{value:"新任务"}});
   fireEvent.submit(screen.getByRole("textbox",{name:"标题"}).closest("form")!);
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"新任务",project_ids:["p"]}),expect.any(String)));

@@ -587,7 +587,6 @@ mod tests {
                 own: true,
                 access: Access::Approved,
                 created_at: now(),
-                allow_project_files: false,
             };
             Self {
                 db,

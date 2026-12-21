@@ -49,7 +49,7 @@
   padding: var(--space-lg) max(var(--space-lg), env(safe-area-inset-right, 0px))
     max(var(--space-xl), env(safe-area-inset-bottom, 0px)) max(var(--space-lg), env(safe-area-inset-left, 0px));
 }
-.workspace-overview-tools, .workspace-overview-tools nav, .workspace-group-title, .remote-browser-path {
+.workspace-overview-tools, .workspace-overview-tools nav, .workspace-group-title {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -69,7 +69,7 @@
   gap: var(--space-lg);
   align-items: start;
 }
-.workspace-group, .remote-browser {
+.workspace-group {
   background: var(--bg-surface);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
@@ -94,7 +94,7 @@
 .workspace-group .workspace-group-title > .ui-icon:last-child { color: var(--text-secondary); }
 .workspace-group .workspace-overview-row { margin-top: var(--space-xs); }
 .workspace-group { max-height: 72dvh; overflow-y: auto; }
-.workspace-group button, .remote-browser button.btn.ghost:not(.icon-button) {
+.workspace-group button {
   width: 100%;
   text-align: start;
   justify-content: flex-start;
@@ -102,7 +102,7 @@
   border-radius: var(--radius-md);
 }
 .workspace-group-title { position: sticky; top: calc(-1 * var(--space-sm)); background: var(--bg-surface); }
-.workspace-group-title strong, .remote-browser-path span { flex: 1; }
+.workspace-group-title strong { flex: 1; }
 .workspace-group button:hover { background: var(--bg-hover); }
 .workspace-overview-row {
   display: grid;
@@ -112,8 +112,6 @@
 .workspace-overview-row > :first-child { font-weight: var(--weight-medium); }
 .workspace-overview-row .muted { color: var(--text-secondary); }
 .workspace-group p { padding-inline: var(--space-md); }
-.remote-browser { max-height: 60dvh; overflow: auto; }
-.remote-browser pre { font-size: var(--font-size-base); user-select: text; }
 @media (max-width: 700px) {
   .workspace-overview-tools nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; gap: 0; }
   .workspace-overview-tools nav .btn { flex-direction: column; padding: var(--space-xs); font-size: var(--font-size-sm); }

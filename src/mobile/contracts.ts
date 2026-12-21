@@ -44,7 +44,6 @@ export type Letter = {
 export type LettersPage = { items: Letter[]; next_cursor: number | null; unread: number; total?: number };
 export type Status = {
   authorized: boolean;
-  allow_project_files?: boolean;
   history_search?: boolean;
   pairing_state: "none" | "pending" | "approved" | "disabled" | "denied";
   device_name: string | null;
@@ -57,24 +56,12 @@ export type Receipt = {
   status: "running" | "completed" | "interrupted";
   response?: { ok: boolean; data?: unknown; error?: { code: string; message: string } } | null;
 };
-export type FileRequest = { action: "roots" } | { action: "list" | "read"; root: string; path: string[]; cursor?: string };
-export type FileResult = {
-  roots?: { id: string; name: string }[];
-  entries?: { name: string; kind: "directory" | "file" | "unavailable" }[];
-  next_cursor?: string | null;
-  kind?: "text" | "binary";
-  text?: string;
-  truncated?: boolean;
-  revision?: string;
-  size?: number;
-};
 export interface MobileApi {
   readonly workspaceKey?: string;
   forDevice?(id: string): MobileApi;
   directoryVersion?(): Promise<string>;
   searchHistory?(query: string, sessionId?: string): Promise<{ items: (import("../types").MessageSearchHit & { ordinal: number })[]; has_more: boolean }>;
   hosts?(): Promise<string[]>;
-  files?(id: string, request: FileRequest): Promise<FileResult>;
   status(signal?: AbortSignal): Promise<Status>;
   discover(): Promise<{ service: string; version: number }>;
   requestAccess(): Promise<Status>;

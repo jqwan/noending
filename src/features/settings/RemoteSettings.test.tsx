@@ -20,8 +20,8 @@ function mock(initial = off) {
     setStartOnLaunch: vi.fn(async enabled => state = { ...state, start_on_launch: enabled }),
     start: vi.fn(async () => state = { ...ready, start_on_launch: state.start_on_launch }),
     stop: vi.fn(async () => state = { ...state, enabled: false, access_url: null }),
-    setAccess: vi.fn(async (_account, enabled, id, files) => state = id ? {
-      ...state, devices: state.devices.map(d => d.id === id ? { ...d, access: enabled ? "approved" as const : "blocked" as const, allow_project_files: !!files } : d)
+    setAccess: vi.fn(async (_account, enabled, id) => state = id ? {
+      ...state, devices: state.devices.map(d => d.id === id ? { ...d, access: enabled ? "approved" as const : "blocked" as const } : d)
     } : { ...state, auto_connect: enabled }),
   };
   return { client, set: (value: RemoteSettingsState) => { state = value; } };
@@ -54,7 +54,7 @@ it("enables the current account separately and shares only the URL", async () =>
   expand();
   fireEvent.click(await screen.findByRole("checkbox", { name: /允许同账号设备直连/, checked: false }));
   await screen.findByRole("checkbox", { name: /允许同账号设备直连/, checked: true });
-  expect(client.setAccess).toHaveBeenCalledWith("owner", true, undefined, undefined);
+  expect(client.setAccess).toHaveBeenCalledWith("owner", true, undefined);
   fireEvent.click(screen.getByRole("button", { name: "手机访问" }));
   await screen.findByRole("img", { name: "手机访问地址二维码" });
   const qr = await import("qrcode");
@@ -64,7 +64,7 @@ it("enables the current account separately and shares only the URL", async () =>
 
 it("puts requests before connected and blocked devices without changing the source order", async () => {
   const devices = (["blocked", "approved", "pending"] as const).map(access => ({
-    id: access, name: "device-" + access, account: "guest", created_at: "", own: false, access, allow_project_files: false,
+    id: access, name: "device-" + access, account: "guest", created_at: "", own: false, access,
   }));
   const { client } = mock({ ...ready, devices });
   render(<RemoteSettings client={client} />);
@@ -74,20 +74,18 @@ it("puts requests before connected and blocked devices without changing the sour
   expect(devices.map(device => device.access)).toEqual(["blocked", "approved", "pending"]);
 });
 
-it("approves the identified guest, scopes file access and blocks the device", async () => {
-  const { client } = mock({ ...ready, devices: [{ id: "node", name: "Phone", account: "guest", created_at: "", own: false, access: "pending", allow_project_files: false }] });
+it("approves the identified guest, omits file grants and blocks the device", async () => {
+  const { client } = mock({ ...ready, devices: [{ id: "node", name: "Phone", account: "guest", created_at: "", own: false, access: "pending" }] });
   render(<RemoteSettings client={client} />);
   expand();
   await screen.findByText(/guest.*待确认/);
   fireEvent.click(screen.getByRole("button", { name: "允许访问" }));
-  const files = await screen.findByRole("checkbox", { name: /允许预览/, checked: false });
-  expect(client.setAccess).toHaveBeenCalledWith("owner", true, "node", undefined);
-  fireEvent.click(files);
-  await screen.findByRole("checkbox", { name: /允许预览/, checked: true });
-  expect(client.setAccess).toHaveBeenCalledWith("owner", true, "node", true);
+  await screen.findByText(/guest.*已授权/);
+  expect(screen.queryByRole("checkbox", { name: /预览/ })).toBeNull();
+  expect(client.setAccess).toHaveBeenCalledWith("owner", true, "node");
   fireEvent.click(screen.getByRole("button", { name: "阻止" }));
   await screen.findByText(/guest.*已阻止/);
-  expect(client.setAccess).toHaveBeenCalledWith("owner", false, "node", undefined);
+  expect(client.setAccess).toHaveBeenCalledWith("owner", false, "node");
 });
 
 it("saves startup recovery independently from manually starting and stopping this launch", async () => {

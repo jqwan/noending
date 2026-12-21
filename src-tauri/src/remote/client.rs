@@ -57,8 +57,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         )
         | (false, ["sessions" | "projects" | "tasks" | "requests", _])
         | (true, ["access"])
-        | (true, ["sessions", _, "mailbox" | "terminal-message" | "resume"])
-        | (true, ["projects", _, "files"]) => &[],
+        | (true, ["sessions", _, "mailbox" | "terminal-message" | "resume"]) => &[],
         _ => return Err(INVALID.into()),
     };
     if path.contains('?')

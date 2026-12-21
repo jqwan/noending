@@ -380,7 +380,8 @@ impl TerminalRegistry {
                 });
             }
             writer.remind(db, session, || {
-                db.mailbox_unread(session).is_ok_and(|n| n > 0)
+                db.mailbox_unread_ids(session)
+                    .is_ok_and(|ids| !ids.is_empty())
             })?;
             Ok(true)
         })

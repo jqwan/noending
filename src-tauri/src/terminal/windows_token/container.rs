@@ -1,5 +1,5 @@
-//! All embedded tools use PSEC to allow only the current project roots
-//! and tool runtime, including descendants with independent DACLs.
+//! Codex uses normalized Windows handle paths even when resuming a single
+//! transcript. PSEC protects even descendants with independent DACLs.
 //! ABI and v1.0 schema: microsoft/mxc, external/windows-sdk/ProcessSecurityEnvironment.fbs.
 use super::{check, wide};
 use flatbuffers::FlatBufferBuilder;
@@ -7,11 +7,15 @@ use std::{
     ffi::OsStr,
     io,
     mem::size_of,
+    os::windows::fs::MetadataExt,
     path::Path,
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HANDLE, HMODULE},
+    Storage::FileSystem::{
+        GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    },
     System::{
         LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
         Threading::{UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST},
@@ -67,7 +71,10 @@ pub(super) struct Container {
 impl Container {
     pub(super) fn create(request: &[u8]) -> io::Result<Self> {
         let lib = supported_library().ok_or(io::ErrorKind::Unsupported)?;
-        let policy: Policy = serde_json::from_slice(request)?;
+        // Expand the local directories here, not in the worker command line.
+        // A machine with many folders must not exhaust CreateProcess's limit.
+        let mut policy: Policy = serde_json::from_slice(request)?;
+        policy.include_local_directories()?;
         let policy = encode(&policy.rw, &policy.ro, &policy.deny);
         // SAFETY: signatures from the Windows PSEC API. Keep processmodel
         // loaded through CloseProcessSecurityEnvironment, even on failure.
@@ -149,7 +156,6 @@ pub(in crate::terminal) fn policy(
     writable: &[&Path],
     readable: &[&Path],
     hook: Option<&Path>,
-    nested: &[&Path],
 ) -> io::Result<Vec<u8>> {
     use crate::workspace::is_within;
     let mut deny = vec![local(home)?];
@@ -178,21 +184,6 @@ pub(in crate::terminal) fn policy(
     } else {
         None
     };
-    // Explicit nested registrations override a broader project grant.
-    // Missing paths stay denied when they appear later.
-    for path in nested {
-        let value = if path.try_exists()? {
-            local(path)?
-        } else {
-            path.to_str()
-                .and_then(|s| s.strip_prefix(r"\\?\"))
-                .ok_or(io::ErrorKind::PermissionDenied)?
-                .to_owned()
-        };
-        if !deny.iter().any(|d| is_within(&value, d)) {
-            deny.push(value);
-        }
-    }
     let mut rw = Vec::new();
     let mut ro = Vec::new();
     for (entries, result) in [(writable, &mut rw), (readable, &mut ro)] {
@@ -222,6 +213,83 @@ struct Policy {
     rw: Vec<String>,
     ro: Vec<String>,
     deny: Vec<String>,
+}
+
+impl Policy {
+    // PSEC is allow-list based. A volume root grant does not cover its
+    // children. Project registration and the current agent's cwd are not
+    // filesystem permissions: include ordinary local directories regardless
+    // of registration, subject to NTFS and the more specific Home denials.
+    fn include_local_directories(&mut self) -> io::Result<()> {
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+        const DRIVE_RAMDISK: u32 = 6;
+        // Don't turn a grant for ordinary data into a write grant for the
+        // OS, installed programs, or the parent of every user's profile.
+        let mut reserved = [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+        ]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .filter_map(|path| local(Path::new(&path)).ok())
+        .collect::<Vec<_>>();
+        if let Some(profile) = crate::platform::paths::resolve_home() {
+            if let Some(parent) = profile.parent().and_then(|p| local(p).ok()) {
+                reserved.push(parent);
+            }
+            self.include_directory(&profile, &reserved);
+        }
+        // SAFETY: no arguments. Do not probe network shares or optical drives.
+        let drives = unsafe { GetLogicalDrives() };
+        if drives == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for letter in b'A'..=b'Z' {
+            if drives & (1 << (letter - b'A')) == 0 {
+                continue;
+            }
+            let root = format!("{}:\\", letter as char);
+            let name = wide(OsStr::new(&root));
+            // SAFETY: name is a terminated drive root, live for the call.
+            let kind = unsafe { GetDriveTypeW(name.as_ptr()) };
+            if matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK) {
+                self.include_directories(Path::new(&root), &reserved);
+            }
+        }
+        Ok(())
+    }
+
+    fn include_directories(&mut self, root: &Path, reserved: &[String]) {
+        let Ok(entries) = root.read_dir() else { return };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_dir()
+                || meta.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM)
+                    != 0
+            {
+                continue;
+            }
+            self.include_directory(&entry.path(), reserved);
+        }
+    }
+
+    fn include_directory(&mut self, path: &Path, reserved: &[String]) {
+        use crate::workspace::is_within;
+        let Ok(dir) = local(path) else { return };
+        // A substituted drive or a redirected entry must never introduce
+        // a more specific exception inside a protected tree.
+        if !path.to_string_lossy().eq_ignore_ascii_case(&dir)
+            || reserved.iter().any(|d| d.eq_ignore_ascii_case(&dir))
+            || self.deny.iter().chain(&self.ro).any(|d| is_within(&dir, d))
+            || self.rw.contains(&dir)
+        {
+            return;
+        }
+        self.rw.push(dir);
+    }
 }
 
 fn encode(rw: &[String], ro: &[String], deny: &[String]) -> Vec<u8> {
@@ -265,7 +333,7 @@ fn nested_tool_or_path_grants_cannot_override_protected_roots() {
         (vec![], vec![bin.as_path()]),
     ] {
         assert_eq!(
-            policy(&home, std::slice::from_ref(&old), None, &rw, &ro, None, &[])
+            policy(&home, std::slice::from_ref(&old), None, &rw, &ro, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::PermissionDenied
@@ -274,7 +342,7 @@ fn nested_tool_or_path_grants_cannot_override_protected_roots() {
 }
 
 #[test]
-fn grants_are_explicit_and_nested_projects_stay_private() {
+fn ordinary_folder_discovery_preserves_protected_and_read_only_paths() {
     let temp = tempfile::tempdir().unwrap();
     let root = local(temp.path()).unwrap();
     let root = Path::new(&root);
@@ -289,38 +357,11 @@ fn grants_are_explicit_and_nested_projects_stay_private() {
     let vault = home.join("vault");
     std::fs::create_dir(&vault).unwrap();
     junction::create(&vault, root.join("alias")).unwrap();
-    let foreign = ordinary.join("another-project");
-    std::fs::create_dir(&foreign).unwrap();
-    let request = policy(
-        &home,
-        std::slice::from_ref(&old),
-        None,
-        &[&ordinary],
-        &[&tool],
-        None,
-        &[&foreign],
-    )
-    .unwrap();
-    let grants: Policy = serde_json::from_slice(&request).unwrap();
-    assert_eq!(grants.rw, [local(&ordinary).unwrap()]);
-    assert_eq!(grants.ro, [local(&tool).unwrap()]);
-    assert_eq!(
-        grants.deny,
-        [
-            local(&home).unwrap(),
-            local(&old).unwrap(),
-            local(&foreign).unwrap()
-        ]
-    );
-    assert!(policy(&home, &[], None, &[&root.join("alias")], &[], None, &[]).is_err());
-    assert!(policy(
-        &home,
-        &[],
-        None,
-        &[&ordinary],
-        &[&foreign],
-        None,
-        &[&foreign]
-    )
-    .is_err());
+    let request = policy(&home, std::slice::from_ref(&old), None, &[], &[&tool], None).unwrap();
+    let mut policy: Policy = serde_json::from_slice(&request).unwrap();
+    policy.include_directories(root, &[local(&reserved).unwrap()]);
+    policy.include_directories(&home, &[]);
+    assert_eq!(policy.rw, [local(&ordinary).unwrap()]);
+    assert_eq!(policy.ro, [local(&tool).unwrap()]);
+    assert_eq!(policy.deny, [local(&home).unwrap(), local(&old).unwrap()]);
 }

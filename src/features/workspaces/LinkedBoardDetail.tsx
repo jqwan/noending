@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { LinkedRoute, Route } from "../../app/routes";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import { Field, timeAgo } from "../../components/common";
-import { DetailLayout, DetailPanelProvider, useDetailPanel } from "../../components/DetailLayout";
+import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { recentFirst } from "../../components/detailOrder";
 import { DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import EmptyState from "../../components/EmptyState";
@@ -14,7 +14,6 @@ import { MobileError, type Agent, type MobileApi, type Project } from "../../mob
 import type { AgentTool, ProjectKind } from "../../types";
 import { projectKindLabels } from "../projects/projectKind";
 import { formatDateTime, sessionDisplayTitle } from "../sessions/sessionDisplay";
-import { useLinkedFiles } from "./useLinkedFiles";
 import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
 import LinkedTask from "./LinkedTask";
@@ -62,22 +61,15 @@ export default function LinkedBoardDetail({ route: { target }, source, navigate 
   </div>;
 }
 
-function FileTab() {
-  const panel = useDetailPanel();
-  return panel?.files ? <button className="btn ghost small icon-button" title="项目文件" aria-label="项目文件"
-    onClick={e => panel.files?.show(e.currentTarget)}><Icon name="folderOpen" /></button> : null;
-}
-
 function LinkedProject({ project, source, open, agent, agentView }: Pick<Detail, "source" | "open"> & {
   project: Project; agent?: Agent; agentView: boolean;
 }) {
-  const { fileContext, paths, error } = useLinkedFiles(source, project.id);
   const sessions = source.sessions.filter(s => s.project_id === project.id);
   const tasks = source.tasks.filter(t => agentView && agent?.task_ids
     ? agent.task_ids.includes(t.id) : t.project_ids?.includes(project.id));
   const online = source.state === "online";
   const taskTitle = agentView && agent?.task_ids ? "负责的任务" : "任务";
-  return <DetailPanelProvider kind="project" fileContext={fileContext} temporaryDrawer>
+  return <DetailPanelProvider kind="project" temporaryDrawer>
     <div className="main project-detail detail-page">
       <PageHeader title={agentView && agent ? agent.name : project.name} icon={<Icon name={agentView ? "spark" : "project"} />}
         navigation={agent && <div className="settings-seg icon-seg" role="group" aria-label="项目子页">
@@ -85,7 +77,7 @@ function LinkedProject({ project, source, open, agent, agentView }: Pick<Detail,
             onClick={() => !agentView || open({ kind: "project", id: project.id, title: project.name })}><Icon name="project" /></button>
           <button className={agentView ? "on" : ""} aria-pressed={agentView} aria-label="智能体详情" title="智能体详情"
             onClick={() => agentView || open({ kind: "agent", id: agent.id, title: agent.name })}><Icon name="spark" /></button>
-        </div>} actions={<><DeviceMark {...source} /><FileTab /></>} />
+        </div>} actions={<DeviceMark {...source} />} />
       <DetailLayout panel={<>
         {(!agentView || project.last_activity_at) && <DetailSection sectionId={agentView ? "agent-archive" : "properties"} label={agentView ? "档案" : "属性"}
           title={<><Icon name={agentView ? "folder" : "info"} />{agentView ? "档案" : "属性"}</>}>
@@ -96,11 +88,6 @@ function LinkedProject({ project, source, open, agent, agentView }: Pick<Detail,
               </div></Field>}
             {project.last_activity_at && <Field label="最近活跃时间">{formatDateTime(project.last_activity_at)}</Field>}
           </DetailFields>
-        </DetailSection>}
-        {!agent && <DetailSection sectionId="workspace-paths" label="工作目录" title={<><Icon name="folder" />工作目录（{project.path_count ?? paths?.length ?? 0}）</>}>
-          {error ? <Notice>{error}</Notice> : paths?.length ? <DetailList label="工作目录列表">
-            {paths.map(p => <DetailListRow key={p.id} title={p.canonical_path} icon={<Icon name="folder" />} />)}
-          </DetailList> : <div className="detail-empty">{!source.access?.allow_project_files ? "尚未授权预览项目文件" : paths ? "暂无可预览目录" : "正在读取工作目录…"}</div>}
         </DetailSection>}
         <DetailIdentifiers label="标识与统计">
           <Field label="项目统计">{tasks.length} 个任务 · {sessions.length} 个会话</Field>

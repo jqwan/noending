@@ -55,12 +55,12 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
   const closed = task.status==="completed" || task.status==="cancelled";
   const reopen = item && (item.status==="completed" || item.status==="cancelled");
   const field = (key:Exclude<keyof typeof draft,"status">, label:string, required=false) =>
-    <label className="field"><span>{label}</span><textarea rows={key==="title" ? 1 : 2} value={draft[key]} required={required}
+    <label className="field"><span>{label}</span><textarea rows={key==="title" ? 1 : key==="description" ? 5 : 2} value={draft[key]} required={required}
       onChange={e => setDraft({...draft,[key]:e.target.value})}/></label>;
   const submit = async () => {
     const version = task.version;
     switch(type) {
-      case "create": await write({kind:"item_create",title:draft.title.trim(),description:draft.description,criteria:draft.criteria}); break;
+      case "create": await write({kind:"item_create",title:draft.title.trim(),description:draft.description}); break;
       case "edit": await write({kind:"item_update",item_id:item!.id,revision:item!.revision,
         ...Object.fromEntries(Object.entries(draft).filter(([k,v]) => item![k as keyof FlowItem] !== v &&
           (k!=="result_version" && k!=="evidence" || draft.status==="review"))),
@@ -85,7 +85,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
   return <ActionDialog title={titles[type]} onClose={onClose}>{({busy,run,onCancel}) =>
     <form className="ui-form" onSubmit={e => { e.preventDefault(); if (!disabled) run(submit); }}>
       <fieldset className="flow-fields" disabled={busy}>
-        {(type==="edit" || type==="create") && <>{field("title","事项标题",true)}{field("description","工作内容")}{field("criteria","验收要求")}</>}
+        {(type==="edit" || type==="create") && <>{field("title","事项标题",true)}{field("description","事项描述（工作要求和验收标准）")}{item?.criteria && field("criteria","验收要求")}</>}
         {type==="edit" && <>
           <CustomSelect ariaLabel="事项状态" value={draft.status} options={options(itemStatus).filter(o => reopen ? o.value==="active" : o.value!=="completed" && (!liveRound || !["review","cancelled"].includes(o.value)))}
             onChange={status => setDraft({...draft,status:status as FlowItem["status"],
@@ -97,7 +97,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
         </>}
         {type==="review" && item && <>
           <b>{item.title} · {item.result_version}</b>
-          <div className="flow-wrap">验收要求 · {item.criteria || task.criteria || "未填写"}</div>
+          <div className="flow-wrap">验收要求 · {item.criteria || item.description || task.criteria || "未填写"}</div>
           <div className="flow-wrap">本次证据 · {item.evidence || "未提供"}</div>
           <CustomSelect ariaLabel="验收结果" placeholder="选择验收结果" value={verdict} onChange={setVerdict}
             options={[{value:"yes",label:"通过"},{value:"no",label:"退回修改"}]}/>

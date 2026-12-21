@@ -39,7 +39,21 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",params![id,title,description,owner,lead,a["scope"].as_str().unwrap_or(""),a["goal"].as_str().unwrap_or(""),a["criteria"].as_str().unwrap_or(""),status,now()])?;
     crate::storage::context_repo::ensure_workstream_state_conn(c, id)?;
     validate_projects(c, id, a)?;
-    Ok(json!({"id":id,"version":1,"status":status}))
+    let mut result = json!({"id":id,"version":1,"status":status});
+    if let Some(items) = a["items"].as_array() {
+        if items.len() > 100 {
+            return Err(other("invalid_arguments: 不能一次创建超过 100 个事项"));
+        }
+        let mut created = Vec::new();
+        let mut event = a.clone();
+        event.as_object_mut().ok_or_else(invalid)?.remove("items");
+        result["activity_id"] = task_flow::record(c, id, None, s, "task_create", &event)?.into();
+        for entry in items {
+            created.push(apply(c, id, s, "item_create", entry)?);
+        }
+        result["items"] = created.into();
+    }
+    Ok(result)
 }
 // A queued native submission may already have crossed the process boundary.
 fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
@@ -272,7 +286,11 @@ pub(super) fn apply(
 ) -> Result<Value> {
     let mut data = a.clone();
     let mut out = if name == "task_create" {
-        create(c, id, s, a)?
+        let created = create(c, id, s, a)?;
+        if created["items"].is_array() {
+            return Ok(created);
+        }
+        created
     } else {
         if let Some(who) = s {
             if !can_read_task_conn(c, who, id)? {
@@ -305,6 +323,20 @@ pub(super) fn apply(
         }
         if !manage && name != "task_transfer" {
             return Err(denied());
+        }
+        if matches!(name, "task_assign" | "task_review" | "task_stop") {
+            let lead = s.ok_or_else(denied)?;
+            if name == "task_stop" {
+                return apply(c, id, s, "dispatch_cancel", a);
+            }
+            if t.status != "active" {
+                return Err(invalid());
+            }
+            return if name == "task_assign" {
+                assignments::assign(c, id, lead, t.version, a)
+            } else {
+                assignments::review(c, id, lead, t.version, a)
+            };
         }
         if name.starts_with("task_") {
             if a["version"] != t.version {

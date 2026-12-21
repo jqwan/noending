@@ -16,7 +16,7 @@ const beta = "https://beta.lab.ts.net";
 const storage = "noending.workspaces.v1";
 function source(origin: string) {
   const session = { id: "same", title: "同名会话", agent: "codex", live: true, can_resume: true };
-  const status = { authorized: true, device_name: "同名设备", device_id: "device1", allow_project_files: true, history_search: false };
+  const status = { authorized: true, device_name: "同名设备", device_id: "device1", history_search: false };
   const call = vi.fn(async (path: string, body?: unknown, _device?: string): Promise<unknown> => {
     if (path === "/status") return { ...status };
     if (path === "/hosts") return [];
@@ -37,12 +37,6 @@ function source(origin: string) {
     if (path.startsWith("/requests/")) return { status: "running" };
     if (path === "/projects") return [{ id: "same", name: "同名项目" }];
     if (path === "/projects/same") return { id: "same", name: "同名项目" };
-    if (path === "/projects/same/files") {
-      const { action } = body as { action: string };
-      if (action === "roots") return { roots: [{ name: "src", id: "r" }] };
-      if (action === "list") return { entries: [{ name: "index.ts", kind: "file" }] };
-      return { kind: "text", text: "文件 " + origin };
-    }
     return [];
   });
   const api = createMobileApi(<T,>(path: string, body?: unknown, device?: string) => call(path, body, device) as Promise<T>, origin);
@@ -150,25 +144,13 @@ it("isolates drafts, lost receipts and pending sends even for identical object I
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只留乙");
 });
 
-it("resets cached routes and previews when the same device name has a different grant", async () => {
-  const { a, b } = setup(alpha);
+it("shows remote project sessions without requesting a file root", async () => {
+  const { a } = setup(alpha);
   fireEvent.click(await screen.findByRole("button", { name: "项目" }));
   fireEvent.click(await screen.findByText("同名项目"));
-  fireEvent.click(await screen.findByText("项目文件"));
-  fireEvent.click(await screen.findByText(/1 · src/));
-  fireEvent.click(await screen.findByText("index.ts"));
-  await screen.findByText("文件 " + alpha);
-  await switchTo(/^beta /);
-  await screen.findByText("同名会话");
-  expect(screen.queryByText("文件 " + alpha)).toBeNull();
-  expect(b.call.mock.calls.some(([p]) => p.includes("/files"))).toBe(false);
-  await switchTo(/^alpha /);
-  await screen.findByText("文件 " + alpha);
-  a.status.device_id = "device2";
-  a.status.allow_project_files = false;
-  act(() => window.dispatchEvent(new Event("online")));
-  await screen.findByText("同名会话");
-  expect(screen.queryByText("文件 " + alpha)).toBeNull();
+  await screen.findByText("项目会话");
+  expect(screen.queryByText("项目文件")).toBeNull();
+  expect(a.call.mock.calls.some(([path]) => path.includes("/files"))).toBe(false);
 });
 
 it("keeps a delayed response and authorization failure out of the new workspace", async () => {

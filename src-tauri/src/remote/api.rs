@@ -388,67 +388,6 @@ fn send_terminal_message(
     )
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-enum FileQuery {
-    Roots,
-    List {
-        root: String,
-        path: Vec<String>,
-        cursor: Option<String>,
-    },
-    Read {
-        root: String,
-        path: Vec<String>,
-    },
-}
-
-fn project_files(db: &Db, home: &NoEndingHome, id: &str, body: &[u8]) -> CliResult<Value> {
-    use crate::workspace::files;
-    let query: FileQuery = decode(body)?;
-    visible_project(db, id)?;
-    if crate::storage::agent_profiles::path_for_project(&db.read(), id)
-        .map_err(|_| rejected())?
-        .is_some()
-    {
-        return Err(rejected());
-    }
-    let mut roots = db
-        .list_workspace_paths_for_project(id)
-        .map_err(|_| rejected())?;
-    roots.retain(|row| files::remote_root_allowed(home, &row.canonical_path));
-    let root_id = match &query {
-        FileQuery::Roots => {
-            let roots: Vec<_> = roots
-                .iter()
-                .map(|row| {
-                    let name = std::path::Path::new(&row.canonical_path)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-                    json!({"id":row.id, "name":name})
-                })
-                .collect();
-            return Ok(json!({"roots":roots}));
-        }
-        FileQuery::List { root, .. } | FileQuery::Read { root, .. } => root,
-    };
-    if !roots.iter().any(|p| &p.id == root_id) {
-        return Err(missing());
-    }
-    match query {
-        FileQuery::List { root, path, cursor } => {
-            files::list(db, home, id, &root, &path, cursor.as_deref())
-                .map(|page| json!(page))
-                .map_err(|_| rejected())
-        }
-        FileQuery::Read { root, path } => files::read(db, home, id, &root, &path)
-            .map(|preview| json!(preview))
-            .map_err(|_| rejected()),
-        FileQuery::Roots => Err(invalid()),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch(
     app: &AppHandle,
@@ -639,10 +578,6 @@ pub(super) fn dispatch(
                     "path_count":p.path_count,"missing_path_count":p.missing_path_count,
                     "last_activity_at":p.last_activity_at.unwrap_or(p.updated_at)}))
                 .collect::<Vec<_>>()))
-        }
-        ("POST", ["projects", id, "files"]) => {
-            query_allowed(q, &[])?;
-            project_files(db, home, id, body)
         }
         ("GET", ["projects", id]) => {
             query_allowed(q, &[])?;
@@ -924,54 +859,6 @@ mod tests {
         assert_eq!(visible.as_array().unwrap().len(), 1);
         assert_eq!(visible[0]["id"], other);
     }
-    #[test]
-    fn personal_files_are_confined_to_current_ordinary_project_roots() {
-        use crate::storage::workspace::insert_workspace_path_conn;
-        let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path().canonicalize().unwrap();
-        let storage = root.join("store");
-        let work = root.join("project");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::write(work.join("example.txt"), "ordinary").unwrap();
-        let home = NoEndingHome::new(storage.to_str().unwrap(), None).unwrap();
-        home.ensure_dirs().unwrap();
-        let db = Db::open(&home.db_path).unwrap();
-        let now = crate::storage::now();
-        db.upsert_project(&crate::domain::Project {
-            id: "a".into(),
-            name: "a".into(),
-            git_id: None,
-            name_customized: false,
-            visibility: "normal".into(),
-            created_at: now.clone(),
-            updated_at: now,
-        })
-        .unwrap();
-        let register = |path: &std::path::Path| {
-            db.tx(|tx| insert_workspace_path_conn(tx, path.to_str().unwrap(), "a"))
-                .unwrap()
-        };
-        let allowed = register(&work);
-        let protected = register(&home.root);
-        let read =
-            |value: Value| project_files(&db, &home, "a", &serde_json::to_vec(&value).unwrap());
-        let roots = read(json!({"action":"roots"})).unwrap();
-        assert_eq!(roots["roots"], json!([{"id":allowed,"name":"project"}]));
-        let list = read(json!({"action":"list","path":[],"root":allowed})).unwrap();
-        assert_eq!(list["entries"][0]["name"], "example.txt");
-        assert_eq!(
-            read(json!({"action":"read","path":["example.txt"],"root":allowed})).unwrap()["text"],
-            "ordinary"
-        );
-        assert!(read(json!({"action":"list","path":[],"root":protected})).is_err());
-        assert!(read(json!({"action":"list","path":[".."],"root":allowed})).is_err());
-        assert!(read(json!({"action":"read","path":["../store"],"root":allowed})).is_err());
-        assert!(!crate::workspace::files::remote_root_allowed(
-            &home,
-            root.to_str().unwrap()
-        ));
-    }
-
     #[test]
     fn session_pages_follow_the_same_order_as_the_full_directory() {
         let root = tempfile::tempdir().unwrap();

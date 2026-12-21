@@ -372,9 +372,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     limit: options.number("limit", 50)?,
                 })
             }
-            "task" | "dispatch" if resource == "dispatch" || action != "summary" => {
-                task(&words, &mut options)?
-            }
+            "task" if action != "summary" => task(&words, &mut options)?,
             "session" | "task" | "project" => {
                 let kind = match resource {
                     "session" => Kind::Session,
@@ -555,18 +553,13 @@ fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
             )
         }
         ["task", "create"] => ("task_create".to_owned(), None),
-        ["task", action @ ("update" | "transfer" | "close"), id] => {
+        ["task", action @ ("update" | "transfer" | "close" | "assign" | "review" | "stop"), id] => {
             (format!("task_{action}"), Some(*id))
         }
         ["task", group @ ("item" | "document"), action, id] => {
             (format!("{group}_{action}"), Some(*id))
         }
-        ["dispatch", action, id] => (format!("dispatch_{action}"), Some(*id)),
-        _ => {
-            return Err(invalid(
-                "请使用 ne task --help 或 ne dispatch --help 查看用法",
-            ))
-        }
+        _ => return Err(invalid("请使用 ne task --help 查看用法")),
     };
     let mut args: Value = match (options.take("input"), options.take("file")) {
         (Some(text), None) => serde_json::from_str(&text)?,
@@ -645,7 +638,7 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(words: &[String]) -> CliResult<Value> {
     let mut usage = match words.first().map(String::as_str) {
-        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne dispatch --help", "ne summary --help", "ne request --help", "ne cli --help"],
+        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne summary --help", "ne request --help", "ne cli --help"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("agent") => vec!["ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent health ID", "ne agent session-status REQUEST_ID"],
         Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id FULL_UUID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox reply --message-id FULL_UUID --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id FULL_UUID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
@@ -662,7 +655,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "ne task list [--project ID] [--mine] [--pending-changes] [--status STATUS] [--visibility normal|archived] [--dispatch-id ID] [--after CURSOR] [--limit N]",
             "ne task show TASK_ID [--before CURSOR] [--limit N]",
             "ne task summary TASK_ID [--item-id ID | --item NUMBER] [--revision REVISION]",
-            "ne task create (--input JSON | --file FILE) [--request-id ID]  title, description, project_ids",
+            "ne task create (--input JSON | --file FILE) [--request-id ID]  title, description, project_ids?, items?",
             "ne task update TASK_ID (--input JSON | --file FILE) [--request-id ID]  version 及变更字段",
             "当前负责会话可单独提交 version 与 reviewed_through 核对变化，或 version 与 reconcile_message_id 核对原信。原信完整 UUID 取自 task show 返回的 reconcile_pending[].message_id。",
             "ne task transfer TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, action, text",
@@ -674,11 +667,9 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "ne task document get TASK_ID (--input JSON | --file FILE)  id, version?, section?",
             "ne task document save TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, body，更新需 id, base_version",
             "ne task document restore TASK_ID (--input JSON | --file FILE) [--request-id ID]  id, version, base_version",
-        ],
-        Some("dispatch") => vec![
-            "ne dispatch create TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, version, revision, workspace_id, target_session_id, instruction",
-            "ne dispatch get TASK_ID (--input JSON | --file FILE)  dispatch_id",
-            "ne dispatch cancel TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
+            "ne task assign TASK_ID (--input JSON | --file FILE) [--request-id ID]  assignments: [{item_id, session_id}]",
+            "ne task review TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, reply_id, approved, text",
+            "ne task stop TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
         ],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID"],
         Some("summary") => vec!["ne summary context session|task ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session|task] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
@@ -723,7 +714,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
 fn help_scopes_to_an_operation_and_omits_retired_commands() {
     for name in [
         "task item review",
-        "dispatch create",
+        "task assign",
         "schedule trigger",
         "mailbox read",
         "extraction inputs",

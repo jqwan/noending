@@ -19,7 +19,6 @@ import { useRead } from "./hooks";
 import { clearIntent, useIntent } from "./intent";
 
 import type { Connection, Destination as Route } from "../features/workspaces/clients";
-import ProjectBrowser from "./ProjectBrowser";
 
 export interface WorkspaceMemory {
   route?: Route;
@@ -30,9 +29,8 @@ export interface WorkspaceMemory {
   positions: Map<string, number>;
   pages: Map<string, NonNullable<Route["entry"]>>;
   readings: Map<string, { page: import("./contracts").HistoryPage; top?: number }>;
-  browsing: Map<string, import("./contracts").FileRequest>;
 }
-export const createMemory = (): WorkspaceMemory => ({ sent: new Map(), drafts: new Map(), positions: new Map(), pages: new Map(), readings: new Map(), browsing: new Map() });
+export const createMemory = (): WorkspaceMemory => ({ sent: new Map(), drafts: new Map(), positions: new Map(), pages: new Map(), readings: new Map() });
 const tabs: { kind: ObjectKind; label: string; icon: IconName }[] = [
   { kind: "session", label: "会话", icon: "chat" }, { kind: "agent", label: "智能体", icon: "agent" },
   { kind: "project", label: "项目", icon: "project" }, { kind: "task", label: "任务", icon: "tasks" },
@@ -47,7 +45,6 @@ export function resetMemory(memory: WorkspaceMemory, scope?: string) {
   memory.positions.clear();
   memory.pages.clear();
   memory.readings.clear();
-  memory.browsing.clear();
 }
 
 type ViewProps = { selected?: string; api: MobileApi; epoch: number; onError: (e: unknown) => void; online: boolean };
@@ -122,14 +119,13 @@ function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (rou
     {!!data?.length && !shown?.length && <EmptyState title="没有符合条件的任务"/>}
     {shown?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
 }
-function ProjectDetail({ api, id, epoch, onError, open, memory, files }: ViewProps & { memory: WorkspaceMemory; files?: boolean; id: string; open: (route: Route) => void }) {
+function ProjectDetail({ api, id, epoch, onError, open }: ViewProps & { id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
     const [project, sessions, tasks] = await Promise.all([api.project(id), api.sessions(id), api.tasks(id)]);
     return { project, sessions, tasks };
   }, epoch, onError);
   return <><Loading loaded={!!data} error={error} />
     {data && <><h2 className="mobile-detail-heading">{data.project.name}</h2>
-      {files && api.files && <ProjectBrowser id={id} load={api.files} onError={onError} memory={memory.browsing} />}
       <h3>项目会话</h3>
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
@@ -420,7 +416,7 @@ function MobileDialog({ title, children, onClose }: { title: string; children: R
   </dialog>;
 }
 
-function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, files, connectionSlot }: ViewProps & { connectionSlot?: HTMLElement | null; files?: boolean; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
+function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory, connectionSlot }: ViewProps & { connectionSlot?: HTMLElement | null; memory: WorkspaceMemory; onRefresh: () => void; deviceName: string | null }) {
   // Only an opaque, per-authorization marker, an index and a dialog flag reach browser history.
   // Old entries cannot name a route after access changes or a full reload.
   const [navigationId] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
@@ -523,7 +519,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
     const detailProps = { ...props, id: route.id };
     content = route.kind === "session" ? <SessionDetail memory={memory} {...detailProps} intents={intents} /> :
       route.kind === "agent" ? <AgentDetail {...detailProps} open={open} /> :
-      route.kind === "project" ? <ProjectDetail files={files} memory={memory} {...detailProps} open={open} /> : <TaskDetail key={detailProps.id} {...detailProps} />;
+      route.kind === "project" ? <ProjectDetail {...detailProps} open={open} /> : <TaskDetail key={detailProps.id} {...detailProps} />;
   }
   const listProps = { ...props, selected: route.id };
   const listing = route.kind === "session" ? <Sessions {...listProps} open={open} query={query.session} setQuery={session => setQuery(prev => ({ ...prev, session }))} />
@@ -633,7 +629,7 @@ export default function MobileApp({ api = mobileApi, memory: saved, onState, con
   const state = online ? status?.authorized ? "online" : status?.pairing_state === "pending" ? "pending" : "unauthorized" : connection;
   useEffect(() => { onState?.(state); }, [onState, state]);
   return <div ref={root} className="mobile-shell">
-    {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} files={status.allow_project_files} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={reconnect}
+    {status?.authorized && <Workspace connectionSlot={connectionSlot} memory={memory} key={status.device_id ?? status.device_name} api={bound} epoch={epoch} onError={onError} online={online} onRefresh={reconnect}
       deviceName={status.device_name} />}
     {online && status && !status.authorized && <AccessView api={api} status={status} reconnect={reconnect} online={online} />}
     {!online && <main className="mobile-offline" aria-live="polite">

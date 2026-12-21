@@ -4,7 +4,6 @@ import AgentToolIcon from "../../components/AgentToolIcon";
 import { Field, Modal } from "../../components/common";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailIdentifiers, DetailLoading } from "../../components/DetailSection";
-import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import PageActionMenu from "../../components/PageActionMenu";
@@ -24,7 +23,6 @@ import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
 import LinkedConversation from "./LinkedConversation";
 import { LinkedComposer, LinkedMailbox } from "./LinkedMailbox";
-import { useLinkedFiles } from "./useLinkedFiles";
 
 type Props = { source: LinkedSource; id: string; target: Destination; navigate: (route: Route) => void };
 type Connection = ReturnType<typeof useWorkspaceConnection>;
@@ -69,36 +67,6 @@ function OperationStatus({ intents, online }: { intents: ReturnType<typeof useIn
   </Notice>;
 }
 
-function useSessionFiles(source: LinkedSource, id: string, access: Connection, data: Session | undefined, failed: boolean, reload: () => void) {
-  const { online, status } = access;
-  const scopeKey = JSON.stringify(["linked-session", source.origin, status?.device_id, id]);
-  // Wait for both the session and the directory authenticated for this grant.
-  // A stale list row alone cannot establish a session's current project.
-  const project = data?.project_id;
-  let title = "";
-  let retry: (() => void) | undefined;
-  if (source.state === "offline" || access.connection === "offline") {
-    title = "暂时无法连接电脑";
-    retry = () => { access.reconnect(); source.refresh?.(); };
-  } else if (!online || source.state === "checking") title = "正在连接工作区…";
-  else if (!source.access?.authorized || source.grant !== status?.device_id || source.access.device_id !== source.grant)
-    title = "正在核对工作区授权…";
-  else if (failed) { title = "暂时无法读取会话项目"; retry = reload; }
-  else if (!data) title = "正在读取会话项目…";
-  else if (!project) title = "未关联项目";
-  else if (source.agents.some(agent => agent.project_id === project)) title = "智能体档案项目不支持文件预览";
-  else if (!status?.allow_project_files || !source.access.allow_project_files) title = "未获文件预览权限";
-  else if (!source.projects.some(p => p.id === project)) { title = "项目信息暂不可用"; retry = reload; }
-
-  const files = useLinkedFiles(source, title ? undefined : project, scopeKey);
-  if (files.fileContext) return files.fileContext;
-  title ||= files.error ?? (files.paths ? "暂无可预览目录" : "正在读取工作目录…");
-  retry ??= files.retry;
-  const hint = title === "未获文件预览权限" ? "请在对方电脑的「设置 → 远程联机 → 设备访问」中检查文件预览权限。" : undefined;
-  return { scopeKey, placeholder: <EmptyState title={title} hint={hint}
-    actions={retry && <button type="button" className="btn small" onClick={retry}>重试</button>} /> };
-}
-
 function SessionContent({ source, id, target, navigate, access }: Props & { access: Connection }) {
   const { bound: api, epoch, online, reconnect, onError, connection, status } = access;
   const { origin, memory } = source;
@@ -110,7 +78,6 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   const session = data ? { ...listed, ...data } : listed;
   const title = sessionDisplayTitle(session?.title ?? target.title);
   const agent = session?.agent as AgentTool | undefined;
-  const fileContext = useSessionFiles(source, id, access, data, !!error, update);
   const open = (next: Destination) => navigate({ view: "linked", origin, target: next });
   const select = (entry: Destination["entry"]) => open({ kind: "session", id, title, entry });
   const [initial] = useState(() => memory.pages.get(id) ?? "conversation");
@@ -144,7 +111,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   function startResume() {
     if (resume && !disabled) intents.start(id, "resume");
   }
-  return <DetailPanelProvider kind="session" temporaryDrawer fileContext={fileContext}>
+  return <DetailPanelProvider kind="session" temporaryDrawer>
     <div className="main fill detail-page">
       <PageHeader title={title} icon={agent ? <AgentToolIcon agent={agent} size={18} /> : <Icon name="chat" />}
         navigation={<div className="session-navigation">

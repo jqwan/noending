@@ -455,14 +455,14 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
 }
 
 #[test]
-fn nested_foreign_roots_and_replacements_revoke_file_access() {
+fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
     let w = Workspace::new();
     let [p, linked, q] = w.roots();
     let ordinary = Workspace::add_session(&w.db, &p);
     let resolve = || FileScope::resolve(&w.db, &w.home, &p, Some(&ordinary), true).unwrap();
     let local = resolve();
     let all = w.scope();
-    assert!(!local.denies(&linked) && local.denies(&q) && local.denies(&w.archive));
+    assert!(!local.denies(&linked) && !local.denies(&q) && local.denies(&w.archive));
     assert!(
         !all.denies(&linked)
             && !all.denies(&q)
@@ -492,7 +492,9 @@ fn nested_foreign_roots_and_replacements_revoke_file_access() {
                 "-c".into(),
                 r#"
               echo ok > allowed && echo ok > "$1/allowed" || exit 2
-              for name in Q/secret alias/secret "$2/IDENTITY.md" "$3/secret"; do
+              /bin/cat Q/secret alias/secret >/dev/null || exit 5
+              echo ok >> Q/secret && echo ok > ../unregistered || exit 6
+              for name in "$2/IDENTITY.md" "$3/secret" "$4" "$5/IDENTITY.md"; do
                 if ( : <"$name" ) 2>/dev/null; then exit 3; fi
                 if ( : >>"$name" ) 2>/dev/null; then exit 4; fi
               done
@@ -503,6 +505,8 @@ fn nested_foreign_roots_and_replacements_revoke_file_access() {
                 linked.to_string_lossy().into(),
                 w.archive.to_string_lossy().into(),
                 peer_hook.to_string_lossy().into(),
+                w.home.db_path.to_string_lossy().into(),
+                w.other.to_string_lossy().into(),
             ],
         };
         let result =
@@ -511,16 +515,19 @@ fn nested_foreign_roots_and_replacements_revoke_file_access() {
     }
     std::fs::rename(&linked, linked.with_extension("old")).unwrap();
     std::fs::create_dir(&linked).unwrap();
-    assert!(!local.retains(&resolve()) && !all.retains(&w.scope()));
+    assert!(local.retains(&resolve()) && all.retains(&w.scope()));
     #[cfg(unix)]
     {
         std::fs::remove_dir(&linked).unwrap();
         std::os::unix::fs::symlink(&w.other, &linked).unwrap();
-        assert!(resolve().denies(&linked) && w.scope().denies(&w.other));
+        assert!(resolve().denies(&linked.canonicalize().unwrap()) && w.scope().denies(&w.other));
     }
     let before = w.scope();
     w.db.write()
         .execute("UPDATE projects SET visibility='archived' WHERE id='q'", [])
         .unwrap();
-    assert!(!before.retains(&w.scope()) && w.scope().denies(&q));
+    assert!(before.retains(&w.scope()) && !w.scope().denies(&q));
+    std::fs::rename(&p, p.with_extension("old")).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    assert!(!local.retains(&resolve()));
 }

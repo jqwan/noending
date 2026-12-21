@@ -147,16 +147,62 @@ fn target(
     Ok(dest)
 }
 
-fn prompt(body: &str, id: &str) -> Result<String> {
-    let text=format!("【NoEnding 工作指令】\n\n{body}\n\n完成、受阻或需要确认时，请用 NoEnding 信箱回复原信 {id}。调用 workspace_write，name 为 mailbox_reply，arguments 只传 message_id（上述原信 ID）和 message（反馈正文），另传唯一 request_id。也可用 ne mailbox reply --message-id {id} --file <反馈文件>。回执不明先查 request_get，不重复发送。\n当前对话只留一句简短结论，不复述报告。遇到用户要求冲突、范围不明或无法回信时，停止相关操作并简要说明。未送达不得声称已回信。");
-    if text.len() > 16384
+// The terminal only receives this fixed envelope. Never paste project data
+// (including user-supplied titles and document names) into a terminal.
+const PREFIX: &str = "【工作指令】请用 NoEnding mailbox_read 查阅信件 ";
+const SUFFIX: &str = "，核对此轮有效后执行并回复原信。当前对话仅保留一句简短结论。";
+
+pub(crate) fn prompt(id: &str) -> String {
+    format!("{PREFIX}{id}{SUFFIX}")
+}
+
+fn letter(
+    c: &Connection,
+    task: &str,
+    item: &str,
+    args: &Value,
+    id: &str,
+    round: i64,
+) -> Result<String> {
+    let (name,title,description,criteria):(String,String,String,String)=c.query_row(
+        "SELECT t.title,i.title,i.description,i.criteria FROM workstreams t JOIN task_items i ON i.task_id=t.id WHERE t.id=? AND i.id=?",
+        params![task,item],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let mut body = format!(
+        "【NoEnding 工作指令】第 {round} 轮\n任务 {name}（{task}）\n事项 {title}（{item}）"
+    );
+    for (label, content) in [
+        ("工作要求", description.as_str()),
+        ("验收标准", criteria.as_str()),
+        ("本轮补充要求", args["instruction"].as_str().unwrap_or("")),
+    ] {
+        if !content.trim().is_empty() {
+            body.push_str(&format!("\n\n{label}\n{}", content.trim()));
+        }
+    }
+    let mut docs=c.prepare("SELECT v.title,d.id,d.version FROM task_documents d
+        JOIN task_document_versions v ON v.task_id=d.task_id AND v.document_id=d.id AND v.version=d.version
+        WHERE d.task_id=?1 AND (json_array_length(v.item_ids)=0 OR EXISTS(SELECT 1 FROM json_each(v.item_ids) WHERE value=?2))
+        ORDER BY v.title,d.id")?;
+    for doc in docs.query_map(params![task, item], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (title, doc, version) = doc?;
+        body.push_str(&format!(
+            "\n\n参考《{title}》 document_get(task_id={task}, id={doc}, version={version})"
+        ));
+    }
+    body.push_str(&format!("\n\n按项目规则执行，参考文档仅按要求修改。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请用 workspace_write 调用 mailbox_reply，arguments 传 message_id={id} 和 message，外层传唯一 request_id。也可用 ne mailbox reply --message-id {id} --file <反馈文件>。\n完成、受阻或需要确认时回复原信，说明实际结果、验证情况、未覆盖项或待解决问题。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
+    let text = body.replace("\r\n", "\n");
+    if text.len() > 65536
         || text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
     {
-        return Err(other(
-            "invalid_arguments: 工作指令含控制字符或完整输入超过 16 KiB",
-        ));
+        return Err(other("invalid_arguments: 工作信件含控制字符或超过 64 KiB"));
     }
     Ok(text)
 }
@@ -234,7 +280,7 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     }
     let id = new_id();
     let mid = new_id();
-    let input = prompt(&field(args, "instruction")?.replace("\r\n", "\n"), &mid)?;
+    let input = letter(tx, task, item, args, &mid, round)?;
     insert_message(tx, &mid, to, Some(session), &input)?;
     tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,instruction,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12,?13,?14,?15)",
@@ -258,7 +304,7 @@ pub(crate) struct Delivery {
 // Inspect without consuming. A busy destination must not starve another target.
 pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
     let c = db.read();
-    let mut st=c.prepare("SELECT d.id,d.target_session_id,d.instruction,d.message_id,d.native_id,d.tool,d.resumed
+    let mut st=c.prepare("SELECT d.id,d.target_session_id,d.message_id,d.native_id,d.tool,d.resumed
  FROM dispatches d WHERE d.active=1 AND d.delivery='queued' AND d.attempted_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.active=1 AND x.target_session_id=d.target_session_id
  AND (x.delivery IN ('sending','uncertain') OR (x.delivery='queued' AND (x.created_at,x.rowid)<(d.created_at,d.rowid))))
@@ -267,11 +313,11 @@ pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
         Ok(Delivery {
             id: r.get(0)?,
             target_session_id: r.get(1)?,
-            instruction: r.get(2)?,
-            message_id: r.get(3)?,
-            native_id: r.get(4)?,
-            tool: r.get(5)?,
-            resumed: r.get(6)?,
+            instruction: prompt(&r.get::<_, String>(2)?),
+            message_id: r.get(2)?,
+            native_id: r.get(3)?,
+            tool: r.get(4)?,
+            resumed: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -283,12 +329,15 @@ pub(crate) fn next(db: &Db) -> Result<Option<Delivery>> {
 }
 
 fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
+    if d.instruction != prompt(&d.message_id) {
+        return Err(other("invalid_state: 工作指令已变化"));
+    }
     let (task,item,sender,workspace,project,path):(String,String,String,String,String,String)=c.query_row(
  "SELECT task_id,item_id,sender_session_id,workspace_id,project_id,path_id FROM dispatches
- WHERE id=?1 AND message_id=?2 AND instruction=?3 AND target_session_id=?4 AND active=1
- AND ((?5 AND delivery='sending' AND attempted_at IS NOT NULL) OR (NOT ?5 AND delivery='queued' AND attempted_at IS NULL))
- AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?4 AND m.body=?3 AND m.sender_session_id=dispatches.sender_session_id)",
- params![d.id,d.message_id,d.instruction,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
+ WHERE id=?1 AND message_id=?2 AND target_session_id=?3 AND active=1
+ AND ((?4 AND delivery='sending' AND attempted_at IS NOT NULL) OR (NOT ?4 AND delivery='queued' AND attempted_at IS NULL))
+ AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.body=dispatches.instruction AND m.sender_session_id=dispatches.sender_session_id)",
+ params![d.id,d.message_id,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
     if !super::task_space::can_manage_task_conn(c, &sender, &task)? {
         return Err(other("permission_denied: 负责人已变化"));
     }
@@ -425,9 +474,9 @@ pub(crate) fn confirm(db: &Db) -> Result<bool> {
              AND EXISTS(SELECT 1 FROM session_messages m JOIN sessions s ON s.id=m.session_id
                  WHERE m.session_id=dispatches.target_session_id AND m.sequence>dispatches.frontier
                  AND m.role='user' AND s.agent_tool=dispatches.tool AND s.root_native_session_id=dispatches.native_id
-                 AND replace(replace(m.content,char(13)||char(10),char(10)),char(13),char(10))=dispatches.instruction)
+                 AND replace(replace(m.content,char(13)||char(10),char(10)),char(13),char(10))=(?2 || dispatches.message_id || ?3))
              RETURNING id",
-            [&ts],
+            params![ts,PREFIX,SUFFIX],
         )?;
         // A queue receipt is not delivery evidence. Keep the original claim and
         // allow late transcript/reply confirmation, never a second automatic send.
@@ -555,6 +604,27 @@ pub(crate) fn unmanaged(c: &Connection, session: &str) -> Result<bool> {
     )?)
 }
 
+// A native tool can read the UUID before the ingestion worker confirms
+// the transcript. Only the addressed, attempted, still-authorized round
+// can be opened early. Reading alone never confirms delivery.
+pub(crate) fn actionable(c: &Connection, session: &str, message: &str) -> Result<bool> {
+    let round=c.query_row(
+        "SELECT d.task_id,d.item_id,d.sender_session_id,d.workspace_id,d.project_id,d.tool,d.native_id,d.path_id
+         FROM dispatches d JOIN mailbox_messages m ON m.id=d.message_id
+         WHERE d.message_id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL
+         AND d.delivery IN ('sending','queued','uncertain','delivered') AND d.feedback='none'
+         AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id AND m.body=d.instruction
+         AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=m.id)",
+         params![message,session], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
+            (r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))).optional()?;
+    let Some((task, item, sender, workspace, dest)) = round else {
+        return Ok(false);
+    };
+    Ok(super::task_space::can_manage_task_conn(c, &sender, &task)?
+        && target(c, &task, &item, &sender, session, &workspace)
+            .is_ok_and(|current| current == dest))
+}
+
 pub(crate) fn eligible(db: &Db, d: &Delivery) -> Result<bool> {
     let c = db.read();
     verify(&c, d, false)?;
@@ -663,7 +733,7 @@ pub(crate) mod tests {
         assert!(create(&db, &a).is_err());
         let d = next(&db).unwrap().unwrap();
         assert!(
-            d.instruction.contains(a["instruction"].as_str().unwrap())
+            !d.instruction.contains(a["instruction"].as_str().unwrap())
                 && d.instruction.contains(&d.message_id)
         );
         assert_eq!(db.mailbox_list("x", "all", None, 10).unwrap().total, 0);
@@ -834,7 +904,8 @@ pub(crate) mod tests {
             .unwrap()
             .is_empty());
         let original = db.mailbox_read("x", &d.message_id).unwrap();
-        assert_eq!(original.body, d.instruction);
+        assert_ne!(original.body, d.instruction);
+        assert!(original.body.contains("核对 \"原文\""));
         assert!(original.dispatch_answered);
         assert_eq!((original.read_at, original.revision), (None, 1));
         assert!(db
