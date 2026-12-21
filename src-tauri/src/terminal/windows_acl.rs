@@ -732,19 +732,7 @@ fn prepare(
         runtime
     };
     let (marker, checks) = boundary.policy(layout, false)?;
-    let mut pair = None;
-    if target.agent == AgentTool::Codex && binding.native.is_some() {
-        if let Some((script, binary, port, token)) = super::spawn::codex_pair(runtime) {
-            binding.events = Some(Arc::new(crate::adapters::codex::events::windows::Private {
-                binary,
-                port,
-                token,
-                worker: Default::default(),
-            }));
-            pair = Some(script);
-        }
-    }
-    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, true, pair)?;
+    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, true, None)?;
     if let Some(root) = sandbox {
         cmd.env_clear();
         // Pi resolves Git Bash from ProgramFiles before searching PATH,
@@ -876,10 +864,29 @@ fn prepare(
         cmd.env(key, value);
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
-    if let Some(server) = &binding.events {
-        cmd.env("NOENDING_WAKE_TOKEN", &server.token);
-    }
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
+    // Choose once before the real launch. Never retry a prompt after starting either TUI.
+    if target.agent == AgentTool::Codex && binding.native.is_some() {
+        if let Some((script, binary, port, token)) = super::spawn::codex_pair(runtime) {
+            if super::windows_token::supports_codex_pair(&cmd, &binary) {
+                let paired = super::spawn::windows_worker_command(
+                    runtime,
+                    worker,
+                    marker,
+                    true,
+                    Some(script),
+                )?;
+                super::windows_token::replace_script(&mut cmd, &paired)?;
+                cmd.env("NOENDING_WAKE_TOKEN", &token);
+                binding.events = Some(Arc::new(crate::adapters::codex::events::windows::Private {
+                    binary,
+                    port,
+                    token,
+                    worker: Default::default(),
+                }));
+            }
+        }
+    }
     // Native admission and ACL setup may outlive the launch identity.
     if !binding.valid() {
         return Err(other("终端身份或目录范围已变更，无法启动。"));

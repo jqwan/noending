@@ -133,6 +133,107 @@ pub(super) fn wrap(
     Ok(())
 }
 
+// wrap() places the encoded PowerShell payload immediately before the policy.
+// Keep the original marker, parent, ACL checks, policy and environment untouched.
+const SCRIPT: usize = 4;
+
+pub(super) fn replace_script(
+    cmd: &mut portable_pty::CommandBuilder,
+    paired: &portable_pty::CommandBuilder,
+) -> io::Result<()> {
+    let argv = cmd.get_argv_mut();
+    let other = paired.get_argv();
+    if argv.len() != SCRIPT + 2 || other.len() != SCRIPT + 1 || argv[..SCRIPT] != other[..SCRIPT] {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    argv[SCRIPT] = other[SCRIPT].clone();
+    Ok(())
+}
+
+/// Run only help in a separate instance of the same restricted worker. Even a
+/// project-local codex.exe must never be probed with the desktop token.
+pub(super) fn supports_codex_pair(cmd: &portable_pty::CommandBuilder, binary: &Path) -> bool {
+    use crate::platform::{launcher::ps_quote, paths::normalize_external_path};
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let argv = cmd.get_argv();
+    if argv.len() != SCRIPT + 2 || argv[1] != WORKER || !Path::new(&argv[0]).is_absolute() {
+        return false;
+    }
+    let exe = normalize_external_path(binary);
+    let Some(exe) = exe.to_str() else {
+        return false;
+    };
+    let probe = format!(
+        r#"
+$ErrorActionPreference='Stop'
+$exe={exe}
+function Test-Options($lines, $required) {{
+    foreach ($flag in $required) {{
+        if (!($lines -cmatch ('^\s*(?:-\S,\s*)?' + $flag + '(?:\s|=|$)'))) {{return $false}}
+    }}
+    return $true
+}}
+$client = @(& $exe --help)
+if ($LASTEXITCODE -ne 0 -or !(Test-Options $client @('--remote','--remote-auth-token-env'))) {{exit 1}}
+$server = @(& $exe app-server --help)
+if ($LASTEXITCODE -ne 0 -or !(Test-Options $server @('--listen','--ws-auth','--ws-token-sha256'))) {{exit 1}}
+exit 83
+"#,
+        exe = ps_quote(exe)
+    );
+    let script = base64::engine::general_purpose::STANDARD.encode(
+        probe
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let mut worker = Command::new(&argv[0]);
+    worker
+        .args(&argv[1..SCRIPT])
+        .arg(script)
+        .arg(&argv[SCRIPT + 1])
+        .creation_flags(CREATE_NO_WINDOW)
+        .current_dir(Path::new(&argv[0]).parent().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear();
+    for key in [
+        "SystemRoot",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+        "NOENDING_HOME",
+        ACCESS_CHECKS,
+    ] {
+        if let Some(value) = cmd.get_env(key) {
+            worker.env(key, value);
+        }
+    }
+    let Ok(mut child) = worker.spawn() else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code() == Some(83),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 #[track_caller]
 fn check(success: i32) -> io::Result<()> {
     if success == 0 {

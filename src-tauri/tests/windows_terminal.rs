@@ -1010,3 +1010,104 @@ trust_level="trusted"
         .iter()
         .any(|v| v["role"] == "user" && v.to_string().contains("【来信提醒】")));
 }
+
+#[test]
+#[ignore = "requires PSEC and rustc to build the project-local legacy CLI fixture"]
+fn restricted_legacy_codex_probes_before_the_only_original_launch() {
+    let temp = physical_tempdir();
+    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
+    let cwd = temp.path().join("old cli");
+    fs::create_dir(&cwd).unwrap();
+    support::register_directory(&db, &home, &cwd);
+    fs::create_dir(temp.path().join(".codex")).unwrap();
+    let program = cwd.join("codex.exe");
+    let source = cwd.join("fixture.rs");
+    fs::write(
+        &source,
+        r#"
+use std::{env, fs, io::Write};
+fn main() {
+    let path = env::current_exe().unwrap();
+    let cwd = path.parent().unwrap();
+    let mut log = fs::OpenOptions::new().append(true).create(true).open(cwd.join("calls")).unwrap();
+    let args: Vec<_> = env::args().skip(1).collect();
+    assert!(env::var_os("NOENDING_WAKE_TOKEN").is_none());
+    assert!(fs::read(cwd.parent().unwrap().join("home/private")).is_err());
+    if args == ["--help"] {
+        writeln!(log,"client").unwrap();
+        println!("--remote <URL>");
+        if cwd.join("new-client").exists() { println!("--remote-auth-token-env <ENV>"); }
+    } else if args == ["app-server","--help"] {
+        writeln!(log,"server").unwrap();
+        println!("--listen <URL>\n--ws-auth-legacy <METHOD>\n--ws-token-sha256 <HASH>");
+        if cwd.join("new-server").exists() { println!("--ws-auth <METHOD>"); }
+    } else if args.iter().any(|s| s == "app-server") {
+        writeln!(log,"failed server").unwrap();
+        std::process::exit(1);
+    } else {
+        assert!(!args.iter().any(|s| s == "--remote" || s == "app-server"));
+        assert!(args.ends_with(&["--".into(), "one prompt".into()]));
+        writeln!(log,"original").unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert!(std::process::Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&program)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(temp.path().join("home/private"), "private").unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
+    let fence = HomeFence::new(&temp).unwrap();
+    let target = EmbeddedTarget {
+        registry: &registry,
+        agent: AgentTool::Codex,
+        session_id: None,
+        root_native_session_id: None,
+        require_cwd: true,
+        launch_agent_id: None,
+        user_initiated: true,
+    };
+    let cmd = AgentToolCommand {
+        program: program.to_str().unwrap().into(),
+        args: vec![
+            "--dangerously-bypass-approvals-and-sandbox".into(),
+            "--".into(),
+            "one prompt".into(),
+        ],
+        cwd: Some(cwd.clone()),
+    };
+    // Once the event route has been chosen, server failure must not replay
+    // the prompt through an ordinary launch.
+    for (marker, expected) in [
+        ("old-client", "client\noriginal\n"),
+        ("new-client", "client\nserver\noriginal\n"),
+        ("new-server", "client\nserver\nfailed server\n"),
+    ] {
+        fs::write(cwd.join(marker), []).unwrap();
+        fs::write(cwd.join("calls"), []).unwrap();
+        let id = fence
+            .launch_native(
+                &cmd,
+                Path::new(env!("CARGO_BIN_EXE_ne")),
+                &host,
+                &target,
+                &registry,
+            )
+            .unwrap()
+            .terminal_id
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while registry.attach(&id).unwrap().summary.live {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(fs::read_to_string(cwd.join("calls")).unwrap(), expected);
+    }
+}
