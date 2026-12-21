@@ -82,6 +82,10 @@ pub(in crate::terminal) fn apply(
         "role-templates",
     ] {
         let path = root.join(name);
+        // The pinned vault above already covers the exact legacy destination.
+        if name == "teams" && crate::workspace::vault::windows::legacy_teams_alias(root)? {
+            continue;
+        }
         if !path.try_exists()? {
             continue;
         }
@@ -107,6 +111,37 @@ pub(in crate::terminal) fn apply(
         }
     }
     Ok(())
+}
+
+#[test]
+fn fence_accepts_only_the_managed_legacy_teams_junction() {
+    for (dest, ready, allowed) in [
+        ("vault/teams", true, true),
+        ("vault/teams", false, false),
+        ("vault/other", true, false),
+        ("outside", true, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("home");
+        let target = if dest == "outside" {
+            temp.path().join(dest)
+        } else {
+            root.join(dest)
+        };
+        fs::create_dir_all(root.join("vault/teams")).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        if ready {
+            fs::write(root.join("vault/.noending-v1"), []).unwrap();
+        }
+        junction::create(&target, root.join("teams")).unwrap();
+        let mut lease = Lease::new().unwrap();
+        let result = apply(&mut lease, &root, None);
+        if allowed {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -471,7 +471,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
 }
 
 #[test]
-#[ignore = "requires Git Bash and NOENDING_TEST_PI pointing to a Pi CLI with offline RPC"]
+#[ignore = "requires NOENDING_TEST_PI pointing to a Pi CLI with offline RPC"]
 fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
     use noending_lib::{
         adapters::{adapter_for, ExecOptions},
@@ -520,6 +520,26 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
                 .build_new_command(&installed, &opts, Some(&cwd))
                 .unwrap()
         };
+        // Probe from Pi's actual child process without requiring Git Bash
+        // to create MSYS kernel objects inside the restricted container.
+        let probe = cwd.join("identity-probe.mjs");
+        fs::write(
+            &probe,
+            format!(
+                r#"import {{ execFileSync }} from "node:child_process";
+                import {{ writeFileSync }} from "node:fs";
+                export default function (pi) {{
+                    pi.registerCommand("ne-identity", {{handler: async () => {{
+                        const result = execFileSync({}, ["session", "identity"], {{timeout: 5000}});
+                        writeFileSync("identity.json", result);
+                    }}}});
+                }}"#,
+                serde_json::to_string(worker).unwrap()
+            ),
+        )
+        .unwrap();
+        tool.args
+            .extend(["--extension".into(), probe.display().to_string()]);
         tool.args.extend(
             [
                 "--offline",
@@ -613,13 +633,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
                 if resume {
                     take_over(&registry, &db, &id);
                 }
-                let ne = worker
-                    .to_str()
-                    .unwrap()
-                    .replace('\\', "/")
-                    .replace('\'', "'\\''");
-                let command = format!("'{ne}' session identity > identity.json");
-                let request = serde_json::json!({"type":"bash","command":command});
+                let request = serde_json::json!({"type":"prompt","message":"/ne-identity"});
                 registry.write(&id, &format!("{request}\r")).unwrap();
                 requested = true;
             }
@@ -704,6 +718,14 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     let ordinary = tmp.path().join("ordinary");
     fs::create_dir(&ordinary).unwrap();
     let workspace = support::register_directory(&db, &home, &ordinary);
+    // The child reads an attached directory in this synthetic ordinary project.
+    let extra = support::register_directory(&db, &home, external.path());
+    db.write()
+        .execute(
+            "UPDATE workspace_paths SET project_id=? WHERE id=?",
+            rusqlite::params![workspace.project_id, extra.id],
+        )
+        .unwrap();
     for (session, workspace, cwd) in [
         ("owner", &member, &owner),
         ("guest", &workspace.id, &ordinary),
