@@ -15,7 +15,7 @@
 
 `service_status` 看 `state,build_id,instance_id`。关窗后 `running` 仍在运行。内嵌只查状态。外部可用无参 `service_start` 静默启动或复用，`service_stop` 关窗停服，`service_restart` 重启运行中的后台并保留窗口状态。
 
-停止和重启会结束空闲终端，先核对工作、草稿及 `terminals,busy_reason`。`service_busy` 保留现场，不强退。超时或切换中重查状态。无需请求号，不授予业务权限。
+停止、重启和升级会结束内嵌终端。先核对 `busy_reason`。正在处理、启动或写入会阻止操作。等待输入、状态未知、草稿和排队消息不阻止操作，未提交内容可能丢失。`service_busy` 保留现场，不强退。超时或切换中重查状态。无需请求号，不授予业务权限。
 
 ## 业务查询与回执
 

@@ -64,9 +64,8 @@ impl NotificationState {
         false
     }
 
-    pub(super) fn can_stop(&self) -> bool {
-        // PTY input marks a possible draft, not work in progress. Keep the
-        // marker for takeover and message safety, but not for shutdown.
+    #[cfg(target_os = "macos")]
+    fn delivery_queue_clear(&self) -> bool {
         !self.writing && !self.manual_check && self.pending.is_empty() && self.queued_inputs == 0
     }
     pub(super) fn turn_started(&mut self) {
@@ -179,7 +178,7 @@ impl ReminderKind<'_> {
             && self.matches_work(r)
             && self.input_available(&r.notification)
             && r.notification.input_revision == 0
-            && r.notification.can_stop()
+            && r.notification.delivery_queue_clear()
     }
 
     fn input_available(self, state: &NotificationState) -> bool {

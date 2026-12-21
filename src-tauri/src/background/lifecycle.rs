@@ -96,7 +96,7 @@ impl Lifecycle {
 }
 
 pub(super) fn terminal_busy(count: usize) -> String {
-    format!("还有 {count} 个内嵌终端未确认空闲。请等待会话结束当前工作，或检查待确认操作和输入。")
+    format!("还有 {count} 个内嵌终端正在处理任务或写入消息，请稍后重试。")
 }
 
 pub(crate) struct TerminalPermit(Arc<Lifecycle>);

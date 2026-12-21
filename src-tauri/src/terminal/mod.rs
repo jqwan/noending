@@ -342,13 +342,10 @@ impl TerminalRegistry {
             let terminal = record.lock().map_err(|_| unavailable())?;
             if terminal.summary.live {
                 live.insert(id.clone());
-                let summary = &terminal.summary;
-                if summary.session_id.is_none()
-                    || !matches!(
-                        summary.activity.state,
-                        activity::ActivityState::Idle | activity::ActivityState::Completed
-                    )
-                    || !terminal.notification.can_stop()
+                // Service changes guard actual work and in-flight writes.
+                // Readiness for the next message is a separate decision.
+                if terminal.summary.activity.state == activity::ActivityState::Working
+                    || terminal.notification.writing
                 {
                     busy += 1;
                 }
@@ -3605,7 +3602,7 @@ mod tests {
     }
 
     #[test]
-    fn only_bound_idle_terminals_without_pending_delivery_can_stop() {
+    fn only_processing_and_in_flight_writes_block_service_changes() {
         use activity::{ActivitySignal, ActivityState::*};
         let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Codex);
         let counts = || {
@@ -3625,17 +3622,23 @@ mod tests {
         let peer = identity_terminal(&registry, AgentTool::Codex, None, None);
         assert_eq!(
             registry.terminal_snapshot().unwrap(),
-            (BTreeSet::from([id.clone(), peer.clone()]), 1)
+            (BTreeSet::from([id.clone(), peer.clone()]), 0)
         );
         registry.close(&peer).unwrap();
         assert_eq!(
             registry.terminal_snapshot().unwrap().0,
             BTreeSet::from([id.clone()])
         );
+        let record = registry.records.lock().unwrap()[&id].clone();
+        record.lock().unwrap().notification.writing = true;
+        assert_eq!(counts(), (1, 1));
+        record.lock().unwrap().notification.writing = false;
+        registry.request_reminder(&id).unwrap();
+        assert_eq!(counts(), (1, 0));
         notify(Working, "1");
         assert_eq!(counts(), (1, 1));
         notify(Waiting, "1");
-        assert_eq!(counts(), (1, 1));
+        assert_eq!(counts(), (1, 0));
         notify(Completed, "1");
         assert_eq!(counts(), (1, 0));
         let identity = registry.notification_state(&id).unwrap().identity_revision;
@@ -3650,10 +3653,12 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(counts(), (1, 1));
+        // A queued message is not a running turn. Starting work blocks again.
+        assert_eq!(counts(), (1, 0));
         notify(Working, "2");
-        notify(Completed, "2");
         assert_eq!(counts(), (1, 1));
+        notify(Completed, "2");
+        assert_eq!(counts(), (1, 0));
         notify(Working, "3");
         notify(Completed, "3");
         assert_eq!(counts(), (1, 0));
@@ -3671,9 +3676,12 @@ mod tests {
         notify(Working, "4");
         assert_eq!(counts(), (1, 1));
         notify(Waiting, "4");
-        assert_eq!(counts(), (1, 1));
-        notify(Completed, "4");
         assert_eq!(counts(), (1, 0));
+        for state in [Failed, Interrupted, Unknown, Idle, Completed] {
+            notify(state, "4");
+            assert_eq!(record.lock().unwrap().summary.activity.state, state);
+            assert_eq!(counts(), (1, 0));
+        }
         registry.close(&id).unwrap();
         assert_eq!(counts(), (0, 0));
     }
@@ -3954,6 +3962,8 @@ mod tests {
                 .notification
                 .startup_releases_mail(chunk)
         };
+        // An undelivered reminder remains queued but does not block service changes.
+        assert_eq!(registry.terminal_snapshot().unwrap().1, 0);
         assert!(release(b"04h\x1b[?25h"));
         assert!(!release(b"\x1b[?2004h"));
         // Mail read elsewhere before the retry must not start a new turn.

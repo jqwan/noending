@@ -62,7 +62,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 按需通信 | `mailbox_peers`、`mailbox_reply` |
 | 仅内嵌等本地入口 | `mailbox_wait` |
 
-四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。停止或重启前，确认没有正在进行的工作和未提交的草稿。停止和重启会结束空闲的内嵌终端。无法确认全部空闲时返回 `service_busy`。受管外部会话发起需要身份的请求时可立即唤醒后台。MCP 协议的 `tools/list` 和查状态不会唤醒后台。`workspace_tools` 查询实时目录时要核验身份，可能唤醒后台。详见[后台运行](background.md)。
+四个后台工具均无需参数。外部会话可在身份核验前管理本机后台，内嵌终端只提供 `service_status`。管理进程不会获得其他操作权限。停止或重启前，确认没有正在进行的工作和未提交的草稿。停止和重启会结束内嵌终端。会话正在处理或终端正在启动、写入消息时返回 `service_busy`。等待输入、状态未知、草稿和排队消息不阻止操作。受管外部会话发起需要身份的请求时可立即唤醒后台。MCP 协议的 `tools/list` 和查状态不会唤醒后台。`workspace_tools` 查询实时目录时要核验身份，可能唤醒后台。详见[后台运行](background.md)。
 
 不提供任意原始终端按键、页面跳转、技能管理、永久删除或直接执行 SQL 的工具。内部摘要提取使用的 `extraction inputs/read/search/submit` 仍是受限的 CLI 通道，不通过这个通用 MCP 暴露。
 
