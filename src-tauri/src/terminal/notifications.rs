@@ -1104,7 +1104,7 @@ impl TerminalRegistry {
             };
             #[cfg(any(target_os = "macos", windows))]
             if native {
-                deferred = !route.submit(prompt, &record, &summary)?;
+                deferred = !route.submit(prompt, &record, &summary, self.app.as_ref())?;
                 self.emit_activity();
                 return Ok(());
             }

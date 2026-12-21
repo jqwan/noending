@@ -163,6 +163,20 @@ impl Turn {
         }
         Ready(Box::new(client))
     }
+    /// After prepare rechecked the loaded, idle thread, confirm the most
+    /// recent turn without fetching its messages. Idle alone is insufficient.
+    pub(crate) fn completed(mut self, turn_id: &str) -> bool {
+        self.rpc(
+            3,
+            "thread/turns/list",
+            json!({"threadId": self.thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}),
+        )
+        .is_ok_and(|page| {
+            let latest = &page["data"][0];
+            latest["id"] == turn_id && latest["status"] == "completed"
+        })
+    }
+
     // Past this boundary even a timeout can mean the turn already ran.
     pub(crate) fn submit(mut self, text: &str) -> Result<String> {
         let result = self
@@ -199,7 +213,7 @@ mod tests {
         let source = home.join("session.jsonl");
         let server = std::thread::scope(|scope| {
             let worker=scope.spawn(||{
-                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack"]{
+                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack","other","unfinished","finished"]{
                     let start=Instant::now();
                     let stream=loop{
                         if let Ok((s,_))=listener.accept(){break s}
@@ -220,6 +234,14 @@ mod tests {
                     let path=if case=="wrong-path"{&link}else{&source};
                     let status=match case{"notLoaded"|"active"=>case,_=>"idle"};
                     ws.send(Message::text(json!({"id":2,"result":{"thread":{"id":id,"path":path,"status":{"type":status}}}}).to_string())).unwrap();
+                    if matches!(case,"other"|"unfinished"|"finished") {
+                        let request=read(&mut ws);
+                        assert_eq!(request["method"],"thread/turns/list");
+                        assert_eq!(request["params"],json!({"threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}));
+                        let id = if case=="other" {"stale"} else {"start"};
+                        let status = if case=="unfinished" {"inProgress"} else {"completed"};
+                        ws.send(Message::text(json!({"id":3,"result":{"data":[{"id":id,"status":status}]}}).to_string())).unwrap();
+                    }
                     if matches!(case,"idle"|"lost-ack"){
                         let request=read(&mut ws);
                         assert_eq!(request["method"],"turn/start");
@@ -246,6 +268,12 @@ mod tests {
                 panic!()
             };
             assert!(lost.submit("【心跳】").is_err());
+            for expected in [false, false, true] {
+                let Destination::Ready(client) = get() else {
+                    panic!()
+                };
+                assert_eq!(client.completed("start"), expected);
+            }
             worker.join()
         });
         server.unwrap();
