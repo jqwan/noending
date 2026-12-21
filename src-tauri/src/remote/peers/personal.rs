@@ -64,6 +64,24 @@ pub(in crate::remote) fn prune(home: &NoEndingHome, devices: &[Device]) -> CliRe
         Ok(())
     })
 }
+// A device block removes the channel. A replacement grant must not
+// authorize an earlier receipt, even if the session ID has not changed.
+pub(super) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
+    exists(home)
+        && channels(home, false, |all| {
+            Ok(all.iter().any(|(grant, channel)| {
+                let link = &channel.link;
+                link.last_seen > 0
+                    && link
+                        .shared
+                        .get(session)
+                        .is_some_and(|share| &share.generation == grant)
+                    && link.permits_wake(session, id)
+            }))
+        })
+        .unwrap_or(false)
+}
+
 pub(super) fn pause(home: &NoEndingHome) {
     if exists(home) {
         let _ = channels(home, true, |all| {
@@ -680,6 +698,67 @@ mod tests {
         assert_eq!(b.read()["sender_authority"]["kind"], "remote_user");
         assert!(!a.home.runtime_dir.join("remote/peers.json").is_file());
     }
+    #[test]
+    fn personal_wake_requires_a_new_unread_local_receipt_and_current_grant() {
+        use crate::terminal::notifications::allows_cold_wake;
+        let a = Site::new("alpha");
+        let b = Site::new("beta");
+        a.pull(&b);
+        b.pull(&a);
+        let address = a.routes()["contacts"][0]["address"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sent = a.send(&address, false).unwrap();
+        assert!(b.pull(&a));
+        assert!(!b.pull(&a));
+        let id = b.read()["id"].as_str().unwrap().to_owned();
+        let wake = |id: &String| {
+            allows_cold_wake(&b.db, Some(&b.home), &b.session, std::slice::from_ref(id))
+        };
+        assert!(wake(&id));
+        assert!(!super::super::can_wake(&b.home, &a.session, &id));
+        assert!(!super::super::can_wake(
+            &b.home,
+            &b.session,
+            sent["message_id"].as_str().unwrap()
+        ));
+        // A pre-upgrade receipt must not be re-enabled by a fresh delivery.
+        channels(&b.home, true, |all| {
+            all.get_mut(&b.device.id)
+                .unwrap()
+                .link
+                .received
+                .last_mut()
+                .unwrap()
+                .wake = false;
+            Ok(())
+        })
+        .unwrap();
+        a.pull(&b);
+        a.send(&address, true).unwrap();
+        assert!(b.pull(&a));
+        let next = b.read()["id"].as_str().unwrap().to_owned();
+        assert_ne!(id, next);
+        assert!(!wake(&id));
+        assert!(wake(&next));
+        b.db.mailbox_mark(&b.session, &next, 1, true).unwrap();
+        assert!(!wake(&next));
+        a.pull(&b);
+        a.send(&address, false).unwrap();
+        assert!(b.pull(&a));
+        let last = b.read()["id"].as_str().unwrap().to_owned();
+        assert!(wake(&last));
+        pause(&b.home);
+        assert!(!wake(&last));
+        assert!(!b.pull(&a));
+        assert!(wake(&last));
+        let mut blocked = b.device.clone();
+        blocked.access = Access::Blocked;
+        prune(&b.home, &[blocked]).unwrap();
+        assert!(!wake(&last));
+    }
+
     #[test]
     fn grant_change_discards_old_routes_and_pending_letters_even_for_an_unchanged_directory() {
         let a = Site::new("alpha");

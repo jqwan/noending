@@ -192,7 +192,7 @@ export default function RemoteSettings({ client }: { client: RemoteSettingsApi }
           <input className="setting-switch" type="checkbox" checked={state.auto_connect}
             disabled={busy || !state.enabled || !state.account} onChange={event => change(event.currentTarget.checked)} />
         </label>
-        <p className="remote-access-hint">同账号设备可直连。两台电脑互相授权后，可用会话会自动出现在对方的信箱联系人中。其他账号需你确认。获准设备可查看工作区、接续会话和发消息。</p>
+        <p className="remote-access-hint">获准设备可查看工作区、接续会话和发消息。其他账号需你确认。同账号电脑互相授权后会共享信箱联系人，来信可唤醒会话并产生模型用量。</p>
         <div className="remote-devices-heading"><h4>设备访问 <span className="muted">{state.devices.length}</span></h4>
           <button className="btn small" disabled={busy || !state.enabled || !state.access_url} onClick={() => setPanel("address")}>
             手机访问</button></div>

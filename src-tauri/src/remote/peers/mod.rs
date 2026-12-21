@@ -267,6 +267,18 @@ impl Store {
     }
 }
 impl Link {
+    fn permits_wake(&self, session: &str, local_id: &str) -> bool {
+        self.linked
+            && self.shared.get(session).is_some_and(|share| {
+                share.wake
+                    && self.received.iter().any(|receipt| {
+                        receipt.to == session
+                            && receipt.id.as_deref() == Some(local_id)
+                            && receipt.wake
+                            && receipt.generation == share.generation
+                    })
+            })
+    }
     fn online(&self) -> bool {
         (0..16).contains(&(stamp() - self.last_seen))
     }
@@ -564,21 +576,11 @@ fn queue(
 }
 
 pub(crate) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
-    store(home, false, |s| {
-        Ok(s.links.iter().any(|l| {
-            l.linked
-                && l.shared.get(session).is_some_and(|share| {
-                    share.wake
-                        && l.received.iter().any(|r| {
-                            r.to == session
-                                && r.id.as_deref() == Some(id)
-                                && r.wake
-                                && r.generation == share.generation
-                        })
-                })
-        }))
-    })
-    .unwrap_or(false)
+    personal::can_wake(home, session, id)
+        || store(home, false, |s| {
+            Ok(s.links.iter().any(|link| link.permits_wake(session, id)))
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Deserialize)]

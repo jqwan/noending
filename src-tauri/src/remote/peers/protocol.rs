@@ -329,9 +329,11 @@ impl Link {
                             generation: m.generation.clone(),
                             wake: false,
                         };
+                        // Only the receiving workspace can confer this grant.
+                        // A paired mailbox still uses its explicit per-session setting.
                         let personal = personal_grant.map(|id| Share {
                             generation: id.to_owned(),
-                            wake: false,
+                            wake: true,
                         });
                         if let Some(grant) = personal
                             .as_ref()
