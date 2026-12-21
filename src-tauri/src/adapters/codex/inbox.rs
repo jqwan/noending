@@ -535,7 +535,8 @@ exit /b 0
         const CHILD: &str = "NE_TEST_CODEX_MAIL_FIXTURE";
         let Some(folder) = std::env::var_os(CHILD) else {
             let temp = tempfile::tempdir().unwrap();
-            let root = temp.path().canonicalize().unwrap();
+            // Use a physical, non-verbatim CODEX_HOME for the Windows Node process.
+            let root = paths::normalize_external_path(&temp.path().canonicalize().unwrap());
             let case = "adapters::codex::inbox::tests::verified_writer_queues_only_the_notice_for_mail_and_full_text_for_schedules";
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", case, "--nocapture"])

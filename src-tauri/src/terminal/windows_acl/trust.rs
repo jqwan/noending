@@ -315,6 +315,12 @@ fn claude(roots: &Roots, dir: &str) -> Result<Option<tempfile::TempDir>> {
 mod tests {
     use super::*;
     use AgentTool::*;
+    // Match a native tool's long path even when TEMP uses an 8.3 profile alias.
+    fn physical_tempdir() -> tempfile::TempDir {
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        tempfile::tempdir_in(crate::platform::paths::normalize_external_path(&parent)).unwrap()
+    }
+
     fn shared(roots: &Roots, cwd: &Path, agent: AgentTool) -> Option<bool> {
         let db = crate::storage::Db::open(&roots.home.join("test.sqlite")).unwrap();
         Some(
@@ -342,7 +348,7 @@ mod tests {
     }
     #[test]
     fn only_explicit_same_directory_choices_cross_tool_boundaries() {
-        let t = tempfile::tempdir().unwrap();
+        let t = physical_tempdir();
         let r = roots(t.path());
         let cwd = t.path().join("项目 with spaces");
         fs::create_dir_all(cwd.join("child")).unwrap();
@@ -434,7 +440,7 @@ mod tests {
 
     #[test]
     fn removed_and_stale_choices_do_not_transfer() {
-        let t = tempfile::tempdir().unwrap();
+        let t = physical_tempdir();
         let r = roots(t.path());
         let cwd = t.path().join("fixture");
         fs::create_dir(&cwd).unwrap();
@@ -464,7 +470,7 @@ mod tests {
 
     #[test]
     fn claude_home_entry_does_not_block_a_separate_project() {
-        let t = tempfile::tempdir().unwrap();
+        let t = physical_tempdir();
         let r = roots(t.path());
         let dir = t.path().join("workspace");
         fs::create_dir(&dir).unwrap();
@@ -487,7 +493,7 @@ mod tests {
 
     #[test]
     fn refusal_or_broken_preferences_prevent_override() {
-        let t = tempfile::tempdir().unwrap();
+        let t = physical_tempdir();
         let r = roots(t.path());
         let dir = t.path().join("target");
         fs::create_dir(&dir).unwrap();

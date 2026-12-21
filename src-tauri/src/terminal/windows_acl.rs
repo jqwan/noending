@@ -448,6 +448,11 @@ impl Boundary {
 }
 
 impl<'a> HomeFence<'a> {
+    /// Is the required filesystem isolation available on this test host?
+    pub fn supports_file_isolation() -> bool {
+        super::windows_token::container::supported()
+    }
+
     pub fn new(root: &'a tempfile::TempDir) -> Result<Self> {
         let home = NoEndingHome::new(
             root.path()

@@ -132,9 +132,24 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
             .into(),
         cwd: Some(cwd.clone()),
     };
-    let result = fence
-        .launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target)
-        .unwrap();
+    let launch = fence.launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target);
+    // Server runners may lack PSEC. They must refuse launch altogether.
+    if !HomeFence::supports_file_isolation() {
+        let Err(err) = launch else {
+            panic!("terminal launched without filesystem isolation");
+        };
+        assert_eq!(
+            err.to_string(),
+            "此 Windows 版本缺少按项目限制文件访问所需的 PSEC，无法安全启动内嵌终端。"
+        );
+        assert!(registry.for_session("chief").is_none());
+        assert!(!cwd.join("verified").exists());
+        for file in controls {
+            assert_eq!(fs::read(file).unwrap(), b"control");
+        }
+        return;
+    }
+    let result = launch.unwrap();
     let id = result.terminal_id.unwrap();
     let start = Instant::now();
     loop {
