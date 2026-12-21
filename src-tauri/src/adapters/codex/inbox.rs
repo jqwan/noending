@@ -703,7 +703,11 @@ exit /b 0
             fs::create_dir_all(js.parent().unwrap()).unwrap();
             fs::write(
                 &js,
-                "require('fs').writeFileSync('arguments',JSON.stringify(process.argv.slice(2)))",
+                r#"if (process.argv[2] === '--help') {
+  console.log('queue message');
+} else {
+  require('fs').writeFileSync('arguments', JSON.stringify(process.argv.slice(2)));
+}"#,
             )
             .unwrap();
             fs::write(
@@ -713,7 +717,24 @@ if "%~1"=="--help" (echo queue message&exit /b 0)
 "%_prog%" "%dp0%\node_modules\@openai\codex\bin\codex.js" %*"#,
             )
             .unwrap();
+            // Check the actual Node entry independently of the batch shim.
+            // Cold runtime startup on a hosted runner must not consume the
+            // queue submission deadline. Never retry a submitted message.
+            let (node, script) = exec_resolver::npm_entry(&root.join("codex.cmd")).unwrap();
+            let probe = exec_runner::run(
+                &node,
+                &[script.to_str().unwrap(), "--help"],
+                Some(&tool),
+                30,
+            )
+            .unwrap();
+            assert!(
+                probe.success && probe.stdout.trim() == "queue message",
+                "npm fixture failed to start via {node:?}: {probe:?}"
+            );
+            assert!(!log.exists());
             assert_eq!(schedule(text), Some(true));
+            assert_eq!(reserved.get(), 1);
             assert_eq!(
                 serde_json::from_slice::<Vec<String>>(&fs::read(&log).unwrap()).unwrap(),
                 ["queue", "--thread", &id, "--message", text]
