@@ -69,6 +69,22 @@ pub(super) fn alias(root: &Path, old: &str, name: &str) -> bool {
         && link.canonicalize().is_ok_and(|actual| actual == dest)
 }
 
+// Older installations published this junction. Recognize it only for the
+// terminal fence. Never create it or include it in new vault migrations.
+pub(crate) fn legacy_teams_alias(root: &Path) -> io::Result<bool> {
+    let path = root.join("teams");
+    let Some(info) = meta(&path)? else {
+        return Ok(false);
+    };
+    if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(false);
+    }
+    if junction::exists(&path)? && alias(root, "teams", "teams") {
+        return Ok(true);
+    }
+    Err(io::ErrorKind::InvalidInput.into())
+}
+
 // Validate before taking a shared lock as well, so opening the lock itself
 // cannot follow an unexpected junction out of the Home.
 pub(crate) fn check_lock(root: &Path) -> Result<()> {
