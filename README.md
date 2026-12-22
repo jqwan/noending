@@ -125,6 +125,8 @@ done
 
 ## CLI、MCP 与内置技能
 
+在「运行工具」或「插件包」中打开 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件)，可以按工具检查和修复 Skill、MCP、Hook 和 CLI 接入，启停选择随工作区保留。
+
 通过 CLI 或 MCP，已核验的普通项目会话可以查阅本项目关联的任务，按指令维护共享文档并回信。负责会话管理任务、调度和验收。`ne` 与 `noending` 使用同一套命令。NoEnding 的桌面端核验普通会话和智能体档案会话的身份。内嵌终端的启动与查信提醒由桌面端负责。支持的应用默认开启[桌面会话授权](docs/guides/mcp.md#桌面会话授权)，可在运行工具详情页查看接入状态。macOS 和 Windows 的[系统终端会话](docs/guides/mcp.md#macos-和-windows-系统终端中的会话)也可通过受管 MCP 核验身份。
 
 内置的 `noending` 技能按需提供产品帮助、会话核验、记忆检索、任务协作、信箱和摘要提取指引。可用它[排查后台状态](src-tauri/skills/noending/references/service.md#后台管理)，或核对[会话权限](src-tauri/skills/noending/references/identity.md#会话权限)。

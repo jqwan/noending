@@ -1,3 +1,4 @@
+import OfficialPlugin, { isOfficial } from "./OfficialPlugin";
 import { DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import "./packages.css";
 import Notice from "../../components/Notice";
@@ -50,21 +51,26 @@ export default function AgentToolPackagesSection({ agent, navigate }: {
   const configurable = (entry: PackageEntry) =>
     entry.capabilities.toggle && entry.scopes.some(scope => scope.scope === "user");
 
-  return <DetailSection sectionId="packages" label="插件包" className="agent-packages detail-async-list" title={<>
+  const official = packages?.find(isOfficial);
+  const others = packages?.filter(entry => !isOfficial(entry)) ?? null;
+  return <>
+    {official && <OfficialPlugin key={official.id} entry={official} onChange={refresh}
+      onOpen={() => navigate(packageDetailRoute(official))} />}
+    <DetailSection sectionId="packages" label="插件包" className="agent-packages detail-async-list" title={<>
       <Icon name="puzzle" />
-      <span>插件包{packages !== null ? `（${packages.length}）` : ""}</span>
+      <span>{official ? "其他插件包" : "插件包"}{others !== null ? `（${others.length}）` : ""}</span>
     </>} status={<>
       {error && <Notice role="alert" >{error}</Notice>}
     </>}>
 
 
-    {packages === null ? (
+    {others === null ? (
       !error && <DetailLoading>正在读取插件包…</DetailLoading>
-    ) : packages.length === 0 ? (
-      <p className="muted small">{AGENT_TOOL_LABELS[agent]} 未安装任何插件包。安装与导入请前往插件包看板。</p>
+    ) : others.length === 0 ? (
+      <p className="muted small">{AGENT_TOOL_LABELS[agent]} 暂无其他插件包。安装与导入请前往插件包看板。</p>
     ) : (
       <DetailList label="插件包列表">
-        {packages.map(entry => (
+        {others.map(entry => (
           <DetailListRow key={entry.id} icon={<Icon name="puzzle" />}
             title={entry.name} titleHint={entry.description || entry.name}
             onOpen={() => navigate(packageDetailRoute(entry))}
@@ -81,5 +87,5 @@ export default function AgentToolPackagesSection({ agent, navigate }: {
         ))}
       </DetailList>
     )}
-  </DetailSection>;
+  </DetailSection></>;
 }

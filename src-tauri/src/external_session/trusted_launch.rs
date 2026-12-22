@@ -557,7 +557,8 @@ fn configure_codex(
         .as_table_like_mut()
         .ok_or_else(invalid)?;
     let home_root = home.root_str();
-    let expected_args = ["mcp", "serve", "--home", home_root.as_str()];
+    let expected_args =
+        crate::packages::official::mcp_args(crate::domain::AgentTool::Codex, &home_root);
     let cli_path = cli.to_string_lossy();
     if fresh {
         server.insert("command", value(cli_path.as_ref()));

@@ -166,10 +166,10 @@ pub fn run() {
                 if let Err(error) = cli::executable()
                     .map_err(|error| error::other(error.to_string()))
                     .and_then(|executable| {
-                        skills::prepare_noending_skill(&state.db, &home, &executable)
+                        packages::official::prepare(&state.db, &home, &executable)
                     })
                 {
-                    eprintln!("[noending] NoEnding skill unavailable: {error}");
+                    eprintln!("[noending] NoEnding plugin unavailable: {error}");
                 }
                 if let Err(error) = agent::prepare_preset_agent_templates(&home) {
                     eprintln!("[noending] could not prepare preset agent templates: {error}");
@@ -263,6 +263,7 @@ pub fn run() {
             commands::packages::install_local_marketplace,
             commands::packages::uninstall_package,
             commands::packages::enable_package,
+            commands::packages::repair_official_package,
             commands::packages::disable_package,
             // Projects derive membership from paths; lifecycle is user managed.
             commands::project::list_projects,

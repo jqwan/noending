@@ -288,6 +288,21 @@ pub(crate) fn shell_quote(path: &Path) -> String {
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn workspace_entry_current(
+    directory: &Path,
+    home: &Path,
+    exe: &Path,
+) -> crate::error::Result<bool> {
+    let status = installation::run_for_home(directory, "status", Some(home), Some(exe))
+        .map_err(|e| crate::error::other(e.message))?;
+    Ok(status["commands"].as_array().is_some_and(|rows| {
+        rows.len() == 2
+            && rows
+                .iter()
+                .all(|r| r["matches_current"] == true && r["executable"] == true)
+    }))
+}
+
 /// Managed private entry tied to this Home, without changing PATH.
 pub fn install_workspace_entry(
     directory: &std::path::Path,

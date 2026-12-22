@@ -29,3 +29,7 @@
 .package-card .ws-card-title > span[role="img"],
 .package-list-title > span[role="img"] { display: inline-flex; align-items: center; }
 .package-pick-btn { white-space: nowrap; flex: none; }
+.official-plugin { display: grid; gap: var(--space-sm); min-width: 0; }
+.official-plugin .official-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
+.official-plugin .official-toolbar .link { margin-left: auto; }
+.official-plugin p { margin: 0; line-height: 1.6; }

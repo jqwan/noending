@@ -15,6 +15,9 @@ use std::sync::OnceLock;
 struct Lookup {
     /// Omit for a compact list. Supply an exact name for its argument schema.
     name: Option<String>,
+    /// Read an official Skill page on demand, e.g. index, task, workflow or mailbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guide: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -52,7 +55,7 @@ pub(super) fn entries() -> Vec<Spec> {
         }
     }
     vec![
-        Spec::new("workspace_tools","List on-demand tools, or pass name for its schema and read/write route. Available actions follow current session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
+        Spec::new("workspace_tools","List on-demand tools, pass name for its schema, or guide for a bundled NoEnding Skill page. Available actions follow current session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
         Spec::new("workspace_read","Run a read-only operation from workspace_tools.",false,true, |p:Invocation| wrap(Operation::Read(p))),
         Spec::new("workspace_write","Run an authorized change from workspace_tools. Keep request_id outside arguments.",true,true, |p:Invocation| wrap(Operation::Write(p))),
     ]
@@ -135,6 +138,15 @@ impl BridgeRequest {
         let mut call = match self.operation {
             Operation::Discover(lookup) => {
                 let mut data = json!({"connector_revision":self.connector_revision});
+                if let Some(page) = lookup.guide {
+                    if lookup.name.is_some() {
+                        return Err(CliError::new(
+                            "invalid_arguments",
+                            "name 和 guide 只能指定一项",
+                        ));
+                    }
+                    return crate::packages::official::guide(&page).map(Resolution::Catalog);
+                }
                 if let Some(name) = lookup.name {
                     data["tool"] = descriptor(find(&name)?, true);
                 } else {

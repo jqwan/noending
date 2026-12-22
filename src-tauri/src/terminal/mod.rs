@@ -204,6 +204,7 @@ struct TerminalRecord {
 }
 
 pub struct VerifiedTerminalAccess {
+    pub(crate) tool: AgentTool,
     pub(crate) pi_native_id: Option<String>,
     pub session_id: Option<String>,
     pub identity_revision: u64,
@@ -1071,6 +1072,7 @@ impl TerminalRegistry {
             return Err(denied());
         }
         let verified = VerifiedTerminalAccess {
+            tool: record.summary.agent,
             pi_native_id: if record.summary.agent == AgentTool::Pi {
                 record.root_native_session_id.clone()
             } else {

@@ -55,6 +55,8 @@ export const api = {
     invoke<import("./types").PackageDetail | null>("get_package_detail", { id }),
   previewImportPackage: (path: string) =>
     invoke<import("./types").PackageImportPreview>("preview_import_package", { path }),
+  repairOfficialPackage: (id: string, revision: string) =>
+    invoke<import("./types").PackageOperationResult>("repair_official_package", { id, revision }),
   uninstallPackage: (id: string) =>
     invoke<import("./types").PackageOperationResult>("uninstall_package", { id }),
   enablePackage: (id: string, revision: string) =>

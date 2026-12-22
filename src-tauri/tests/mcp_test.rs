@@ -191,6 +191,33 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         entry("workspace_write")["annotations"]["openWorldHint"],
         true
     );
+    let guide = manager.ok("workspace_tools", json!({"guide":"task"}));
+    assert!(guide["body"].as_str().unwrap().contains("task_assign"));
+    assert!(!guide["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "access"));
+    assert_eq!(
+        manager.call("workspace_tools", json!({"guide":"../access.json"}))["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        manager.call(
+            "workspace_tools",
+            json!({"guide":"task","name":"task_create"})
+        )["error"]["code"],
+        "invalid_arguments"
+    );
+    db.set_setting("plugins.noending.codex", "disabled")
+        .unwrap();
+    for name in ["workspace_tools", "mailbox_list"] {
+        assert_eq!(
+            manager.call(name, json!({}))["error"]["code"],
+            "plugin_disabled"
+        );
+    }
+    db.set_setting("plugins.noending.codex", "enabled").unwrap();
     let additional = manager.ok("workspace_tools", json!({}));
     {
         let deferred = additional["tools"].as_array().unwrap();

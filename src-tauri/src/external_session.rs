@@ -629,8 +629,29 @@ impl ExternalSessions {
         }
     }
 
+    pub(super) fn repair_plugin_transport(&self, host: ExternalHost) -> CliResult<()> {
+        if !crate::packages::official::enabled(&self.db, host.tool()) {
+            return Ok(());
+        }
+        // Do not provision a new desktop authorization during plugin repair.
+        let managed = mcp_config::managed_profile(&self.home, host)
+            || LaunchAuthorization::path(&self.home, host).is_file();
+        #[cfg(target_os = "macos")]
+        if native_desktop::external_cli::configured(host)
+            || (managed && native_desktop::available(host))
+        {
+            self.prepare_native_desktop(host)?;
+        }
+        #[cfg(windows)]
+        if managed {
+            self.prepare_connector(host, &Default::default())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn launch_status(&self, host: ExternalHost) -> CliResult<LaunchStatus> {
-        let saved = LaunchAuthorization::load(&self.home, host)?;
+        let mut saved = LaunchAuthorization::load(&self.home, host)?;
+        saved.enabled &= crate::packages::official::enabled(&self.db, host.tool());
         if host.uses_native_launch() {
             #[cfg(target_os = "macos")]
             return Ok(LaunchStatus {
@@ -695,7 +716,7 @@ impl ExternalSessions {
         use crate::platform::windows_desktop::{self, OpenResult};
         let guard = self.proofs.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = LaunchAuthorization::load(&self.home, host)?;
-        if !saved.enabled {
+        if !saved.enabled || !crate::packages::official::enabled(&self.db, host.tool()) {
             return Ok(OpenResult::Direct);
         }
         let paths = match host {
@@ -759,7 +780,7 @@ impl ExternalSessions {
     }
 
     pub(super) fn issue_launch_key(&self, host: ExternalHost) -> CliResult<Option<String>> {
-        if host.uses_native_launch() {
+        if host.uses_native_launch() || !crate::packages::official::enabled(&self.db, host.tool()) {
             return Ok(None);
         }
         let _proofs = self.proofs.lock().unwrap_or_else(|err| err.into_inner());
@@ -927,6 +948,10 @@ impl ExternalSessions {
             .into_iter()
             .chain([ExternalHost::QoderWindows])
         {
+            if !crate::packages::official::enabled(&self.db, host.tool()) {
+                complete = false;
+                continue;
+            }
             let cli = match host {
                 ExternalHost::Codex => {
                     resolve_executable("codex").is_some()
@@ -966,6 +991,10 @@ impl ExternalSessions {
         let mut complete = true;
         let batch = native_desktop::InstallBatch::default();
         for host in ExternalHost::NATIVE {
+            if !crate::packages::official::enabled(&self.db, host.tool()) {
+                complete = false;
+                continue;
+            }
             // System terminals and desktop applications share the tool’s managed MCP entry.
             let cli = native_desktop::external_cli::configured(host);
             if (cli
@@ -1096,6 +1125,7 @@ impl ExternalSessions {
         on_mailbox_sent: impl FnOnce(),
         control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) -> CliResult<Value> {
+        crate::packages::official::require_session(&self.db, &session)?;
         // Resolve only after verifying the original host call. The decoded operation
         // goes through the very same permissions and receipt path as a direct call.
         let command = match command {
@@ -1291,6 +1321,24 @@ mod tests {
             .unwrap()
             .id;
         db.mailbox_send(&agent_id, None, "old").unwrap();
+        db.set_setting("plugins.noending.codex", "disabled")
+            .unwrap();
+        let denied = sessions
+            .dispatch(
+                &home,
+                agent_id.clone(),
+                Command::TaskSpaceRead {
+                    name: "task_list".into(),
+                    args: json!({}),
+                },
+                None,
+                &mut false,
+                || unreachable!(),
+                &|_| unreachable!(),
+            )
+            .unwrap_err();
+        assert_eq!(denied.code, "plugin_disabled");
+        db.set_setting("plugins.noending.codex", "enabled").unwrap();
         registry.initialize_mailboxes(&db).unwrap();
         let call = |name: &str, command| {
             let mut hint = false;

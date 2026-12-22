@@ -1,7 +1,25 @@
 //! Tauri boundary for plugin package management. Discovery is an offline read
 //! of native registries; no command here launches an agent tool CLI except the
 //! agent tool-owned uninstall and the local-directory install.
-use crate::{domain, error::Result, packages, skills};
+use crate::{
+    domain,
+    error::{other, Result},
+    packages::{self, official},
+    session_control::DesktopHost,
+    skills,
+};
+use tauri::{AppHandle, Manager};
+fn context(
+    app: &AppHandle,
+) -> Result<(
+    std::sync::Arc<crate::storage::Db>,
+    crate::workspace::home::NoEndingHome,
+)> {
+    Ok((
+        app.state::<super::AppState>().db.clone(),
+        super::noending_home(app).ok_or_else(|| other("工作区尚未初始化"))?,
+    ))
+}
 
 fn inventory() -> Result<packages::PackageInventory> {
     let roots = skills::Roots::current()?;
@@ -9,13 +27,55 @@ fn inventory() -> Result<packages::PackageInventory> {
 }
 
 #[tauri::command]
-pub async fn list_packages() -> Result<packages::PackageInventory> {
-    super::run_on_blocking_worker(inventory).await?
+pub async fn list_packages(app: AppHandle) -> Result<packages::PackageInventory> {
+    super::run_on_blocking_worker(move || {
+        let (db, home) = context(&app)?;
+        let mut inv = inventory()?;
+        official::append(&db, &home, &mut inv)?;
+        Ok(inv)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub async fn get_package_detail(id: String) -> Result<Option<packages::PackageDetail>> {
-    super::run_on_blocking_worker(move || packages::detail(&inventory()?, &id)).await?
+pub async fn get_package_detail(
+    app: AppHandle,
+    id: String,
+) -> Result<Option<packages::PackageDetail>> {
+    super::run_on_blocking_worker(move || {
+        let Some(agent) = official::tool(&id) else {
+            return packages::detail(&inventory()?, &id);
+        };
+        let (db, home) = context(&app)?;
+        let exe = crate::cli::executable()?;
+        let mut entry = official::entry(&db, &home, agent, &exe)?;
+        let mut status = match official::inspect(&db, &home, agent, &exe) {
+            Ok(info) => info,
+            Err(e) => {
+                entry.error = Some(e.to_string());
+                return Ok(Some(packages::PackageDetail {
+                    entry,
+                    contents: Default::default(),
+                    root: None,
+                    official: None,
+                }));
+            }
+        };
+        if let Ok(auth) = app.state::<DesktopHost>().desktop_launch_status(agent) {
+            status.desktop = auth.supported;
+            status.connected = status.enabled && auth.connected;
+        }
+        if !status.current && entry.error.is_none() {
+            entry.error = Some("组件缺失或与当前应用不一致，请修复。".into())
+        }
+        Ok(Some(packages::PackageDetail {
+            root: entry.install_path.clone(),
+            entry,
+            official: Some(status),
+            contents: Default::default(),
+        }))
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -61,27 +121,61 @@ pub async fn uninstall_package(id: String) -> Result<packages::PackageOperationR
 
 #[tauri::command]
 pub async fn enable_package(
+    app: AppHandle,
     id: String,
     revision: String,
 ) -> Result<packages::PackageOperationResult> {
-    toggle_package(id, revision, true).await
+    change_package(app, id, revision, Some(true)).await
 }
 
 #[tauri::command]
 pub async fn disable_package(
+    app: AppHandle,
     id: String,
     revision: String,
 ) -> Result<packages::PackageOperationResult> {
-    toggle_package(id, revision, false).await
+    change_package(app, id, revision, Some(false)).await
 }
 
-async fn toggle_package(
+#[tauri::command]
+pub async fn repair_official_package(
+    app: AppHandle,
     id: String,
     revision: String,
-    enable: bool,
+) -> Result<packages::PackageOperationResult> {
+    change_package(app, id, revision, None).await
+}
+
+async fn change_package(
+    app: AppHandle,
+    id: String,
+    revision: String,
+    enable: Option<bool>,
 ) -> Result<packages::PackageOperationResult> {
     super::run_on_blocking_worker(move || {
-        packages::set_enabled(&inventory()?, &id, &revision, enable)
+        if let Some(agent) = official::tool(&id) {
+            let (db, home) = context(&app)?;
+            let mut result = official::change(
+                &db,
+                &home,
+                agent,
+                &revision,
+                enable,
+                &crate::cli::executable()?,
+            )?;
+            if official::enabled(&db, agent) {
+                if let Err(e) = app.state::<DesktopHost>().repair_plugin_transport(agent) {
+                    result.message = format!("内置组件已更新，桌面连接器未改变。{}", e.message);
+                }
+            }
+            return Ok(result);
+        }
+        packages::set_enabled(
+            &inventory()?,
+            &id,
+            &revision,
+            enable.ok_or_else(|| other("仅可修复官方插件"))?,
+        )
     })
     .await?
 }

@@ -309,6 +309,9 @@ impl Backend {
         };
         // Authenticate before dispatch even for tools that do not require a bound session.
         let identity = verify()?;
+        if let Some(session) = identity.session_id.as_deref() {
+            crate::packages::official::require_session(&self.db, session)?;
+        }
         let (command, request_id) = match command {
             Command::ExecuteOnce {
                 command,

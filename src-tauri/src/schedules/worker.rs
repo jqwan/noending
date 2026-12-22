@@ -82,6 +82,11 @@ fn dispatch(
     }
     if matches!(definition, Definition::Heartbeat(_)) {
         require_heartbeat_session(&db.read(), session)?;
+        if !crate::packages::official::session_enabled(db, session)? {
+            return Ok(Delivery::Waiting(
+                "等待投递：该工具的 NoEnding 官方插件已停用",
+            ));
+        }
     }
     let prompt = definition.delivery_text(trigger);
     if let Some(terminal) = registry.for_session(session) {

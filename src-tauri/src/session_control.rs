@@ -697,6 +697,16 @@ impl DesktopHost {
         self.terminal_rpc.as_ref().map(terminal_rpc::Host::socket)
     }
 
+    pub(crate) fn repair_plugin_transport(&self, tool: AgentTool) -> CliResult<()> {
+        if let Ok(host) = crate::external_session::ExternalHost::for_tool(tool) {
+            self.external_sessions
+                .as_ref()
+                .ok_or_else(unavailable)?
+                .repair_plugin_transport(host)?;
+        }
+        Ok(())
+    }
+
     pub fn codex_launch_status(
         &self,
     ) -> CliResult<crate::external_session::trusted_launch::LaunchStatus> {
@@ -865,6 +875,7 @@ pub(crate) fn dispatch_verified(
         // RPC must never be able to smuggle one in as a terminal operation.
         return Err(crate::background::service::terminal_denied());
     }
+    crate::packages::official::require_session(db, session)?;
     if !command.is_write() && request_id.is_some() {
         return Err(CliError::new("invalid_arguments", "查询操作不接受请求编号"));
     }
@@ -991,6 +1002,9 @@ pub fn verify_terminal_identity(
     let terminal = sender_terminal
         .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
     let initial = registry.verify_session_access(terminal, access)?;
+    if !crate::packages::official::enabled(db, initial.tool) {
+        return Err(crate::packages::official::disabled());
+    }
     registry.bind_pending(db, Some(terminal));
     let mut current = registry.verify_session_access(terminal, access)?;
     // At cold start a full scan may still be ahead of Pi's first transcript.

@@ -496,6 +496,9 @@ impl TerminalRegistry {
         let _pass = self.mailbox_pass.lock().unwrap();
         let arrivals = self.delivery.lock().unwrap().collect(db)?;
         for (session, ids) in arrivals {
+            if !crate::packages::official::session_enabled(db, &session)? {
+                continue;
+            }
             if self.waking_sessions.lock().unwrap().contains(&session) {
                 continue;
             }
@@ -935,6 +938,16 @@ impl TerminalRegistry {
             .cloned()
             .ok_or_else(|| other("终端不存在"))?;
         let mailbox = kind.mailbox();
+        if mailbox {
+            let tool = record
+                .lock()
+                .map_err(|_| other("终端不可用"))?
+                .summary
+                .agent;
+            if !crate::packages::official::enabled(db, tool) {
+                return Ok(None);
+            }
+        }
         #[cfg(windows)]
         let native_root = {
             let binding = record.lock().unwrap().windows_binding.clone();
@@ -1282,7 +1295,8 @@ impl TerminalRegistry {
         event: &super::identity::NativeIdentityEvent,
     ) -> bool {
         use crate::domain::AgentTool::*;
-        if current.activity.state != ActivityState::Working
+        if !crate::packages::official::enabled(db, current.agent)
+            || current.activity.state != ActivityState::Working
             || event
                 .activity
                 .as_ref()

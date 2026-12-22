@@ -13,6 +13,7 @@ mod contents;
 pub mod dsh;
 mod files;
 mod imported;
+pub(crate) mod official;
 mod operations;
 mod pi;
 mod qoder;
@@ -146,6 +147,8 @@ pub struct PackageContents {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PackageDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) official: Option<official::Status>,
     pub entry: PackageEntry,
     pub contents: PackageContents,
     /// Absolute package root used for the contents scan.
@@ -227,6 +230,7 @@ pub fn detail(inventory: &PackageInventory, id: &str) -> Result<Option<PackageDe
         })
         .unwrap_or_default();
     Ok(Some(PackageDetail {
+        official: None,
         entry: entry.clone(),
         contents,
         root: root.map(str::to_string),

@@ -364,6 +364,7 @@ impl Service {
             (_, Some(session)) => session.clone(),
             (None, None) => self.agent_caller.verify(&self.home)?,
         };
+        crate::packages::official::require_session(&self.db, &session)?;
         if let Some(claimed) = claimed {
             crate::mailbox::require_session(&session, claimed)?;
         }

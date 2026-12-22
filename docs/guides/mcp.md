@@ -2,6 +2,8 @@
 
 NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的[后台服务](background.md)核验调用会话，再按所属项目、智能体身份和任务责任处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。启动 stdio MCP 不会启动桌面后台。
 
+已接入 NoEnding 的运行工具可在[官方插件](packages.md#noending-官方插件)中检查、修复或停用。已核验会话通过 `workspace_tools {"guide":"index"}` 获取插件指南目录，再以 `{"guide":"workflow"}` 等方式读取单页。不能同时传 `name`，也不接受文件路径。即使运行工具没有加载独立 Skill，也可按需读取。内置插件不需要再手动注册一次 MCP。
+
 ## 启动与接入
 
 在 `src-tauri` 中执行 `cargo build --bins`，得到 `target/debug/ne`，Windows 为 `target/debug/ne.exe`。发布构建对应 `target/release/`。将可执行文件的**绝对路径**填入支持 stdio MCP 的客户端：

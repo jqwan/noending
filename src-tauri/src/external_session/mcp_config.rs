@@ -150,7 +150,7 @@ pub(crate) fn update_servers(
         .ok_or_else(config_conflict)?;
     let mut expected = json!({
         "command": executable,
-        "args": ["--home", home.root_str(), "mcp", "serve"],
+        "args": crate::packages::official::mcp_args(host.tool(),&home.root_str()),
         "env": {"NOENDING_EXTERNAL_HOST": host.connector_name()},
     });
     if host == ExternalHost::WorkBuddy {
@@ -204,7 +204,7 @@ pub(super) fn configure_zcode(
     let original = config.clone();
     let connector = json!({
         "type": "stdio", "command": executable,
-        "args": ["--home", home, "mcp", "serve"],
+        "args": crate::packages::official::mcp_args(AgentTool::ZCode,home),
         "env": {"NOENDING_EXTERNAL_HOST": "zcode"}, "isolation": "session",
     });
     // Remove only our exact entry left by the earlier implementation.

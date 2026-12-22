@@ -4,7 +4,7 @@
 
 ## 按需调用
 
-优先专用工具。操作缺失用 `workspace_tools {name}` 查 `via` 与 `arguments_schema`，未知名称才列目录。DeepSeek Harness 外层入口加 `noending_` 前缀。
+优先专用工具。未加载独立技能时，`workspace_tools {"guide":"index"}` 列出内置指南，用 `{"guide":"task"}` 等按需读取。遇到 `plugin_disabled` 告知用户在「运行工具」中检查 NoEnding 官方插件。操作缺失用 `workspace_tools {name}` 查 `via` 与 `arguments_schema`，未知名称才列目录。DeepSeek Harness 外层入口加 `noending_` 前缀。
 
 - `workspace_read {name:"schedule_list",arguments:{}}`
 - `workspace_write {name:"mailbox_reply",arguments:{message_id,message},request_id}`。请求号只放外层。

@@ -644,6 +644,12 @@ pub(crate) fn wake_mailbox_terminal(
 ) -> Result<bool> {
     let automatic = arrivals.is_some();
     let state = app.state::<AppState>();
+    if !crate::packages::official::session_enabled(&state.db, session)? {
+        if automatic {
+            return Ok(false);
+        }
+        return Err(other("请先启用此运行工具的 NoEnding 官方插件"));
+    }
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
     if terminal.for_session(session).is_some() {
         return Ok(!automatic);

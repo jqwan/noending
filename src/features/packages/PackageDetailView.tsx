@@ -1,3 +1,4 @@
+import OfficialPlugin, { isOfficial } from "./OfficialPlugin";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailFields, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
@@ -87,7 +88,7 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
   };
 
   const userScope = entry?.scopes.find(scope => scope.scope === "user") ?? null;
-  const configurable = !!userScope && !!entry?.capabilities.toggle;
+  const configurable = !!userScope && !!entry?.capabilities.toggle && !isOfficial(entry);
 
   const toggle = (enable: boolean) => entry && operate("toggle", () =>
     enable ? api.enablePackage(entry.id, entry.revision) : api.disablePackage(entry.id, entry.revision));
@@ -128,10 +129,10 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
                 <span>{detail.root}</span>
               </button>
             </Field>}
-            {entry.scopes.map((scope, index) => <Field label="配置文件" key={index}
+            {entry.scopes.map((scope, index) => <Field label={isOfficial(entry) ? "插件清单" : "配置文件"} key={index}
               copyValue={scope.config_exists ? scope.config_path : null} copyTitle="复制配置文件路径">
               {scope.config_exists ? <button type="button" className="link mono"
-                title={`${scope.config_path} · 启停状态来源，点击在文件管理器中打开`}
+                title={scope.config_path}
                 onClick={() => openPath(scope.config_path)}>
                 <span>{scope.config_path}</span>
               </button> : <span className="muted small" title="此作用域从未显式设置，配置文件尚未创建；首次启停时会自动创建">
@@ -146,6 +147,7 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
             : <p className="small muted">暂无描述。</p>}
           {entry.error && <Notice>{entry.error}</Notice>}
         </DetailSection>
+{isOfficial(entry) ? <OfficialPlugin key={entry.id} entry={entry} detail={detail ?? undefined} onChange={() => refresh(true)} /> :
 <DetailSection sectionId="contents" label="包内内容" title={<><Icon name="folder" />包内内容</>}>
 
           {detail && detail.contents.skills.length === 0 && detail.contents.mcp_files.length === 0
@@ -159,7 +161,7 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
               </div>}
               <p className="small muted">包内资源由提供方 运行工具 加载，NoEnding 只读展示。</p>
             </>}
-        </DetailSection></DetailLayout>}
+        </DetailSection>}</DetailLayout>}
     {uninstalling && entry && <Modal title="卸载插件包" onClose={() => { if (!busy) setUninstalling(false); }}>
       <p>将通过 {entry.agent ? AGENT_TOOL_LABELS[entry.agent] : "该 运行工具"} 的原生命令卸载该插件包。</p>
       <p className="small muted">注册表中的安装条目随卸载一起消失，作用域内的启停配置不再生效；已有终端需要重新加载。</p>

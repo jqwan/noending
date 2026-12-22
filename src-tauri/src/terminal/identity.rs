@@ -228,12 +228,11 @@ fn prepare_with_hooks(
     helper: &Path,
     install_hooks: fn(&Path, &Path) -> Result<()>,
 ) -> Result<Option<PreparedIdentityBridge>> {
-    if !matches!(
-        agent,
-        AgentTool::ClaudeCode | AgentTool::Codex | AgentTool::Pi | AgentTool::Antigravity
-    ) {
+    use crate::packages::official::{self, Hook};
+    // Identity hooks stay per launch even when the user pauses collaboration.
+    let Some(provider) = official::hook(agent) else {
         return Ok(None);
-    }
+    };
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -242,8 +241,8 @@ fn prepare_with_hooks(
     let bridge = IdentityBridge::new(state.clone())?;
 
     let mut environment = Vec::new();
-    let args = match agent {
-        AgentTool::Antigravity => {
+    let args = match provider {
+        Hook::Antigravity => {
             let root = antigravity_root.ok_or_else(|| other("Antigravity CLI root missing"))?;
             install_hooks(root, helper)?;
             environment.push(antigravity::environment(
@@ -254,7 +253,7 @@ fn prepare_with_hooks(
             )?);
             Vec::new()
         }
-        AgentTool::ClaudeCode => {
+        Hook::Claude => {
             let plugin = bridge.resource_dir.join("claude-plugin");
             create_private_dir(&plugin)?;
             create_private_dir(&plugin.join(".claude-plugin"))?;
@@ -290,7 +289,7 @@ fn prepare_with_hooks(
             )?;
             vec!["--plugin-dir".into(), plugin.to_string_lossy().into_owned()]
         }
-        AgentTool::Pi => {
+        Hook::Pi => {
             let extension = bridge.resource_dir.join("identity-extension.mjs");
             // Pi starts its interactive runtime before consuming an argv prompt.
             // Never signal an empty first turn while that prompt is pending.
@@ -302,7 +301,7 @@ fn prepare_with_hooks(
                 extension.to_string_lossy().into_owned(),
             ]
         }
-        AgentTool::Codex => {
+        Hook::Codex => {
             let hook = hook_command(
                 helper,
                 address,
@@ -320,7 +319,6 @@ fn prepare_with_hooks(
             // their hooks even though ordinary config arrays are overridden.
             codex_launch_args(&hook, cfg!(windows))?
         }
-        _ => unreachable!("supported agents checked above"),
     };
 
     let mut observed = command.clone();

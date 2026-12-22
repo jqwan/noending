@@ -14,6 +14,8 @@ import PageHeader from "../../layout/PageHeader";
 import { showToast } from "../../components/Toast";
 import { preferenceValues, useViewPreference, useViewScroll, useViewState } from "../../hooks/useViewState";
 import { AGENT_TOOL_LABELS, type PackageEntry, type PackageInventory } from "../../types";
+import { desktopAuthorization } from "../agent-tools/agentToolsCache";
+import { isOfficial } from "./OfficialPlugin";
 import { entryState, originClassLabel, originLabel, packageDetailRoute, shortVersion } from "./packagePresentation";
 import PackageImportDialog from "./PackageImportDialog";
 import { packageCatalogCache, packageDetailCache, setPackageCatalogCache } from "./packageDetailCache";
@@ -73,10 +75,10 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
   const rows = categoryRows.filter(entry => {
     if (agentFilter && entry.agent !== agentFilter) return false;
     const term = query.trim().toLowerCase();
-    return [entry.id, entry.name, entry.description, entry.marketplace, entry.install_path]
+    return [entry.id, entry.agent && AGENT_TOOL_LABELS[entry.agent], entry.name, entry.description, entry.marketplace, entry.install_path]
       .some(field => field?.toLowerCase().includes(term));
   });
-  const visibleRows = [...rows].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans"));
+  const visibleRows = [...rows].sort((a, b) => Number(isOfficial(b)) - Number(isOfficial(a)) || a.name.localeCompare(b.name, "zh-Hans"));
   const scrollRef = useViewScroll("packages.scroll", !loading);
 
   const openDetail = (entry: PackageEntry) => navigate(packageDetailRoute(entry));
@@ -125,6 +127,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
       showToast(result.message);
       setPackageCatalogCache(null);
       packageDetailCache.delete(entry.id);
+      if (isOfficial(entry) && entry.agent) void desktopAuthorization.refresh(entry.agent);
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -144,6 +147,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
   };
 
   const cardMeta = (entry: PackageEntry) => {
+    if (isOfficial(entry) && entry.agent) return AGENT_TOOL_LABELS[entry.agent] + " · 内置";
     const parts = [entry.origin === "profile" ? originLabel(entry) : originClassLabel(entry)];
     return parts.filter(Boolean).join(" · ");
   };
@@ -227,7 +231,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
                   onClick={() => setUninstalling(entry)}><Icon name="trash" /></button>}
                 {configurable(entry) && <button type="button" className={"btn small ghost icon-button" + (entryState(entry) === "enabled" ? " is-on" : " is-off")}
                   aria-label={entryState(entry) === "enabled" ? "停用" : "启用"}
-                  title={entryState(entry) === "enabled" ? "用户级停用" : "用户级启用"}
+                  title={isOfficial(entry) ? "切换当前工作区的插件状态" : entryState(entry) === "enabled" ? "用户级停用" : "用户级启用"}
                   disabled={togglingId === entry.id}
                   onClick={() => void togglePackage(entry)}><Icon name="power" /></button>}
               </div>}
@@ -254,7 +258,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
                 onClick={() => setUninstalling(entry)}><Icon name="trash" /></button>}
               {configurable(entry) && <button type="button" className={"btn small ghost icon-button" + (entryState(entry) === "enabled" ? " is-on" : " is-off")}
                 aria-label={entryState(entry) === "enabled" ? "停用" : "启用"}
-                title={entryState(entry) === "enabled" ? "用户级停用" : "用户级启用"}
+                title={isOfficial(entry) ? "切换当前工作区的插件状态" : entryState(entry) === "enabled" ? "用户级停用" : "用户级启用"}
                 disabled={togglingId === entry.id}
                 onClick={() => void togglePackage(entry)}><Icon name="power" /></button>}
             </div>}

@@ -206,7 +206,7 @@ impl ServerHandler for Server {
             // Some hosts append initialize.instructions to every tool. Keep
             // domain-specific guidance in the corresponding tool descriptions.
             return config.with_instructions(format!(
-                "NoEnding checks session_identity and permissions. Act with user authorization. Use workspace_tools. Retry with identical request_id and arguments. Check request_get after disconnects. {GUIDE}"
+                "NoEnding checks session_identity and permissions. Act with user authorization. workspace_tools guide=index. Retry same request_id and arguments. Check request_get after disconnects. {GUIDE}"
             ));
         }
         let more = if self.backend.has_verified_identity() {

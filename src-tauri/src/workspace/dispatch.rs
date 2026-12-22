@@ -128,6 +128,11 @@ fn target(
         ));
     }
     let row = Db::get_session_conn(c, to)?.ok_or_else(denied)?;
+    if !crate::packages::official::enabled_conn(c, row.agent)? {
+        return Err(other(
+            "unsupported_target: 目标运行工具的 NoEnding 官方插件已停用",
+        ));
+    }
     let adapter = crate::adapters::adapter_for(row.agent);
     if !adapter.has_terminal_cli()
         || !matches!(
