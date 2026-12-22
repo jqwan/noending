@@ -65,7 +65,7 @@ impl Order {
         // SQL random order is intentionally independent of past completion, tool usage and titles.
         let mut q=c.prepare("SELECT s.id FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
  WHERE w.project_id=?1 AND s.id!=?2 AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
- AND s.agent_tool IN ('codex','pi') AND (?3='' OR s.agent_tool=?3)
+ AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND (?3='' OR s.agent_tool=?3)
  AND NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND
  (x.active=1 OR (x.delivery IN ('uncertain','delivered') AND x.verified_stop='' AND x.feedback!='superseded')))
@@ -144,6 +144,28 @@ fn model(db: &Db, tool: AgentTool) -> Result<String> {
     ))
 }
 
+fn can_resume(
+    registry: &TerminalRegistry,
+    s: &crate::domain::Session,
+    writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
+) -> bool {
+    if uuid::Uuid::parse_str(&s.root_native_session_id).is_err() {
+        return false;
+    }
+    match s.agent {
+        AgentTool::Codex => matches!(crate::adapters::codex::inbox::loaded(s), Ok(None)),
+        AgentTool::Antigravity => matches!(
+            crate::adapters::antigravity::cli_writer_active(s),
+            Ok(false)
+        ),
+        AgentTool::ClaudeCode | AgentTool::Pi => writers
+            .get_or_insert_with(|| crate::platform::work_presence::Writers::inspect(registry).ok())
+            .as_ref()
+            .is_some_and(|w| !w.busy(s)),
+        _ => false,
+    }
+}
+
 fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
     let registry = app.state::<TerminalRegistry>();
     let candidates = {
@@ -151,23 +173,26 @@ fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
         order.valid(&c)?;
         order.candidates(&c)?
     };
-    for id in candidates {
+    let mut writers = None;
+    // Keep SQL's random order within each group. Reuse a live worker
+    // before paying the cost of a new terminal.
+    let (live, closed): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|id| registry.has_live(id));
+    for id in live.into_iter().chain(closed) {
         let Some(s) = db.get_session(&id)? else {
             continue;
         };
         let live = registry.has_live(&id);
-        // Pi has an authenticated bridge only in a running embedded TUI.
-        // Never resume a possibly externally owned Pi file automatically.
         if live {
             if !registry.automatic_idle(&id) {
                 continue;
             }
-        } else if s.agent != AgentTool::Codex
-            || uuid::Uuid::parse_str(&s.root_native_session_id).is_err()
-            || !matches!(crate::adapters::codex::inbox::loaded(&s), Ok(None))
-            || crate::schedules::require_terminal(db, &id).is_err()
-        {
-            continue;
+        } else {
+            if !can_resume(&registry, &s, &mut writers)
+                || crate::schedules::require_terminal(db, &id).is_err()
+            {
+                continue;
+            }
         }
         let Ok(key) = model(db, s.agent) else {
             continue;
@@ -459,20 +484,35 @@ mod tests {
             .unwrap()
     }
     #[test]
-    fn pi_order_binds_only_a_pi_session_and_creates_one_letter() {
-        let (_dir, db, _) = dispatch::tests::fixture();
-        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('pi-worker','pi',?,'p','test','/pi')", [new_id()]).unwrap();
-        let args =
-            json!({"task_id":"t","assignments":[{"item_id":"i","project_id":"p","tool":"pi"}]});
-        let r = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
-        let o = &r["assignments"][0];
-        let order = Order::load(&db.read(), o["dispatch_id"].as_str().unwrap()).unwrap();
-        assert_eq!(order.candidates(&db.read()).unwrap(), ["pi-worker"]);
-        assert!(db.tx(|c| order.bind(c, "x", None, "codex:test")).is_err());
-        db.tx(|c| order.bind(c, "pi-worker", None, "pi:test"))
-            .unwrap();
-        assert_eq!(mails(&db, o), 1);
-        assert_eq!(dispatch::next(&db).unwrap().unwrap().message_id, mid(o));
+    fn every_tool_binds_only_matching_sessions_and_claims_a_resume_once() {
+        for tool in ["codex", "claude_code", "pi", "antigravity"] {
+            let (_dir, db, _) = dispatch::tests::fixture();
+            db.write()
+                .execute(
+                    "UPDATE sessions SET agent_tool=?1,root_native_session_id=?2,source_kind=CASE WHEN ?1='antigravity' THEN 'antigravity_cli_conversation' ELSE source_kind END WHERE id='x'",
+                    params![tool, new_id()],
+                )
+                .unwrap();
+            let args =
+                json!({"task_id":"t","assignments":[{"item_id":"i","project_id":"p","tool":tool}]});
+            let r = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
+            let o = &r["assignments"][0];
+            let order = Order::load(&db.read(), o["dispatch_id"].as_str().unwrap()).unwrap();
+            assert_eq!(order.candidates(&db.read()).unwrap(), ["x"]);
+            db.tx(|c| order.bind(c, "x", None, tool)).unwrap();
+            assert_eq!(mails(&db, o), 1);
+            let d = dispatch::next(&db).unwrap().unwrap();
+            assert_eq!(d.message_id, mid(o));
+            assert_eq!(d.tool, tool);
+            dispatch::claim(&db, &d, true).unwrap();
+            dispatch::verify_submission(&db, &d).unwrap();
+            assert!(dispatch::claim(&db, &d, true).is_err());
+            assert!(dispatch::pending(&db).unwrap().is_empty());
+            dispatch::finish(&db, &d.id, "uncertain", "lost").unwrap();
+            unsubmitted(&db, &d.id).unwrap();
+            assert!(dispatch::pending(&db).unwrap().is_empty());
+            assert_eq!(mails(&db, o), 1);
+        }
     }
     #[test]
     fn project_assignment_validates_each_target_and_reserves_before_delivery() {

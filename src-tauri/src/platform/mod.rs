@@ -17,6 +17,7 @@ pub mod paths;
 pub mod webview;
 #[cfg(windows)]
 pub(crate) mod windows_desktop;
+pub(crate) mod work_presence;
 
 use serde::Serialize;
 

@@ -50,22 +50,28 @@ pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
             .and_then(|id| pi_channel(r, id))
             .is_some();
     }
-    if r.summary.agent != AgentTool::Codex {
-        return false;
-    }
+    // Claude Code and Antigravity use the authenticated terminal's queue.
+    // Codex also needs its private event channel.
+    let needs_events = match r.summary.agent {
+        AgentTool::Codex => true,
+        AgentTool::ClaudeCode | AgentTool::Antigravity => false,
+        _ => return false,
+    };
     #[cfg(target_os = "macos")]
     {
         r.identity_bridge.is_some()
             && r.restricted_identity
                 .as_ref()
-                .is_some_and(|i| i.events.is_some())
+                .is_some_and(|i| !needs_events || i.events.is_some())
     }
     #[cfg(windows)]
     {
         r.windows_binding
             .as_ref()
             .and_then(|w| w.upgrade())
-            .is_some_and(|b| b.matches(r) && b.events.is_some() && b.native_root().is_some())
+            .is_some_and(|b| {
+                b.matches(r) && b.native_root().is_some() && (!needs_events || b.events.is_some())
+            })
     }
 }
 
@@ -112,6 +118,19 @@ pub(super) enum Receipt {
 }
 
 impl Route {
+    // Keyboard submission is a primary route only for these two tools.
+    // Missing native channels must never turn into an automatic paste.
+    pub(super) fn supports_automatic_work(&self, agent: AgentTool) -> bool {
+        matches!(
+            (agent, self),
+            (
+                AgentTool::ClaudeCode | AgentTool::Antigravity,
+                Self::Keyboard
+            ) | (AgentTool::Codex, Self::Codex(_))
+                | (AgentTool::Pi, Self::Pi(..))
+        )
+    }
+
     pub(super) fn prepare(
         db: &Db,
         record: &Mutex<TerminalRecord>,
@@ -334,7 +353,7 @@ fn watch_completion(
 }
 
 #[test]
-fn automatic_codex_work_uses_events_on_both_platforms_without_changing_explicit_routes() {
+fn automatic_work_only_uses_the_terminal_queue_for_claude_and_antigravity() {
     let (_dir, db, args) = crate::workspace::dispatch::tests::fixture();
     db.tx(|c| crate::workspace::dispatch::change(c, "s", "dispatch_create", &args))
         .unwrap();
@@ -345,20 +364,24 @@ fn automatic_codex_work_uses_events_on_both_platforms_without_changing_explicit_
     assert!(uses_events(work, AgentTool::Pi, true));
     assert!(uses_events(work, AgentTool::Pi, false));
     assert!(!uses_events(ReminderKind::Manual, AgentTool::Codex, true));
+    for agent in [AgentTool::ClaudeCode, AgentTool::Antigravity] {
+        assert!(!uses_events(work, agent, true));
+        assert!(!uses_events(work, agent, false));
+        assert!(Route::Keyboard.supports_automatic_work(agent));
+    }
+    for agent in [AgentTool::Pi, AgentTool::Codex, AgentTool::Qoder] {
+        assert!(!Route::Keyboard.supports_automatic_work(agent));
+    }
     d.automatic = true;
+    let automatic = ReminderKind::Work(1, &d);
+    assert_eq!(
+        automatic.delivery(),
+        super::messaging::MessageDelivery::Queue
+    );
     for windows in [false, true] {
-        assert!(uses_events(
-            ReminderKind::Work(1, &d),
-            AgentTool::Pi,
-            windows
-        ));
-        for agent in [AgentTool::ClaudeCode, AgentTool::Antigravity] {
-            assert!(!uses_events(ReminderKind::Work(1, &d), agent, windows))
-        }
-        assert!(uses_events(
-            ReminderKind::Work(1, &d),
-            AgentTool::Codex,
-            windows
-        ));
+        assert!(uses_events(automatic, AgentTool::Pi, windows));
+        assert!(uses_events(automatic, AgentTool::Codex, windows));
+        assert!(!uses_events(automatic, AgentTool::ClaudeCode, windows));
+        assert!(!uses_events(automatic, AgentTool::Antigravity, windows));
     }
 }

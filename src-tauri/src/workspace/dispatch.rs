@@ -370,7 +370,7 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     )
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Delivery {
     pub id: String,
     pub target_session_id: String,
@@ -461,15 +461,13 @@ pub(crate) fn claim(db: &Db, d: &Delivery, resume: bool) -> Result<()> {
     db.tx(|c|{
  verify(c,d,false)?;
  if unmanaged(c,&d.target_session_id)? {return Err(other("用户已退出托管"))}
- let changed=if resume{
- c.execute("UPDATE dispatches SET resumed=1,reason='已请求续接，等待原会话确认身份并就绪',updated_at=?2 WHERE id=?1 AND resumed=0",params![d.id,now()])?
- }else{
- c.execute("UPDATE dispatches SET delivery='sending',reason='',updated_at=?2,attempted_at=?2,
- frontier=(SELECT coalesce(max(sequence),0) FROM session_messages WHERE session_id=target_session_id)
- WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=?3 AND x.active=1
+ // A cold launch now carries the work letter, so it consumes the same
+ // one-shot claim as a live submission, including the transcript frontier.
+ let changed=c.execute("UPDATE dispatches SET delivery='sending',reason='',updated_at=?2,attempted_at=?2,
+ resumed=?4,frontier=(SELECT coalesce(max(sequence),0) FROM session_messages WHERE session_id=target_session_id)
+ WHERE id=?1 AND (?4=0 OR resumed=0) AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=?3 AND x.active=1
  AND (x.delivery IN ('sending','uncertain') OR (x.delivery='queued' AND x.attempted_at IS NOT NULL)))",
- params![d.id,now(),d.target_session_id])?
- };
+ params![d.id,now(),d.target_session_id,resume])?;
  if changed!=1{return Err(other("invalid_state: 调度已被领取或原目标正忙"))}
  Ok(())
  })
@@ -765,7 +763,7 @@ pub(crate) fn eligible(db: &Db, d: &Delivery) -> Result<bool> {
 
 pub(crate) fn release_unwritten(db: &Db, id: &str) -> Result<()> {
     db.write().execute(
-        "UPDATE dispatches SET delivery='queued',attempted_at=NULL,frontier=NULL,
+        "UPDATE dispatches SET delivery='queued',resumed=0,attempted_at=NULL,frontier=NULL,
  reason='发送前状态改变，等待就绪',updated_at=?2 WHERE id=?1 AND delivery='sending' AND active=1",
         params![id, now()],
     )?;
@@ -884,6 +882,9 @@ pub(crate) mod tests {
             .unwrap();
         claim(&db, &d, true).unwrap();
         assert!(claim(&db, &d, true).is_err());
+        assert!(next(&db).unwrap().is_none());
+        release_unwritten(&db, &d.id).unwrap();
+        assert!(!next(&db).unwrap().unwrap().resumed);
         for (query, restore) in [
             (
                 "UPDATE sessions SET archived_at='x' WHERE id='x'",
@@ -936,7 +937,6 @@ pub(crate) mod tests {
         let (_dir, db, a) = fixture();
         create(&db, &a).unwrap();
         let d = next(&db).unwrap().unwrap();
-        claim(&db, &d, true).unwrap();
         let age = |id: &str| {
             db.write()
                 .execute(

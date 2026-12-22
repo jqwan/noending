@@ -180,6 +180,7 @@ impl Scrollback {
 /// across its own field update, never across a Db call and never across an
 /// emit, so contention is bounded to microseconds.
 struct TerminalRecord {
+    child_pid: Option<u32>,
     summary: TerminalSummary,
     session_access: String,
     launch_agent_id: Option<uuid::Uuid>,
@@ -370,6 +371,27 @@ impl TerminalRegistry {
             .collect();
         summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         summaries
+    }
+
+    // A recognized embedded writer is excluded from the external check only
+    // while it remains bound to another session. Startup is still ambiguous.
+    pub(crate) fn bound_children(&self) -> Vec<(u32, AgentTool, String)> {
+        self.records
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|record| {
+                let r = record.lock().ok()?;
+                if !r.summary.live || r.summary.session_id.is_none() {
+                    return None;
+                }
+                Some((
+                    r.child_pid?,
+                    r.summary.agent,
+                    r.root_native_session_id.clone()?,
+                ))
+            })
+            .collect()
     }
 
     /// Atomically reject both a live Resume and another pending spawn.
@@ -1359,6 +1381,7 @@ impl TerminalRegistry {
         #[cfg(windows)]
         let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
+            child_pid: child.process_id(),
             summary: summary.clone(),
             session_access,
             launch_agent_id,
@@ -2257,6 +2280,7 @@ mod tests {
         let writer = pty.take_writer().unwrap();
         let terminal_id = new_id();
         let record = TerminalRecord {
+            child_pid: None,
             summary: TerminalSummary {
                 terminal_id: terminal_id.clone(),
                 session_id: session_id.map(str::to_string),

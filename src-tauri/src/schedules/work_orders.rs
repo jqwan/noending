@@ -2,7 +2,7 @@
 //! clocks never imply submission or trigger a second copy of a work order.
 use super::require_terminal;
 use crate::{
-    commands::{noending_home, resume_in_background, AppState},
+    commands::{noending_home, resume_work, AppState},
     error::{other, AppError, Result},
     storage::Db,
     terminal::{notifications::WorkReceipt, TerminalRegistry},
@@ -85,8 +85,8 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         _ => (),
     }
     let mut claimed = false;
-    let result = deliver(app, db, d, || {
-        dispatch::claim(db, d, false)?;
+    let result = deliver(app, db, d, |resume| {
+        dispatch::claim(db, d, resume)?;
         claimed = true;
         Ok(())
     });
@@ -105,11 +105,22 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
                 dispatch::automatic::unsubmitted(db, &d.id)?;
             }
         }
-        Err(AppError::DirectoryConfirmationRequired | AppError::SessionOccupied(_))
-            if claimed && d.automatic =>
+        Err(e @ (AppError::DirectoryConfirmationRequired | AppError::SessionOccupied(_)))
+            if claimed =>
         {
             dispatch::release_unwritten(db, &d.id)?;
-            dispatch::automatic::unsubmitted(db, &d.id)?;
+            if d.automatic {
+                dispatch::automatic::unsubmitted(db, &d.id)?;
+            } else {
+                return dispatch::waiting(
+                    db,
+                    &d.id,
+                    match e {
+                        AppError::DirectoryConfirmationRequired => "等待用户确认目录",
+                        _ => "无法排除原会话占用，等待工具释放",
+                    },
+                );
+            }
         }
         Err(_) if claimed => {
             dispatch::finish(db, &d.id, "uncertain", "写入结果不明，禁止自动重发")?
@@ -140,7 +151,7 @@ fn deliver(
     app: &AppHandle,
     db: &Db,
     d: &Delivery,
-    mut claim: impl FnMut() -> Result<()>,
+    mut claim: impl FnMut(bool) -> Result<()>,
 ) -> Result<Option<WorkReceipt>> {
     let session = &d.target_session_id;
     let registry = app.state::<TerminalRegistry>();
@@ -152,53 +163,38 @@ fn deliver(
             "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
             rusqlite::params![d.id, terminal.terminal_id],
         )?;
-        return registry.submit_work(db, &terminal, d, claim);
+        return registry.submit_work(db, &terminal, d, || claim(false));
     }
     let home = noending_home(app).ok_or_else(|| other("工作区尚未初始化"))?;
     if let Some(sent) = registry.external_delivery(db, &home, session, |writer| {
         if d.automatic {
             return Ok(false);
         }
-        writer.schedule_when_idle(db, session, &d.instruction, &mut claim)
+        writer.schedule_when_idle(db, session, &d.instruction, || claim(false))
     })? {
         return Ok(sent.then_some(WorkReceipt::Queued(
             "已进入原生队列，等待原生转录或原信回报",
         )));
     }
-    if d.automatic && d.tool == "codex" {
-        require_terminal(db, session)?;
-        claim()?;
-        dispatch::verify_submission(db, d)?;
-        let terminal = resume_in_background(app, session, Some(&d.instruction))?;
-        db.write().execute(
-            "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
-            rusqlite::params![d.id, terminal],
-        )?;
-        return Ok(Some(WorkReceipt::Queued(
-            "已携工作指令续接，等待原会话接单",
-        )));
-    }
     if d.resumed {
         return Err(other("未确认原终端就绪，请人工检查，不重复启动"));
     }
-    // No reliable exclusion against an external writer for these hosts yet.
-    // Their verified, already-open embedded terminals are supported above.
-    if !matches!(d.tool.as_str(), "codex" | "antigravity") {
-        return Err(other(
-            "unsupported_target: 无法确认外部占用，请在原会话手动打开内嵌终端",
-        ));
-    }
-    if d.tool == "codex" && uuid::Uuid::parse_str(&d.native_id).is_err() {
+    if !matches!(
+        d.tool.as_str(),
+        "codex" | "claude_code" | "pi" | "antigravity"
+    ) || uuid::Uuid::parse_str(&d.native_id).is_err()
+    {
         return Err(other("unsupported_target: 原生会话 ID 无法核验"));
     }
     require_terminal(db, session)?;
-    dispatch::claim(db, d, true)?;
-    // No instruction on argv. The next pass waits for native readiness and
-    // rechecks the same session binding, management, draft and authorization.
-    let _id = resume_in_background(app, session, None)?;
-    #[cfg(target_os = "macos")]
-    if d.tool == "codex" {
-        registry.record_work_resume(&_id, &d.id);
-    }
-    Ok(Some(WorkReceipt::Queued("原会话已启动")))
+    claim(true)?;
+    dispatch::verify_submission(db, d)?;
+    let terminal = resume_work(app, d)?;
+    db.write().execute(
+        "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
+        rusqlite::params![d.id, terminal],
+    )?;
+    Ok(Some(WorkReceipt::Queued(
+        "已携工作指令续接，等待原会话接单",
+    )))
 }

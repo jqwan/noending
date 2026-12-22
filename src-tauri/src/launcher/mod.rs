@@ -131,6 +131,7 @@ pub struct PreparedLaunch {
     pub embedded: bool,
     /// User-provided first message or follow-up.
     pub initial_message: Option<String>,
+    pub(crate) work: Option<crate::workspace::dispatch::Delivery>,
     pub state_fingerprint: String,
 }
 
@@ -209,6 +210,7 @@ impl SessionLauncher {
         )?;
 
         Ok(PreparedLaunch {
+            work: None,
             mode: "new".into(),
             agent,
             session_id: None,
@@ -287,6 +289,7 @@ impl SessionLauncher {
         )?;
 
         Ok(PreparedLaunch {
+            work: None,
             mode: "resume".into(),
             agent: session.agent,
             session_id: Some(session_id.to_string()),
@@ -540,6 +543,22 @@ impl SessionLauncher {
                     return Err(crate::error::AppError::SessionOccupied(
                         "该会话已在外部 Antigravity CLI 中打开，请先在原处结束会话再续接",
                     ));
+                }
+                if let Some(work) = &prepared.work {
+                    if work.target_session_id != session_id
+                        || work.native_id != session.root_native_session_id
+                        || work.tool != session.agent.as_str()
+                    {
+                        return Err(other("工作指令的目标已变化"));
+                    }
+                    if matches!(session.agent, AgentTool::ClaudeCode | AgentTool::Pi)
+                        && !matches!(crate::platform::work_presence::Writers::inspect(embedded.registry), Ok(w) if !w.busy(&session))
+                    {
+                        return Err(crate::error::AppError::SessionOccupied(
+                            "无法排除外部工具占用原会话",
+                        ));
+                    }
+                    crate::workspace::dispatch::verify_submission(db, work)?;
                 }
                 let outcome = (embedded.spawn)(
                     &cmd,

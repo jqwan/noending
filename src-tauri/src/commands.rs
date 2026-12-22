@@ -683,7 +683,7 @@ pub(crate) fn wake_mailbox_terminal(
     {
         // Start the TUI without a synthetic user prompt. The existing unread
         // batch stays pending until the authenticated terminal accepts it.
-        if resume_if_eligible(app, session, None, arrivals)?.is_some() {
+        if resume_if_eligible(app, session, None, arrivals, None)?.is_some() {
             if let Some(ids) = arrivals {
                 terminal.attach_waking_batch(ids);
             }
@@ -696,6 +696,7 @@ pub(crate) fn wake_mailbox_terminal(
         session,
         (unread > 0).then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
         arrivals,
+        None,
     )? {
         if let Some(ids) = arrivals {
             terminal.record_initial_reminder(&id, session, ids);
@@ -709,7 +710,21 @@ pub(crate) fn resume_in_background(
     session: &str,
     prompt: Option<&str>,
 ) -> Result<String> {
-    resume_if_eligible(app, session, prompt, None)?.ok_or_else(|| other("未获得会话终端"))
+    resume_if_eligible(app, session, prompt, None, None)?.ok_or_else(|| other("未获得会话终端"))
+}
+
+pub(crate) fn resume_work(
+    app: &AppHandle,
+    work: &crate::workspace::dispatch::Delivery,
+) -> Result<String> {
+    resume_if_eligible(
+        app,
+        &work.target_session_id,
+        Some(&work.instruction),
+        None,
+        Some(work),
+    )?
+    .ok_or_else(|| other("未获得会话终端"))
 }
 
 fn resume_if_eligible(
@@ -717,6 +732,7 @@ fn resume_if_eligible(
     session: &str,
     prompt: Option<&str>,
     arrivals: Option<&[String]>,
+    work: Option<&crate::workspace::dispatch::Delivery>,
 ) -> Result<Option<String>> {
     let state = app.state::<AppState>();
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
@@ -725,6 +741,7 @@ fn resume_if_eligible(
     let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
     prepared.desktop_open = None;
     prepared.embedded = true;
+    prepared.work = work.cloned();
     // agy 1.6.1 can consume --prompt-interactive before its first lifecycle
     // handlers become active. Resume without a prompt, then use the same
     // guarded PTY transport as subsequent messages. Never submit both ways.
@@ -749,7 +766,7 @@ fn resume_if_eligible(
         .terminal_id
         .ok_or_else(|| other("未获得会话终端"))?;
     if let Some(prompt) = deferred {
-        terminal.submit_agy_startup(&state.db, &id, session, prompt, arrivals)?;
+        terminal.submit_agy_startup(&state.db, &id, session, prompt, arrivals, work)?;
     }
     Ok(Some(id))
 }

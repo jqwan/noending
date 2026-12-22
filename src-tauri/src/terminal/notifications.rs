@@ -15,9 +15,6 @@ use tauri::{Emitter, Manager};
 
 #[derive(Default)]
 pub(super) struct NotificationState {
-    // Only the launcher of this exact terminal may authorize a cold queue.
-    #[cfg(target_os = "macos")]
-    cold_order: Option<String>,
     pub(super) agy_paste_prefix: Option<usize>,
     pub managed: bool,
     pub writing: bool,
@@ -119,7 +116,12 @@ pub(super) enum ReminderKind<'a> {
     Automatic,
     Manual,
     // Only for an unattended resume, before any other input on that PTY.
-    AgyStartup(&'a str, &'a str, Option<&'a [String]>),
+    AgyStartup(
+        &'a str,
+        &'a str,
+        Option<&'a [String]>,
+        Option<&'a crate::workspace::dispatch::Delivery>,
+    ),
     Work(u64, &'a crate::workspace::dispatch::Delivery),
     Scheduled(u64, &'a str),
     Direct(u64, &'a str, messaging::MessageDelivery),
@@ -140,7 +142,7 @@ impl ReminderKind<'_> {
     fn mailbox(self) -> bool {
         matches!(
             self,
-            Self::Automatic | Self::Manual | Self::AgyStartup(_, _, Some(_))
+            Self::Automatic | Self::Manual | Self::AgyStartup(_, _, Some(_), _)
         )
     }
 
@@ -154,37 +156,21 @@ impl ReminderKind<'_> {
     }
 
     fn matches_work(self, r: &super::TerminalRecord) -> bool {
-        let Self::Work(revision, d) = self else {
-            return true;
+        let (revision, d) = match self {
+            Self::Work(revision, d) => (revision, d),
+            Self::AgyStartup(_, _, _, Some(d)) => (0, d),
+            _ => return true,
         };
         r.summary.identity_revision == revision
+            && r.summary.agent.as_str() == d.tool
             && r.summary.session_id.as_ref() == Some(&d.target_session_id)
             && r.root_native_session_id.as_ref() == Some(&d.native_id)
             && !r.session_access.is_empty()
             && r.notification.agy_paste_prefix.is_none()
             && r.notification.queued_inputs == 0
-            && (!d.automatic || automatic_ready(r, &d.target_session_id))
-    }
-
-    #[cfg(target_os = "macos")]
-    fn cold_codex(self, r: &super::TerminalRecord) -> bool {
-        let Self::Work(_, d) = self else { return false };
-        d.resumed
-            && r.notification.cold_order.as_ref() == Some(&d.id)
-            && r.summary.agent == crate::domain::AgentTool::Codex
-            && r.summary.live
-            && r.summary.identity_revision == 0
-            && r.summary.activity.state == ActivityState::Unknown
-            && r.summary.activity.revision == 0
-            && r.started_turns == 0
-            && r.observed_inputs.is_empty()
-            && r.identity_bridge.is_some()
-            && r.writer.is_some()
-            && self.matches_work(r)
-            && self.input_available(&r.notification)
-            && r.notification.input_revision == 0
-            && !r.notification.writing
-            && r.notification.delivery_queue_clear()
+            && (!d.automatic
+                || matches!(self, Self::AgyStartup(..))
+                || automatic_ready(r, &d.target_session_id))
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
@@ -221,11 +207,12 @@ pub(crate) fn allows_cold_wake(
 // The final check runs while this submission owns the writer. Callers
 // acquiring it must also check notification.writing under the same lock.
 fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> bool {
+    use crate::domain::AgentTool;
     let n = &r.notification;
     r.summary.live
         && matches!(
             r.summary.agent,
-            crate::domain::AgentTool::Codex | crate::domain::AgentTool::Pi
+            AgentTool::Codex | AgentTool::Pi | AgentTool::ClaudeCode | AgentTool::Antigravity
         )
         && r.summary.session_id.as_deref() == Some(session)
         && !session.is_empty()
@@ -716,6 +703,7 @@ impl TerminalRegistry {
         session: &str,
         text: &str,
         arrivals: Option<&[String]>,
+        work: Option<&crate::workspace::dispatch::Delivery>,
     ) -> Result<()> {
         use std::time::{Duration, Instant};
         let record = self
@@ -786,82 +774,10 @@ impl TerminalRegistry {
         self.write_reminder(
             db,
             id,
-            ReminderKind::AgyStartup(session, &prompt.text, arrivals),
+            ReminderKind::AgyStartup(session, &prompt.text, arrivals, work),
         )?
         .ok_or_else(|| other("Antigravity 启动消息未投递，终端已变化或来信已处理"))?;
         Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn record_work_resume(&self, id: &str, order: &str) {
-        if let Some(record) = self.records.lock().unwrap().get(id) {
-            record.lock().unwrap().notification.cold_order = Some(order.to_owned());
-        }
-    }
-
-    // The native queue targets a loaded Codex thread, never the keyboard.
-    // A writer lock alone does not identify an untouched managed terminal.
-    #[cfg(target_os = "macos")]
-    fn submit_cold_codex(
-        &self,
-        db: &Db,
-        terminal: &super::TerminalSummary,
-        d: &crate::workspace::dispatch::Delivery,
-        claim: impl FnOnce() -> Result<()>,
-    ) -> Result<bool> {
-        let Some(record) = self
-            .records
-            .lock()
-            .unwrap()
-            .get(&terminal.terminal_id)
-            .cloned()
-        else {
-            return Ok(false);
-        };
-        let kind = ReminderKind::Work(terminal.identity_revision, d);
-        if !kind.cold_codex(&record.lock().unwrap()) {
-            return Ok(false);
-        }
-        let session = &d.target_session_id;
-        let row = db
-            .get_session(session)?
-            .ok_or_else(|| other("目标会话不存在"))?;
-        let Some(writer) = crate::adapters::codex::inbox::loaded(&row)? else {
-            return Ok(false);
-        };
-        let mut writing = false;
-        let result = writer.queue_when_idle(
-            db,
-            session,
-            Some(&d.instruction),
-            || true,
-            claim,
-            || {
-                crate::workspace::dispatch::verify_submission(db, d)?;
-                // Reserve only after probing queue support and rechecking the
-                // source, so a slow CLI cannot block input to other terminals.
-                let Ok(_action) = self.notification_actions.try_lock() else {
-                    return Ok(false);
-                };
-                let mut r = record.lock().unwrap();
-                if !kind.cold_codex(&r) {
-                    return Ok(false);
-                }
-                r.notification.writing = true;
-                r.notification.input_revision += 1;
-                r.notification.queued_inputs += 1;
-                writing = true;
-                Ok(true)
-            },
-        );
-        if writing {
-            let mut r = record.lock().unwrap();
-            r.notification.writing = false;
-            r.notification.input_revision += 1;
-            drop(r);
-            self.emit_notifications();
-        }
-        result
     }
 
     pub(crate) fn automatic_idle(&self, session: &str) -> bool {
@@ -917,18 +833,6 @@ impl TerminalRegistry {
     ) -> Result<Option<WorkReceipt>> {
         if terminal.agent.as_str() != d.tool {
             return Err(other("运行工具已变化"));
-        }
-        #[cfg(target_os = "macos")]
-        if !d.automatic
-            && d.resumed
-            && terminal.agent == crate::domain::AgentTool::Codex
-            && terminal.activity.state == ActivityState::Unknown
-        {
-            return self.submit_cold_codex(db, terminal, d, claim).map(|ok| {
-                ok.then_some(WorkReceipt::Queued(
-                    "已进入原生队列，等待原生转录或原信回报",
-                ))
-            });
         }
         self.write_when_ready(
             db,
@@ -1099,7 +1003,7 @@ impl TerminalRegistry {
                 r.writer.clone().ok_or_else(|| other("终端输入不可用"))?,
                 r.notification.input_revision,
                 match kind {
-                    ReminderKind::AgyStartup(_, _, Some(ids)) => ids.to_vec(),
+                    ReminderKind::AgyStartup(_, _, Some(ids), _) => ids.to_vec(),
                     _ => r.notification.pending.clone(),
                 },
             )
@@ -1137,11 +1041,9 @@ impl TerminalRegistry {
         }
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
-        // Automatic work and all Pi work must use the native channel.
-        // A missing extension never authorizes a paste into the editor.
         #[cfg(any(target_os = "macos", windows))]
         if matches!(kind, ReminderKind::Work(_, d) if d.automatic || summary.agent == crate::domain::AgentTool::Pi)
-            && !matches!(route, events::Route::Codex(_) | events::Route::Pi(..))
+            && !route.supports_automatic_work(summary.agent)
         {
             return Ok(None);
         }
@@ -1197,7 +1099,7 @@ impl TerminalRegistry {
         let mut work_confirmation = None;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
-                ReminderKind::AgyStartup(_, prompt, _)
+                ReminderKind::AgyStartup(_, prompt, ..)
                 | ReminderKind::Scheduled(_, prompt)
                 | ReminderKind::Direct(_, prompt, _) => prompt,
                 ReminderKind::Work(_, d) => d.instruction.as_str(),
@@ -1205,8 +1107,9 @@ impl TerminalRegistry {
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
             };
             #[cfg(any(target_os = "macos", windows))]
-            if native {
-                if let ReminderKind::Work(_, d) = kind {
+            if let ReminderKind::Work(_, d) = kind {
+                // Recheck after the claim, before any native event or automatic paste.
+                if native || d.automatic {
                     crate::workspace::dispatch::verify_submission(db, d)
                         .map_err(std::io::Error::other)?;
                     if d.automatic && !events::still_ready(&record, &summary, kind, input_revision)
@@ -1215,6 +1118,9 @@ impl TerminalRegistry {
                         return Ok(());
                     }
                 }
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            if native {
                 match route.submit(prompt, kind, &record, &summary, self.app.as_ref())? {
                     events::Receipt::Deferred => deferred = true,
                     events::Receipt::Accepted => (),
@@ -1229,6 +1135,10 @@ impl TerminalRegistry {
                 self.emit_activity();
                 return Ok(());
             }
+            if let ReminderKind::AgyStartup(_, _, _, Some(d)) = kind {
+                crate::workspace::dispatch::verify_submission(db, d)
+                    .map_err(std::io::Error::other)?;
+            }
             input.write_all(
                 messaging::paste_frame(summary.agent, prompt, cfg!(windows)).as_bytes(),
             )?;
@@ -1242,10 +1152,18 @@ impl TerminalRegistry {
                     .lock()
                     .map_err(|_| std::io::Error::other("终端输入不可用"))?;
             }
-            if let ReminderKind::Work(_, d) = kind {
+            if let ReminderKind::Work(_, d) | ReminderKind::AgyStartup(_, _, _, Some(d)) = kind {
                 crate::workspace::dispatch::verify_submission(db, d).map_err(|_| {
                     std::io::Error::other("工作指令已失效或无法核实，已粘贴但未提交")
                 })?;
+                // A paste may already be visible. Never defer or retry at this point.
+                #[cfg(any(target_os = "macos", windows))]
+                if matches!(kind, ReminderKind::Work(..))
+                    && d.automatic
+                    && !events::still_ready(&record, &summary, kind, input_revision)
+                {
+                    return Err(std::io::Error::other("终端状态已变化，已粘贴但未提交"));
+                }
             }
             if mailbox {
                 // Paste and submit are separate PTY operations. Never submit
@@ -1509,17 +1427,25 @@ mod dispatch_startup_tests {
     use super::*;
     use crate::domain::AgentTool;
 
+    const WORKERS: [AgentTool; 4] = [
+        AgentTool::Codex,
+        AgentTool::Pi,
+        AgentTool::ClaudeCode,
+        AgentTool::Antigravity,
+    ];
+
     #[test]
     fn automatic_work_requires_an_idle_managed_binding_with_no_pending_input() {
+        for agent in WORKERS {
+            check_candidate(agent);
+        }
+    }
+
+    fn check_candidate(agent: AgentTool) {
         use ActivityState::*;
         let registry = TerminalRegistry::new(None);
         let native = uuid::Uuid::new_v4().to_string();
-        let id = super::super::tests::identity_terminal(
-            &registry,
-            AgentTool::Codex,
-            Some(&native),
-            Some("s"),
-        );
+        let id = super::super::tests::identity_terminal(&registry, agent, Some(&native), Some("s"));
         let record = registry.records.lock().unwrap()[&id].clone();
         let mut r = record.lock().unwrap();
         r.notification.managed = true;
@@ -1539,15 +1465,10 @@ mod dispatch_startup_tests {
             );
         }
         assert!(!automatic_candidate(&r, "other"));
-        r.summary.agent = AgentTool::Pi;
-        assert!(automatic_candidate(&r, "s"));
         assert!(!automatic_ready(&r, "s"));
-        r.notification.mark_manual_input(None);
+        r.notification.agy_paste_prefix = Some(0);
         assert!(!automatic_candidate(&r, "s"));
-        r.notification.manual_input = false;
-        r.summary.agent = AgentTool::ClaudeCode;
-        assert!(!automatic_candidate(&r, "s"));
-        r.summary.agent = AgentTool::Codex;
+        r.notification.agy_paste_prefix = None;
         r.notification.managed = false;
         assert!(!automatic_candidate(&r, "s"));
         r.notification.managed = true;
@@ -1568,28 +1489,41 @@ mod dispatch_startup_tests {
         assert!(!automatic_candidate(&r, "s"));
         r.notification.awaiting_input_hook = None;
         assert!(automatic_candidate(&r, "s"));
+        r.notification.error = Some("未确认".into());
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.error = None;
+        assert!(automatic_candidate(&r, "s"));
+        r.summary.agent = AgentTool::Qoder;
+        assert!(!automatic_candidate(&r, "s"));
+        r.summary.agent = agent;
         r.session_access.clear();
         assert!(!automatic_candidate(&r, "s"));
     }
 
     #[test]
-    fn automatic_work_without_a_bound_event_channel_never_claims_or_pastes() {
-        let (registry, db, id, session, bytes) =
-            super::super::tests::mailbox_terminal(AgentTool::Codex);
+    fn automatic_work_without_a_platform_binding_never_claims_or_pastes() {
+        for agent in WORKERS {
+            check_unbound(agent);
+        }
+    }
+
+    fn check_unbound(agent: AgentTool) {
+        let (registry, db, id, session, bytes) = super::super::tests::mailbox_terminal(agent);
         let record = registry.records.lock().unwrap()[&id].clone();
         let native = uuid::Uuid::new_v4().to_string();
         let terminal = {
             let mut r = record.lock().unwrap();
             r.root_native_session_id = Some(native.clone());
+            r.summary.activity.state = ActivityState::Idle;
             r.notification.managed = true;
-            assert!(automatic_candidate(&r, &session));
+            assert!(automatic_candidate(&r, &session), "{agent:?}");
             r.summary.clone()
         };
         let mut d = crate::workspace::dispatch::Delivery {
             id: "order".into(),
             target_session_id: session.clone(),
             native_id: native,
-            tool: "codex".into(),
+            tool: agent.as_str().into(),
             message_id: "letter".into(),
             instruction: "work".into(),
             resumed: false,
@@ -1627,70 +1561,6 @@ mod dispatch_startup_tests {
             assert!(registry.work_pause("s").unwrap().contains("托管"));
         }
     }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn dispatch_cold_queue_only_accepts_the_exact_untouched_codex_resume() {
-        use crate::workspace::dispatch;
-        let (_dir, db, args) = dispatch::tests::fixture();
-        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
-            .unwrap();
-        let original = dispatch::next(&db).unwrap().unwrap();
-        dispatch::claim(&db, &original, true).unwrap();
-        let d = dispatch::next(&db).unwrap().unwrap();
-        let registry = TerminalRegistry::new(None);
-        let id = super::super::tests::identity_terminal(
-            &registry,
-            AgentTool::Codex,
-            Some(&d.native_id),
-            Some(&d.target_session_id),
-        );
-        let record = registry.records.lock().unwrap()[&id].clone();
-        let mut r = record.lock().unwrap();
-        r.notification.managed = true;
-        r.identity_bridge = Some(std::sync::Arc::new(
-            crate::terminal::identity::prepare(
-                &crate::adapters::AgentToolCommand {
-                    program: "codex".into(),
-                    args: vec![],
-                    cwd: None,
-                },
-                AgentTool::Codex,
-                &id,
-            )
-            .unwrap()
-            .unwrap()
-            .bridge,
-        ));
-        let kind = ReminderKind::Work(0, &d);
-        assert!(!kind.cold_codex(&r));
-        drop(r);
-        registry.record_work_resume(&id, &d.id);
-        let mut r = record.lock().unwrap();
-        assert!(kind.cold_codex(&r));
-        assert!(!ReminderKind::Work(0, &original).cold_codex(&r));
-        assert!(!kind.eligible(ActivityState::Unknown));
-        for state in [
-            ActivityState::Waiting,
-            ActivityState::Working,
-            ActivityState::Interrupted,
-        ] {
-            r.summary.activity.state = state;
-            assert!(!kind.cold_codex(&r));
-        }
-        r.summary.activity.state = ActivityState::Unknown;
-        r.notification.managed = false;
-        assert!(!kind.cold_codex(&r));
-        r.notification.managed = true;
-        r.notification.queued_inputs = 1;
-        assert!(!kind.cold_codex(&r));
-        r.notification.queued_inputs = 0;
-        r.summary.identity_revision += 1;
-        assert!(!ReminderKind::Work(1, &d).cold_codex(&r));
-        r.summary.identity_revision = 0;
-        r.notification.mark_manual_input(None);
-        assert!(!kind.cold_codex(&r));
-    }
 }
 
 #[cfg(test)]
@@ -1714,7 +1584,11 @@ mod agy_startup_tests {
         let prompt = "【定时指令】\n\n第一行\n第二行";
         let send = || {
             registry
-                .write_reminder(&db, &id, ReminderKind::AgyStartup(&session, prompt, None))
+                .write_reminder(
+                    &db,
+                    &id,
+                    ReminderKind::AgyStartup(&session, prompt, None, None),
+                )
                 .unwrap()
                 .is_some()
         };
@@ -1725,7 +1599,11 @@ mod agy_startup_tests {
             .notification
             .startup_releases_mail(b"\x1b[?2004h");
         assert!(registry
-            .write_reminder(&db, &id, ReminderKind::AgyStartup("other", prompt, None))
+            .write_reminder(
+                &db,
+                &id,
+                ReminderKind::AgyStartup("other", prompt, None, None)
+            )
             .unwrap()
             .is_none());
         record.lock().unwrap().notification.managed = false;
