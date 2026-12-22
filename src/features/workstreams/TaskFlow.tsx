@@ -21,11 +21,12 @@ type Navigate = (r: Route) => void;
 const verbs:Record<string,string> = {task_reviewed:"确认已查阅",task_create:"创建任务",task_update:"更新任务",task_close:"交付任务",task_transfer:"变更负责会话",
   item_create:"创建事项",item_update:"更新事项",item_review:"验收事项",document_save:"保存文档",document_restore:"恢复文档",
   dispatch_create:"创建调度",dispatch_cancel:"结束调度",mailbox_reply:"原信回复",
+  dispatch_accepted:"执行会话接单",dispatch_progress:"同步派工进展",
   dispatch_delivery:"记录投递状态",dispatch_feedback:"关联调度回信"};
 
 function ActivityRow({ event, task }: { event: Activity; task: Overview }) {
   const { actor, kind, data } = event;
-  const systemEvent = kind === "dispatch_delivery" || kind === "dispatch_feedback";
+  const systemEvent = kind.startsWith("dispatch_") && kind !== "dispatch_create" && kind !== "dispatch_cancel";
   const source = !actor ? (systemEvent ? "系统" : "用户") : peerAddress(actor)
     ? <TaskSession projects={task.projects} address={actor} /> : "会话 · " + actor;
   const round = data.dispatch_id && task.dispatches.find(d => d.id === data.dispatch_id);
@@ -194,7 +195,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
           <DetailList label="任务事项列表">{visible.map(({item:i, flags, active, check, unlinked}) => {
             const state = flags[0] ?? itemStatus[i.status];
             const hint = check ? "请先核实原会话" : unlinked ? "回信尚未关联到原轮次" :
-              i.blocker || i.next_step || i.progress || i.result_version || (active && dispatchStatus(active)) || i.description;
+              i.blocker || i.next_step || i.progress || (active && dispatchStatus(active)) || i.result_version || i.description;
             return <DetailListRow key={i.id} title={i.title} description={hint}
               icon={<Icon name={i.status === "completed" ? "check" : "tasksExpanded"} />}
               selected={panel.open && showing && current.item.id===i.id}

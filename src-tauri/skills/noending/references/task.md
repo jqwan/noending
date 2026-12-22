@@ -18,25 +18,23 @@
 ## 负责会话
 
 - `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前会话自动负责。普通会话的 owner_agent_id 为空，自动关联本项目，`project_ids` 可追加其他普通项目，包括[个人互联项目](#选择与调度)。更新关联项目时保留负责会话所属项目。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
-- `item_create {task_id,title,description}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
+- `item_create {task_id,title,description}` 随时补充独立成果或复核事项。自办开工用 `item_update {task_id,item_id,revision,status:"active"}`，按需记录 `progress,blocker,next_step`。受阻标 `blocked`，恢复用 `active`。执行者无需更新事项。
 
 ## 选择与调度
 
 只有当前负责会话可以指派。目标为关联普通项目的会话或本人在本工作区的其他分身。其他智能体由其自主决定是否协作，经授权向具体会话[发信协商](mailbox.md#日常通信)。
 
-1. 续办、复测先查原轮次，原会话可安全续接就优先复用。验收打回由系统发给原会话，无需自行派工。
-2. 个人互联跨工作区派工前，负责会话用 `workspace_read {"name":"task_projects","arguments":{}}`（CLI 用 `ne task projects`）查 `items`。按 `workspace` 核对目标设备，用 `matching_project_ids` 中的本机同仓库项目 ID 精确匹配。自行选择所需项目，无需用户勾选。`name` 仅供辨认，不批量关联同名项目。将选中项目的 `id` 原样加入 `task_create` 或 `task_update` 的 `project_ids`。
-3. 需要指定会话时用 `task_targets {task_id,project_id,after?,limit?}` 查关联项目的候选会话和工具，按 `next_cursor` 续页。仅本地返回启动目录和目录 ID。跨项目不开放历史或私信。
+`task_assign` 每项必填 `item_id`，以下两种方式二选一。
 
-`task_assign` 的每项必填 `item_id`，以下两种方式必须二选一。本地用原 ID，个人互联保留完整前缀，第二段是稳定连接 ID。
+- 默认传关联的 `project_id` 自动派工，无需先查候选。系统随机选择合格会话，不查历史，仅在受信条件下启动。仅此方式可选填 `tool`（如 `codex`）。
+- 只有需要沿用特定会话的上下文时才传 `session_id`。用 `task_targets {task_id,project_id,after?,limit?}` 核对候选会话和工具，按 `next_cursor` 续页。仅本地返回启动目录和目录 ID。跨项目不开放历史或私信。指定目标不可用时不自动换人。
 
-- `session_id` 指定会话，互联用 `peer:<连接ID>:<会话ID>`。目标不可用时不自动换人。
-- `project_id` 直接自动派工，无需先查候选。互联用 `peer:<连接ID>:<项目ID>`。仅此方式可选填 `tool`（如 `codex`）。系统只在该关联普通项目的合格可用会话中随机选择，不查历史。优先安全复用，需启动时仅在受信条件下启动。
+跨工作区先用 `task_projects`（CLI 用 `ne task projects`）查 `items`。按 `workspace` 核对设备，用 `matching_project_ids` 匹配本机同仓库项目。自行选择，勿按同名批量关联。将所选项目的 `id` 加入 `task_create` 或 `task_update` 的 `project_ids`。互联项目和会话均保留完整的 `peer:<连接ID>:` 前缀。
 
 事项描述即工作要求，写明限制、验收标准和允许改动的文档。任务通用文档及关联本事项的文档按当时版本附引用。`task_assign` 一次可指派 1 至 100 个不同事项。
 
 ```json
-{"task_id":"任务ID","assignments":[{"item_id":"事项甲","session_id":"peer:<连接ID>:<会话ID>"},{"item_id":"事项乙","project_id":"项目ID","tool":"codex"}]}
+{"task_id":"任务ID","assignments":[{"item_id":"事项甲","project_id":"项目ID"},{"item_id":"事项乙","session_id":"peer:<连接ID>:<会话ID>"}]}
 ```
 
 逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。执行会话[读取并核验本轮原信](mailbox.md)才算接单，勿另发提醒。
@@ -49,8 +47,9 @@
 
 ## 验收
 
-- 查阅[回信](mailbox.md)，用 `sender_authority.dispatch_id` 对照本轮。自然语言回信不会自动完成事项。受阻先协调，未确认停止时不打回。
-- 核实已收尾后用 `task_review {task_id,item_id,reply_id,approved,text}`。传本轮最新回信 ID，区别于指令原信 ID。`text` 写公开验收结论或补做要求，按需提供 `result_version,evidence`。通过即完成。打回自动向原会话发新一轮指令，原目标失效时整次回滚。
+- 查阅[回信](mailbox.md)，用 `sender_authority.dispatch_id` 对照本轮。本轮最新有效回复以 `【送验】` 开头时显示待验收，回信不会自动完成事项。受阻先协调，未确认停止时不打回。
+- 核实已收尾后用 `task_review {task_id,item_id,reply_id,approved,text}`。传本轮最新回信 ID，区别于指令原信 ID。`text` 写公开验收结论或补做要求，按需提供 `result_version,evidence`。通过即完成。打回自动重派给原会话，原目标失效时整次回滚。
+- 重开已完成或已取消的事项用 `item_update` 标为 `active`，不会自动派工，需要时另用 `task_assign`。
 - 自办事项用 `task_review {task_id,item_id,revision,result_version,evidence,approved:true,text}`。已单独送验的事项用 `item_review {task_id,item_id,revision,result_version,approved,text}` 核对指定版本。
 - 全部事项通过或注明取消原因，至少一项通过，未决轮次处理完，整体验收后用 `task_close {task_id,version,conclusion}` 交付。
 

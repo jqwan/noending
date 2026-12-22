@@ -694,6 +694,24 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let send = || write(db, Some(&lead), "task_assign", &batch, &key).unwrap();
     let orders = send();
     assert_eq!(orders, send());
+    let phase = |expected: &str| {
+        let t = read(db, Some(&lead), "task_get", &json!({"task_id":task})).unwrap();
+        let row = t["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == *item)
+            .unwrap();
+        assert_eq!(row["status"], expected);
+        assert_eq!(
+            t["counts"][expected],
+            if expected == "pending" { 2 } else { 1 }
+        );
+        assert_eq!(t["counts"]["completed"], i64::from(expected == "completed"));
+        assert!(!t.to_string().contains("私有成果"));
+        row["revision"].clone()
+    };
+    phase("pending");
     assert!(orders["assignments"][1]["error"].is_string());
     let d = dispatch::next(db).unwrap().unwrap();
     assert_eq!(d.message_id, orders["assignments"][0]["message_id"]);
@@ -703,6 +721,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(db.mailbox_read("technical", &d.message_id).is_err());
     dispatch::claim(db, &d, false).unwrap();
     dispatch::finish(db, &d.id, "queued", "native").unwrap();
+    phase("pending");
     // The exact ID can arrive before the transcript. It must not make
     // other queued work discoverable or trigger a second wake.
     assert!(db.mailbox_read("design", &d.message_id).is_err());
@@ -710,6 +729,9 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let letter =
         crate::mailbox::read_with_context(db, &f.home, "technical", &d.message_id).unwrap();
     assert_eq!(letter["sender_authority"]["actionable"], true);
+    let accepted = phase("active");
+    assert!(dispatch::automatic::acknowledge(db, "technical", &d.message_id).unwrap());
+    assert_eq!(phase("active"), accepted);
     let body = letter["body"].as_str().unwrap();
     assert!(body.contains("须保留草稿") && body.contains("重连约定") && !body.contains("侧栏约定"));
     assert!(db.mailbox_unread_ids("technical").unwrap().is_empty());
@@ -733,9 +755,15 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(!dispatch::actionable(&db.read(), "technical", &d.message_id).unwrap());
     let mut review = json!({"task_id":task,"item_id":item,"approved":false,"reply_id":reply.id,"text":"补测断网"});
     assert!(write(db, Some(&peer), "task_review", &review, &new_id()).is_err());
+    phase("active");
     let more = db
-        .mailbox_reply_local("technical", &d.message_id, "已收尾，断网未测")
+        .mailbox_reply_local("technical", &d.message_id, "【送验】私有成果，断网未测")
         .unwrap();
+    let revision = phase("review");
+    let public = projection::shared_conn(&db.read(), task.as_str().unwrap()).unwrap();
+    assert_eq!(public["counts"]["review"], 1);
+    assert!(!public.to_string().contains("私有成果"));
+    assert!(w("item_review",&json!({"task_id":task,"item_id":item,"revision":revision,"result_version":"fake","approved":true,"text":"skip"})).is_err());
     assert!(w("task_review", &review).is_err());
     review["reply_id"] = json!(more.id);
     let retry = new_id();
@@ -745,6 +773,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         returned
     );
     assert_eq!(returned["assignment"]["round"], 2);
+    phase("active");
     let again = dispatch::next(db).unwrap().unwrap();
     assert_eq!(again.target_session_id, "technical");
     assert_ne!(again.message_id, d.message_id);
@@ -754,17 +783,26 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(second.body.contains("补测断网"));
     assert_eq!(db.mailbox_unread_ids("technical").unwrap(), [ordinary.id]);
     let late = db
-        .mailbox_reply_local("technical", &d.message_id, "上一轮补充")
+        .mailbox_reply_local("technical", &d.message_id, "【送验】上一轮补充")
         .unwrap();
+    phase("active");
     review["approved"] = json!(true);
     review["reply_id"] = json!(late.id);
     assert!(w("task_review", &review).is_err());
-    let ok = db
-        .mailbox_reply_local("technical", &again.message_id, "断网测试已通过")
+    db.mailbox_reply_local("technical", &again.message_id, "【送验】初步结果")
         .unwrap();
+    phase("review");
+    db.mailbox_reply_local("technical", &again.message_id, "仍需确认，暂缓验收")
+        .unwrap();
+    phase("active");
+    let ok = db
+        .mailbox_reply_local("technical", &again.message_id, "【送验】断网测试已通过")
+        .unwrap();
+    phase("review");
     review["reply_id"] = json!(ok.id);
     review["text"] = json!("已复测，符合要求");
     assert_eq!(w("task_review", &review).unwrap()["status"], "completed");
+    phase("completed");
     assert!(w("task_review", &review).is_err());
     w(
         "task_review",

@@ -128,6 +128,10 @@ fn personal_dispatch_requires_link_and_exact_reply_then_rework_is_one_new_silent
     assert_eq!(letter["sender_authority"]["message_kind"], "instruction");
     assert!(letter["body"].as_str().unwrap().contains("approved scope"));
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
+    a.work(&b);
+    let accepted = read("task_get", json!({"task_id":task})).unwrap();
+    assert_eq!(accepted["items"][0]["status"], "active");
+    assert_eq!(accepted["counts"]["active"], 1);
     b.reply(&d.message_id, "first");
     a.work(&b);
     a.work(&b);
@@ -233,17 +237,18 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
         json!({"title":"work","items":[{"title":"check"}],"project_ids":[remote]}),
     );
     let req = json!({"task_id":task["id"],"assignments":[{"item_id":task["items"][0]["id"],"project_id":remote,"tool":"codex"}]});
-    let info = || {
+    let detail = || {
         task_space::read(
             &a.db,
             Some(&a.session),
             "task_get",
             &json!({"task_id":task["id"]}),
         )
-        .unwrap()["dispatches"][0]
-            .clone()
+        .unwrap()
     };
+    let info = || detail()["dispatches"][0].clone();
     let order = a.change("task_assign", req);
+    assert_eq!(detail()["items"][0]["status"], "pending");
     let mid = order["assignments"][0]["message_id"].as_str().unwrap();
     assert!(dispatch::pending(&a.db).unwrap().is_empty());
     b.work(&a);
@@ -264,7 +269,8 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     dispatch::finish(&b.db, &d.id, "delivered", "mock").unwrap();
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
     assert_eq!(b.read()["sender_authority"]["actionable"], true);
-    b.reply(mid, "done");
+    // Acceptance and the result can arrive together on the very first exchange.
+    b.reply(mid, "【送验】done");
     a.work(&b);
     a.work(&b);
     let result = info();
@@ -275,12 +281,16 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert!(result["accepted_at"].is_string(), "{result}");
     assert_eq!(result["feedback"], "replied");
     let reply = a.read();
-    assert_eq!(reply["body"], "done");
+    assert_eq!(reply["body"], "【送验】done");
+    assert_eq!(detail()["items"][0]["status"], "review");
+    assert_eq!(detail()["counts"]["review"], 1);
+    assert!(!detail().to_string().contains("【送验】done"));
     let review=a.change("task_review",json!({"task_id":task["id"],"item_id":task["items"][0]["id"],"approved":false,"reply_id":reply["id"],"text":"more"}));
     assert_eq!(
         review["assignment"]["target_session_id"],
         result["target_session_id"]
     );
+    assert_eq!(detail()["items"][0]["status"], "active");
     b.work(&a);
     assert_eq!(dispatch::pending(&b.db).unwrap().len(), 1);
 }

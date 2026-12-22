@@ -216,7 +216,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
     let active=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?;
     let next = if name == "item_review" {
         let result = field(a, "result_version")?;
-        if status != "review" || version.as_deref() != Some(result) {
+        if active || status != "review" || version.as_deref() != Some(result) {
             return Err(stale());
         }
         let approved = a["approved"].as_bool().ok_or_else(invalid)?;
@@ -414,7 +414,12 @@ pub(super) fn apply(
         } else if name == "dispatch_cancel" || (name == "dispatch_create" && t.status == "active") {
             let mut d = dispatch::change(c, s.ok_or_else(denied)?, name, a)?;
             let item = field(&d, "item_id")?;
-            c.execute("UPDATE task_items SET revision=revision+1,status=CASE WHEN ?2 THEN 'active' ELSE status END,updated_at=?3 WHERE id=?1",params![item,name=="dispatch_create",now()])?;
+            // Queuing work does not mean it was accepted. A returned item
+            // already became active in item_review and stays active here.
+            c.execute(
+                "UPDATE task_items SET revision=revision+1,updated_at=?2 WHERE id=?1",
+                params![item, now()],
+            )?;
             let revision =
                 c.query_row("SELECT revision FROM task_items WHERE id=?", [item], |r| {
                     r.get::<_, i64>(0)

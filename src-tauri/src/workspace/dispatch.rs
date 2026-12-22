@@ -511,6 +511,23 @@ pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
         [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
+    // A verified reply may arrive before a peer's acceptance receipt.
+    // Do not advance unaccepted deliveries, superseded rounds or manual holds.
+    if matches!(
+        kind,
+        "dispatch_accepted" | "dispatch_progress" | "dispatch_feedback"
+    ) {
+        c.execute(
+            "UPDATE task_items SET status='active',revision=revision+1,updated_at=?1
+             WHERE task_id=?2 AND id=?3 AND status='pending' AND EXISTS(
+                SELECT 1 FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+                JOIN workstreams w ON w.id=d.task_id
+                WHERE d.id=?4 AND d.active=1 AND w.status='active' AND w.visibility='normal'
+                  AND w.lead_session_id=d.sender_session_id
+                  AND (k.accepted_at IS NOT NULL OR d.feedback='replied'))",
+            params![now(), task, item, id],
+        )?;
+    }
     super::task_flow::record(
         c,
         &task,
@@ -1178,7 +1195,12 @@ pub(crate) mod tests {
         assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
         end(&db, &first.id);
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
-        assert_eq!(create(&db, &a).unwrap()["round"], 2);
+        // The first verified reply advanced the pending item once. A second
+        // reply must not advance the revision again.
+        assert!(create(&db, &a).is_err());
+        let mut refreshed = a;
+        refreshed["revision"] = json!(2);
+        assert_eq!(create(&db, &refreshed).unwrap()["round"], 2);
         let second = next(&db).unwrap().unwrap();
         claim(&db, &second, false).unwrap();
         db.write()

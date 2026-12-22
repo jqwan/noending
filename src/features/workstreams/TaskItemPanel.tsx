@@ -59,10 +59,11 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
   const replies = current?.replies?.filter(r => !r.late) ?? [];
   const latest = replies[replies.length - 1];
   const review = item.status === "review";
+  const assignedReview = review && current?.active && current.feedback === "replied";
   const reopen = item.status === "completed" || item.status === "cancelled";
   const fields = [
     ["工作内容", item.description], ["受阻原因", item.blocker], ["下一步", item.next_step], ["当前进展", item.progress],
-    ["成果版本", item.result_version], ["证据", item.evidence],
+    [current?.active ? "上次成果版本" : "成果版本", item.result_version], [current?.active ? "上次证据" : "证据", item.evidence],
     ["验收记录", reviewText(item.review)],
   ];
   return <>
@@ -80,7 +81,8 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
       {fields.map(([label, value]) => value && <div key={label} className="flow-wrap">
         <div className="muted small">{label}</div>{value}
       </div>)}
-      {act && <button className={review ? "btn primary" : "btn"} onClick={() =>
+      {assignedReview && <div className="small muted">由负责会话核对最新回信并验收或打回。</div>}
+      {act && !assignedReview && <button className={review ? "btn primary" : "btn"} onClick={() =>
         act({ type: review ? "review" : "edit", task, item })}>
         {review ? "验收成果" : reopen ? "重新打开事项" : "更新事项"}
       </button>}

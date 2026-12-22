@@ -1776,7 +1776,10 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     assert!(reply["request_id"].is_string());
     assert_eq!(reply["arguments"].as_object().unwrap().len(), 2);
     assert!(reply["arguments"]["message_id"].is_string());
-    assert!(reply["arguments"]["message"].is_string());
+    assert!(reply["arguments"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("【送验】"));
     for link in entry.split("](").skip(1) {
         let page = link.split([')', '#']).next().unwrap();
         assert!(directory.join(page).is_file(), "missing {page}");

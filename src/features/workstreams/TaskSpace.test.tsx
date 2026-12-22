@@ -136,6 +136,8 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
 
   ui.rerender(view({ ...accepted, feedback: "replied" }));
   log.getByText(/已投递 · 已回复/);
+  screen.getByText(/由负责会话核对最新回信/);
+  expect(screen.queryByRole("button",{name:"验收成果"})).toBeNull();
   expect(log.queryByText(/待接单|已接单|执行会话离线/)).toBeNull();
   ui.rerender(view({ delivery: "failed", issue: "没有可用会话", target_session_id: null }));
   log.getByText(/投递失败/);

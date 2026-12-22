@@ -8,11 +8,23 @@ pub struct Card {
     due_at: Option<String>,
     counts: Value,
 }
+// A reply awaiting the lead's verdict is still attached to the live
+// dispatch. Keep its body private and leave manual, versioned reviews alone.
+// Use the same latest non-late reply as assignments::review, even after repair.
+const ITEM_STATUS: &str = "CASE WHEN i.status='active' AND EXISTS (
+    SELECT 1 FROM dispatches d WHERE d.item_id=i.id AND d.active=1 AND d.feedback='replied'
+    AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
+    AND (SELECT trim(m.body) GLOB '【送验】?*' FROM dispatch_replies r
+         JOIN mailbox_messages m ON m.id=r.message_id
+         WHERE r.dispatch_id=d.id AND r.late=0 ORDER BY m.seq DESC LIMIT 1)
+) THEN 'review' ELSE i.status END";
+
 pub(crate) fn card(c: &Connection, id: &str) -> Result<(Card, Option<String>)> {
     let mut counts = json!({"total":0,"pending":0,"active":0,"blocked":0,"review":0,"completed":0,"cancelled":0});
     let mut total = 0;
-    let mut st =
-        c.prepare("SELECT status,count(*) FROM task_items WHERE task_id=? GROUP BY status")?;
+    let mut st = c.prepare(&format!(
+        "SELECT {ITEM_STATUS},count(*) FROM task_items i WHERE task_id=? GROUP BY 1"
+    ))?;
     for row in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
         let (k, n) = row?;
         counts[k] = n.into();
@@ -136,14 +148,22 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
             d["issue"] = json!("派工异常");
         }
         let fields = if user { ",r.message_id,m.body" } else { "" };
-        let sql=format!("SELECT r.created_at,r.late{fields} FROM dispatch_replies r LEFT JOIN mailbox_messages m ON m.id=r.message_id WHERE r.dispatch_id=? ORDER BY r.created_at");
+        let sql=format!("SELECT r.created_at,r.late{fields} FROM dispatch_replies r LEFT JOIN mailbox_messages m ON m.id=r.message_id WHERE r.dispatch_id=? ORDER BY m.seq");
         d["replies"] = Value::Array(rows(c, &sql, [field(d, "id")?])?);
     }
     Ok(rounds)
 }
 fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
     let mut t = overview(c, id)?;
-    t["items"]=Value::Array(rows(c,"SELECT id,task_id,title,description,status,progress,blocker,next_step,revision,coalesce(result_version,'') result_version,evidence,coalesce(review,'') review,created_at,updated_at FROM task_items WHERE task_id=? ORDER BY created_at,id",[id])?);
+    t["items"] = Value::Array(rows(
+        c,
+        &format!(
+        "SELECT id,task_id,title,description,{ITEM_STATUS} AS status,progress,blocker,next_step,
+         revision,coalesce(result_version,'') result_version,evidence,coalesce(review,'') review,
+         created_at,updated_at FROM task_items i WHERE task_id=? ORDER BY created_at,id"
+    ),
+        [id],
+    )?);
     t["dispatches"] = Value::Array(rounds(c, id, None, user)?);
     Ok(t)
 }

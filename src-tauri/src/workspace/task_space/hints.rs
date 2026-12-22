@@ -46,7 +46,7 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("replies") > 0 {
-        return "核对成果并确认收尾后，用 task_review 传最新 reply_id 验收或打回。";
+        return "先核对回信并处理阻碍，确认收尾后用 task_review 传最新 reply_id 验收或打回。";
     }
     if count("review") > 0 {
         return "核对送验版本和证据后用 item_review 验收。";
@@ -65,7 +65,7 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
         if task["project_ids"].as_array().is_some_and(Vec::is_empty) {
             return "用 task_update 关联项目，跨设备先用 task_projects 选项目。";
         }
-        return "直接用 task_assign 传关联的 project_id 随机派工，指定会话时才查 task_targets。";
+        return "未派事项默认用 task_assign 传 project_id，需特定上下文才查 task_targets 指定会话。";
     }
     if count("active") > 0 {
         return "自办完成用 task_review 验收，需派工用 task_assign 传关联的 project_id 随机分配。";
