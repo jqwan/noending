@@ -21,7 +21,12 @@ use chrono::{DateTime, Utc};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 use tauri::State;
 
 const MAX_LINKS: usize = 8;
@@ -337,6 +342,21 @@ fn store<T>(
     })
 }
 
+// Local writers must not race the OS lock on a polling timer. Under load one
+// thread can repeatedly reacquire it while another exhausts its entire wait.
+// Only the lookup is global. Separate stores and Homes can progress in parallel.
+fn local_store_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
+        return lock;
+    }
+    locks.retain(|_, lock| lock.strong_count() != 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(path.to_owned(), Arc::downgrade(&lock));
+    lock
+}
+
 fn leased<S: Default + Serialize + serde::de::DeserializeOwned, T>(
     home: &NoEndingHome,
     name: &str,
@@ -394,6 +414,8 @@ fn leased<S: Default + Serialize + serde::de::DeserializeOwned, T>(
         }
         Ok(())
     }
+    let local = local_store_lock(&lock);
+    let _local = local.lock().unwrap_or_else(|e| e.into_inner());
     check(&lock)?;
     let _lock = file_lock::exclusive_wait(&lock, Duration::from_secs(2))?;
     check(&path)?;

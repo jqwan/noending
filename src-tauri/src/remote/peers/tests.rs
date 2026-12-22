@@ -282,12 +282,27 @@ fn candidates_archive_and_read_receipts_recheck_current_grant() {
 }
 
 #[test]
+fn peer_store_lock_is_shared_only_for_the_same_file() {
+    let path = Path::new("alpha/peers.lock");
+    let lock = local_store_lock(path);
+    let held = lock.lock().unwrap();
+    assert!(local_store_lock(path).try_lock().is_err());
+    for separate in ["alpha/personal-mail.lock", "beta/peers.lock"] {
+        assert!(local_store_lock(Path::new(separate)).try_lock().is_ok());
+    }
+    drop(held);
+    assert!(local_store_lock(path).try_lock().is_ok());
+}
+
+#[test]
 fn concurrent_writers_queue_limits_and_local_withdrawal() {
     let (a, b, id) = paired();
     let address = format!("peer:{id}:{}", a.id);
+    let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
+                start.wait();
                 for _ in 0..QUEUE / 4 {
                     enqueue(&b.db, &b.home, &b.id, &address, "concurrent", false).unwrap();
                 }
