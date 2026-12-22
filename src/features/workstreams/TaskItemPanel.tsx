@@ -1,10 +1,13 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Route } from "../../app/routes";
+import { Field } from "../../components/common";
 import { projectLabel, TaskSession } from "./taskPeers";
 import MailId from "../../components/MailId";
 import { taskDate } from "../../taskDate";
 import { peerAddress, dispatchIssue, dispatchStatus, itemStatus, reviewText, stopVerified } from "../../taskLabels";
 import type { Intent } from "./TaskAction";
 import { unresolved, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
+import "./TaskItemPanel.css";
 
 type Navigate = (route: Route) => void;
 
@@ -16,14 +19,18 @@ function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:N
   const project = task.projects.find(p => p.id===d.project_id);
   const projectName = project ? projectLabel(project) : undefined;
   return <li tabIndex={focused ? -1 : undefined} data-round={d.id}>
-    <div className="flow-meta"><b>第 {d.round} 轮</b><span>{dispatchStatus(d)}</span>
-      {!unresolved(d) && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
+    <div className="flow-meta">
+      <b>第 {d.round} 轮</b>
+      {!unresolved(d) && <span className="muted">历史轮次</span>}
+      <time dateTime={d.created_at}>{taskDate(d.created_at)}</time>
+    </div>
+    <span className="task-round-status">{dispatchStatus(d)}</span>
     {sessionId ? <div className="flow-wrap small muted" title={sessionId}>
       {projectName?.name || (target ? "远程执行" : d.project_id || "本工作区")} · {target
         ? <TaskSession projects={task.projects} address={sessionId} /> : sessionId.slice(0,8)}
     </div> : projectName && <div className="flow-wrap small muted">{projectName.label}</div>}
     {issue && <strong className="flow-wrap flow-warn">异常 · {issue}</strong>}
-    {d.confirmed_at && <time>确认投递 · {taskDate(d.confirmed_at)}</time>}
+    {d.confirmed_at && <time className="small muted" dateTime={d.confirmed_at}>确认投递 · {taskDate(d.confirmed_at)}</time>}
     {d.verified_stop && <div className="flow-wrap">核实依据 · {d.verified_stop}</div>}
     {d.reason && d.reason !== issue && <div className="flow-wrap">{d.reason}</div>}
     {check ? <strong className="flow-warn">送达情况不明，请核实原会话，勿重复发送。</strong>
@@ -45,10 +52,32 @@ function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:N
         <MailId id={r.message_id} label="回信 ID" />
       </div>)}
     {d.replies?.map(r => <details key={r.message_id}>
-      <summary>{r.late ? "迟到回复" : "原信回复"} · {taskDate(r.created_at)} · {r.body?.slice(0,64)}</summary>
+      <summary>{r.late ? "迟到回复" : "原信回复"} · <time dateTime={r.created_at}>{taskDate(r.created_at)}</time> · {r.body?.slice(0,64)}</summary>
       <div className="flow-wrap">{r.body}</div><MailId id={r.message_id} label="回信 ID"/>
     </details>)}
   </li>;
+}
+
+function ReplyPreview({ body }: { body: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [clamped, setClamped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || expanded) return;
+    const measure = () => setClamped(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [body, expanded]);
+
+  return <>
+    <div ref={ref} className={expanded ? "flow-wrap" : "flow-wrap task-reply-preview"}>{body}</div>
+    {(clamped || expanded) && <button type="button" className="link small" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "收起回信" : "展开完整回信"}</button>}
+  </>;
 }
 
 export default function TaskItemPanel({ item, rounds, task, navigate, focused, act }: {
@@ -65,33 +94,32 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
     ["工作内容", item.description], ["受阻原因", item.blocker], ["下一步", item.next_step], ["当前进展", item.progress],
     [current?.active ? "上次成果版本" : "成果版本", item.result_version], [current?.active ? "上次证据" : "证据", item.evidence],
     ["验收记录", reviewText(item.review)],
-  ];
-  return <>
-    <div className="task-inspector flow-fields" role="region" aria-label="事项详情" tabIndex={-1}>
+  ].filter(([, value]) => value);
+  return <div className="task-inspector flow-fields" role="region" aria-label="事项详情">
+    <header>
+      <h3 className="flow-wrap" tabIndex={-1}>{item.title}</h3>
       <div className="flow-meta">
         <span className="task-state" data-state={itemStatus[item.status]}>{itemStatus[item.status]}</span>
         {current && <span>最近调度 · 第 {current.round} 轮</span>}
       </div>
-      <h3 className="flow-wrap">{item.title}</h3>
-      {latest && <div className="task-latest">
-        <div className="flow-meta"><b>最新回信</b><time>{taskDate(latest.created_at)}</time></div>
-        <div className="flow-wrap">{latest.body}</div>
-        {latest.body && latest.body.length > 100 && <span className="small muted">完整内容见下方原信回复</span>}
-      </div>}
-      {fields.map(([label, value]) => value && <div key={label} className="flow-wrap">
-        <div className="muted small">{label}</div>{value}
-      </div>)}
-      {assignedReview && <div className="small muted">由负责会话核对最新回信并验收或打回。</div>}
-      {act && !assignedReview && <button className={review ? "btn primary" : "btn"} onClick={() =>
-        act({ type: review ? "review" : "edit", task, item })}>
-        {review ? "验收成果" : reopen ? "重新打开事项" : "更新事项"}
-      </button>}
-    </div>
+    </header>
+    {latest && <div className="task-latest">
+      <div className="flow-meta"><b>最新回信</b><time dateTime={latest.created_at}>{taskDate(latest.created_at)}</time></div>
+      {latest.body && <ReplyPreview key={latest.message_id} body={latest.body} />}
+    </div>}
+    {!!fields.length && <dl className="detail-fields">
+      {fields.map(([label, value]) => <Field key={label} label={label}>{value}</Field>)}
+    </dl>}
+    {assignedReview && <div className="small muted">由负责会话核对最新回信并验收或打回。</div>}
+    {act && !assignedReview && <button className={review ? "btn primary" : "btn"} onClick={() =>
+      act({ type: review ? "review" : "edit", task, item })}>
+      {review ? "验收成果" : reopen ? "重新打开事项" : "更新事项"}
+    </button>}
     <div className="task-rounds">
-      <b>调度与反馈（{rounds.length}）</b>
+      <h4>调度与反馈（{rounds.length}）</h4>
       <ul className="flow-log">{rounds.map(d => <Round key={d.id} d={d} task={task} navigate={navigate}
         focused={d.id === focused} />)}</ul>
       {!rounds.length && <div className="detail-empty">暂无调度记录</div>}
     </div>
-  </>;
+  </div>;
 }

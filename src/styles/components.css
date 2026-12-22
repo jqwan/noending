@@ -403,8 +403,8 @@ p.ws-card-body.muted { color: var(--text-muted); }
   overflow: hidden;
 }
 .task-completion progress::-webkit-progress-bar { background: var(--border-subtle); }
-.task-completion progress::-webkit-progress-value { background: var(--success); }
-.task-completion progress::-moz-progress-bar { background: var(--success); }
+.task-completion progress::-webkit-progress-value { background: var(--task-fill, var(--success)); border-radius: inherit; }
+.task-completion progress::-moz-progress-bar { background: var(--task-fill, var(--success)); border-radius: inherit; }
 .task-card.full { min-height: 132px; }
 .card-title-link {
   display: inline-flex;
@@ -437,22 +437,6 @@ p.ws-card-body.muted { color: var(--text-muted); }
   min-width: 0;
 }
 .task-card .ws-card-title { min-width: 0; }
-.task-project {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-icon);
-  color: var(--text-secondary);
-  font-size: var(--font-size-base);
-  line-height: 1.45;
-}
-.task-project .ui-icon {
-  width: var(--icon-size-xs);
-  height: var(--icon-size-xs);
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-.task-card .ws-card-actions { margin-left: auto; }
-
 /* 图标按钮与公共按钮工具 */
 button.icon-button,
 .btn.icon-button {

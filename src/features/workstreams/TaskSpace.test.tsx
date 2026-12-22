@@ -286,3 +286,22 @@ it("identifies remote executors in task records without offering local navigatio
   fireEvent.click(screen.getByRole("button", { name: "活动记录" }));
   expect(within(screen.getByRole("dialog")).getByText(/远程会话 · 12345678/).title).toBe(address);
 });
+
+it("expands a short multiline reply only when clipped, and resets for the next reply", () => {
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function(this: HTMLElement) {
+    return this.classList.contains("task-reply-preview") && this.textContent?.includes("\n") ? 120 : 0;
+  });
+  const view = (message_id: string, body: string) => {
+    const round: Dispatch = {
+      id: "order", round: 1, item_id: "one", sender_session_id: "lead", target_session_id: "worker",
+      active: true, created_at, delivery: "delivered", feedback: "replied",
+      replies: [{ message_id, body, created_at, late: false }],
+    };
+    return <TaskFlow task={{ ...task, dispatches: [round] }} initialItem="one" navigate={vi.fn()} />;
+  };
+  const ui = render(view("a", "一\n二\n三\n四\n五\n六"));
+  fireEvent.click(screen.getByRole("button", { name: "展开完整回信", expanded: false }));
+  expect(screen.getByRole("button", { name: "收起回信", expanded: true })).toBeTruthy();
+  ui.rerender(view("b", "已核实"));
+  expect(screen.queryByRole("button", { name: /展开完整回信|收起回信/ })).toBeNull();
+});

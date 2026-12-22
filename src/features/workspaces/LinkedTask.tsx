@@ -1,3 +1,4 @@
+import { TaskStats } from "../workstreams/WorkstreamCard";
 import TaskProgress from "../workstreams/TaskProgress";
 import {dispatchRecord,needsStopCheck,itemRows,reviewText} from "../../taskLabels";
 import { useState } from "react";
@@ -22,11 +23,17 @@ function Document({ api, id, doc, onError }: Read & { id: string; doc: NonNullab
 }
 
 function Item({ item, rounds, flags }: { flags: string[]; rounds: TaskDetail["dispatches"]; item: TaskDetail["items"][number] }) {
-  const stage = itemStatus[item.status as keyof typeof itemStatus];
+  const stage = item.status && itemStatus[item.status];
+  const states = [...new Set([...flags, stage])].filter(Boolean);
+  const hint = item.blocker || item.next_step;
+  const check = rounds?.some(needsStopCheck);
   return <DetailSection sectionId={"item-" + item.id} variant="row" label={item.title} defaultExpanded={false}
     title={<span>{item.title}</span>}
-    status={rounds?.some(needsStopCheck) && <span className="flow-warn">请核实原执行已停止后再改派。</span>}
-    actions={<span className="small muted">{[...new Set([...flags, stage, item.blocker || item.next_step])].filter(Boolean).join(" · ")}</span>}>
+    status={(hint || check) && <>
+      {hint && <div className="flow-wrap small">{hint}</div>}
+      {check && <span className="flow-warn">请核实原执行已停止后再改派。</span>}
+    </>}
+    actions={states.map(state => <span key={state} className="task-state" data-state={state}>{state}</span>)}>
     <DetailContent label="事项详情" className="linked-prose">
       {item.description}
       {rounds?.map(d=><p key={d.id} title={d.target_session_id || undefined}>第 {d.round} 轮 · {dispatchRecord(d)}</p>)}
@@ -69,9 +76,13 @@ export default function LinkedTask({ task, source, api, onError, open }: Read & 
     </DetailSection>
     <DetailIdentifiers><Field label="任务 ID" copyValue={task.id}>{task.id}</Field></DetailIdentifiers>
   </>}>
-    <div className="flow-meta">{flow.owner_name || "无负责人"} · {flow.status && taskStatus[flow.status]}</div>
-    <TaskProgress counts={flow.counts} />
-    {flow.conclusion && <div className="flow-wrap">交付结论 · {flow.conclusion}</div>}
+    <DetailSection sectionId="flow" label="当前进展" title={<><Icon name="pulse" />当前进展</>}>
+      <div className="flow-fields task-overview">
+        <div className="flow-meta"><TaskStats card={flow} /></div>
+        <TaskProgress counts={flow.counts} />
+        {flow.conclusion && <div className="flow-result flow-wrap">交付结论 · {flow.conclusion}</div>}
+      </div>
+    </DetailSection>
     <DetailSection defaultExpanded={false} sectionId="description" label="任务描述" title={<><Icon name="info" />任务描述</>}>
       <DetailContent label="说明" className="linked-prose">{(data ?? task).description || "暂无说明"}
       </DetailContent>

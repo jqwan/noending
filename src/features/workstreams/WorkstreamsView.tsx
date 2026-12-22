@@ -1,5 +1,4 @@
 import { projectLabel } from "./taskPeers";
-import TaskProgress from "./TaskProgress";
 import { attention, taskOwnerKey } from "../../taskLabels";
 import { DeviceMark } from "../workspaces/linked";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
@@ -16,10 +15,10 @@ import PageHeader from "../../layout/PageHeader";
 import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
 import CustomSelect from "../../components/CustomSelect";
-import { Modal, timeAgo } from "../../components/common";
+import { Modal } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import { options, taskStatus } from "./taskSpace";
-import WorkstreamCard, { cardSummaryLine, TaskStats } from "./WorkstreamCard";
+import WorkstreamCard from "./WorkstreamCard";
 import WorkstreamFormModal from "./WorkstreamFormModal";
 import { useWorkstreamCards } from "./useWorkstreamCards";
 import { type WorkstreamCardData } from "../../types";
@@ -325,62 +324,12 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
             />
           )}
 
-          {viewMode === "cards" ? (
-            <div className="ws-grid board-grid">
-              {rows.map(c => "route" in c ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} /> : (
-                <WorkstreamCard key={c.id} card={c} mode="full" navigate={navigate} onArchive={archiveTask} onRestore={restoreTask} onDelete={setPurgeTarget} busy={Boolean(taskActionId) || bulkPurgeBusy} />
-              ))}
-            </div>
-          ) : (
-            <div className="task-list">
-              {rows.map(c => {
-                if ("route" in c) return <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} />;
-                const summary = cardSummaryLine(c);
-                return (
-                  <article className="task-list-row" key={`list-${c.id}`}>
-                    <button
-                      type="button"
-                      className="task-open"
-                      onClick={() => navigate({ view: "workstream", workstreamId: c.id, initialTitle: c.title })}
-                    >
-                      <div className="task-list-title" title={c.title}>
-                        <Icon name="tasks" />
-                        <span>{c.title}</span>
-                        {c.visibility === "archived" && <span className="badge warn">已归档</span>}
-                      </div>
-                      <div className="task-list-meta flow-card-stats">
-                        <TaskStats card={c} />
-                        {c.projects.map(p => {
-                          const { name, workspace, label } = projectLabel(p);
-                          return <span key={p.id} title={label} className="task-list-project">
-                            {workspace ? <DeviceMark name={workspace} /> : <Icon name="project" />}
-                            <span>{name}</span>
-                          </span>;
-                        })}
-                        <span title={c.last_activity_at ?? c.updated_at}>
-                          {timeAgo(c.last_activity_at ?? c.updated_at)}
-                        </span>
-                      </div>
-                      <TaskProgress counts={c.counts} />
-                      {summary && (
-                        <div className="task-list-summary" title={summary}>
-                          {summary}
-                        </div>
-                      )}
-                    </button>
-                    {(
-                      <div className="task-list-actions" onClick={(e) => e.stopPropagation()}>
-                        {c.visibility === "archived" ? <>
-                          <button className="btn small ghost icon-button" aria-label={`取消归档${c.title}`} title="取消归档" disabled={Boolean(taskActionId) || bulkPurgeBusy} onClick={() => void restoreTask(c)}><Icon name="unarchive" /></button>
-                          <button className="btn small ghost icon-button danger" aria-label={`永久删除${c.title}`} title="永久删除" disabled={Boolean(taskActionId) || bulkPurgeBusy} onClick={() => setPurgeTarget(c)}><Icon name="trash" /></button>
-                        </> : <button className="btn small ghost icon-button" aria-label={`归档${c.title}`} title="归档" disabled={Boolean(taskActionId) || bulkPurgeBusy} onClick={() => void archiveTask(c)}><Icon name="archive" /></button>}
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
+          <div className={viewMode === "cards" ? "ws-grid board-grid" : "task-list"}>
+            {rows.map(c => "route" in c
+              ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} />
+              : <WorkstreamCard key={c.id} card={c} mode={viewMode === "cards" ? "full" : "list"} navigate={navigate}
+                  onArchive={archiveTask} onRestore={restoreTask} onDelete={setPurgeTarget} busy={Boolean(taskActionId) || bulkPurgeBusy} />)}
+          </div>
       </div>
 
       {purgeTarget && (

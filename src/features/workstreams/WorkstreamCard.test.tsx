@@ -1,3 +1,4 @@
+import { LinkedEntry, type LinkedItem } from "../workspaces/LinkedItems";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import WorkstreamCard from "./WorkstreamCard";
@@ -35,4 +36,24 @@ it("displays task overview and project count without individual project names", 
   expect(screen.getByText("2 个项目")).toBeTruthy();
   expect(screen.queryByText("前端项目")).toBeNull();
   expect(screen.queryByText("后端服务")).toBeNull();
+});
+
+it("keeps linked task alerts, progress and source visible without local management actions", () => {
+  const navigate = vi.fn();
+  const item: LinkedItem = {
+    ref_id: "remote", name: "设备甲", title: "远程验证", kind: "workstream", agent: null, archived: false, hint: "",
+    route: { view: "linked", origin: "https://example.test", target: { kind: "task", id: "t" } },
+    task: { id: "t", title: "远程验证", description: "检查同步", project_ids: ["p1"],
+      counts: { total: 4, completed: 2, blocked: 1, review: 1 } },
+  };
+  const ui = render(<LinkedEntry mode="cards" item={item} navigate={navigate} />);
+  expect(screen.getByTitle("受阻、待验收").textContent).toBe("受阻 +1");
+  expect(screen.getByRole("img", { name: /来自 设备甲/ })).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("2");
+  expect(screen.queryByRole("button", { name: /归档/ })).toBeNull();
+  fireEvent.click(screen.getByText("远程验证"));
+  ui.rerender(<LinkedEntry mode="list" item={item} navigate={navigate} />);
+  fireEvent.click(screen.getByRole("button", { name: /远程验证.*受阻.*待验收/ }));
+  expect(navigate.mock.calls).toEqual([[item.route], [item.route]]);
+  expect(screen.queryByRole("button", { name: /归档/ })).toBeNull();
 });

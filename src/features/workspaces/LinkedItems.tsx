@@ -1,5 +1,4 @@
-import TaskProgress from "../workstreams/TaskProgress";
-import { attention, taskStatus } from "../../taskLabels";
+import { TaskBoardEntry } from "../workstreams/WorkstreamCard";
 import { useMemo } from "react";
 import type { LinkedRoute, Route } from "../../app/routes";
 import Icon from "../../components/Icon";
@@ -103,11 +102,13 @@ export function LinkedEntry({ item, navigate, mode }: {
 }) {
   const { route, remoteSession: session, project, task } = item;
   const open = () => navigate(route);
-  const kind = session ? "session" : task ? "task" : "project";
+  if (task) return <TaskBoardEntry card={task} mode={mode === "cards" ? "full" : "list"} open={open}
+    source={<DeviceMark name={item.name} origin={route.origin} />} />;
+  const kind = session ? "session" : "project";
   const agent = item.kind === "agent";
   const title = <>
     {item.agent ? <AgentToolIcon agent={item.agent} size={16} /> :
-      <Icon name={task ? "tasks" : agent || item.isAgent ? "spark" : "project"} />}
+      <Icon name={agent || item.isAgent ? "spark" : "project"} />}
     <span className="truncate">{item.title}</span>
     {item.isAgent && <span className="badge accent">智能体</span>}
     <DeviceMark name={item.name} origin={route.origin} />
@@ -115,17 +116,11 @@ export function LinkedEntry({ item, navigate, mode }: {
   const time = <span className="muted small">{timeAgo(item.date)}</span>;
   const projectLabel = project && <span className={mode === "list" ? "session-list-tag" : "session-card-prop"}>
     <Icon name="project" /><span className="truncate">{project.name}</span></span>;
-  const counts = task?.counts;
   const stats = session ? <>
     {session.latest_message_seq != null
       ? <span title="历史消息"><Icon name="chatLines" />{session.latest_message_seq}<span>消息</span></span>
       : <span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>}
     {session.live && <span className="terminal-running"><Icon name="terminal" />运行中</span>}
-  </> : task ? <>
-    <span>{task.owner_name || "无负责人"}</span>
-    {task.status && <span>{taskStatus[task.status]}</span>}
-    {attention(counts).map(label => <span className="task-state" key={label} data-state={label}>{label}</span>)}
-    {!!task.project_ids?.length && <span><Icon name="project" />{task.project_ids.length} 个项目</span>}
   </> : agent ? <span className="truncate">{item.hint}</span> : <>
     {project?.path_count != null && <span><Icon name="folder" />{project.path_count}<span>目录</span></span>}
     <span><Icon name="tasks" />{item.taskCount}<span>任务</span></span>
@@ -135,8 +130,6 @@ export function LinkedEntry({ item, navigate, mode }: {
     <button type="button" className={kind + "-open"} onClick={open}>
       <span className={kind + "-list-title"} title={item.title}>{title}</span>
       <span className={kind + "-list-meta"}>{session ? <><span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>{projectLabel}</> : stats}{time}</span>
-      {task && <TaskProgress counts={counts}/>}
-      {task?.description && <span className="task-list-summary">{task.description}</span>}
     </button>
     <div className={kind + "-list-actions"} />
   </article>;
@@ -147,10 +140,8 @@ export function LinkedEntry({ item, navigate, mode }: {
       <button type="button" className="ws-card-title board-card-open" title={item.title} onClick={open}>{title}</button>
     </header>
     <div className={session ? "session-card-body" : "ws-card-body"}>
-      <div className={task ? "board-stats flow-card-stats" : "board-stats"}>{stats}</div>
+      <div className="board-stats">{stats}</div>
       {session && projectLabel}
-      {task && <TaskProgress counts={counts}/>}
-      {task?.description && <p className="ws-card-desc">{task.description}</p>}
     </div>
     <footer className={session ? "ws-card-meta session-card-meta" : "ws-card-meta"}>
       {agent ? <span className="muted small">{item.sessionCount} 会话 · {time}</span> : time}

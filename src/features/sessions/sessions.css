@@ -424,12 +424,6 @@ button.btn.conversation-jump:active {
   padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
 }
-.task-list-project {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  color: var(--text-secondary);
-}
 .session-list-tag {
   display: inline-flex;
   align-items: center;

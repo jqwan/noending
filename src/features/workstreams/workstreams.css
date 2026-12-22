@@ -152,8 +152,7 @@
 .flow-fields details > summary { cursor: pointer; color: var(--text-secondary); }
 
 /* Task overview and the shared item inspector. */
-.task-list-row .task-completion { max-width: 20rem; }
-.task-state, .flow-card-stats > .task-state {
+.task-state {
   display: inline-flex;
   align-items: center;
   border-radius: var(--radius-sm);
@@ -164,28 +163,30 @@
   color: var(--text-secondary);
   background: var(--bg-panel);
 }
+.task-state[data-state="进行中"] { color: var(--accent); background: transparent; }
 .task-state[data-state="受阻"] { color: var(--danger); background: var(--danger-wash); }
 .task-state:is([data-state="待核实"], [data-state="回信待核对"]) { color: var(--warning); background: var(--warning-wash); }
 .task-state:is([data-state="待验收"], [data-state="有回信"]) { color: var(--accent); background: var(--accent-wash); }
 .task-state[data-state="已完成"] { color: var(--success); background: var(--success-wash); }
 .task-detail .detail-main .detail-list-row:has([aria-pressed]) {
-  padding: var(--space-md) var(--space-sm);
-  border-radius: var(--radius-sm);
+  padding: var(--space-sm);
+  border-radius: 0;
 }
-.task-detail .detail-list-row:has([aria-pressed="true"]) {
+.task-detail .detail-main .detail-list-row:has([aria-pressed="true"]) {
+  border-radius: var(--radius-sm);
   background: var(--accent-wash);
   box-shadow: inset 3px 0 var(--accent);
 }
 .task-detail .detail-list-open[aria-pressed="true"]:hover { background: var(--accent-wash-hover); }
 .task-detail .detail-list-open[aria-pressed] .detail-list-description {
   display: -webkit-box;
+  color: var(--text-secondary);
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .task-inspector h3 { font-size: var(--font-size-section); margin: 0; }
 .task-latest { padding: var(--space-md); border-radius: var(--radius-md); background: var(--bg-surface); }
-.task-latest .flow-wrap { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .task-latest .flow-meta { margin-bottom: var(--space-sm); }
 .task-rounds { border-top: 1px solid var(--border-subtle); padding-top: var(--space-lg); }
 .task-rounds .flow-log li { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
@@ -209,5 +210,102 @@
 }
 .task-detail .flow-meta .link { display: inline-flex; align-items: center; gap: var(--space-icon); }
 .task-detail .flow-meta .link .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); }
-.task-card .flow-card-stats > span:not(.task-state) { font-size: var(--font-size-sm); color: var(--text-secondary); }
-.task-card .flow-card-stats { gap: var(--space-sm) var(--space-md); }
+
+/* Task boards use the same visual language for local and linked entries. */
+.task-card, .task-list-row, .task-overview { --task-fill: var(--accent); }
+.task-completion[data-complete="true"] { --task-fill: var(--success); }
+.task-phase, .task-project, .task-list-project, .task-due {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  max-width: 100%;
+}
+.task-phase { gap: var(--space-icon); color: var(--text-primary); font-weight: var(--weight-medium); }
+.task-phase::before {
+  content: "";
+  width: var(--space-icon);
+  height: var(--space-icon);
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+}
+.task-phase[data-status="active"]::before { background: var(--accent); }
+.task-phase[data-status="completed"]::before { background: var(--success); }
+.task-phase[data-status="paused"]::before { background: var(--warning); }
+.task-owner, .task-list-project > span:last-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.task-due { overflow-wrap: anywhere; }
+:is(.task-due, .task-project, .task-list-project) > .ui-icon {
+  flex: none;
+  width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
+  color: var(--text-muted);
+}
+.task-card { gap: var(--space-sm); }
+.task-time { flex: none; white-space: nowrap; }
+.task-card .ws-card-body { gap: var(--space-sm); }
+.task-card .flow-card-stats { margin-block-start: auto; }
+.task-card .ws-card-desc { margin-bottom: var(--space-xs); line-height: var(--line-height-body); }
+.task-card .ws-card-meta { gap: var(--space-icon); padding-top: var(--space-icon); min-height: var(--control-height); }
+.task-card .task-owner { margin-inline-end: auto; color: var(--text-secondary); }
+.task-card .task-due { flex: none; max-width: 70%; }
+.task-card:focus-within { border-color: var(--focus-color); }
+.task-list { container: task-list / inline-size; }
+.task-list-row .task-open { flex-direction: row; align-items: center; gap: var(--space-xl); }
+.task-list-copy, .task-list-progress {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-icon);
+}
+.task-list-copy { flex: 1; }
+.task-list-title > .ui-icon { flex: none; width: var(--icon-size-sm); height: var(--icon-size-sm); color: var(--text-secondary); }
+.task-list-heading { display: flex; gap: var(--space-xs) var(--space-sm); align-items: center; flex-wrap: wrap; }
+.task-list-heading .task-list-title { width: auto; max-width: 100%; }
+.task-list-copy .task-list-summary { color: var(--text-secondary); font-size: var(--font-size-base); }
+.task-list-project, .task-list-meta .task-owner { max-width: min(100%, 16rem); }
+.task-list-progress { width: clamp(12rem, 24%, 18rem); align-items: flex-end; }
+.task-list-actions { min-width: var(--control-height-xs); }
+@container task-list (width < 36rem) {
+  .task-list-row .task-open { flex-direction: column; align-items: stretch; gap: var(--space-sm); }
+  .task-list-progress { width: 100%; flex-direction: row; align-items: center; justify-content: flex-end; gap: var(--space-md); }
+  .task-list-progress .task-completion { flex: 1; min-width: 0; }
+}
+.task-overview .flow-meta .link { margin-inline-start: auto; }
+.task-overview progress { height: var(--space-icon); }
+.task-updates {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-sm) var(--space-lg);
+  margin: 0;
+}
+.task-updates dt { color: var(--text-secondary); line-height: var(--line-height-body); }
+.task-updates dd { margin: 0; }
+.task-item-mark {
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-size-sm);
+  height: var(--icon-size-sm);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+}
+.task-item-mark:is([data-status="pending"], [data-status="active"])::before {
+  content: "";
+  width: var(--space-md);
+  height: var(--space-md);
+  border: 1px solid var(--text-muted);
+  border-radius: inherit;
+}
+.task-item-mark[data-status="active"]::before {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 var(--space-2xs) var(--bg-surface);
+}
+.task-item-mark[data-status="completed"] { color: var(--success); background: var(--success-wash); }
+.task-item-mark[data-status="review"] { color: var(--accent); }
+.task-item-mark[data-status="blocked"] { color: var(--danger); background: var(--danger-wash); }

@@ -123,7 +123,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     }
     if (!panel.element.current) return;
     const root = panel.element.current;
-    const head = root.querySelector<HTMLElement>(".task-inspector");
+    const head = root.querySelector<HTMLElement>(".task-inspector h3");
     const scroller = head?.closest(".detail-panel-scroll");
     if (!scroller) return;
     focus.current = undefined;
@@ -156,15 +156,17 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
       {documents ?? <>
         <DetailSection sectionId="flow" label="当前进展" title={<><Icon name="pulse"/>当前进展</>}
           actions={<button className="btn ghost small" onClick={()=>setHistory(true)}>活动记录</button>}>
-          <div className="flow-fields">
-            <div className="flow-meta"><TaskStats card={task} detail />
+          <div className="flow-fields task-overview">
+            <div className="flow-meta"><TaskStats card={task} />
               {task.lead_session_id && <button type="button" className="link" title={task.lead_session_id}
                 onClick={() => navigate({view:"session",sessionId:task.lead_session_id!})}>负责会话 <Icon name="chevronRight"/></button>}
             </div>
             <TaskProgress counts={task.counts} items={task.items} />
             {task.conclusion ? <div className="flow-result flow-wrap">交付结论 · {task.conclusion}</div> :
-              <>{task.progress && <div className="flow-wrap">最近进展 · {task.progress}</div>}
-                {task.next_step && <div className="flow-wrap">下一步 · {task.next_step}</div>}</>}
+              (task.progress || task.next_step) && <dl className="task-updates">
+                {task.progress && <><dt>最近进展</dt><dd className="flow-wrap">{task.progress}</dd></>}
+                {task.next_step && <><dt>下一步</dt><dd className="flow-wrap">{task.next_step}</dd></>}
+              </dl>}
             {task.transfer_agent_id && <span className="flow-wrap">待接收移交 · {task.transfer_agent_id}</span>}
             <ReconcileQueue task={task} open={d => select(d.item_id, d.id)} />
             {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
@@ -177,7 +179,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
             {canClose && <button className="btn small primary" onClick={()=>setIntent({type:"close",task})}>交付任务</button>}
           </div>
         </DetailSection>
-        <DetailSection sectionId="items" label="任务事项" title={<>事项（{task.items.length}）</>}
+        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{task.items.length}）</>}
           actions={manage && ["active","draft"].includes(task.status) && <button className="btn small" onClick={()=>setIntent({type:"create",task})}>
             <Icon name="plus" />新建事项</button>}>
           <div className="flow-filters">
@@ -197,7 +199,12 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
             const hint = check ? "请先核实原会话" : unlinked ? "回信尚未关联到原轮次" :
               i.blocker || i.next_step || i.progress || (active && dispatchStatus(active)) || i.result_version || i.description;
             return <DetailListRow key={i.id} title={i.title} description={hint}
-              icon={<Icon name={i.status === "completed" ? "check" : "tasksExpanded"} />}
+              icon={<span className="task-item-mark" data-status={i.status}>
+                {i.status === "completed" && <Icon name="check" />}
+                {i.status === "cancelled" && <Icon name="minus" />}
+                {i.status === "blocked" && <Icon name="pause" />}
+                {i.status === "review" && <Icon name="clock" />}
+              </span>}
               selected={panel.open && showing && current.item.id===i.id}
               meta={<span className="task-state" data-state={state}>{state}</span>}
               onOpen={() => select(i.id, (check ?? unlinked)?.id)} />;
