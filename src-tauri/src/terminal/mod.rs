@@ -4846,6 +4846,53 @@ mod tests {
     }
 
     #[test]
+    fn pi_draft_requires_a_standalone_submit_and_a_fresh_user_message() {
+        let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Pi);
+        let state = || registry.notification_state(&id).unwrap();
+        let manual = state();
+        let write = |data: &str| {
+            registry
+                .write_guarded(&id, data, false, manual.input_revision)
+                .unwrap();
+            state().draft_revision.unwrap()
+        };
+        let message = |stamp: &str| {
+            let mut event = native_event("mailbox-native");
+            event.source = Some("message_start".into());
+            event.input = Some(identity::NativeInput {
+                id: Some(stamp.into()),
+            });
+            registry.apply_native_identity(&db, &id, &event).unwrap().1
+        };
+
+        // Neither newlines inside a paste nor a combined CRLF arm the input hook.
+        let pasted = write("\x1b[200~甲\r乙\x1b[201~");
+        assert!(message("41"));
+        assert_eq!(state().draft_revision, Some(pasted));
+        let combined = write("\r\n");
+        assert_ne!(combined, pasted);
+        assert!(message("42"));
+        assert_eq!(state().draft_revision, Some(combined));
+
+        let submitted = write("\n");
+        let mut start = native_event("mailbox-native");
+        start.source = Some("agent_start".into());
+        start.activity = Some(activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            turn_id: Some("1".into()),
+            starts_turn: true,
+        });
+        let turn = registry.report_native_identity(&db, &id, &start).unwrap();
+        assert_eq!(turn.activity.state, activity::ActivityState::Working);
+        assert_eq!(state().draft_revision, Some(submitted));
+        assert!(!message("42"));
+        assert_eq!(state().draft_revision, Some(submitted));
+        assert!(message("43"));
+        assert_eq!(state().draft_revision, None);
+        assert!(!state().managed);
+    }
+
+    #[test]
     fn hook_mail_manual_submit_is_bound_to_the_original_identity() {
         let (registry, db, id, _, out) = mailbox_terminal(AgentTool::Codex);
         let other = ingested_native(&db, AgentTool::Codex, "other-native");

@@ -28,7 +28,31 @@ pub(super) enum Route {
 
 // Selection only inspects the pinned endpoint. Route::prepare checks the
 // actual server, loaded thread, idle status and rollout before claiming.
-pub(super) fn bound_codex(r: &TerminalRecord) -> bool {
+fn pi_channel(r: &TerminalRecord, native: &str) -> Option<TcpStream> {
+    #[cfg(target_os = "macos")]
+    {
+        r.identity_bridge.as_ref()?.pi_inbox(native)
+    }
+    #[cfg(windows)]
+    {
+        let binding = r.windows_binding.as_ref()?.upgrade()?;
+        if !binding.matches(r) {
+            return None;
+        }
+        binding.pi_inbox(native)
+    }
+}
+pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
+    if r.summary.agent == AgentTool::Pi {
+        return r
+            .root_native_session_id
+            .as_deref()
+            .and_then(|id| pi_channel(r, id))
+            .is_some();
+    }
+    if r.summary.agent != AgentTool::Codex {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     {
         r.identity_bridge.is_some()
@@ -75,6 +99,7 @@ pub(super) fn still_ready(
 
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool, windows: bool) -> bool {
     matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
+        || (agent == AgentTool::Pi && matches!(kind, ReminderKind::Work(..)))
         || (agent == AgentTool::Codex
             && matches!(kind, ReminderKind::Work(_, d) if windows || d.automatic))
 }
@@ -82,6 +107,7 @@ fn uses_events(kind: ReminderKind<'_>, agent: AgentTool, windows: bool) -> bool 
 pub(super) enum Receipt {
     Deferred,
     Accepted,
+    WorkAccepted,
     Turn(String),
 }
 
@@ -142,12 +168,7 @@ impl Route {
                 return Ok(Self::Wait);
             };
             if summary.agent == AgentTool::Pi {
-                return Ok(
-                    match r.identity_bridge.as_ref().and_then(|b| b.pi_inbox(&id)) {
-                        Some(stream) => Self::Pi(stream, id),
-                        None => Self::Wait,
-                    },
-                );
+                return Ok(pi_channel(&r, &id).map_or(Self::Wait, |s| Self::Pi(s, id)));
             }
             (
                 r.restricted_identity
@@ -185,12 +206,22 @@ impl Route {
     pub(super) fn submit(
         self,
         prompt: &str,
+        kind: ReminderKind<'_>,
         record: &Arc<Mutex<TerminalRecord>>,
         summary: &TerminalSummary,
         app: Option<&tauri::AppHandle>,
     ) -> std::io::Result<Receipt> {
         match self {
             Self::Pi(inbox, native) => {
+                if let ReminderKind::Work(_, work) = kind {
+                    return identity::submit_pi_work(inbox, &native, &work.message_id).map(|ok| {
+                        if ok {
+                            Receipt::WorkAccepted
+                        } else {
+                            Receipt::Deferred
+                        }
+                    });
+                }
                 identity::submit_pi_event(inbox, &native, prompt).map(|ok| {
                     if ok {
                         Receipt::Accepted
@@ -311,10 +342,19 @@ fn automatic_codex_work_uses_events_on_both_platforms_without_changing_explicit_
     let work = ReminderKind::Work(1, &d);
     assert!(uses_events(work, AgentTool::Codex, true));
     assert!(!uses_events(work, AgentTool::Codex, false));
-    assert!(!uses_events(work, AgentTool::Pi, true));
+    assert!(uses_events(work, AgentTool::Pi, true));
+    assert!(uses_events(work, AgentTool::Pi, false));
     assert!(!uses_events(ReminderKind::Manual, AgentTool::Codex, true));
     d.automatic = true;
     for windows in [false, true] {
+        assert!(uses_events(
+            ReminderKind::Work(1, &d),
+            AgentTool::Pi,
+            windows
+        ));
+        for agent in [AgentTool::ClaudeCode, AgentTool::Antigravity] {
+            assert!(!uses_events(ReminderKind::Work(1, &d), agent, windows))
+        }
         assert!(uses_events(
             ReminderKind::Work(1, &d),
             AgentTool::Codex,

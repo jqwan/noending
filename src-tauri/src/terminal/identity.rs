@@ -526,19 +526,37 @@ fn windows_hook_command(
     ))
 }
 
-// Accepted only on the authenticated Pi extension connection for this
-// terminal and native session. An explicit refusal is safe to retry.
 #[cfg(any(target_os = "macos", windows))]
 pub(super) fn submit_pi_event(
-    mut stream: TcpStream,
+    stream: TcpStream,
     native: &str,
     text: &str,
 ) -> std::io::Result<bool> {
-    let timeout = Some(Duration::from_secs(2));
-    stream.set_read_timeout(timeout)?;
-    stream.set_write_timeout(timeout)?;
+    submit_pi_packet(stream, serde_json::json!({"session":native,"text":text}))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn submit_pi_work(
+    stream: TcpStream,
+    native: &str,
+    message_id: &str,
+) -> std::io::Result<bool> {
+    crate::storage::mailbox::require_id(message_id)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+    submit_pi_packet(
+        stream,
+        serde_json::json!({"session":native,"work_id":message_id}),
+    )
+}
+
+// Only a matching explicit refusal proves that Pi did not trigger a turn.
+// Lost, partial or mismatched acknowledgements must never cause a resend.
+#[cfg(any(target_os = "macos", windows))]
+fn submit_pi_packet(mut stream: TcpStream, mut packet: serde_json::Value) -> std::io::Result<bool> {
+    stream.set_read_timeout(Some(ACK_TIMEOUT))?;
+    stream.set_write_timeout(Some(ACK_TIMEOUT))?;
     let id = crate::storage::new_id();
-    let packet = serde_json::json!({"session":native,"text":text,"id":id});
+    packet["id"] = serde_json::Value::String(id.clone());
     writeln!(stream, "{packet}")?;
     let mut ack = vec![0; id.len() + 3];
     stream.read_exact(&mut ack)?;
@@ -559,6 +577,7 @@ fn pi_extension(
     empty_start: bool,
 ) -> Result<String> {
     let hint = serde_json::to_string(super::notifications::MAIL_CONTEXT)?;
+    let work_prompt = serde_json::to_string(&crate::workspace::dispatch::prompt("{message_id}"))?;
     let events = include_str!("identity/pi-events.mjs");
     let settings = serde_json::json!({
         "host": address.ip().to_string(),
@@ -573,6 +592,7 @@ export default function(pi) {{
   let turn = 0;
   let failed = false;
   let notice;
+  const workPrompt = {work_prompt};
   {events}
   const report = (source, ctx, activity = null, input = null) => new Promise((resolve) => {{
     const native_id = ctx.sessionManager.getSessionId();
@@ -595,9 +615,9 @@ export default function(pi) {{
   pi.on("context", async (event, ctx) => {{
     // Pi rebuilds the model context after each tool. Preserve a single
     // logical notice at its original boundary while this turn still needs it.
-    const messages = wakeContext(event.messages);
-    const filtered = messages === event.messages ? undefined : {{messages}};
     const session = ctx.sessionManager.getSessionId();
+    const messages = wakeContext(event.messages, session);
+    const filtered = messages === event.messages ? undefined : {{messages}};
     const previous = notice;
     const matches = previous && previous.session === session && previous.turn === turn
       && messages.length >= previous.index
@@ -615,14 +635,7 @@ export default function(pi) {{
   pi.on("session_start", (event, ctx) => {{
     notice = undefined;
     // A lifecycle ID alone says nothing about whether the editor can accept input.
-    // Older extension APIs still report identity, without claiming readiness.
-    let ready = false;
-    try {{
-      ready = {empty_start} && event.reason === "startup" && turn === 0
-        && ctx.mode === "tui" && ctx.hasUI === true && ctx.isIdle() === true
-        && ctx.hasPendingMessages() === false && ctx.ui.getEditorText() === ""
-        && !!ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model) === true;
-    }} catch {{ /* Keep the identity hook usable on unsupported versions. */ }}
+    const ready = {empty_start} && event.reason === "startup" && turn === 0 && readyForEvent(ctx);
     listen(ctx);
     return report(event.reason, ctx, ready ? {{state:"idle"}} : null);
   }});
@@ -1555,7 +1568,9 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
 
     #[cfg(any(target_os = "macos", windows))]
     #[test]
-    fn pi_wakes_use_only_scoped_events_and_refuse_an_editor_draft() {
+    fn pi_wakes_are_scoped_and_work_requires_a_matching_idle_empty_editor() {
+        let message_id = "f99f19d2-22dd-40dd-97fa-c7e3681bfd60";
+        let prompt = crate::workspace::dispatch::prompt(message_id);
         let mut cmd = command();
         cmd.args.clear();
         let prepared = prepare(&cmd, AgentTool::Pi, "terminal").unwrap().unwrap();
@@ -1569,9 +1584,10 @@ const {default:extension}=await import(pathToFileURL(process.argv[1]).href);
 const handlers=new Map();
 let tool, sends=0;
 const run=(name,e={})=>handlers.get(name)(e,ctx);
-let draft=true;
-const ctx={sessionManager:{getSessionId:()=>"target",getCwd:()=>"/fixture",getSessionFile:()=>null},
-  mode:"tui",hasUI:true,isIdle:()=>true,hasPendingMessages:()=>false,ui:{getEditorText:()=>draft ? "draft":""},
+let state="draft";
+const ctx={sessionManager:{getSessionId:()=>state==="switched"?"other":"target",getCwd:()=>"/fixture",getSessionFile:()=>null},
+  mode:"tui",hasUI:true,isIdle:()=>state!=="busy",hasPendingMessages:()=>state==="pending",
+  ui:{getEditorText:()=>state==="draft" ? " ":""},
   model:{},modelRegistry:{hasConfiguredAuth:()=>true}};
 extension({on:(k,h)=>handlers.set(k,h),registerTool:t=>tool=t,
   sendMessage(message,opts){
@@ -1582,20 +1598,33 @@ extension({on:(k,h)=>handlers.set(k,h),registerTool:t=>tool=t,
       const visible=(await run("context",{messages})).messages;
       if(visible.length!==1 || visible[0].role!=="system" || visible[0].content.includes("secret"))throw Error("invalid event context");
       if(++sends===3 && (await tool.execute()).content[0].text!=="【定时指令】\n\nsecret")throw Error("wrong instruction");
+      if(sends===4) {
+        if(visible[0].content!==process.argv[2])throw Error("wrong work prompt");
+        if(Object.keys(message.details).join()!=="id")throw Error("persisted work payload");
+        state="switched";
+        if((await run("context",{messages})).messages.length)throw Error("wrong session");
+        state="ready";
+        await (await import("node:assert/strict")).rejects(tool.execute(), /本轮无定时指令/);
+      }
       await run("agent_end",{messages:[]});
       if((await run("context",{messages})).messages.length)throw Error("stale event");
       await run("agent_settled",{aborted:false});
-      if(sends===3) { clearTimeout(timer); await run("session_shutdown"); }
+      if(sends===4) { clearTimeout(timer); await run("session_shutdown"); }
     });
   }});
 const timer=setTimeout(()=>process.exit(2),8000);
 await run("session_start",{reason:"startup"});
-process.stdin.once("data",async()=>{draft=false;await run("session_start",{reason:"resume"});});
+process.stdin.on("data",async bytes=>{
+  state=bytes.toString();
+  if(state==="ready") await run("session_start",{reason:"resume"});
+  else await run("ui_prompt_end");
+});
 "#;
         use std::process::{Command, Stdio};
         let mut child = Command::new("node")
             .args(["--input-type=module", "--eval", script])
             .arg(&prepared.command.args[1])
+            .arg(&prompt)
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
@@ -1616,13 +1645,88 @@ process.stdin.once("data",async()=>{draft=false;await run("session_start",{reaso
         wait("startup");
         assert!(prepared.bridge.pi_inbox("another").is_none());
         assert!(!send("【来信提醒】"));
-        child.stdin.take().unwrap().write_all(b"continue").unwrap();
-        wait("resume");
+        let inbox = || prepared.bridge.pi_inbox("target").unwrap();
+        let work = || submit_pi_work(inbox(), "target", message_id).unwrap();
+        assert!(!work());
+        let mut input = child.stdin.take().unwrap();
+        for state in ["pending", "busy", "switched", "ready"] {
+            input.write_all(state.as_bytes()).unwrap();
+            if state == "ready" {
+                wait("resume");
+            } else {
+                wait("ui_prompt_end");
+                assert!(!work(), "{state}");
+            }
+        }
+        drop(input);
+        assert!(!submit_pi_work(inbox(), "other", message_id).unwrap());
+        assert!(!send(&prompt));
+        for invalid in [
+            message_id.to_uppercase(),
+            format!("{message_id}\nsecret"),
+            uuid::Uuid::nil().to_string(),
+        ] {
+            assert_eq!(
+                submit_pi_work(inbox(), "target", &invalid)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            // A malformed packet must also be refused by the extension itself.
+            assert!(!submit_pi_packet(
+                inbox(),
+                serde_json::json!({"session":"target","work_id":invalid})
+            )
+            .unwrap());
+        }
+        assert!(!submit_pi_packet(
+            inbox(),
+            serde_json::json!({
+                "session":"target","work_id":message_id,"text":"【定时指令】\n\nsecret"
+            })
+        )
+        .unwrap());
         for text in ["【来信提醒】", "【心跳】", "【定时指令】\n\nsecret"] {
             assert!(send(text));
             wait("agent_settled");
         }
+        assert!(work());
+        wait("agent_settled");
         assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn pi_work_sends_only_the_letter_id_once_even_when_acknowledgement_is_uncertain() {
+        use std::io::{BufRead, BufReader};
+        let message_id = crate::storage::new_id();
+        for status in ["lost", "mismatched", "invalid"] {
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            server.set_read_timeout(Some(ACK_TIMEOUT)).unwrap();
+            std::thread::scope(|scope| {
+                let submit = scope.spawn(|| submit_pi_work(client, "target", &message_id));
+                let mut reader = BufReader::new(server);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let packet: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let id = packet["id"].as_str().unwrap();
+                assert_eq!(
+                    packet,
+                    serde_json::json!({"id":id,"session":"target","work_id":message_id})
+                );
+                match status {
+                    "mismatched" => {
+                        writeln!(reader.get_mut(), "{}no", crate::storage::new_id()).unwrap()
+                    }
+                    "invalid" => writeln!(reader.get_mut(), "{id}??").unwrap(),
+                    _ => reader.get_mut().shutdown(Shutdown::Write).unwrap(),
+                }
+                assert!(submit.join().unwrap().is_err());
+                assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+            });
+        }
     }
 
     /// Node is a prerequisite (also used by the app frontend and installed in CI).

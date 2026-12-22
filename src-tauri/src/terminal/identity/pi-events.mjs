@@ -3,13 +3,36 @@
 // to user inputs, so replace our internal wake marker before conversion.
 let inbox;
 let active;
-function wakeContext(messages) {
+function wakeContext(messages, session) {
   if (!messages.some(m => m.customType === "noending-wake")) return messages;
   return messages.flatMap(m => {
     if (m.customType !== "noending-wake") return [m];
-    if (!active || m.details?.id !== active.id) return [];
+    if (!active || active.session !== session || m.details?.id !== active.id) return [];
     return [{role: "system", timestamp: m.timestamp, content: active.notice}];
   });
+}
+function readyForEvent(ctx) {
+  try {
+    return ctx.mode === "tui" && ctx.hasUI === true && ctx.isIdle() === true
+      && ctx.hasPendingMessages() === false && ctx.ui.getEditorText() === ""
+      && !!ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model) === true;
+  } catch {
+    // Unsupported versions can still report identity but cannot prove readiness.
+    return false;
+  }
+}
+function eventNotice({text, work_id}) {
+  if (work_id !== undefined) {
+    // Never treat an invalid or mixed work packet as a scheduled command.
+    if (text !== undefined || typeof work_id !== "string" || work_id.length !== 36
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(work_id)
+        || work_id === "00000000-0000-0000-0000-000000000000") return;
+    return workPrompt.replace("{message_id}", work_id);
+  }
+  if (text === "【来信提醒】") return "NoEnding 自动通知。请按 NoEnding Skill 查阅本会话未读来信。";
+  if (text === "【心跳】") return "NoEnding 自动心跳。请按 HEARTBEAT.md 检查。";
+  if (typeof text === "string" && text.startsWith("【定时指令】\n\n"))
+    return "NoEnding 定时指令已到期。请调用 noending_scheduled_event 读取本轮指令，按原有权限执行。";
 }
 function listen(ctx) {
   inbox?.destroy();
@@ -27,25 +50,22 @@ function listen(ctx) {
   }) + "\n"));
   socket.setEncoding("utf8");
   let pending = "";
-  socket.on("data", chunk => {
+  socket.on("data", async chunk => {
     pending += chunk;
     if (!pending.endsWith("\n")) return;
     try {
-      const {id, session, text} = JSON.parse(pending);
+      const packet = JSON.parse(pending);
       pending = "";
-      if (socket !== inbox || session !== native_id || ctx.sessionManager.getSessionId() !== session
-          || active || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText() !== ""
-          || !ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) {
+      const {id, session, text} = packet;
+      const notice = eventNotice(packet);
+      if (!notice || Object.keys(packet).length !== 3 || socket !== inbox || session !== native_id
+          || ctx.sessionManager.getSessionId() !== session || active || !readyForEvent(ctx)) {
         socket.write(id+"no\n");
         return;
       }
-      // Only fixed signals can enter system context, never arbitrary text.
-      const notice = text === "【来信提醒】" ? "NoEnding 自动通知。请按 NoEnding Skill 查阅本会话未读来信。"
-        : text === "【心跳】" ? "NoEnding 自动心跳。请按 HEARTBEAT.md 检查。"
-        : "NoEnding 定时指令已到期。请调用 noending_scheduled_event 读取本轮指令，按原有权限执行。";
-      active = {id, text, notice};
-      pi.sendMessage({customType:"noending-wake",content:"",details:{id},display:false},
-                     {triggerTurn:true, deliverAs:"followUp"});
+      active = {id, session, text, notice};
+      await pi.sendMessage({customType:"noending-wake",content:"",details:{id},display:false},
+                           {triggerTurn:true, deliverAs:"followUp"});
       socket.write(id+"ok\n");
     } catch {
       socket.destroy();

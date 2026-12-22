@@ -96,7 +96,7 @@ pub(crate) enum WorkReceipt {
     Confirmed(String),
 }
 pub(super) struct Submission {
-    turn: Option<String>,
+    work_confirmation: Option<String>,
     session: String,
     batch: Vec<String>,
 }
@@ -223,7 +223,10 @@ pub(crate) fn allows_cold_wake(
 fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> bool {
     let n = &r.notification;
     r.summary.live
-        && r.summary.agent == crate::domain::AgentTool::Codex
+        && matches!(
+            r.summary.agent,
+            crate::domain::AgentTool::Codex | crate::domain::AgentTool::Pi
+        )
         && r.summary.session_id.as_deref() == Some(session)
         && !session.is_empty()
         && !r.session_access.is_empty()
@@ -249,7 +252,7 @@ fn automatic_ready(r: &super::TerminalRecord, session: &str) -> bool {
     }
     #[cfg(any(target_os = "macos", windows))]
     {
-        events::bound_codex(r)
+        events::bound_worker(r)
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -934,8 +937,8 @@ impl TerminalRegistry {
             claim,
         )
         .map(|sent| {
-            sent.map(|s| match s.turn {
-                Some(turn) => WorkReceipt::Confirmed(turn),
+            sent.map(|s| match s.work_confirmation {
+                Some(proof) => WorkReceipt::Confirmed(proof),
                 None => WorkReceipt::Queued("已向绑定终端提交，等待原生转录或原信回报"),
             })
         })
@@ -1134,11 +1137,11 @@ impl TerminalRegistry {
         }
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
-        // Automatic work may never fall back to a paste, even when the
-        // platform normally allows one for an explicit target.
+        // Automatic work and all Pi work must use the native channel.
+        // A missing extension never authorizes a paste into the editor.
         #[cfg(any(target_os = "macos", windows))]
-        if matches!(kind, ReminderKind::Work(_, d) if d.automatic)
-            && !matches!(route, events::Route::Codex(_))
+        if matches!(kind, ReminderKind::Work(_, d) if d.automatic || summary.agent == crate::domain::AgentTool::Pi)
+            && !matches!(route, events::Route::Codex(_) | events::Route::Pi(..))
         {
             return Ok(None);
         }
@@ -1191,7 +1194,7 @@ impl TerminalRegistry {
         #[cfg(any(target_os = "macos", windows))]
         let mut deferred = false;
         #[allow(unused_mut)]
-        let mut turn = None;
+        let mut work_confirmation = None;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
                 ReminderKind::AgyStartup(_, prompt, _)
@@ -1212,10 +1215,16 @@ impl TerminalRegistry {
                         return Ok(());
                     }
                 }
-                match route.submit(prompt, &record, &summary, self.app.as_ref())? {
+                match route.submit(prompt, kind, &record, &summary, self.app.as_ref())? {
                     events::Receipt::Deferred => deferred = true,
                     events::Receipt::Accepted => (),
-                    events::Receipt::Turn(id) => turn = Some(id),
+                    events::Receipt::WorkAccepted => {
+                        work_confirmation = Some("Pi 扩展已在绑定会话确认接收工作指令".into())
+                    }
+                    events::Receipt::Turn(id) => {
+                        work_confirmation =
+                            Some(format!("原生 Codex 已在绑定会话确认工作轮次 {id}"))
+                    }
                 }
                 self.emit_activity();
                 return Ok(());
@@ -1319,7 +1328,7 @@ impl TerminalRegistry {
         result
             .map(|_| {
                 Some(Submission {
-                    turn,
+                    work_confirmation,
                     session: session.to_owned(),
                     batch,
                 })
@@ -1531,6 +1540,12 @@ mod dispatch_startup_tests {
         }
         assert!(!automatic_candidate(&r, "other"));
         r.summary.agent = AgentTool::Pi;
+        assert!(automatic_candidate(&r, "s"));
+        assert!(!automatic_ready(&r, "s"));
+        r.notification.mark_manual_input(None);
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.manual_input = false;
+        r.summary.agent = AgentTool::ClaudeCode;
         assert!(!automatic_candidate(&r, "s"));
         r.summary.agent = AgentTool::Codex;
         r.notification.managed = false;

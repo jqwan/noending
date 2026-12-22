@@ -94,12 +94,9 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         Ok(Some(WorkReceipt::Queued(proof))) if claimed => {
             dispatch::finish(db, &d.id, "queued", proof)?
         }
-        Ok(Some(WorkReceipt::Confirmed(turn))) if claimed => dispatch::finish(
-            db,
-            &d.id,
-            "delivered",
-            &format!("原生 Codex 已在绑定会话确认工作轮次 {turn}"),
-        )?,
+        Ok(Some(WorkReceipt::Confirmed(proof))) if claimed => {
+            dispatch::finish(db, &d.id, "delivered", &proof)?
+        }
         Ok(None) if claimed => {
             // Transport explicitly refused before touching input. This is different
             // from a partial write or a queue timeout.
