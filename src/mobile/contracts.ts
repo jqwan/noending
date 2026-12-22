@@ -8,7 +8,7 @@ export type Project = {
 };
 export type Task = {
   id:string; title:string; description:string; created_at?:string; updated_at?:string; project_ids?:string[];
-  goal?:string; scope?:string; criteria?:string; conclusion?:string;
+  conclusion?:string;
   status?:keyof typeof import("../taskLabels").taskStatus; priority?:string; due_at?:string|null;
   owner_agent_id?:string|null; owner_name?:string|null; lead_session_id?:string|null;
   counts?:{total:number;completed:number;review:number;blocked:number} & import("../taskLabels").AttentionCounts;
@@ -18,7 +18,7 @@ export type TaskDetail = Task & {
   dispatches?: {id:string;item_id:string;round:number;target_session_id:string;active:boolean;stop_verified?:boolean;
     delivery:keyof typeof import("../taskLabels").deliveries; feedback:keyof typeof import("../taskLabels").feedback}[];
   items: {id:string;title:string;description:string;status?:keyof typeof import("../taskLabels").itemStatus;
-    progress?:string;next_step?:string;blocker?:string;result_version?:string;review?:string;criteria?:string;evidence?:string}[];
+    progress?:string;next_step?:string;blocker?:string;result_version?:string;review?:string;evidence?:string}[];
 };
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;

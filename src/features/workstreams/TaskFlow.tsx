@@ -154,7 +154,6 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
         <DetailSection sectionId="flow" label="当前进展" title={<><Icon name="pulse"/>当前进展</>}
           actions={<button className="btn ghost small" onClick={()=>setHistory(true)}>活动记录</button>}>
           <div className="flow-fields">
-            {task.goal && <strong className="flow-wrap">{task.goal}</strong>}
             <div className="flow-meta"><TaskStats card={task} detail />
               {task.lead_session_id && <button type="button" className="link" title={task.lead_session_id}
                 onClick={() => navigate({view:"session",sessionId:task.lead_session_id!})}>负责会话 <Icon name="chevronRight"/></button>}

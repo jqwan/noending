@@ -17,7 +17,7 @@
 
 ## 负责会话
 
-- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前智能体和会话自动负责。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 维护范围、目标、标准、优先级、期限和状态。归档后只读。
+- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前智能体和会话自动负责。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
 - `item_create {task_id,title,description}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
 
 ## 选择与调度

@@ -365,13 +365,13 @@ fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
                 w(&lead, "task_transfer", takeover(2)).unwrap();
             }
             "item" => {
-                w(&lead,"item_update",json!({"task_id":id,"item_id":a["item_id"],"revision":order["revision"],"criteria":"新条件"})).unwrap();
+                w(&lead,"item_update",json!({"task_id":id,"item_id":a["item_id"],"revision":order["revision"],"description":"新条件"})).unwrap();
             }
             _ => {
                 w(
                     &lead,
                     "task_update",
-                    json!({"task_id":id,"version":1,"scope":"新的范围"}),
+                    json!({"task_id":id,"version":1,"description":"新的范围"}),
                 )
                 .unwrap();
             }
@@ -511,12 +511,12 @@ fn changed_scope_keeps_delivery_but_invalidates_feedback_until_verified_stop() {
                 w(
                     &lead,
                     "task_update",
-                    json!({"task_id":id,"version":1,"scope":"B"}),
+                    json!({"task_id":id,"version":1,"description":"B"}),
                 )
                 .unwrap();
             }
             _ => {
-                w(&lead,"task_update",json!({"task_id":id,"version":1,"priority":"high","project_ids":["p"],"scope":""})).unwrap();
+                w(&lead,"task_update",json!({"task_id":id,"version":1,"priority":"high","project_ids":["p"],"description":"检查工作区互联"})).unwrap();
             }
         }
         f.db.mailbox_reply_local("technical", &d.message_id, "old")
@@ -778,4 +778,39 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     )
     .unwrap();
     assert!(dispatch::pending(db).unwrap().is_empty());
+}
+
+#[test]
+fn task_and_item_requirements_use_only_descriptions() {
+    let f = Space::new();
+    let (_, _, task, order) = start(&f);
+    for (name, mut args) in [
+        ("task_create", json!({"title":"任务","description":"要求"})),
+        (
+            "task_update",
+            json!({"task_id":task,"version":1,"description":"新要求"}),
+        ),
+        (
+            "item_create",
+            json!({"task_id":task,"title":"事项","description":"说明"}),
+        ),
+        (
+            "item_update",
+            json!({"task_id":task,"item_id":order["item_id"],"revision":1,"description":"新说明"}),
+        ),
+    ] {
+        assert!(crate::cli::task_space::command(name, args.clone()).is_ok());
+        for key in ["goal", "scope", "criteria"] {
+            args[key] = json!("旧字段");
+            assert!(crate::cli::task_space::command(name, args.clone()).is_err());
+            assert!(write(&f.db, None, name, &args, &new_id()).is_err());
+            args.as_object_mut().unwrap().remove(key);
+        }
+    }
+    let view = read(&f.db, None, "task_get", &json!({"task_id":task})).unwrap();
+    assert_eq!(view["description"], "检查工作区互联");
+    assert_eq!(view["items"].as_array().unwrap().len(), 1);
+    for key in ["goal", "scope", "criteria"] {
+        assert!(view.get(key).is_none() && view["items"][0].get(key).is_none());
+    }
 }

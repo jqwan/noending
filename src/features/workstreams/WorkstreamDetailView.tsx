@@ -161,8 +161,6 @@ export default function WorkstreamDetailView({
           <DetailSection sectionId="description" label="任务描述" title="需求与验收标准" defaultExpanded={false}>
             <DetailContent label="任务描述内容">
               <p className="detail-description">{task.description || "还没有描述。"}</p>
-              {task.scope && <p className="flow-wrap">确认范围 · {task.scope}</p>}
-              {task.criteria && <p className="flow-wrap">验收标准 · {task.criteria}</p>}
             </DetailContent>
           </DetailSection>
           <DetailIdentifiers>

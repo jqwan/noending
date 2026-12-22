@@ -30,7 +30,7 @@ function Item({ item, rounds, flags }: { flags: string[]; rounds: TaskDetail["di
     <DetailContent label="事项详情" className="linked-prose">
       {item.description}
       {rounds?.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
-      {[["验收标准", item.criteria], ["阻碍", item.blocker], ["当前进展", item.progress], ["下一步", item.next_step],
+      {[["阻碍", item.blocker], ["当前进展", item.progress], ["下一步", item.next_step],
         ["交付版本", item.result_version], ["验收", reviewText(item.review)], ["证据", item.evidence]].map(([label, value]) =>
         value && <p key={label}><strong>{label}</strong>{"\n"}{value}</p>)}
     </DetailContent>
@@ -71,12 +71,9 @@ export default function LinkedTask({ task, source, api, onError, open }: Read & 
   </>}>
     <div className="flow-meta">{flow.owner_name || "无负责人"} · {flow.status && taskStatus[flow.status]}</div>
     <TaskProgress counts={flow.counts} />
-    {flow.goal && <b className="flow-wrap">{flow.goal}</b>}
     {flow.conclusion && <div className="flow-wrap">交付结论 · {flow.conclusion}</div>}
     <DetailSection defaultExpanded={false} sectionId="description" label="任务描述" title={<><Icon name="info" />任务描述</>}>
       <DetailContent label="说明" className="linked-prose">{(data ?? task).description || "暂无说明"}
-        {flow.scope && <p>{flow.scope}</p>}
-        {data?.criteria && <p><strong>验收标准</strong>{"\n"}{data.criteria}</p>}
       </DetailContent>
     </DetailSection>
     {error ? <Notice>{error} <button className="btn small" onClick={() => setRevision(n => n+1)}>重试</button></Notice> :

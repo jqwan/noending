@@ -55,12 +55,12 @@ operations! {
     };
     "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create a task led by your own agent. Include the original request and linked ordinary project IDs.",true,true,TaskCreate {
-        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<crate::workspace::task_items::CreateItem>>,scope:Option<String>,goal:Option<String>,criteria:Option<String>,
+        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<crate::workspace::task_items::CreateItem>>,
         owner_agent_id:Option<String>,lead_session_id:Option<String>
     };
     "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. To reconcile one original letter, send only task_id, version and reconcile_message_id (full UUID from task_get.reconcile_pending). Use task_close for delivery.",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
-        scope:Option<String>,goal:Option<String>,criteria:Option<String>,priority:Option<String>,
+        priority:Option<String>,
         status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,reconcile_message_id:Option<String>
     };
     "task_transfer","Request or accept a handoff, or take over from another session of your own agent. Include context and pending work.",true,true,TaskTransfer {
@@ -70,10 +70,10 @@ operations! {
         task_id:String,version:i64,conclusion:String
     };
     "item_create","Create a separately reviewable item on a task you lead.",true,true,ItemCreate {
-        task_id:String,title:String,description:Option<String>,criteria:Option<String>
+        task_id:String,title:String,description:Option<String>
     };
     "item_update","Update progress or submit for review at the current revision. Include result_version and evidence for review.",true,true,ItemUpdate {
-        task_id:String,item_id:String,revision:i64,title:Option<String>,description:Option<String>,criteria:Option<String>,
+        task_id:String,item_id:String,revision:i64,title:Option<String>,description:Option<String>,
         progress:Option<String>,blocker:Option<String>,next_step:Option<String>,status:Option<String>,
         result_version:Option<String>,evidence:Option<String>,text:Option<String>
     };

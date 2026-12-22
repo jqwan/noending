@@ -130,10 +130,10 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | --- | --- |
 | `document_save` | `{task_id,title,body,item_ids?,summary?,id?,base_version?}` 新建时省略文档 ID，编辑带 ID 和当前版本。跨作者修改无需调度凭证 |
 | `document_restore` | `{task_id,id,base_version,version}` 恢复指定内容，保留历史并生成新版 |
-| `task_create` | `{title,description,project_ids?,items?,scope?,goal?,criteria?}` 自动绑定当前智能体和会话，items 可传多条 `{title,description}` |
-| `task_update` | `{task_id,version,...}` 维护目标、范围、标准、关联项目和状态。草稿进入执行前需绑定一名智能体和本人的具体会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。核对未关联原信时，单独提交 `{task_id,version,reconcile_message_id}`，完整 UUID 取自 `task_get` 返回的 `reconcile_pending[].message_id` |
+| `task_create` | `{title,description,project_ids?,items?}` 自动绑定当前智能体和会话，items 可传多条 `{title,description}` |
+| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，可修改关联项目和状态。草稿进入执行前需绑定一名智能体和本人的具体会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。核对未关联原信时，单独提交 `{task_id,version,reconcile_message_id}`，完整 UUID 取自 `task_get` 返回的 `reconcile_pending[].message_id` |
 | `task_transfer` | `{task_id,version,action,owner_agent_id?,lead_session_id?,text}` 本人其他分身接续用 `takeover`，跨智能体移交用 `request` 和 `accept`，用户直接指定仅限受信界面 |
-| `item_create` | `{task_id,title,description?,criteria?}` 按独立成果建事项 |
+| `item_create` | `{task_id,title,description?}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,...}` 更新 `progress,blocker,next_step,status`，送验时传 `status:"review",result_version,evidence` |
 | `item_review` | `{task_id,item_id,revision,result_version,approved,text}` 验收当前版本，退回保留证据和理由 |
 | `task_assign` | `{task_id,assignments:[{item_id,session_id,revision?}],version?}` 仅当前负责会话。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |

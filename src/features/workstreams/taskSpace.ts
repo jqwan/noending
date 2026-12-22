@@ -30,11 +30,11 @@ export function unresolved(d: Dispatch) {
 }
 export interface FlowItem {
   id: string; title: string; description: string; status: keyof typeof itemStatus;
-  progress: string; next_step: string; criteria: string; blocker: string;
+  progress: string; next_step: string; blocker: string;
   result_version: string; evidence: string; review: string; revision: number;
 }
 export interface Overview extends WorkstreamCardData {
-  version:number; status:TaskStatus; priority:Priority; criteria:string;
+  version:number; status:TaskStatus; priority:Priority;
   can_manage:boolean; can_edit_documents:boolean; transfer_agent_id?:string;
   reconcile_pending?: { dispatch_id: string; message_id: string; created_at: string }[];
   next_cursor?:number; activities:Activity[]; dispatches:Dispatch[];

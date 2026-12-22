@@ -14,9 +14,6 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   workstream?:Workstream; projects?:WorkstreamProject[]; initialProjectId?:string;
 }) {
   const write = useTaskWrite(workstream?.id ?? "");
-  const [goal,setGoal] = useState(workstream?.goal ?? "");
-  const [scope,setScope] = useState(workstream?.scope ?? "");
-  const [criteria,setCriteria] = useState(workstream?.criteria ?? "");
   const [title,setTitle]=useState(workstream?.title ?? "");
   const [description,setDescription]=useState(workstream?.description ?? "");
   const [projects,setProjects]=useState<ProjectCardData[]>([]);
@@ -54,7 +51,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     try {
       if (workstream) {
         const projectsChanged = selected.length !== baselineProjects.length || selected.some(id => !baselineProjects.includes(id));
-        const fields = {title:title.trim(),description:description.trim(),goal,scope,criteria};
+        const fields = {title:title.trim(),description:description.trim()};
         const changes = Object.entries(fields).filter(([key,value]) => (workstream[key as keyof typeof fields] ?? "")!==value);
         if (changes.length || projectsChanged) await write({kind:"task_update",version:workstream.version,
           ...Object.fromEntries(changes),...(projectsChanged && {project_ids:selected})});
@@ -97,11 +94,6 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             placeholder="记录需求、已确认的方案和验收标准"
           />
         </label>
-        {workstream && (workstream.goal || workstream.scope || workstream.criteria) && <>
-          <label className="field">目标<input disabled={busy} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
-          <label className="field">已确认范围<textarea rows={2} disabled={busy} value={scope} onChange={e=>setScope(e.target.value)}/></label>
-          <label className="field">验收标准<textarea rows={2} disabled={busy} value={criteria} onChange={e=>setCriteria(e.target.value)}/></label>
-        </>}
         {!!workstream?.pending_count && <p className="small flow-warn">变更要求或关联项目会撤销尚未投递的调度，请先核实。</p>}
         {!workstream && <p className="small muted">先保存为草稿，在任务详情指定负责会话后开始执行。</p>}
         <div className="field workstream-projects-field">

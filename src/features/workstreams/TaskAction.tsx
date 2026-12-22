@@ -47,7 +47,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
   const [priority,setPriority] = useState(task.priority);
   const [due,setDue] = useState(task.due_at ? taskDate(task.due_at).replace(" ","T") : "");
   const [draft,setDraft] = useState<Omit<FlowItem,"id"|"revision"|"review">>({
-    title:item?.title ?? "", description:item?.description ?? "", criteria:item?.criteria ?? "",
+    title:item?.title ?? "", description:item?.description ?? "",
     progress:item?.progress ?? "", blocker:item?.blocker ?? "", next_step:item?.next_step ?? "",
     status:item?.status==="cancelled" || item?.status==="completed" ? "active" as const : item?.status ?? "pending", result_version:item?.result_version ?? "", evidence:item?.evidence ?? "",
   });
@@ -85,7 +85,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
   return <ActionDialog title={titles[type]} onClose={onClose}>{({busy,run,onCancel}) =>
     <form className="ui-form" onSubmit={e => { e.preventDefault(); if (!disabled) run(submit); }}>
       <fieldset className="flow-fields" disabled={busy}>
-        {(type==="edit" || type==="create") && <>{field("title","事项标题",true)}{field("description","事项描述（工作要求和验收标准）")}{item?.criteria && field("criteria","验收要求")}</>}
+        {(type==="edit" || type==="create") && <>{field("title","事项标题",true)}{field("description","事项描述（工作要求和验收标准）")}</>}
         {type==="edit" && <>
           <CustomSelect ariaLabel="事项状态" value={draft.status} options={options(itemStatus).filter(o => reopen ? o.value==="active" : o.value!=="completed" && (!liveRound || !["review","cancelled"].includes(o.value)))}
             onChange={status => setDraft({...draft,status:status as FlowItem["status"],
@@ -97,7 +97,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
         </>}
         {type==="review" && item && <>
           <b>{item.title} · {item.result_version}</b>
-          <div className="flow-wrap">验收要求 · {item.criteria || item.description || task.criteria || "未填写"}</div>
+          <div className="flow-wrap">事项描述 · {item.description || "未填写"}</div>
           <div className="flow-wrap">本次证据 · {item.evidence || "未提供"}</div>
           <CustomSelect ariaLabel="验收结果" placeholder="选择验收结果" value={verdict} onChange={setVerdict}
             options={[{value:"yes",label:"通过"},{value:"no",label:"退回修改"}]}/>

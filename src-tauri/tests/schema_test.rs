@@ -113,7 +113,6 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "progress",
             "blocker",
             "next_step",
-            "criteria",
             "result_version",
             "evidence",
             "review",
@@ -123,6 +122,13 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "updated_at",
         ]
     );
+    let conn = db.read();
+    let old_fields: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('workstreams') WHERE name IN ('goal','scope','criteria')",
+        [], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(old_fields, 0);
+    drop(conn);
     for name in [
         "project_context_state",
         "project_session_frontiers",

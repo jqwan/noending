@@ -161,11 +161,10 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       data.priority === "urgent" ? "紧急" : data.priority === "high" ? "高优先级" : "",
       data.due_at && `截止 ${taskDate(data.due_at)}`].filter(Boolean).join(" · ")}</p>}
     <TaskProgress counts={data.counts} />
-    {data.goal && <p className="mobile-document">{data.goal}</p>}
     {data.conclusion && <p className="mobile-document">交付结论 · {data.conclusion}</p>}
     <details className="mobile-document"><summary>说明与验收标准</summary>
       {data.lead_session_id && <p>负责会话 · {data.lead_session_id}</p>}
-      {data.description}{data.scope && <p>范围 · {data.scope}</p>}{data.criteria && <p>验收标准 · {data.criteria}</p>}
+      {data.description}
     </details>
     {!data.counts && <h3>任务事项 · {data.items.length}</h3>}
     {data.counts && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选事项">
@@ -186,7 +185,6 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       {item.review && <p>验收 · {reviewText(item.review)}</p>}
       {history.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
       {item.description && <p>{item.description}</p>}
-      {item.criteria && <p>验收标准 · {item.criteria}</p>}
       </details>
     </article>)}
     {!shown.length && <EmptyState title={filter ? "没有符合条件的事项" : "暂无事项"} />}

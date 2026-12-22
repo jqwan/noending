@@ -51,9 +51,9 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
   const review = item.status === "review";
   const reopen = item.status === "completed" || item.status === "cancelled";
   const fields = [
-    ["受阻原因", item.blocker], ["下一步", item.next_step], ["当前进展", item.progress],
-    ["验收要求", item.criteria || task.criteria], ["成果版本", item.result_version], ["证据", item.evidence],
-    ["验收记录", reviewText(item.review)], ["工作内容", item.description],
+    ["工作内容", item.description], ["受阻原因", item.blocker], ["下一步", item.next_step], ["当前进展", item.progress],
+    ["成果版本", item.result_version], ["证据", item.evidence],
+    ["验收记录", reviewText(item.review)],
   ];
   return <>
     <div className="task-inspector flow-fields" role="region" aria-label="事项详情" tabIndex={-1}>

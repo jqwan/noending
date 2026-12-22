@@ -22,7 +22,7 @@ export function TaskStats({ card, detail, compact }: { card: WorkstreamCardData;
 export function cardSummaryLine(card: WorkstreamCardData): string {
   if (card.conclusion) return card.conclusion;
   if (card.counts?.blocked && card.blocker) return "受阻 · " + card.blocker;
-  return (card.next_step && "下一步 · " + card.next_step) || card.progress || card.goal || card.description || "";
+  return (card.next_step && "下一步 · " + card.next_step) || card.progress || card.description || "";
 }
 
 /**

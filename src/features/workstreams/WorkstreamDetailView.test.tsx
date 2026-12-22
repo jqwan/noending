@@ -253,7 +253,7 @@ it("allows associating projects directly from task detail page", async () => {
 function twoItems() {
   const rows = ["检查配置", "复测同步"].map((title, i) => ({
     id: "item-" + i, title, status: i ? "review" : "blocked", revision: 1, result_version: "r1",
-    criteria: "可恢复", evidence: "运行报告", description: "", next_step: "", progress: "",
+    evidence: "运行报告", description: "可恢复", next_step: "", progress: "",
   }));
   return { ...context(), items: rows };
 }

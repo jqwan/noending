@@ -243,9 +243,6 @@ export interface WorkstreamProject {
 
 export interface Workstream {
   version?: number;
-  goal?: string;
-  scope?: string;
-  criteria?: string;
   owner_agent_id?: string | null;
   owner_name?: string | null;
   lead_session_id?: string | null;

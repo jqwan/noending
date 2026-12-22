@@ -43,7 +43,7 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
     Ok(out)
 }
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
-    let mut t=rows(c,"SELECT w.id,w.title,w.description,w.scope,w.goal,w.criteria,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.owner_agent_id,w.lead_session_id,w.transfer_agent_id,w.version,p.name AS owner_name,
+    let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.owner_agent_id,w.lead_session_id,w.transfer_agent_id,w.version,p.name AS owner_name,
  (SELECT coalesce(max(id),0) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed') AS activity_cursor,
  (SELECT coalesce(max(json_extract(data,'$.reviewed_through')),0) FROM task_activities WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed') AS reviewed_through
  FROM workstreams w LEFT JOIN project_agents a ON a.agent_id=w.owner_agent_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
@@ -98,7 +98,7 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
 }
 fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
     let mut t = overview(c, id)?;
-    t["items"]=Value::Array(rows(c,"SELECT id,task_id,title,description,criteria,status,progress,blocker,next_step,revision,coalesce(result_version,'') result_version,evidence,coalesce(review,'') review,created_at,updated_at FROM task_items WHERE task_id=? ORDER BY created_at,id",[id])?);
+    t["items"]=Value::Array(rows(c,"SELECT id,task_id,title,description,status,progress,blocker,next_step,revision,coalesce(result_version,'') result_version,evidence,coalesce(review,'') review,created_at,updated_at FROM task_items WHERE task_id=? ORDER BY created_at,id",[id])?);
     t["dispatches"] = Value::Array(rounds(c, id, None, user)?);
     Ok(t)
 }

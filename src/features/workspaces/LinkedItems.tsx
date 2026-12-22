@@ -136,7 +136,7 @@ export function LinkedEntry({ item, navigate, mode }: {
       <span className={kind + "-list-title"} title={item.title}>{title}</span>
       <span className={kind + "-list-meta"}>{session ? <><span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>{projectLabel}</> : stats}{time}</span>
       {task && <TaskProgress counts={counts}/>}
-      {(task?.goal || task?.description) && <span className="task-list-summary">{task.goal || task.description}</span>}
+      {task?.description && <span className="task-list-summary">{task.description}</span>}
     </button>
     <div className={kind + "-list-actions"} />
   </article>;
@@ -150,7 +150,7 @@ export function LinkedEntry({ item, navigate, mode }: {
       <div className={task ? "board-stats flow-card-stats" : "board-stats"}>{stats}</div>
       {session && projectLabel}
       {task && <TaskProgress counts={counts}/>}
-      {(task?.goal || task?.description) && <p className="ws-card-desc">{task.goal || task.description}</p>}
+      {task?.description && <p className="ws-card-desc">{task.description}</p>}
     </div>
     <footer className={session ? "ws-card-meta session-card-meta" : "ws-card-meta"}>
       {agent ? <span className="muted small">{item.sessionCount} 会话 · {time}</span> : time}

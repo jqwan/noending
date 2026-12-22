@@ -164,15 +164,14 @@ fn letter(
     id: &str,
     round: i64,
 ) -> Result<String> {
-    let (name,title,description,criteria):(String,String,String,String)=c.query_row(
-        "SELECT t.title,i.title,i.description,i.criteria FROM workstreams t JOIN task_items i ON i.task_id=t.id WHERE t.id=? AND i.id=?",
-        params![task,item],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let (name,title,description):(String,String,String)=c.query_row(
+        "SELECT t.title,i.title,i.description FROM workstreams t JOIN task_items i ON i.task_id=t.id WHERE t.id=? AND i.id=?",
+        params![task,item],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let mut body = format!(
         "【NoEnding 工作指令】第 {round} 轮\n任务 {name}（{task}）\n事项 {title}（{item}）"
     );
     for (label, content) in [
         ("工作要求", description.as_str()),
-        ("验收标准", criteria.as_str()),
         ("本轮补充要求", args["instruction"].as_str().unwrap_or("")),
     ] {
         if !content.trim().is_empty() {

@@ -35,8 +35,8 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
     let status = if lead.is_some() { "active" } else { "draft" };
     let title = field(a, "title")?.trim();
     let description = a["description"].as_str().unwrap_or("");
-    c.execute("INSERT INTO workstreams(id,title,description,owner_agent_id,lead_session_id,scope,goal,criteria,status,created_at,updated_at)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",params![id,title,description,owner,lead,a["scope"].as_str().unwrap_or(""),a["goal"].as_str().unwrap_or(""),a["criteria"].as_str().unwrap_or(""),status,now()])?;
+    c.execute("INSERT INTO workstreams(id,title,description,owner_agent_id,lead_session_id,status,created_at,updated_at)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![id,title,description,owner,lead,status,now()])?;
     crate::storage::context_repo::ensure_workstream_state_conn(c, id)?;
     validate_projects(c, id, a)?;
     let mut result = json!({"id":id,"version":1,"status":status});
@@ -166,9 +166,6 @@ impl Task {
         let fields_changed = c.query_row(
             "SELECT title IS NOT coalesce(json_extract(?2,'$.title'),title)
               OR description IS NOT coalesce(json_extract(?2,'$.description'),description)
-              OR scope IS NOT coalesce(json_extract(?2,'$.scope'),scope)
-              OR goal IS NOT coalesce(json_extract(?2,'$.goal'),goal)
-              OR criteria IS NOT coalesce(json_extract(?2,'$.criteria'),criteria)
              FROM workstreams WHERE id=?1",
             params![id, a.to_string()],
             |r| r.get::<_, bool>(0),
@@ -187,8 +184,7 @@ impl Task {
         }
         c.execute("UPDATE workstreams SET status=?2,visibility=?3,
    title=coalesce(json_extract(?4,'$.title'),title),description=coalesce(json_extract(?4,'$.description'),description),
-   scope=coalesce(json_extract(?4,'$.scope'),scope),goal=coalesce(json_extract(?4,'$.goal'),goal),
-   criteria=coalesce(json_extract(?4,'$.criteria'),criteria),priority=coalesce(json_extract(?4,'$.priority'),priority),
+   priority=coalesce(json_extract(?4,'$.priority'),priority),
    due_at=CASE WHEN json_type(?4,'$.due_at') IS NULL THEN due_at ELSE json_extract(?4,'$.due_at') END
    WHERE id=?1",params![id,status,visibility,a.to_string()])?;
         Ok(())
@@ -197,8 +193,8 @@ impl Task {
 fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
     if name == "item_create" {
         let id = new_id();
-        c.execute("INSERT INTO task_items(id,task_id,title,description,criteria,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
-  params![id,task,field(a,"title")?.trim(),a["description"].as_str().unwrap_or(""),a["criteria"].as_str().unwrap_or(""),now()])?;
+        c.execute("INSERT INTO task_items(id,task_id,title,description,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)",
+  params![id,task,field(a,"title")?.trim(),a["description"].as_str().unwrap_or(""),now()])?;
         return Ok(json!({"id":id,"item_id":id,"revision":1}));
     }
     let id = field(a, "item_id")?;
@@ -224,7 +220,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
         next
     } else {
         if active
-            && ["title", "description", "criteria"]
+            && ["title", "description"]
                 .iter()
                 .any(|key| a.get(key).is_some())
         {
@@ -267,7 +263,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
         }
         c.execute("UPDATE task_items SET status=?2,revision=revision+1,updated_at=?3,
    title=coalesce(json_extract(?4,'$.title'),title),description=coalesce(json_extract(?4,'$.description'),description),
-   criteria=coalesce(json_extract(?4,'$.criteria'),criteria),progress=coalesce(json_extract(?4,'$.progress'),progress),
+   progress=coalesce(json_extract(?4,'$.progress'),progress),
    blocker=CASE WHEN ?2='blocked' THEN json_extract(?4,'$.blocker') ELSE '' END,
    next_step=coalesce(json_extract(?4,'$.next_step'),next_step),
    result_version=CASE WHEN ?2='review' THEN json_extract(?4,'$.result_version') ELSE result_version END,
@@ -284,6 +280,16 @@ pub(super) fn apply(
     name: &str,
     a: &Value,
 ) -> Result<Value> {
+    // The desktop sends untyped JSON. Reject obsolete keys before recording activity.
+    if matches!(
+        name,
+        "task_create" | "task_update" | "item_create" | "item_update"
+    ) && ["goal", "scope", "criteria"]
+        .iter()
+        .any(|key| a.get(key).is_some())
+    {
+        return Err(invalid());
+    }
     let mut data = a.clone();
     let mut out = if name == "task_create" {
         let created = create(c, id, s, a)?;

@@ -157,11 +157,10 @@ pub fn matching_ids(
         "1".into()
     } else if kind == ObjectKind::Workstream {
         format!(
-            "({} OR w.description LIKE ?1 ESCAPE '!' OR w.goal LIKE ?1 ESCAPE '!'
-          OR w.scope LIKE ?1 ESCAPE '!' OR w.criteria LIKE ?1 ESCAPE '!'
+            "({} OR w.description LIKE ?1 ESCAPE '!'
           OR w.conclusion LIKE ?1 ESCAPE '!' OR EXISTS(
             SELECT 1 FROM task_items i WHERE i.task_id=w.id AND (
-            i.title LIKE ?1 ESCAPE '!' OR i.progress LIKE ?1 ESCAPE '!'
+            i.title LIKE ?1 ESCAPE '!' OR i.description LIKE ?1 ESCAPE '!' OR i.progress LIKE ?1 ESCAPE '!'
             OR i.blocker LIKE ?1 ESCAPE '!' OR i.next_step LIKE ?1 ESCAPE '!')))",
             predicate(kind)
         )

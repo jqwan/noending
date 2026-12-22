@@ -26,9 +26,6 @@ fn records(conn: &Connection, id: &str) -> Result<Vec<Value>> {
     for field in [
         "title",
         "description",
-        "goal",
-        "scope",
-        "criteria",
         "owner_name",
         "status",
         "priority",
@@ -58,7 +55,6 @@ fn records(conn: &Connection, id: &str) -> Result<Vec<Value>> {
                 "title",
                 "description",
                 "revision",
-                "criteria",
                 "status",
                 "progress",
                 "blocker",

@@ -15,12 +15,12 @@ function TaskFlow(props: React.ComponentProps<typeof Flow>) {
 }
 
 const item: FlowItem = {
-  id:"one",title:"验证同步",description:"",criteria:"已登录",status:"review",revision:4,
+  id:"one",title:"验证同步",description:"已登录",status:"review",revision:4,
   progress:"已提交",blocker:"",next_step:"需验收",result_version:"build-2",evidence:"新版本截图",review:"",
 };
 const task: Overview = {
   id:"task",title:"测试任务",description:"",version:2,visibility:"normal",created_at:"",updated_at:"",last_activity_at:null,
-  projects:[],priority:"normal",status:"active",criteria:"",can_manage:true,can_edit_documents:true,dispatches:[],activities:[],
+  projects:[],priority:"normal",status:"active",can_manage:true,can_edit_documents:true,dispatches:[],activities:[],
   items:[{...item,id:"two",title:"检查窗口",status:"blocked",blocker:"等待重启"},item],
 };
 const sampleDoc: DocumentView = {
