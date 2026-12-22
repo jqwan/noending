@@ -110,6 +110,7 @@ export const api = {
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   /** Open the active Home's Context extraction diagnostics folder. */
   openContextExtractionLogs: () => invoke<void>("open_context_extraction_logs"),
+  taskProjects: () => invoke<import("./types").TaskProjectOption[]>("task_projects"),
   taskRead: <T,>(name: "task_get" | "task_list" | "document_list" | "document_get" | "dispatch_get", args: Record<string, unknown>) =>
     invoke<T>("task_read", {name, args}),
   taskWrite: (name: TaskWrite, args: Record<string, unknown>, requestId: string) =>

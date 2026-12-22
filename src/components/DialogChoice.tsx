@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import Icon, { type IconName } from "./Icon";
 
-export default function DialogChoice({ name, type = "checkbox", group, icon, checked, disabled, onChange, description, status }: {
+export default function DialogChoice({ name, ariaLabel, type = "checkbox", group, icon, checked, disabled, onChange, description, status }: {
   name: string;
+  ariaLabel?: string;
   type?: "checkbox" | "radio";
   group?: string;
   icon: IconName;
@@ -19,6 +20,6 @@ export default function DialogChoice({ name, type = "checkbox", group, icon, che
       {description && <span className="muted small dialog-choice-description">{description}</span>}
     </span>
     {status}
-    <input type={type} name={group} aria-label={name} checked={checked} disabled={disabled} onChange={onChange} />
+    <input type={type} name={group} aria-label={ariaLabel ?? name} checked={checked} disabled={disabled} onChange={onChange} />
   </label>;
 }

@@ -1,0 +1,217 @@
+//! Pull-only extension to the authenticated personal mail exchange.
+//! The owner retains task state. The receiving device stores just an addressed
+//! delivery and its immutable letter, never a replica of a task or its grants.
+use super::super::{dispatch, task_space};
+use super::*;
+use crate::storage::{new_id, now};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Update {
+    pub revision: String,
+    snapshot: Option<Snapshot>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    directory: Directory,
+    orders: Vec<Order>,
+    receipts: BTreeMap<String, String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Order {
+    message: String,
+    from: String,
+    to: String,
+    project: String,
+    binding: String,
+    round: i64,
+    body: String,
+}
+pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
+    db.write().execute(
+        "UPDATE task_peer_cache SET seen=0 WHERE (?1 IS NULL OR grant_id=?1) AND seen!=0",
+        [grant],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn export(db: &Db, link: &str, known: &str) -> Result<Update> {
+    db.tx(|c| export_conn(c, link, known))
+}
+fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
+    let mut orders = vec![];
+    let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id FROM dispatches
+ WHERE active=1 AND task_id IS NOT NULL AND target_session_id LIKE ? AND delivery IN ('queued','delivered','uncertain') ORDER BY message_id")?;
+    let mut rows = stmt.query([format!("peer:{link}:%")])?;
+    while let Some(r) = rows.next()? {
+        let from: String = r.get(1)?;
+        let task: String = r.get(7)?;
+        let target: String = r.get(2)?;
+        let project: String = r.get(3)?;
+        if !task_space::can_manage_task_conn(c, &from, &task)?
+            || linked(c, &task, &project).is_err()
+            || !Db::get_session_conn(c, &from)?.is_some_and(|s| {
+                crate::packages::official::enabled_conn(c, s.agent).unwrap_or(false)
+            })
+        {
+            continue;
+        }
+        let (l, to) = parts(&target)?;
+        let (pl, p) = parts(&project)?;
+        if l != link || pl != link || !uuid(&from) {
+            continue;
+        }
+        orders.push(Order {
+            message: r.get(0)?,
+            from,
+            to: to.into(),
+            project: p.into(),
+            binding: r.get(4)?,
+            round: r.get(5)?,
+            body: r.get(6)?,
+        });
+    }
+    drop(rows);
+    for order in &orders {
+        c.execute("UPDATE dispatches SET attempted_at=?2,updated_at=?2,reason='已交给个人互联，等待对端确认' WHERE message_id=?1 AND attempted_at IS NULL",params![order.message,now()])?;
+    }
+    let mut stmt=c.prepare("SELECT message_id,delivery FROM dispatches WHERE task_id IS NULL AND workspace_id=? AND feedback!='superseded' AND delivery IN ('delivered','failed','revoked','uncertain')")?;
+    let receipts = stmt
+        .query_map([link], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let data = Snapshot {
+        directory: directory(c)?,
+        orders,
+        receipts,
+    };
+    let revision = hash(&serde_json::to_string(&data)?);
+    Ok(Update {
+        snapshot: (revision != known).then_some(data),
+        revision,
+    })
+}
+
+fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Result<bool> {
+    let Order {
+        message,
+        from,
+        to,
+        project,
+        binding: anchor,
+        round,
+        body,
+    } = order;
+    if ![message, from, to, project].iter().all(|id| uuid(id))
+        || *round <= 0
+        || body.trim().is_empty()
+        || body.len() > 65536
+        || body
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+    {
+        return Err(denied());
+    }
+    // A locally issued message ID, a replay against another device or an old
+    // tombstone is never overwritten. This also preserves an answered round.
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE message_id=?1 UNION ALL SELECT 1 FROM mailbox_messages WHERE id=?1)",[message],|r|r.get::<_,bool>(0))?{return Ok(false)}
+    let sender = format!("peer:{link}:{from}");
+    let target = local
+        .sessions
+        .get(to)
+        .filter(|s| s.project == *project && s.binding == *anchor);
+    let (tool, native, path, accepted) = if let Some(s) = target {
+        let (native, path): (String, String) = c.query_row(
+            "SELECT root_native_session_id,workspace_path_id FROM sessions WHERE id=?",
+            [to],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        (s.tool.as_str(), native, path, true)
+    } else {
+        ("", String::new(), String::new(), false)
+    };
+    let stamp = now();
+    if accepted {
+        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,peer_id,remote_id)
+ VALUES(?1,?2,?3,?4,?5,'remote_session',?6,?1)",params![message,to,sender,body,stamp,link])?;
+    }
+    c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
+ VALUES(?1,?2,?3,?4,?5,?6,0,?7,?8,?9,?10,?11,?12,?13,?14,?14)",
+ params![new_id(),round,link,sender,to,project,native,tool,path,if accepted{body.as_str()}else{""},message,if accepted{"queued"}else{"failed"},accepted,stamp])?;
+    Ok(true)
+}
+
+pub(crate) fn accept(db: &Db, grant: &str, link: &str, name: &str, update: Update) -> Result<bool> {
+    let Update { revision, snapshot } = update;
+    db.tx(|c| accept_conn(c, grant, link, name, revision, snapshot))
+}
+fn accept_conn(
+    c: &Connection,
+    grant: &str,
+    link: &str,
+    name: &str,
+    revision: String,
+    snapshot: Option<Snapshot>,
+) -> Result<bool> {
+    if snapshot.is_none() {
+        let touched=c.execute("UPDATE task_peer_cache SET seen=unixepoch(),name=?4 WHERE link=?1 AND grant_id=?2 AND revision=?3",params![link,grant,revision,name])?;
+        if touched == 0 {
+            return Err(denied());
+        }
+        return Ok(false);
+    }
+    let data = snapshot.unwrap();
+    if hash(&serde_json::to_string(&data)?) != revision {
+        return Err(denied());
+    }
+    let dir = &data.directory;
+    if dir
+        .projects
+        .iter()
+        .any(|(id, p)| !uuid(id) || p.name.trim().is_empty() || p.name.len() > 4096)
+        || dir.sessions.iter().any(|(id, s)| {
+            !uuid(id)
+                || !dir.projects.contains_key(&s.project)
+                || s.binding.len() != 64
+                || !matches!(
+                    s.tool.as_str(),
+                    "codex" | "pi" | "claude_code" | "antigravity"
+                )
+        })
+    {
+        return Err(denied());
+    }
+    c.execute("INSERT OR REPLACE INTO task_peer_cache(link,grant_id,name,seen,revision,directory) VALUES(?,?,?,unixepoch(),?,?)",
+ params![link,grant,name,revision,serde_json::to_string(dir)?])?;
+    let mut changed = false;
+    let active: Vec<_> = data.orders.iter().map(|o| &o.message).collect();
+    // Revoke absent orders in the same transaction that admits the next round.
+    changed|=c.execute("UPDATE dispatches SET active=0,feedback='superseded',updated_at=?3,
+ delivery=CASE WHEN attempted_at IS NULL THEN 'revoked' WHEN delivery='delivered' THEN delivery ELSE 'uncertain' END
+ WHERE task_id IS NULL AND workspace_id=?1 AND feedback!='superseded' AND message_id NOT IN (SELECT value FROM json_each(?2))",
+ params![link,serde_json::to_string(&active)?,now()])?>0;
+    if !data.orders.is_empty() {
+        let local = directory(c)?;
+        for order in &data.orders {
+            changed |= receive(c, link, order, &local)?
+        }
+    }
+    for (mid, state) in data.receipts {
+        if !uuid(&mid)
+            || !matches!(
+                state.as_str(),
+                "delivered" | "uncertain" | "failed" | "revoked"
+            )
+        {
+            return Err(denied());
+        }
+        changed|=dispatch::transitions(c,"UPDATE dispatches SET delivery=?2,updated_at=?3,
+ reason=CASE ?2 WHEN 'delivered' THEN '' WHEN 'uncertain' THEN '对端需核实，禁止自动重发' ELSE '对端未能投递，请核对会话和项目' END,
+ proof='个人互联对端投递回执',confirmed_at=CASE WHEN ?2='delivered' THEN ?3 END,
+ active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END
+ WHERE message_id=?1 AND task_id IS NOT NULL AND target_session_id LIKE ?4 AND active=1 AND attempted_at IS NOT NULL
+ AND delivery IN ('queued','uncertain') AND delivery!=?2 RETURNING id",params![mid,state,now(),format!("peer:{link}:%")])?;
+    }
+    Ok(changed)
+}

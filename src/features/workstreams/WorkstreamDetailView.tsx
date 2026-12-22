@@ -15,6 +15,8 @@ import PageHeader from "../../layout/PageHeader";
 import Icon from "../../components/Icon";
 import { timeAgo } from "../../components/common";
 import { Modal, Field } from "../../components/common";
+import { DeviceMark } from "../workspaces/linked";
+import { projectLabel } from "./taskPeers";
 import WorkstreamFormModal from "./WorkstreamFormModal";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
 import type { Route, WorkstreamEntry } from "../../app/routes";
@@ -152,10 +154,12 @@ export default function WorkstreamDetailView({
               </div>
             )}
             <DetailList label="关联项目列表">
-              {projectRows.map(p => <DetailListRow key={p.id} icon={<Icon name="project" />}
-                title={p.name ?? "未命名项目"} titleHint={p.name ?? p.id}
-                onOpen={() => navigate({ view: "project", projectId: p.id, initialTitle: p.name ?? undefined })}
-              />)}
+              {projectRows.map(p => {
+                const { name, workspace } = projectLabel(p);
+                return <DetailListRow key={p.id} icon={workspace ? <DeviceMark name={workspace} /> : <Icon name="project" />}
+                  title={name} titleHint={workspace ? name + " · " + p.id : name}
+                  onOpen={workspace ? undefined : () => navigate({ view: "project", projectId: p.id, initialTitle: name })} />;
+              })}
             </DetailList>
           </DetailSection>
           <DetailSection sectionId="description" label="任务描述" title="需求与验收标准" defaultExpanded={false}>
@@ -174,7 +178,7 @@ export default function WorkstreamDetailView({
         {error && <ReadFailure message={error} retry={refresh}/>}
       </TaskFlow>
       {intent && <TaskAction intent={intent} onClose={()=>setIntent(undefined)}/>}
-      {picker && <ProjectPickerModal initialSelectedIds={picker.projects.map(p=>p.id)} onClose={()=>setPicker(undefined)}
+      {picker && <ProjectPickerModal initialProjects={picker.projects} initialSelectedIds={picker.projects.map(p=>p.id)} onClose={()=>setPicker(undefined)}
         onConfirm={async ids=>{await write({kind:"task_update",version:picker.version,project_ids:ids});setPicker(undefined);}}/>}
       {editor && <WorkstreamFormModal workstream={editor} projects={editor.projects} onClose={()=>setEditor(undefined)}/>}
       {archive && (

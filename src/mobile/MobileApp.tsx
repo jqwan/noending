@@ -1,6 +1,6 @@
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {attention,taskOwnerKey,needsStopCheck,itemRows,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
+import {dispatchTarget,attention,taskOwnerKey,needsStopCheck,itemRows,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -183,7 +183,7 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       <details><summary>成果与调度</summary>
       {item.evidence && <p>证据 · {item.evidence}</p>}
       {item.review && <p>验收 · {reviewText(item.review)}</p>}
-      {history.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
+      {history.map(d=><p key={d.id} title={d.target_session_id}>第 {d.round} 轮 · {dispatchStatus(d)} · {dispatchTarget(d.target_session_id)}</p>)}
       {item.description && <p>{item.description}</p>}
       </details>
     </article>)}

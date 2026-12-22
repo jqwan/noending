@@ -3,7 +3,7 @@ import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { api } from "../../api";
 import WorkstreamFormModal from "./WorkstreamFormModal";
 import type { ProjectCardData,Workstream } from "../../types";
-vi.mock("../../api",()=>({api:{listProjectCards:vi.fn(),taskWrite:vi.fn(),taskRead:vi.fn().mockResolvedValue({}),addProjectPath:vi.fn()}}));
+vi.mock("../../api",()=>({api:{listProjectCards:vi.fn(),taskProjects:vi.fn().mockResolvedValue([]),taskWrite:vi.fn(),taskRead:vi.fn().mockResolvedValue({}),addProjectPath:vi.fn()}}));
 vi.mock("@tauri-apps/plugin-dialog",()=>({open:vi.fn()}));
 const task:Workstream={id:"t",title:"任务",description:"目标",visibility:"normal",created_at:"",updated_at:""};
 const project={id:"p",name:"聊天项目",kind:"directory_group",purpose:"chat",search_paths:["/one","/two"]} as ProjectCardData;
@@ -55,4 +55,48 @@ it("opens project multi-select list and allows toggling projects", async () => {
   expect(api.taskWrite).not.toHaveBeenCalled();
   fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
   await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"多项目任务",project_ids:["p2"]}),expect.any(String)));
+});
+
+it("keeps same-name projects separate and saves only explicitly chosen personal addresses", async () => {
+  vi.mocked(api.taskProjects).mockResolvedValueOnce([
+    { id: "peer:west:p", name: "聊天项目", workspace: "西侧", matching_project_ids: [] },
+    { id: "peer:east:p", name: "聊天项目", workspace: "东侧", matching_project_ids: ["p"] },
+  ]);
+  render(<WorkstreamFormModal onClose={vi.fn()} initialProjectId="p" />);
+  fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "联合检查" } });
+  await screen.findByRole("button", { name: "移除项目 聊天项目" });
+  fireEvent.click(screen.getByRole("button", { name: "添加关联项目" }));
+  const east = await screen.findByRole("checkbox", { name: "聊天项目 · 东侧" });
+  const west = screen.getByRole("checkbox", { name: "聊天项目 · 西侧" });
+  expect(screen.getAllByRole("checkbox")).toEqual([screen.getByRole("checkbox", {name: "聊天项目"}), east, west]);
+  expect(east).toHaveProperty("checked", false);
+  expect(screen.getByText("与已选本机项目同仓库")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索项目" }), { target: { value: "东侧" } });
+  expect(screen.getAllByRole("checkbox")).toEqual([east]);
+  fireEvent.click(east);
+  fireEvent.click(screen.getByRole("button", { name: "确定" }));
+  await screen.findByRole("button", { name: "移除项目 聊天项目 · 东侧" });
+  expect(screen.getByRole("img", { name: "来自 东侧" }).title).toContain("来自 东侧");
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",
+    { title: "联合检查", description: "", project_ids: ["p", "peer:east:p"] }, expect.any(String)));
+});
+
+it("preserves an unavailable address while editing local associations after a failed directory read", async () => {
+  vi.mocked(api.taskProjects).mockRejectedValueOnce(new Error("断线"));
+  render(<WorkstreamFormModal onClose={vi.fn()} workstream={{...task, version: 4}}
+    projects={[{ id: "peer:old:p", name: "旧项目" }]} />);
+  fireEvent.click(screen.getByRole("button", { name: "添加关联项目" }));
+  await screen.findByText(/互联项目读取失败/);
+  const saved = screen.getByRole("checkbox", { name: /旧项目/ });
+  expect(saved).toHaveProperty("checked", true);
+  fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
+  await screen.findByText("远程项目暂不可用");
+  expect(screen.getByRole("checkbox", { name: /旧项目/ })).toHaveProperty("checked", true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "聊天项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "确定" }));
+  await screen.findByRole("button", { name: "移除项目 聊天项目" });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",
+    { task_id: "t", version: 4, project_ids: ["peer:old:p", "p"] }, expect.any(String)));
 });

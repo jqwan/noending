@@ -138,7 +138,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `item_create` | `{task_id,title,description?}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,...}` 更新 `progress,blocker,next_step,status`，送验时传 `status:"review",result_version,evidence` |
 | `item_review` | `{task_id,item_id,revision,result_version,approved,text}` 验收当前版本，退回保留证据和理由 |
-| `task_targets` | `{task_id,project_id,after?,limit?}` 仅进行中任务的负责会话可查关联普通项目的启动目录和候选会话 ID、工具、目录 ID，按 next_cursor 续页 |
+| `task_projects` | `{}` 查询个人互联普通项目。负责人按设备和 `matching_project_ids` 自行选取，将返回的完整 ID 加入 `project_ids`。不同设备的同仓库项目保持分开 |
+| `task_targets` | `{task_id,project_id,after?,limit?}` 仅进行中任务的负责会话可查关联普通项目的候选会话 ID 与工具。仅本机项目返回启动目录及目录 ID。按 next_cursor 续页 |
 | `task_assign` | `{task_id,assignments:[{item_id,session_id,revision?}],version?}` 仅当前负责会话。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
 | `task_review` | `{task_id,item_id,reply_id,approved,text}` 负责人确认本轮已收尾后，按最新回信通过或打回。打回自动向原执行会话指派新一轮。可补充 `revision,result_version,evidence`，自办时不传回信，须提供这三项且只能通过 |
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |

@@ -181,3 +181,8 @@ pub fn task_write(
     let _ = app.emit("tasks-changed", ());
     Ok(result)
 }
+
+#[tauri::command]
+pub fn task_projects(state: State<AppState>) -> Result<Vec<serde_json::Value>> {
+    crate::workspace::linked_tasks::projects(&state.db.read())
+}

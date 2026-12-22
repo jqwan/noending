@@ -1,3 +1,4 @@
+import { projectLabel } from "./taskPeers";
 import TaskProgress from "./TaskProgress";
 import { attention } from "../../taskLabels";
 import { taskDate } from "../../taskDate";
@@ -69,7 +70,7 @@ export default function WorkstreamCard({ card, mode, navigate, onArchive, onRest
           {card.projects.length > 0 && (
             <span
               className="task-project"
-              title={card.projects.map((p) => p.name).join("、")}
+              title={card.projects.map(p => projectLabel(p).label).join("、")}
             >
               <Icon name="project" />
               {card.projects.length}<span>个项目</span>

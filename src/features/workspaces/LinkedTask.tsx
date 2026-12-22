@@ -1,5 +1,5 @@
 import TaskProgress from "../workstreams/TaskProgress";
-import {needsStopCheck,itemRows,reviewText,dispatchStatus} from "../../taskLabels";
+import {dispatchTarget,needsStopCheck,itemRows,reviewText,dispatchStatus} from "../../taskLabels";
 import { useState } from "react";
 import { Field } from "../../components/common";
 import { DetailLayout } from "../../components/DetailLayout";
@@ -29,7 +29,7 @@ function Item({ item, rounds, flags }: { flags: string[]; rounds: TaskDetail["di
     actions={<span className="small muted">{[...new Set([...flags, stage, item.blocker || item.next_step])].filter(Boolean).join(" · ")}</span>}>
     <DetailContent label="事项详情" className="linked-prose">
       {item.description}
-      {rounds?.map(d=><p key={d.id}>第 {d.round} 轮 · {dispatchStatus(d)} · {d.target_session_id}</p>)}
+      {rounds?.map(d=><p key={d.id} title={d.target_session_id}>第 {d.round} 轮 · {dispatchStatus(d)} · {dispatchTarget(d.target_session_id)}</p>)}
       {[["阻碍", item.blocker], ["当前进展", item.progress], ["下一步", item.next_step],
         ["交付版本", item.result_version], ["验收", reviewText(item.review)], ["证据", item.evidence]].map(([label, value]) =>
         value && <p key={label}><strong>{label}</strong>{"\n"}{value}</p>)}

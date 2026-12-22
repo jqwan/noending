@@ -493,7 +493,7 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   vi.mocked(api.task).mockResolvedValue({
     ...target,
     items: [{id:"one",title:"有新反馈的事项",description:""}, {id:"two",title:"等待中事项",description:""}],
-    dispatches: [{...round, feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none"}],
+    dispatches: [{...round, target_session_id:"peer:abcd1234-xyz:98765432-xyz", feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none"}],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", {name:"任务"}));
@@ -505,5 +505,7 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   fireEvent.click(screen.getByRole("button", { name:"需关注 1" }));
   expect(screen.queryByText("等待中事项")).toBeNull();
   expect(screen.getByText("有新反馈的事项")).toBeTruthy();
+  fireEvent.click(screen.getByText("成果与调度"));
+  expect(screen.getByText(/远程设备 abcd1234 · 会话 98765432/).title).toBe("peer:abcd1234-xyz:98765432-xyz");
   expect(screen.queryByRole("button", { name:/验收成果|更新事项/ })).toBeNull();
 });

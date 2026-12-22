@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkstreamDetailView from "./WorkstreamDetailView";
 import { api } from "../../api";
 import { viewState } from "../../hooks/useViewState";
-import type { WorkstreamContextView } from "../../types";
+import type { ProjectCardData, WorkstreamContextView } from "../../types";
 
 // 只覆盖「页面把编辑入口收敛到弹窗」；命令怎么走由 WorkstreamFormModal.test.tsx 覆盖。
 vi.mock("../../api", () => ({
@@ -28,6 +28,7 @@ vi.mock("../../api", () => ({
     getDefaultTool: vi.fn().mockResolvedValue(null),
     probeWorkspacePath: vi.fn().mockResolvedValue(null),
     listRecentWorkspacePaths: vi.fn().mockResolvedValue([]),
+    taskProjects: vi.fn().mockResolvedValue([]),
     listProjectCards: vi.fn().mockResolvedValue([]),
     deleteWorkstreamPermanently: vi.fn().mockResolvedValue(undefined),
   },
@@ -313,4 +314,27 @@ it("opens a narrow deep link as a standalone item and returns without changing t
   } finally {
     width.mockRestore();
   }
+});
+
+it("keeps a same-name peer project out of local navigation and allows explicit removal", async () => {
+  const navigate = vi.fn();
+  const local = { id: "pr", name: "Main" };
+  const remote = { id: "peer:desk:pr", name: "Main", workspace: "工作站" };
+  vi.mocked(api.taskRead).mockResolvedValue({ ...context(), projects: [local, remote] });
+  vi.mocked(api.listProjectCards).mockResolvedValue([{ ...local } as ProjectCardData]);
+  render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
+  const rows = within(await screen.findByRole("region", { name: "关联项目列表" }));
+  expect(rows.getAllByText("Main")).toHaveLength(2);
+  expect(rows.getByRole("img", { name: "来自 工作站" })).toBeTruthy();
+  fireEvent.click(rows.getByRole("button"));
+  expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: "pr", initialTitle: "Main" });
+  fireEvent.click(screen.getByRole("button", { name: "关联项目" }));
+  const dialog = within(screen.getByRole("dialog", { name: "选择关联项目" }));
+  await dialog.findByRole("checkbox", { name: "Main" });
+  const peer = dialog.getByRole("checkbox", { name: "Main · 工作站" });
+  expect(peer).toHaveProperty("checked", true);
+  fireEvent.click(peer);
+  fireEvent.click(dialog.getByRole("button", { name: "确定" }));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",
+    {task_id:"w1", version:3, project_ids:["pr"]}, expect.any(String)));
 });

@@ -2,9 +2,12 @@ import "./workstreams.css";
 import {useTaskWrite} from "./taskSpace";
 import DialogActions from "../../components/DialogActions";
 import { useEffect, useRef, useState } from "react";
+import { peerAddress } from "../../taskLabels";
 import { api } from "../../api";
 import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
+import { DeviceMark } from "../workspaces/linked";
+import { projectLabel } from "./taskPeers";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
 import type { ProjectCardData, Workstream, WorkstreamProject } from "../../types";
 
@@ -16,7 +19,8 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   const write = useTaskWrite(workstream?.id ?? "");
   const [title,setTitle]=useState(workstream?.title ?? "");
   const [description,setDescription]=useState(workstream?.description ?? "");
-  const [projects,setProjects]=useState<ProjectCardData[]>([]);
+  const [remoteProjects, setRemoteProjects] = useState<WorkstreamProject[]>([]);
+  const [projects,setProjects]=useState<ProjectCardData[]>();
   const [selected,setSelected]=useState<string[]>(()=>workstream ? initialProjects.map(p=>p.id) : initialProjectId && initialProjectId!=="none" ? [initialProjectId]:[]);
   const [baselineProjects] = useState(selected);
   const [pickerModalOpen, setPickerModalOpen] = useState(false);
@@ -38,8 +42,8 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   }, []);
 
   useEffect(() => {
-    if (!workstream && projects.length > 0) {
-      setSelected((ids) => ids.filter((id) => projects.some((p) => p.id === id)));
+    if (!workstream && projects) {
+      setSelected((ids) => ids.filter((id) => peerAddress(id) || projects.some((p) => p.id === id && !p.is_agent)));
     }
   }, [projects, workstream]);
 
@@ -117,16 +121,19 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
           {selected.length > 0 ? (
             <div className="workstream-project-chips">
               {selected.map((id) => {
-                const project = projects.find((p) => p.id === id) ?? initialProjects.find((p) => p.id === id);
+                const project = projects?.find(p => p.id === id) ?? remoteProjects.find(p => p.id === id)
+                  ?? initialProjects.find(p => p.id === id);
+                const { name, workspace, label } = projectLabel(project ?? { id, name: id });
                 return (
                   <div className="workstream-project-chip" key={id}>
                     <Icon name="project" />
-                    <span>{project?.name ?? id}</span>
+                    <span className="truncate" title={name}>{name}</span>
+                    {workspace && <DeviceMark name={workspace} />}
                     <button
                       type="button"
                       className="workstream-project-chip-remove"
                       disabled={busy}
-                      aria-label={`移除项目 ${project?.name ?? id}`}
+                      aria-label={`移除项目 ${label}`}
                       onClick={() => setSelected((ids) => ids.filter((p) => p !== id))}
                     >
                       <Icon name="close" />
@@ -155,9 +162,11 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
         <ProjectPickerModal
           initialSelectedIds={selected}
           projects={projects}
-          onProjectsChange={(next) => setProjects(next)}
+          initialProjects={[...remoteProjects, ...initialProjects]}
+          onProjectsChange={setProjects}
           onClose={() => setPickerModalOpen(false)}
-          onConfirm={(nextSelected) => {
+          onConfirm={(nextSelected, remote) => {
+            setRemoteProjects(remote);
             setSelected(nextSelected);
           }}
         />

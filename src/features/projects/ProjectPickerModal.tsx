@@ -4,13 +4,18 @@ import Notice from "../../components/Notice";
 import DialogActions from "../../components/DialogActions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { peerAddress } from "../../taskLabels";
 import { api } from "../../api";
 import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
-import type { ProjectCardData } from "../../types";
+import { ReadFailure } from "../../components/ActionDialog";
+import { DeviceMark } from "../workspaces/linked";
+import { projectLabel, useTaskProjects } from "../workstreams/taskPeers";
+import type { ProjectCardData, TaskProjectOption, WorkstreamProject } from "../../types";
 
 export default function ProjectPickerModal({
   initialSelectedIds,
+  initialProjects = [],
   onClose,
   onConfirm,
   title = "选择关联项目",
@@ -19,16 +24,18 @@ export default function ProjectPickerModal({
   allowCreate = true,
 }: {
   initialSelectedIds: string[];
+  initialProjects?: WorkstreamProject[];
   onClose: () => void;
-  onConfirm: (selectedIds: string[]) => void | Promise<void>;
+  onConfirm: (selectedIds: string[], remote: WorkstreamProject[]) => void | Promise<void>;
   title?: string;
   projects?: ProjectCardData[];
   onProjectsChange?: (projects: ProjectCardData[]) => void;
   allowCreate?: boolean;
 }) {
+  const { options, failed, retry } = useTaskProjects();
   const [selected, setSelected] = useState<string[]>(initialSelectedIds);
   const [projects, setProjects] = useState<ProjectCardData[]>(passedProjects ?? []);
-  const [loading, setLoading] = useState(!passedProjects || passedProjects.length === 0);
+  const [loading, setLoading] = useState(!passedProjects);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -37,7 +44,7 @@ export default function ProjectPickerModal({
 
   useEffect(() => {
     setLoadError("");
-    if (passedProjects && passedProjects.length > 0) {
+    if (passedProjects) {
       setProjects(passedProjects);
       setLoading(false);
       return;
@@ -77,7 +84,23 @@ export default function ProjectPickerModal({
     if (!q) return sortedProjects;
     return sortedProjects.filter((p) => p.name.toLowerCase().includes(q));
   }, [sortedProjects, search]);
-  const missingIds = loading || loadError ? [] : selected.filter(id => !projects.some(project => project.id === id));
+  const remoteProjects = useMemo(() => {
+    const rows = new Map((options ?? []).map(p => [p.id, p]));
+    // An unavailable association can be kept, removed or restored before confirming.
+    const saved = initialSelectedIds.filter(id => peerAddress(id) && !rows.has(id))
+      .map(id => initialProjects.find(p => p.id === id) ?? { id, name: id });
+    const chosen = new Set(selected);
+    const matches = (p?: TaskProjectOption) => !!p?.matching_project_ids.some(id => chosen.has(id));
+    return [...rows.values(), ...saved].map(p => ({
+      id: p.id, ...projectLabel(p), available: rows.has(p.id), sameRepo: matches(rows.get(p.id)),
+    })).sort((a, b) => Number(b.sameRepo) - Number(a.sameRepo));
+  }, [options, initialProjects, initialSelectedIds, selected]);
+  const filteredRemote = remoteProjects.filter(p =>
+    (p.label + " " + p.id).toLowerCase().includes(search.trim().toLowerCase()));
+  const missingIds = loading || loadError || search.trim() ? [] : selected.filter(id => !peerAddress(id) && !projects.some(project => project.id === id));
+  const hasRows = filteredProjects.length + filteredRemote.length + missingIds.length > 0;
+  const loadingRemote = !options && !failed;
+  const toggle = (id: string) => setSelected(ids => ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id]);
 
   const browse = async () => {
     if (pending.current) return;
@@ -112,7 +135,7 @@ export default function ProjectPickerModal({
     setBusy(true);
     setError("");
     try {
-      await onConfirm(selected);
+      await onConfirm(selected, remoteProjects.filter(p => selected.includes(p.id)));
       onClose();
     } catch (e) {
       setError(String(e));
@@ -125,18 +148,28 @@ export default function ProjectPickerModal({
   return (
     <Modal title={title} onClose={onClose} closeDisabled={busy}>
       <div className="dialog-picker">
-        <SearchField label="搜索项目" placeholder="按名称搜索项目" value={search} onChange={setSearch}
+        <SearchField label="搜索项目" placeholder="按项目或设备名称搜索" value={search} onChange={setSearch}
           disabled={busy} dialogAutoFocus />
-        {loading ? <p className="detail-empty" role="status">正在加载项目…</p>
-          : filteredProjects.length === 0 && (missingIds.length === 0 || search.trim()) ? <p className="detail-empty">{search.trim() ? "没有匹配的项目。" : "暂无项目。"}</p>
-            : <div className="dialog-picker-list" role="group" aria-label="可关联项目" tabIndex={0}>
-              {filteredProjects.map(project => <DialogChoice key={project.id} icon="project" name={project.name}
-                checked={selected.includes(project.id)} disabled={busy} status={project.visibility === "archived" && <span className="badge">已归档</span>}
-                onChange={() => setSelected(ids => ids.includes(project.id) ? ids.filter(id => id !== project.id) : [...ids, project.id])} />)}
-              {!search.trim() && missingIds.map(id => <DialogChoice key={id} icon="project"
-                name={`已移除的项目 · ${id.slice(0, 8)}`} checked disabled={busy}
-                onChange={() => setSelected(ids => ids.filter(value => value !== id))} />)}
-            </div>}
+        {loading && <p className="detail-empty" role="status">正在加载项目…</p>}
+        {!loading && !loadingRemote && !hasRows && <p className="detail-empty">
+          {search.trim() ? "没有匹配的项目。" : "暂无项目。"}
+        </p>}
+        {hasRows && <div className="dialog-picker-list" role="group" aria-label="可关联项目" tabIndex={0}>
+          {filteredProjects.map(project => <DialogChoice key={project.id} icon="project" name={project.name}
+            checked={selected.includes(project.id)} disabled={busy} status={project.visibility === "archived" && <span className="badge">已归档</span>}
+            onChange={() => toggle(project.id)} />)}
+          {filteredRemote.map(({ id, name, workspace, label, available, sameRepo }) => (
+            <DialogChoice key={id} icon="project" name={name} ariaLabel={label}
+              status={workspace && <DeviceMark name={workspace} />}
+              description={!available && !loadingRemote ? "远程项目暂不可用" : sameRepo && "与已选本机项目同仓库"}
+              checked={selected.includes(id)} disabled={busy} onChange={() => toggle(id)} />
+          ))}
+          {missingIds.map(id => <DialogChoice key={id} icon="project"
+            name={`已移除的项目 · ${id.slice(0, 8)}`} checked disabled={busy}
+            onChange={() => setSelected(ids => ids.filter(value => value !== id))} />)}
+        </div>}
+        {loadingRemote && <p className="small muted" role="status">正在读取互联项目…</p>}
+        {failed && <ReadFailure message="互联项目读取失败，原有关联已保留。" retry={retry} />}
         {(loadError || error) && <Notice>{loadError || error}</Notice>}
       </div>
       <DialogActions>

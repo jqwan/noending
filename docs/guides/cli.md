@@ -289,6 +289,7 @@ ne mailbox reply --message-id MESSAGE_ID --message "已修复断线重连。macO
 ne task list --project PROJECT_ID --limit 10
 ne task list --project PROJECT_ID --limit 10 --after NEXT_CURSOR
 ne task show TASK_ID
+ne task projects
 ne task targets TASK_ID --project PROJECT_ID
 ne task show TASK_ID --before ACTIVITY_CURSOR --limit 10
 ne task document list TASK_ID --input '{}'

@@ -10,9 +10,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 mod assignments;
 pub(crate) mod documents;
+mod hints;
 mod mutations;
 mod projection;
-pub(crate) use projection::{card, overview, read, shared_conn, Card};
+pub(crate) use projection::{card, overview, shared_conn, Card};
 #[cfg(test)]
 mod tests;
 pub(crate) const SCHEMA: &str = "
@@ -124,6 +125,13 @@ fn doc_args(args: &Value, kind: &str) -> Result<Value> {
     o.insert("kind".into(), kind.into());
     Ok(a)
 }
+pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
+    let mut result = projection::read(db, session, name, args)?;
+    if name == "task_get" && session.is_some() && result["can_manage"] == true {
+        result["hint"] = hints::next(&result, result["reconcile_pending"][0].is_object()).into();
+    }
+    Ok(result)
+}
 pub(crate) fn write(
     db: &Db,
     session: Option<&str>,
@@ -169,6 +177,11 @@ pub(crate) fn write(
     };
     let mut result = mutations::apply(&tx, &task, session, name, args)?;
     result["task_id"] = json!(task);
+    if let Some(lead) = session {
+        if can_manage_task_conn(&tx, lead, &task)? {
+            result["hint"] = hints::after_write(&tx, &task, lead, name)?.into();
+        }
+    }
     tx.execute("INSERT INTO task_space_requests(request_id,actor,task_id,digest,result) VALUES (?,?,?,?,?)",params![request_id,actor,task,digest,serde_json::to_string(&result)?])?;
     tx.commit()?;
     Ok(result)

@@ -284,6 +284,7 @@ pub fn run() {
             commands::workspace::get_workspace_settings,
             commands::workstream::probe_workspace_path,
             commands::workstream::list_recent_workspace_paths,
+            commands::workstream::task_projects,
             commands::workstream::list_workstream_cards,
             commands::workstream::delete_workstream_permanently,
             commands::get_default_tool,

@@ -7,7 +7,7 @@ use rusqlite::{params, Connection};
 
 pub fn project_ids_for_workstream(conn: &Connection, id: &str) -> Result<Vec<String>> {
     let mut st = conn.prepare(
-        "SELECT project_id FROM workstream_projects WHERE workstream_id=?1 ORDER BY project_id",
+        "SELECT project_id FROM workstream_projects WHERE workstream_id=?1 UNION ALL SELECT project_id FROM task_peer_projects WHERE workstream_id=?1 ORDER BY project_id",
     )?;
     let rows = st.query_map([id], |r| r.get(0))?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -17,7 +17,7 @@ pub fn set_projects_conn(conn: &Connection, id: &str, projects: &[String]) -> Re
         return Err(other("任务不存在"));
     }
     let previous = project_ids_for_workstream(conn, id)?;
-    for project in projects {
+    for project in projects.iter().filter(|p| !p.starts_with("peer:")) {
         if !previous.contains(project)
             && super::agent_profiles::path_for_project(conn, project)?.is_some()
         {
@@ -37,7 +37,8 @@ pub fn set_projects_conn(conn: &Connection, id: &str, projects: &[String]) -> Re
         "DELETE FROM workstream_projects WHERE workstream_id=?1",
         [id],
     )?;
-    for project in projects {
+    crate::workspace::linked_tasks::set_projects(conn, id, &target)?;
+    for project in target.iter().filter(|p| !p.starts_with("peer:")) {
         conn.execute(
             "INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) VALUES (?1,?2)",
             params![id, project],

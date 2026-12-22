@@ -264,6 +264,8 @@ pub fn delete_workstream_permanently(db: &Db, workstream_id: &str) -> Result<()>
 /// A task's explicit project associations, without directory snapshots or roles.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkstreamProject {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub id: Id,
     pub name: String,
 }
@@ -277,11 +279,24 @@ pub fn projects_for_workstream(db: &Db, workstream_id: &str) -> Result<Vec<Works
         }
     }
     projects.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
-    Ok(projects
+    let mut result: Vec<_> = projects
         .into_iter()
         .map(|project| WorkstreamProject {
+            workspace: None,
             id: project.id,
             name: project.name,
         })
-        .collect())
+        .collect();
+    let c = db.read();
+    let mut stmt=c.prepare("SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=? ORDER BY name,project_id")?;
+    for row in stmt.query_map([workstream_id], |r| {
+        Ok(WorkstreamProject {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            workspace: r.get(2)?,
+        })
+    })? {
+        result.push(row?);
+    }
+    Ok(result)
 }

@@ -47,7 +47,7 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
  (SELECT coalesce(max(id),0) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed') AS activity_cursor,
  (SELECT coalesce(max(json_extract(data,'$.reviewed_through')),0) FROM task_activities WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed') AS reviewed_through
  FROM workstreams w LEFT JOIN project_agents a ON a.agent_id=w.owner_agent_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
-    let projects=rows(c,"SELECT p.id,p.name FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=? ORDER BY p.id",[id])?;
+    let projects=rows(c,"SELECT p.id,p.name,NULL AS workspace FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=?1 UNION ALL SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=?1 ORDER BY 1",[id])?;
     t["project_ids"] = Value::Array(projects.iter().map(|p| p["id"].clone()).collect());
     t["projects"] = Value::Array(projects);
     t["overdue"] = json!(
@@ -115,7 +115,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
         None => None,
     };
     let mut stmt=c.prepare("SELECT w.id FROM workstreams w WHERE (?1 IS NULL OR status=?1)
- AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
+ AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2) OR EXISTS(SELECT 1 FROM task_peer_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
  AND (?3=0 OR owner_agent_id=?4 OR (?4 IS NULL AND owner_agent_id IS NULL AND lead_session_id=?8)) AND (?5 IS NULL OR visibility=?5)
  AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
   coalesce((SELECT max(id) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed'),0)
@@ -179,6 +179,14 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let conn = db.read();
     let c = &conn.unchecked_transaction()?;
+    if name == "task_projects" {
+        if let Some(who) = session {
+            if local_agent(c, who)?.is_none() && ordinary_project(c, who)?.is_none() {
+                return Err(denied());
+            }
+        }
+        return Ok(json!({"items":crate::workspace::linked_tasks::projects(c)?}));
+    }
     if name == "task_list" {
         return list(c, session, args);
     }
@@ -195,6 +203,9 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 return Err(denied());
             }
             let project = field(args, "project_id")?;
+            if project.starts_with("peer:") {
+                return crate::workspace::linked_tasks::targets(c, id, project, args);
+            }
             let paths=rows(c,"SELECT w.id AS path_id,w.canonical_path AS cwd FROM workstreams t
                 JOIN workstream_projects l ON l.workstream_id=t.id JOIN projects p ON p.id=l.project_id
                 JOIN workspace_paths w ON w.project_id=p.id

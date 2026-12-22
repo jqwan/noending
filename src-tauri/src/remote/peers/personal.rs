@@ -9,6 +9,7 @@ use crate::remote::{
     client, Inner,
 };
 use crate::terminal::TerminalSummary;
+use crate::workspace::linked_tasks;
 use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
@@ -220,6 +221,8 @@ pub(in crate::remote) fn label_inbox(home: &NoEndingHome, page: &mut Value) {
 #[serde(deny_unknown_fields)]
 struct Packet {
     #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<linked_tasks::Update>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     details: Option<Update>,
     grant: String,
     target: Option<String>,
@@ -240,7 +243,12 @@ pub(in crate::remote) fn outbox(
         directory::read(db, home, requested.as_ref().map(|(_, v)| v.as_slice()))?;
     let revision = digest(&serde_json::to_string(&(grant, (&cards, &agents)))?);
     let changed = known != Some(&revision);
+    // Opt in separately without changing legacy strict packets or invitation mail.
+    let work_known = requested
+        .as_ref()
+        .and_then(|(h, _)| h.strip_prefix("w1:")?.split_once(':'));
     let details = if let Some((known_details, _)) = requested {
+        let known_details = work_known.map_or(known_details, |(_, details)| details);
         let encoded = serde_json::to_string(&(&revision, &entries))?;
         let detail_revision = digest(&encoded);
         Some(Update {
@@ -289,7 +297,14 @@ pub(in crate::remote) fn outbox(
                 },
             )
         };
+        let work = match (work_known, target.as_ref(), all.get(grant)) {
+            (Some((known, _)), Some(_), Some(c)) if c.link.online() => {
+                Some(linked_tasks::export(db, &c.link.id, known)?)
+            }
+            _ => None,
+        };
         let mut packet = json!(Packet {
+            work,
             details,
             grant: grant.into(),
             target,
@@ -305,12 +320,18 @@ pub(in crate::remote) fn outbox(
         {
             packet.as_object_mut().unwrap().remove("details");
         }
+        if packet.get("work").is_some()
+            && serde_json::to_vec(&packet)?.len() + 128 > crate::remote::MAX_RESPONSE
+        {
+            packet.as_object_mut().unwrap().remove("work");
+        }
         Ok(packet)
     })
 }
 
 fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliResult<bool> {
     let Packet {
+        work,
         details,
         grant,
         target,
@@ -332,7 +353,7 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         || revision.len() != 64
         || !revision.bytes().all(|b| b.is_ascii_hexdigit())
         || target.as_ref().is_some_and(|id| *id != device.id)
-        || (target.is_none() && (letter.is_some() || !receipts.is_empty()))
+        || (target.is_none() && (work.is_some() || letter.is_some() || !receipts.is_empty()))
     {
         return Err(denied());
     }
@@ -426,7 +447,13 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         c.link
             .shared
             .retain(|id, _| c.link.received.iter().any(|r| r.to == *id));
-        Ok(fresh)
+        let changed = if let Some(work) = work {
+            linked_tasks::accept(db, &device.id, &c.link.id, &device.name, work)?
+        } else {
+            linked_tasks::invalidate(db, Some(&device.id))?;
+            false
+        };
+        Ok(fresh || changed)
     })
 }
 
@@ -453,6 +480,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
     };
     let grant = device.id.clone();
     let home = remote.home.clone();
+    let db = app.state::<AppState>().db.clone();
     let (path, details) = tokio::task::spawn_blocking(move || {
         channels(&home, false, |all| {
             let mut path = format!("/personal-mail?target={grant}");
@@ -463,7 +491,8 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 .get(&grant)
                 .map(|c| c.detail_revision.as_str())
                 .unwrap_or_default();
-            Ok((path, format!("{CONTACTS_PREFIX}{details}")))
+            let revision:String=db.read().query_row("SELECT revision FROM task_peer_cache WHERE grant_id=? AND unixepoch()-seen BETWEEN 0 AND 15",[&grant],|r|r.get(0)).optional()?.unwrap_or_default();
+            Ok((path, format!("{CONTACTS_PREFIX}w1:{revision}:{details}")))
         })
     })
     .await
@@ -485,6 +514,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 Some("unauthorized" | "forbidden" | "device_mismatch")
             ) && exists(&remote.home)
             {
+                linked_tasks::invalidate(&db, Some(&device.id))?;
                 channels(&remote.home, true, |all| {
                     all.remove(&device.id);
                     Ok(())
@@ -503,6 +533,8 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
     .ok()?
     .ok()?;
     if arrived {
+        use tauri::Emitter;
+        let _ = app.emit("tasks-changed", ());
         crate::commands::notify_mailbox_changed(&app)
     }
     Some(())
@@ -556,6 +588,7 @@ pub(in crate::remote) async fn poll(remote: RemoteState, app: AppHandle, epoch: 
 mod tests {
     use super::*;
     mod contacts;
+    mod work;
     struct Site {
         db: Db,
         home: NoEndingHome,

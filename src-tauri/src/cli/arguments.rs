@@ -546,6 +546,7 @@ fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
             }
             return super::task_space::command("task_list", args);
         }
+        ["task", "projects"] => return super::task_space::command("task_projects", json!({})),
         ["task", "targets", id] if !id.trim().is_empty() => {
             let project = options
                 .take("project")

@@ -243,6 +243,12 @@ interface ProjectWorkstreamRow {
 export interface WorkstreamProject {
   id: string;
   name: string;
+  workspace?: string | null;
+}
+
+export interface TaskProjectOption extends WorkstreamProject {
+  workspace: string;
+  matching_project_ids: string[];
 }
 
 export interface Workstream {

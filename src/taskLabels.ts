@@ -4,6 +4,17 @@ export const priorityLabels = { low:"低", normal:"普通", high:"高", urgent:"
 export const deliveries = {queued:"排队中",sending:"发送中",delivered:"已投递",uncertain:"送达待核实",failed:"投递失败",revoked:"已撤销"};
 export const feedback = {none:"未回复",replied:"已回复",ended:"已结束",superseded:"已失效"};
 
+export function peerAddress(id: string) {
+  const parts = /^peer:([^:]+):([^:]+)$/.exec(id);
+  return parts ? { peer: parts[1], id: parts[2] } : undefined;
+}
+
+// Read-only task projections use the originating workspace's peer IDs.
+export function dispatchTarget(address: string) {
+  const ref = peerAddress(address);
+  return ref ? "远程设备 " + ref.peer.slice(0, 8) + " · 会话 " + ref.id.slice(0, 8) : address;
+}
+
 export function reviewText(raw?: string) {
   if (!raw) return "";
   try {

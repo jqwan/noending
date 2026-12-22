@@ -140,3 +140,18 @@ it("distinguishes ordinary session leads from unassigned tasks", () => {
   expect(screen.getByText("待认领")).toBeTruthy();
   expect(screen.queryByText("已认领")).toBeNull();
 });
+
+it("filters same-name local and personal project associations independently", () => {
+  state.cards = [
+    { ...card("本机检查"), projects: [{id: "p", name: "应用"}] },
+    { ...card("远端检查"), projects: [{id: "peer:desk:p", name: "应用", workspace: "工作站"}] },
+  ];
+  render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
+  screen.getByTitle("应用 · 工作站");
+  fireEvent.click(screen.getByRole("button", { name: /^全部项目：/ }));
+  fireEvent.click(screen.getByRole("option", { name: /来自 工作站.*应用/ }));
+  expect(screen.queryByText("本机检查")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+  const row = within(screen.getByRole("button", { name: /^远端检查/ }));
+  expect(row.getByRole("img", { name: "来自 工作站" })).toBeTruthy();
+});

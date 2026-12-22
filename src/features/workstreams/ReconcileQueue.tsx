@@ -1,3 +1,4 @@
+import { TaskSession } from "./taskPeers";
 import { DetailList, DetailListRow } from "../../components/DetailSection";
 import type { Dispatch, Overview } from "./taskSpace";
 
@@ -19,7 +20,7 @@ export default function ReconcileQueue({ task, open }: { task: Overview; open: (
           return <DetailListRow key={id} title="暂时无法定位原轮次，请刷新任务" meta={count + " 封"} />;
         }
         return <DetailListRow key={id} title={titles.get(round.item_id)}
-          description={"第 " + round.round + " 轮 · " + round.target_session_id}
+          description={<>第 {round.round} 轮 · <TaskSession projects={task.projects} address={round.target_session_id} /></>}
           meta={count + " 封"} onOpen={() => open(round)} />;
       })}
     </DetailList>

@@ -567,8 +567,8 @@ impl Client {
         // remain direct and malformed public calls use request() below.
         let via = match name {
             "session_resolve" | "session_terminals" | "schedule_list" | "mailbox_peers"
-            | "summary_context" | "summary_input" | "task_get" | "task_targets" | "task_list"
-            | "document_get" | "document_list" => "workspace_read",
+            | "summary_context" | "summary_input" | "task_get" | "task_targets"
+            | "task_projects" | "task_list" | "document_get" | "document_list" => "workspace_read",
             "session_resume"
             | "session_start"
             | "agent_session_start"
@@ -2199,6 +2199,8 @@ fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
     );
     assert!(visible(&mut worker, "task_create"));
     assert!(!visible(&mut worker, "task_assign"));
+    assert!(visible(&mut worker, "task_projects"));
+    assert_eq!(worker.ok("task_projects", json!({}))["items"], json!([]));
     let work = worker.ok(
         "task_create",
         json!({"title":"普通负责人","description":"验证","request_id":"ordinary-create"}),

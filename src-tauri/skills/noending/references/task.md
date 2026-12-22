@@ -17,19 +17,24 @@
 
 ## 负责会话
 
-- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前会话自动负责。普通会话的 owner_agent_id 为空，自动关联本项目，project_ids 可追加其他普通项目。更新关联项目时保留负责会话所属项目。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
+- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前会话自动负责。普通会话的 owner_agent_id 为空，自动关联本项目，`project_ids` 可追加其他普通项目，包括[个人互联项目](#选择与调度)。更新关联项目时保留负责会话所属项目。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
 - `item_create {task_id,title,description}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
 
 ## 选择与调度
 
-1. 续办、返工、复测先查原轮次，原会话可安全续接就优先复用。
-2. 负责会话用 `task_targets {task_id,project_id,after?,limit?}` 查询执行中任务的关联项目，按 next_cursor 续页。paths 给出启动目录，items 给出候选会话 ID、工具、目录 ID。跨项目不开放历史或私信。结合工作内容确认执行对象，身份不清时新建专用会话。
-3. 没有合适会话或需要独立视角时，选定目录、工具和可用模型，按[身份与权限](identity.md)新建。绑定真实会话 ID 后再调度。
+只有当前负责会话可以指派。目标为关联普通项目的会话或本人在本工作区的其他分身。其他智能体由其自主决定是否协作，经授权向具体会话[发信协商](mailbox.md#日常通信)。
 
-只有当前负责会话可以用 `task_assign`。目标限同一工作区的关联普通项目会话或本人其他分身。事项描述即工作要求，写明限制、验收标准和允许改动的文档。任务通用文档及关联本事项的文档按当时版本附引用。一次可指派 1 至 100 个不同事项。
+1. 续办、返工、复测先查原轮次，原会话可安全续接就优先复用。
+2. 个人互联跨工作区派工前，负责会话用 `workspace_read {"name":"task_projects","arguments":{}}`（CLI 用 `ne task projects`）查 `items`。按 `workspace` 核对目标设备，用 `matching_project_ids` 中的本机同仓库项目 ID 精确匹配。自行选择所需项目，无需用户勾选。`name` 仅供辨认，不批量关联同名项目。将选中项目的 `id` 原样加入 `task_create` 或 `task_update` 的 `project_ids`。
+3. 用已关联项目的完整 ID 作为 `project_id` 调用 `task_targets {task_id,project_id,after?,limit?}` 查进行中任务的关联普通项目，按 `next_cursor` 续页。`paths` 给出启动目录，`items` 给出候选会话 ID、工具、目录 ID。跨项目不开放历史或私信。核对执行对象，不按名称、排序或在线状态猜选。
+4. 本地无合适会话或需独立视角时，按[身份与权限](identity.md#档案与分身)新建，绑定真实会话 ID 后再调度。
+
+本地使用原 ID。互联项目 ID 为 `peer:<连接ID>:<项目ID>`，第二段是稳定连接 ID，勿用设备名称替换。将选中候选的完整会话 ID `peer:<连接ID>:<会话ID>` 原样传给 `task_assign` 的 `assignments[].session_id`。
+
+事项描述即工作要求，写明限制、验收标准和允许改动的文档。任务通用文档及关联本事项的文档按当时版本附引用。`task_assign` 一次可指派 1 至 100 个不同事项。
 
 ```json
-{"task_id":"任务ID","assignments":[{"item_id":"事项ID","session_id":"执行会话ID"}]}
+{"task_id":"任务ID","assignments":[{"item_id":"事项ID","session_id":"peer:<连接ID>:<会话ID>"}]}
 ```
 
 逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。系统只向执行会话投递短指令，不再发来信提醒。不要另发同一封信。用 `task_get` 的 `dispatches` 核对投递和反馈。排队不等于送达，待核实时禁止自动重发。尊重手动接管和草稿。

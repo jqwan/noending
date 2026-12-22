@@ -80,6 +80,7 @@ pub(crate) struct RemoteState {
     // Serialize probes and coalesce retries from concurrent mobile requests.
     probe_guard: Arc<Mutex<Option<(u64, Instant)>>>,
     home: NoEndingHome,
+    task_db: Arc<std::sync::OnceLock<std::sync::Weak<Db>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +102,7 @@ fn unavailable() -> CliError {
 
 impl RemoteState {
     pub(crate) fn new(home: &NoEndingHome, db: &Db) -> Self {
+        let _ = crate::workspace::linked_tasks::invalidate(db, None);
         let (start_on_launch, settings_error) = match db.get_setting(START_ON_LAUNCH) {
             Ok(value) => (value.as_deref() == Some("true"), None),
             Err(error) => {
@@ -116,6 +118,7 @@ impl RemoteState {
         };
         Self {
             home: home.clone(),
+            task_db: Default::default(),
             probe_guard: Arc::new(Mutex::new(None)),
             inner: Arc::new(Mutex::new(Inner {
                 running: None,
@@ -160,6 +163,9 @@ impl RemoteState {
         if inner.running.is_some() {
             return Ok(inner.status());
         }
+        if let Some(state) = app.try_state::<AppState>() {
+            let _ = self.task_db.set(Arc::downgrade(&state.db));
+        }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))
             .map_err(|_| fail("port_unavailable", "本地远程联机端口不可用。"))?;
         listener.set_nonblocking(true)?;
@@ -197,6 +203,9 @@ impl RemoteState {
             let running = inner.running.take();
             if let Some(running) = &running {
                 let _ = running.stop.send(true);
+                if let Some(db) = self.task_db.get().and_then(|db| db.upgrade()) {
+                    crate::workspace::linked_tasks::invalidate(&db, None)?;
+                }
                 peers::pause(&self.home);
             }
             inner.epoch = inner.epoch.wrapping_add(1);
@@ -359,6 +368,11 @@ pub(crate) async fn remote_set_access(
             .ok_or_else(unavailable)?;
         let auth = inner.auth.as_mut().ok_or_else(unavailable)?;
         if let Some(id) = device_id {
+            if !enabled {
+                if let Some(db) = remote.task_db.get().and_then(|db| db.upgrade()) {
+                    crate::workspace::linked_tasks::invalidate(&db, Some(&id))?;
+                }
+            }
             auth.change(
                 &owner,
                 &id,

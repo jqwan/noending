@@ -3,7 +3,7 @@ use super::*;
 fn validate_projects(c: &Connection, id: &str, a: &Value) -> Result<()> {
     if let Some(raw) = a.get("project_ids") {
         let ids: Vec<String> = serde_json::from_value(raw.clone())?;
-        for p in &ids {
+        for p in ids.iter().filter(|p| !p.starts_with("peer:")) {
             if p=="noending-system" || !c.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND visibility='normal' AND id NOT IN (SELECT project_id FROM project_agents))",[p],|r|r.get::<_,bool>(0))?{return Err(denied())}
         }
         set_projects_conn(c, id, &ids)?;

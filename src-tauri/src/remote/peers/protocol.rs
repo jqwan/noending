@@ -335,6 +335,21 @@ impl Link {
                             generation: id.to_owned(),
                             wake: true,
                         });
+                        let work_reply = if let Some(id) = m
+                            .reply_to
+                            .as_deref()
+                            .filter(|_| !m.user && personal_grant.is_some())
+                        {
+                            crate::workspace::linked_tasks::reply_route(
+                                &db.read(),
+                                &self.id,
+                                id,
+                                &self.address(&m.from),
+                                &m.to,
+                            )?
+                        } else {
+                            false
+                        };
                         if let Some(grant) = personal
                             .as_ref()
                             .or_else(|| self.shared.get(&m.to))
@@ -342,12 +357,13 @@ impl Link {
                                 g.generation == m.generation
                                     && self.contacts.contains_key(&m.from)
                                     && m.reply_to.as_ref().is_none_or(|id| {
-                                        self.sent.iter().any(|sent| {
-                                            sent.id == *id
-                                                && sent.from == m.to
-                                                && sent.to == m.from
-                                                && sent.status != Status::Rejected
-                                        })
+                                        work_reply
+                                            || self.sent.iter().any(|sent| {
+                                                sent.id == *id
+                                                    && sent.from == m.to
+                                                    && sent.to == m.from
+                                                    && sent.status != Status::Rejected
+                                            })
                                     })
                             })
                         {

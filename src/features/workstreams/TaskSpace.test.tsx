@@ -229,3 +229,17 @@ it("creates an item from just its name and the requirements used in the work let
   await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith(
     "item_create", {task_id:"task",title:"重连",description:"断线后保留草稿"}, expect.any(String)));
 });
+
+it("identifies remote executors in task records without offering local navigation or dispatch", () => {
+  const address = "peer:desk:12345678-remote";
+  const round = { ...invalidated, target_session_id: address, project_id: "peer:desk:p" };
+  const remote = { ...task, projects: [{id: round.project_id, name: "构建", workspace: "工作站"}],
+    dispatches: [round], activities: [{id: 1, kind: "dispatch_feedback", actor: address, created_at, data: {}}] };
+  render(<TaskFlow task={remote} initialItem="one" navigate={vi.fn()} />);
+  const history = within(screen.getByText("第 1 轮").closest("li")!);
+  expect(history.getByText(/远程会话 · 12345678/).title).toBe(address);
+  expect(history.getByRole("img", { name: "来自 工作站" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /核实原会话|指派|派工/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "活动记录" }));
+  expect(within(screen.getByRole("dialog")).getByText(/远程会话 · 12345678/).title).toBe(address);
+});

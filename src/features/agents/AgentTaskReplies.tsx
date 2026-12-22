@@ -1,3 +1,4 @@
+import { TaskSession } from "../workstreams/taskPeers";
 import { useState } from "react";
 import type { Route } from "../../app/routes";
 import { ReadFailure } from "../../components/ActionDialog";
@@ -38,7 +39,7 @@ function PendingReplies({ taskId, agentId, navigate }: Props) {
     {pending.length > 0 && <DetailList label="待处理轮次">
       {pending.map(d => <DetailListRow key={d.id}
         title={value.items.find(item => item.id === d.item_id)?.title ?? d.item_id}
-        description={"第 " + d.round + " 轮 · " + d.target_session_id}
+        description={<>第 {d.round} 轮 · <TaskSession projects={value.projects} address={d.target_session_id} /></>}
         onOpen={() => navigate({ view: "workstream", workstreamId: taskId, itemId: d.item_id })} />)}
     </DetailList>}
   </>;

@@ -103,7 +103,7 @@ pub(crate) fn read_with_context(
 ) -> CliResult<serde_json::Value> {
     use serde_json::json;
     let mut message = db.mailbox_read_with_sender(session, message_id)?;
-    let authority = match message.sender_session_id.as_deref() {
+    let mut authority = match message.sender_session_id.as_deref() {
         // A remote origin is asserted by the authenticated transport, never
         // inferred from a message ID, title or body.
         address if matches!(message.origin.as_str(), "remote_user" | "remote_session") => {
@@ -158,6 +158,21 @@ pub(crate) fn read_with_context(
             info
         }
     };
+    if authority["kind"] == "remote_session" {
+        if let Some(dispatch) = &message.dispatch_id {
+            authority["dispatch_id"] = json!(dispatch);
+            if message.reply_to.is_none() {
+                authority["message_kind"] = json!("instruction");
+                authority["actionable"] = json!(crate::workspace::dispatch::actionable(
+                    &db.read(),
+                    session,
+                    message_id
+                )?);
+            } else {
+                authority["message_kind"] = json!("feedback");
+            }
+        }
+    }
     let mut value = serde_json::to_value(&message)?;
     if let Some(contact) = message
         .sender_session_id
@@ -240,7 +255,13 @@ pub(crate) fn reply_as(
                 })
                 .ok_or_else(invalid)?;
             let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
-            crate::remote::peers::enqueue_reply(db, home, current, address, &p.message, remote)
+            let receipt = crate::remote::peers::enqueue_reply(
+                db, home, current, address, &p.message, remote,
+            )?;
+            if original.dispatch_id.is_some() && original.reply_to.is_none() {
+                db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),feedback='replied',updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.message_id,current,crate::storage::now()])?;
+            }
+            Ok(receipt)
         };
         return match request_id {
             Some(id) => receipts::execute_for(home, id, Some(current), &payload, reply),

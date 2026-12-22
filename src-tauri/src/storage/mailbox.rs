@@ -67,6 +67,7 @@ const MESSAGE_COLUMNS: &str =
 // while its link awaits repair, and after the round has ended or changed hands.
 const INBOX: &str = "(SELECT m.*, (m.dispatch_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM dispatches d WHERE d.message_id=m.id AND (
+        (d.task_id IS NULL AND d.feedback IN ('replied','superseded')) OR
         EXISTS (SELECT 1 FROM dispatch_replies r WHERE r.dispatch_id=d.id)
         OR EXISTS (SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
     )
@@ -508,6 +509,15 @@ impl Db {
                 format!("peer-seq:{peer_id}:{remote_seq}"),
             ],
         )?;
+        if fresh && !user {
+            if let Some(original) = reply_to {
+                if crate::workspace::linked_tasks::reply_route(
+                    &tx, peer_id, original, sender, session,
+                )? {
+                    crate::workspace::dispatch::link_reply(&tx, original, &id, sender, session)?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(Some((id, fresh)))
     }

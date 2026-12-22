@@ -1,3 +1,4 @@
+import { TaskSession } from "./taskPeers";
 import TaskProgress from "./TaskProgress";
 import ReconcileQueue from "./ReconcileQueue";
 import TaskItemPanel from "./TaskItemPanel";
@@ -11,7 +12,7 @@ import { ReadFailure } from "../../components/ActionDialog";
 import CustomSelect from "../../components/CustomSelect";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
-import { deliveries, feedback, dispatchStatus, itemRows, requiresCheck, itemStatus } from "../../taskLabels";
+import { peerAddress, deliveries, feedback, dispatchStatus, itemRows, requiresCheck, itemStatus } from "../../taskLabels";
 import { unresolved, options, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
 import { TaskStats } from "./WorkstreamCard";
@@ -25,7 +26,8 @@ const verbs:Record<string,string> = {task_reviewed:"确认已查阅",task_create
 function ActivityRow({ event, task }: { event: Activity; task: Overview }) {
   const { actor, kind, data } = event;
   const systemEvent = kind === "dispatch_delivery" || kind === "dispatch_feedback";
-  const source = actor ? "会话 · " + actor : systemEvent ? "系统" : "用户";
+  const source = !actor ? (systemEvent ? "系统" : "用户") : peerAddress(actor)
+    ? <TaskSession projects={task.projects} address={actor} /> : "会话 · " + actor;
   const round = data.dispatch_id && task.dispatches.find(d => d.id === data.dispatch_id);
   const item = task.items.find(i => i.id === event.item_id);
   // Show the recorded state, even when this round has since been invalidated.

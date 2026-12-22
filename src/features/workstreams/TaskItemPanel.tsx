@@ -1,7 +1,8 @@
 import type { Route } from "../../app/routes";
+import { projectLabel, TaskSession } from "./taskPeers";
 import MailId from "../../components/MailId";
 import { taskDate } from "../../taskDate";
-import { dispatchStatus, itemStatus, reviewText, stopVerified } from "../../taskLabels";
+import { peerAddress, dispatchStatus, itemStatus, reviewText, stopVerified } from "../../taskLabels";
 import type { Intent } from "./TaskAction";
 import { unresolved, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
 
@@ -9,11 +10,14 @@ type Navigate = (route: Route) => void;
 
 function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:Navigate; focused:boolean}) {
   const check = d.delivery==="uncertain" && !stopVerified(d);
+  const target = peerAddress(d.target_session_id);
   const project = task.projects.find(p => p.id===d.project_id);
+  const projectName = project ? projectLabel(project).name : target ? "远程执行" : d.project_id || "本工作区";
   return <li tabIndex={focused ? -1 : undefined} data-round={d.id}>
     <div className="flow-meta"><b>第 {d.round} 轮</b><span>{dispatchStatus(d)}</span>
       {!unresolved(d) && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
-    <div className="flow-wrap small muted" title={d.target_session_id}>{project?.name || d.project_id || "本工作区"} · {d.target_session_id.slice(0,8)}</div>
+    <div className="flow-wrap small muted" title={d.target_session_id}>{projectName} · {target
+      ? <TaskSession projects={task.projects} address={d.target_session_id} /> : d.target_session_id.slice(0,8)}</div>
     {d.confirmed_at && <time>确认投递 · {taskDate(d.confirmed_at)}</time>}
     {d.verified_stop && <div className="flow-wrap">核实依据 · {d.verified_stop}</div>}
     {d.reason && <div className="flow-wrap">{d.reason}</div>}
@@ -22,7 +26,7 @@ function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:N
       : d.feedback==="none" && <span>继续等待，尚未收到反馈</span>}
     {d.delivery === "delivered" && !stopVerified(d) &&
       <span className="flow-warn">改派前须由负责会话核实原执行已停止，收到回信也需核实。</span>}
-    <button className="btn small" onClick={() => navigate({view:"session",sessionId:d.target_session_id})}>核实原会话</button>
+    {!target && <button className="btn small" onClick={() => navigate({view:"session",sessionId:d.target_session_id})}>核实原会话</button>}
     <details><summary>指令与投递记录</summary>
       <div className="flow-wrap">来源 · {d.sender_session_id}</div>
       <div className="flow-wrap">目标 · {d.target_session_id}</div>

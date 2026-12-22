@@ -1,3 +1,4 @@
+import { projectLabel } from "./taskPeers";
 import TaskProgress from "./TaskProgress";
 import { attention, taskOwnerKey } from "../../taskLabels";
 import { DeviceMark } from "../workspaces/linked";
@@ -57,15 +58,20 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   }, [action, actionSeq]);
 
   const remoteProjects = useLinkedItems("project");
-  const selectedDevice = !archivedMode && remoteProjects.find(project => project.ref_id === projectId);
   const projectOptions = useMemo(() => {
-    const projects = new Map<string, string>();
+    const projects = new Map<string, { name: string; workspace?: string; origin?: string }>();
     for (const card of cards ?? []) {
-      for (const project of card.projects) projects.set(project.id, project.name);
+      for (const project of card.projects) projects.set(project.id, projectLabel(project));
     }
-    if (!archivedMode) for (const p of remoteProjects) projects.set(p.ref_id, p.title);
-    return [...projects.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-Hans"));
+    if (!archivedMode) for (const p of remoteProjects) {
+      projects.set(p.ref_id, { name: p.title, workspace: p.name, origin: p.route.origin });
+    }
+    return [...projects.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, "zh-Hans"))
+      .map(([value, { name, workspace, origin }]) => ({
+        value, label: name, icon: workspace ? <DeviceMark name={workspace} origin={origin} /> : "project",
+      }));
   }, [cards, archivedMode, remoteProjects]);
+  const selectedIcon = projectOptions.find(p => p.value === projectId)?.icon;
 
   const directory = useLinkedItems("workstream");
   const owners = new Map<string,string>();
@@ -226,15 +232,11 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                 <CustomSelect
                   value={projectId}
                   onChange={(val) => setProjectId(val)}
-                  prefix={selectedDevice && <DeviceMark name={selectedDevice.name} origin={selectedDevice.route.origin} />}
+                  prefix={selectedIcon !== "project" && selectedIcon}
                   ariaLabel="全部项目"
                   options={[
                     { value: "all", label: "全部项目" },
-                    ...projectOptions.map(([id, name]) => {
-                      const device = remoteProjects.find(project => project.ref_id === id);
-                      return { value: id, label: name, icon: device
-                        ? <DeviceMark name={device.name} origin={device.route.origin} /> : "project" };
-                    }),
+                    ...projectOptions,
                     { value: "none", label: "无项目" },
                   ]}
                 />
@@ -348,12 +350,13 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                       </div>
                       <div className="task-list-meta flow-card-stats">
                         <TaskStats card={c} />
-                        {c.projects.map((p) => (
-                          <span key={p.id} title={p.name} className="task-list-project">
-                            <Icon name="project" />
-                            <span>{p.name}</span>
-                          </span>
-                        ))}
+                        {c.projects.map(p => {
+                          const { name, workspace, label } = projectLabel(p);
+                          return <span key={p.id} title={label} className="task-list-project">
+                            {workspace ? <DeviceMark name={workspace} /> : <Icon name="project" />}
+                            <span>{name}</span>
+                          </span>;
+                        })}
                         <span title={c.last_activity_at ?? c.updated_at}>
                           {timeAgo(c.last_activity_at ?? c.updated_at)}
                         </span>
