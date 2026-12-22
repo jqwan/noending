@@ -110,13 +110,7 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "title",
             "description",
             "status",
-            "progress",
-            "blocker",
-            "next_step",
-            "result_version",
-            "evidence",
-            "review",
-            "details",
+            "conclusion",
             "revision",
             "created_at",
             "updated_at",
@@ -128,6 +122,19 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
         [], |r| r.get(0)
     ).unwrap();
     assert_eq!(old_fields, 0);
+    for (table, retired) in [
+        ("mailbox_messages", "notify_immediately"),
+        ("dispatches", "frontier"),
+    ] {
+        assert!(!conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, retired],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
+    assert!(!object_exists(&conn, "dispatch_silent_mail"));
     drop(conn);
     for name in [
         "project_context_state",
@@ -533,12 +540,15 @@ fn matching_version_does_not_bypass_baseline_or_development_definition_checks() 
 }
 
 #[test]
-fn matching_definition_does_not_bypass_agent_and_tool_column_checks() {
+fn matching_definition_does_not_bypass_required_column_checks() {
     for (table, column) in [
         ("sessions", "agent_tool"),
         ("sessions", "root_native_session_id"),
         ("agent_tool_installations", "agent_tool"),
         ("ingest_sources", "agent_tool"),
+        ("task_items", "conclusion"),
+        ("dispatches", "conclusion"),
+        ("dispatches", "approved"),
     ] {
         let path = db_path(table);
         let db = Db::open(path.path()).unwrap();

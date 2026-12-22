@@ -26,7 +26,7 @@ function mock(initial = authorized) {
     projects: vi.fn(async () => [{ id: "p", name: "测试项目" }]),
     project: vi.fn(async () => ({ id: "p", name: "测试项目" })),
     tasks: vi.fn(async () => [{ id: "t", title: "测试任务", description: "任务说明" }]),
-    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", progress: "事项进度" }] })),
+    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", status: "completed" as const, conclusion: "验证通过" }] })),
   };
   return { api, setStatus: (next: Status) => { status = next; } };
 }
@@ -115,7 +115,7 @@ it("navigates read-only projects/tasks and does not display old session response
   fireEvent.click(await screen.findByRole("button", { name: "项目" }));
   fireEvent.click(await screen.findByRole("button", { name: /测试项目/ }));
   fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
-  await screen.findByText("事项进度");
+  await screen.findByText("完成结论 · 验证通过");
   await act(async () => finish(page([message(1, "不应串进任务的消息")])));
   expect(screen.queryByText("不应串进任务的消息")).toBeNull();
   expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
@@ -450,20 +450,29 @@ it("filters task status and reads only the selected version of a shared document
   api.taskDocument = vi.fn(async () => ({ title: "复测报告", body: "逐项验证结果", version: 2 }));
   vi.mocked(api.task).mockResolvedValue({
     id: "t", title: "联测", description: "", status: "active",
-    counts: { total: 2, blocked: 1, review: 1, completed: 0 },
+    counts: { total: 3, cancelled: 1, blocked: 1, review: 1, completed: 0 },
     items: [
-      { id: "i", title: "验证跨端", description: "", status: "blocked", blocker: "缺少设备", next_step:"检查设备" },
-      { id: "j", title: "接口", description: "", status: "review", result_version: "build-2" },
+      { id: "i", title: "验证跨端", description: "", status: "active", blocked: true },
+      { id: "j", title: "接口", description: "", status: "review" },
+      { id: "k", title: "旧版接口", description: "", status: "cancelled", conclusion:"已合并" },
     ],
+    dispatches: [{id:"old", item_id:"j", round:1, active:false, target_session_id:"worker",
+      delivery:"delivered", feedback:"ended", stop_verified:true, approved:false, conclusion:"补充断网验证"}],
     documents: [{ id: "report", title: "复测报告", version: 2 }],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", {name: "任务"}));
   fireEvent.click(await screen.findByRole("button", {name: /测试任务/}));
-  await screen.findByText(/缺少设备/);
+  await screen.findByText("进行中 · 受阻");
+  expect(screen.queryByText("旧版接口")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "受阻 1"}));
+  screen.getByText("验证跨端");
+  expect(screen.queryByText("接口")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "待验收 1"}));
-  expect(screen.queryByText(/缺少设备/)).toBeNull();
-  expect(screen.getByText(/build-2/)).toBeTruthy();
+  fireEvent.click(screen.getByText("成果与调度"));
+  screen.getByText(/第 1 轮.*退回修改 · 补充断网验证/);
+  fireEvent.click(screen.getByRole("button", {name: "已取消 1"}));
+  screen.getByText("取消原因 · 已合并");
   expect(api.taskDocument).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", {name: /复测报告/}));
   await screen.findByText("逐项验证结果");

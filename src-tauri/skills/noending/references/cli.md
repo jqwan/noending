@@ -1,5 +1,7 @@
 # CLI
 
+收到【唤醒】时，用 `ne wake pull --request-id ID` 领取当前已核验会话的事件。每批使用新编号，断线重试沿用原编号。遇到 `more:true` 再取下一批。工作指令仍需查阅原信并核验权限。
+
 脚本或无 MCP 时，取 [access.json](access.json) 的 `cli` 绝对入口替代 `ne`，已绑定 Home。工作目录用实际项目。Windows 按原生方式运行 `.cmd`。独立分发入口为空时用已安装的 `ne status` 核对 Home。独立 shell 不继承会话身份。
 
 逐级 `--help` 查参数。业务返回 JSON，失败退出码非零。结果不明用 `ne request show ID`，原参数和 `--request-id ID` 重试。版本冲突先重读。

@@ -117,6 +117,16 @@ pub(super) enum Receipt {
     Turn(String),
 }
 
+impl Receipt {
+    fn pi(kind: ReminderKind<'_>, accepted: bool) -> Self {
+        match (accepted, kind) {
+            (false, _) => Self::Deferred,
+            (true, ReminderKind::Work(..)) => Self::WorkAccepted,
+            (true, _) => Self::Accepted,
+        }
+    }
+}
+
 impl Route {
     // Keyboard submission is a primary route only for these two tools.
     // Missing native channels must never turn into an automatic paste.
@@ -224,7 +234,7 @@ impl Route {
 
     pub(super) fn submit(
         self,
-        prompt: &str,
+        _prompt: &str,
         kind: ReminderKind<'_>,
         record: &Arc<Mutex<TerminalRecord>>,
         summary: &TerminalSummary,
@@ -232,25 +242,10 @@ impl Route {
     ) -> std::io::Result<Receipt> {
         match self {
             Self::Pi(inbox, native) => {
-                if let ReminderKind::Work(_, work) = kind {
-                    return identity::submit_pi_work(inbox, &native, &work.message_id).map(|ok| {
-                        if ok {
-                            Receipt::WorkAccepted
-                        } else {
-                            Receipt::Deferred
-                        }
-                    });
-                }
-                identity::submit_pi_event(inbox, &native, prompt).map(|ok| {
-                    if ok {
-                        Receipt::Accepted
-                    } else {
-                        Receipt::Deferred
-                    }
-                })
+                identity::submit_pi_event(inbox, &native).map(|ok| Receipt::pi(kind, ok))
             }
             Self::Codex(client) => {
-                let turn_id = client.submit(prompt).map_err(std::io::Error::other)?;
+                let turn_id = client.submit().map_err(std::io::Error::other)?;
                 // Tool-output turns skip UserPromptSubmit. Correlate their
                 // later Stop hook without overwriting a faster callback.
                 let mut r = record.lock().unwrap();
@@ -363,6 +358,12 @@ fn automatic_work_only_uses_the_terminal_queue_for_claude_and_antigravity() {
     assert!(!uses_events(work, AgentTool::Codex, false));
     assert!(uses_events(work, AgentTool::Pi, true));
     assert!(uses_events(work, AgentTool::Pi, false));
+    assert!(matches!(Receipt::pi(work, true), Receipt::WorkAccepted));
+    assert!(matches!(Receipt::pi(work, false), Receipt::Deferred));
+    assert!(matches!(
+        Receipt::pi(ReminderKind::Automatic, true),
+        Receipt::Accepted
+    ));
     assert!(!uses_events(ReminderKind::Manual, AgentTool::Codex, true));
     for agent in [AgentTool::ClaudeCode, AgentTool::Antigravity] {
         assert!(!uses_events(work, agent, true));

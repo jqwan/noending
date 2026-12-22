@@ -178,8 +178,8 @@ impl ReminderKind<'_> {
     }
 }
 pub(crate) const MAIL_CONTEXT: &str =
-    "【来信提醒】请使用 NoEnding Skill 查收本会话未读来信，核验发件身份和交办范围。";
-pub(crate) const INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
+    "【唤醒】用 NoEnding workspace_write 调用 wake_pull，arguments 为 {}，使用新 request_id。";
+pub(crate) const INCOMING_MAIL_REMINDER: &str = "【唤醒】";
 const MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
 
 // A managed terminal can receive reminders as before. Starting a new process
@@ -545,7 +545,9 @@ impl TerminalRegistry {
             if !crate::packages::official::session_enabled(db, &session)? {
                 continue;
             }
-            if self.waking_sessions.lock().unwrap().contains(&session) {
+            if crate::wake::pending(db, &session)?
+                || self.waking_sessions.lock().unwrap().contains(&session)
+            {
                 continue;
             }
             let unread: std::collections::HashSet<_> =
@@ -857,7 +859,7 @@ impl TerminalRegistry {
         .map(|sent| {
             sent.map(|s| match s.work_confirmation {
                 Some(proof) => WorkReceipt::Confirmed(proof),
-                None => WorkReceipt::Queued("已向绑定终端提交，等待原生转录或原信回报"),
+                None => WorkReceipt::Queued("已向绑定终端提交，等待查收原信或回信"),
             })
         })
     }
@@ -1026,6 +1028,11 @@ impl TerminalRegistry {
             .session_id
             .as_deref()
             .ok_or_else(|| other("终端尚未绑定会话"))?;
+        if matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
+            && crate::wake::pending(db, session)?
+        {
+            return Ok(None);
+        }
         let mut input = writer.lock().map_err(|_| other("终端输入不可用"))?;
         let session_valid = || -> Result<bool> {
             Ok(db

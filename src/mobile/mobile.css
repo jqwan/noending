@@ -524,6 +524,6 @@
   gap: var(--space-sm);
 }
 .mobile-task-title span { flex: none; max-width: 48%; text-align: end; color: var(--text-secondary); font-size: var(--font-size-sm); }
-.mobile-task-title[data-status="blocked"] span { color: var(--warning); }
+.mobile-task-title[data-blocked="true"] span { color: var(--warning); }
 .mobile-task-title[data-status="review"] span { color: var(--accent); }
 .mobile-task-title[data-status="completed"] span { color: var(--success); }

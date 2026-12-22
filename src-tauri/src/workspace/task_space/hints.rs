@@ -45,14 +45,11 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
         Some("active") => {}
         _ => return "确认任务范围后用 task_update 启动。",
     }
-    if count("replies") > 0 {
-        return "先核对回信并处理阻碍，确认收尾后用 task_review 传最新 reply_id 验收或打回。";
-    }
-    if count("review") > 0 {
-        return "核对送验版本和证据后用 item_review 验收。";
-    }
     if count("blocked") > 0 {
-        return "先协调解决阻碍，再用 item_update 恢复事项。";
+        return "先核对受阻回信，协调解决阻碍。确认收尾后可用 task_review 传最新 reply_id 打回。";
+    }
+    if count("replies") > 0 {
+        return "先核对回信，确认收尾后用 task_review 传最新 reply_id 验收或打回。";
     }
     if count("total") == 0 {
         return "用 item_create 添加可独立验收的事项。";
@@ -68,7 +65,7 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
         return "未派事项默认用 task_assign 传 project_id，需特定上下文才查 task_targets 指定会话。";
     }
     if count("active") > 0 {
-        return "自办完成用 task_review 验收，需派工用 task_assign 传关联的 project_id 随机分配。";
+        return "自办完成用 task_review 传当前 revision、approved=true 和结论 text，需派工用 task_assign 传关联的 project_id 随机分配。";
     }
     if count("completed") > 0 {
         return "整体验收通过后用 task_close 提交交付结论。";
@@ -148,8 +145,10 @@ mod tests {
         assert!(next(&task, false).contains("禁止自动重发"));
         task["counts"]["checks"] = 0.into();
         assert!(next(&task, false).contains("task_review"));
+        task["counts"]["blocked"] = 1.into();
+        assert!(next(&task, false).contains("受阻"));
+        task["counts"]["blocked"] = 0.into();
         task["counts"]["replies"] = 0.into();
-        assert!(next(&task, false).contains("item_review"));
         task["counts"]["review"] = 0.into();
         assert!(next(&task, false).contains("task_assign"));
         task["status"] = "paused".into();

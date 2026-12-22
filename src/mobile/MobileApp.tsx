@@ -1,6 +1,6 @@
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {dispatchRecord,attention,taskOwnerKey,needsStopCheck,itemRows,itemStatus,taskStatus,reviewText} from "../taskLabels";
+import {dispatchRecord,attention,taskOwnerKey,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -163,12 +163,10 @@ function DocumentBody({ api, task, id, version, onError }: Pick<ViewProps, "api"
 
 function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
   const { data, error } = useRead(() => api.task(id), epoch, onError);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState("all");
   const [opened, setOpened] = useState("");
   if (!data || error) return <Loading loaded={false} error={error} />;
-  const rows = itemRows(data.items, data.dispatches);
-  const focused = rows.filter(row => row.flags.length);
-  const shown = filter === "attention" ? focused : rows.filter(row => !filter || row.item.status === filter);
+  const {shown, filters} = filterItems(itemRows(data.items, data.dispatches), filter);
   return <>
     <h2 className="mobile-detail-heading">{data.title}</h2>
     {data.status && <p className="mobile-list-caption">{[taskStatus[data.status], data.owner_name || "无负责人",
@@ -180,28 +178,22 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       {data.lead_session_id && <p>负责会话 · {data.lead_session_id}</p>}
       {data.description}
     </details>
-    {!data.counts && <h3>任务事项 · {data.items.length}</h3>}
-    {data.counts && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选事项">
-      {([["", "全部", data.counts.total], ["attention", "需关注", focused.length], ["blocked", "受阻", data.counts.blocked], ["review", "待验收", data.counts.review]] as const)
-        .map(([key, name, count]) => <button className="btn ghost small" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
+    {!!data.items.length && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选事项">
+      {filters.map(({value, label, count}) => <button className="btn ghost small" key={value}
+        aria-pressed={filter === value} onClick={() => setFilter(value)}>{label} {count}</button>)}
     </div>}
-    {shown.map(({item,history,flags}) => <article className="mobile-document mobile-task-item" key={item.id}>
-      <div className="mobile-task-title" data-status={item.status}><strong>{item.title}</strong>
-        <span>{[...new Set([...flags, item.status && itemStatus[item.status]])].filter(Boolean).join(" · ")}</span></div>
-      {item.blocker && <p>阻碍 · {item.blocker}</p>}
-      {item.progress && <p>{item.progress}</p>}
-      {item.next_step && <p>下一步 · {item.next_step}</p>}
-      {item.result_version && <p>交付版本 · {item.result_version}</p>}
+    {shown.map(({item,history,states}) => <article className="mobile-document mobile-task-item" key={item.id}>
+      <div className="mobile-task-title" data-status={item.status} data-blocked={item.blocked}><strong>{item.title}</strong>
+        <span>{states.join(" · ")}</span></div>
+      {item.conclusion && <p>{item.status === "cancelled" ? "取消原因" : "完成结论"} · {item.conclusion}</p>}
       {history.some(needsStopCheck) &&
         <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
-      <details><summary>成果与调度</summary>
-      {item.evidence && <p>证据 · {item.evidence}</p>}
-      {item.review && <p>验收 · {reviewText(item.review)}</p>}
-      {history.map(d=><p key={d.id} title={d.target_session_id || undefined}>第 {d.round} 轮 · {dispatchRecord(d)}</p>)}
-      {item.description && <p>{item.description}</p>}
-      </details>
+      {(item.description || history.length > 0) && <details><summary>成果与调度</summary>
+        {item.description && <p>{item.description}</p>}
+        {history.map(d=><p key={d.id} title={d.target_session_id || undefined}>第 {d.round} 轮 · {dispatchRecord(d)}</p>)}
+      </details>}
     </article>)}
-    {!shown.length && <EmptyState title={filter ? "没有符合条件的事项" : "暂无事项"} />}
+    {!shown.length && <EmptyState title={data.items.length ? "没有符合条件的事项" : "暂无事项"} />}
     {api.taskDocument && !!data.documents?.length && <>
       <h3>共享文档 · {data.documents.length}</h3>
       {data.documents.map(doc => <div className="mobile-task-doc" key={doc.id}>

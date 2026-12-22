@@ -28,6 +28,7 @@ pub mod skills;
 pub mod storage;
 pub mod sync;
 pub mod terminal;
+mod wake;
 pub mod workspace;
 
 use tauri::{Emitter, Manager};

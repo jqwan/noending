@@ -3819,14 +3819,7 @@ mod tests {
                 starts_turn: state == Working,
             });
             registry.report_native_identity(&db, &id, &event);
-            let mail = db.mailbox_send(&session, None, "来信").unwrap();
-            // A stored flag from the published schema must have no effect on delivery.
-            db.write()
-                .execute(
-                    "UPDATE mailbox_messages SET notify_immediately=1 WHERE id=?",
-                    [&mail.id],
-                )
-                .unwrap();
+            db.mailbox_send(&session, None, "来信").unwrap();
             bytes.lock().unwrap().clear();
             registry.check_mailboxes(&db).unwrap();
             let eligible = matches!(state, Unknown | Idle | Completed);
@@ -3857,7 +3850,7 @@ mod tests {
             .unwrap());
     }
 
-    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【来信提醒】";
+    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【唤醒】";
 
     /// Observe the input at the child end of ConPTY, including control keys
     /// which a successful write to the master alone cannot verify.

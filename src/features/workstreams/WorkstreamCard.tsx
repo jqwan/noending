@@ -30,13 +30,6 @@ export function TaskStats({ card, compact }: { card: BoardTask; compact?: boolea
   </>;
 }
 
-function cardSummaryLine(card: BoardTask): string {
-  if (card.conclusion) return card.conclusion;
-  if (!("projects" in card)) return card.description;
-  if (card.counts?.blocked && card.blocker) return "受阻 · " + card.blocker;
-  return (card.next_step && "下一步 · " + card.next_step) || card.progress || card.description || "";
-}
-
 function Projects({ card, list }: { card: BoardTask; list: boolean }) {
   const projects = "projects" in card ? card.projects : undefined;
   const count = "projects" in card ? card.projects.length : card.project_ids?.length;
@@ -61,7 +54,7 @@ export function TaskBoardEntry({ card, mode, open, source, actions }: {
   source?: ReactNode;
   actions?: ReactNode;
 }) {
-  const body = cardSummaryLine(card);
+  const body = card.conclusion || card.description;
   const flags = attention(card.counts);
   const archived = "visibility" in card && card.visibility === "archived";
   const date = ("last_activity_at" in card && card.last_activity_at) || card.updated_at;

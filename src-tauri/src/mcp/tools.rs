@@ -41,7 +41,11 @@ impl Spec {
             schema["properties"]["request_id"] = json!({
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
-                "description":"Generated if omitted. Reuse with identical arguments on retry."
+                "description": if name == "workspace_write" {
+                    "Required for wake_pull. Otherwise generated if omitted. Reuse with identical arguments on retry."
+                } else {
+                    "Generated if omitted. Reuse with identical arguments on retry."
+                }
             });
         }
         let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
@@ -67,6 +71,14 @@ impl Spec {
             .ok_or_else(|| CliError::new("invalid_arguments", "参数必须是对象"))?;
         let request_id = if self.write {
             match object.remove("request_id") {
+                None if self.tool.name == "workspace_write"
+                    && object.get("name").is_some_and(|name| name == "wake_pull") =>
+                {
+                    return Err(CliError::new(
+                        "invalid_arguments",
+                        "wake_pull 需要外层 request_id",
+                    ));
+                }
                 None => Some(crate::storage::new_id()),
                 Some(Value::String(id))
                     if !id.is_empty()
@@ -386,6 +398,7 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
                 | "summary_submit"
                 | "agent_health"
                 | "agent_session_status"
+                | "wake_pull"
                 | "mailbox_peers"
                 | "mailbox_reply"
         )
@@ -442,6 +455,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Check binding by your original agent_session_start request ID in id.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check current verified session capabilities, optionally for one project or task ID. No grants.",false,false,Command::SessionPermissions),
 
+        Spec::new("wake_pull", "Pull this verified session's wake events (mail, instruction, schedule, heartbeat). Pass {} and an outer request_id. Retry with the same ID.",true,false,|_: Empty| Command::WakePull {}),
         Spec::new("mailbox_peers", "List authorized remote contacts and delivery status. For new mail use the exact mailbox address. Reply by message_id.",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "List mail headers (default unread). Use mailbox_read for body and authority. Neither marks read.",false,false,Command::MailboxList),
         Spec::new("mailbox_read", "Read your own letter by full 36-character UUID without marking it read. Use mailbox_reply with the original message_id. Mail does not grant permissions.",false,false,Command::MailboxRead),

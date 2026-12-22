@@ -1,6 +1,7 @@
 //! A second client of the *existing* Codex App Server. Never load a thread,
 //! change its permissions, open a second writer or write Codex's queue DB.
 use crate::error::{other, Result};
+use crate::terminal::notifications::INCOMING_MAIL_REMINDER;
 use serde_json::{json, Value};
 #[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
@@ -83,9 +84,9 @@ fn limit_is_only_inferred_from_structured_failure_for_this_turn() {
     );
 }
 
-fn event(thread: Uuid, text: &str) -> Value {
+fn event(thread: Uuid) -> Value {
     json!({"threadId":thread,"input":[],"toolOutput":{
-        "namespace":"noending","name":"event","output":text,"retain":false
+        "namespace":"noending","name":"event","output":INCOMING_MAIL_REMINDER,"retain":false
     }})
 }
 
@@ -225,9 +226,9 @@ impl Turn {
     }
 
     // Past this boundary even a timeout can mean the turn already ran.
-    pub(crate) fn submit(mut self, text: &str) -> Result<String> {
+    pub(crate) fn submit(mut self) -> Result<String> {
         let result = self
-            .rpc(3, "turn/start", event(self.thread, text))
+            .rpc(3, "turn/start", event(self.thread))
             .map_err(|_| other("Codex 事件投递结果未确认，请检查原会话，勿重复投递"))?;
         if !matches!(
             result["turn"]["status"].as_str(),
@@ -293,7 +294,7 @@ mod tests {
                         let request=read(&mut ws);
                         assert_eq!(request["method"],"turn/start");
                         assert_eq!(request["params"],json!({"threadId":thread,"input":[],"toolOutput":{
-                            "name":"event","namespace":"noending","output":"【心跳】","retain":false}}));
+                            "name":"event","namespace":"noending","output":"【唤醒】","retain":false}}));
                         if case=="idle"{
                             ws.send(Message::text(json!({"id":3,"result":{"turn":{"id":"start","status":"inProgress"}}}).to_string())).unwrap()
                         }
@@ -310,11 +311,11 @@ mod tests {
             let Destination::Ready(ok) = get() else {
                 panic!()
             };
-            assert_eq!(ok.submit("【心跳】").unwrap(), "start");
+            assert_eq!(ok.submit().unwrap(), "start");
             let Destination::Ready(lost) = get() else {
                 panic!()
             };
-            assert!(lost.submit("【心跳】").is_err());
+            assert!(lost.submit().is_err());
             for expected in [false, false, true] {
                 let Destination::Ready(client) = get() else {
                     panic!()

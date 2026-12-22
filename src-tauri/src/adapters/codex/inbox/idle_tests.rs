@@ -77,7 +77,7 @@ fn busy_defers_until_matching_end_and_only_eligible_arrivals_queue() {
     let notice = if cfg!(windows) {
         "notice"
     } else {
-        "【来信提醒】"
+        "【唤醒】"
     };
     assert_eq!(
         fs::read_to_string(&log)

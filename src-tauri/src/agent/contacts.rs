@@ -34,6 +34,7 @@ struct ContactTask {
 
 #[derive(Serialize)]
 struct ContactItem {
+    blocked: bool,
     id: String,
     title: String,
     status: String,
@@ -173,14 +174,15 @@ fn work(
     }
     // Only current ownership is public work. Dispatches never turn into
     // local appointments or expose the text of a private instruction.
-    let mut stmt = conn.prepare(
-        "SELECT w.lead_session_id,w.id,w.title,1,i.id,i.title,i.status
+    let mut stmt = conn.prepare(&format!(
+        "SELECT w.lead_session_id,w.id,w.title,1,i.id,i.title,i.status,i.blocked
         FROM workstreams w JOIN sessions s ON s.id=w.lead_session_id
-        LEFT JOIN task_items i ON i.task_id=w.id AND i.status NOT IN ('completed','cancelled')
+        LEFT JOIN {} i ON i.task_id=w.id AND i.status NOT IN ('completed','cancelled')
         WHERE w.owner_agent_id=?1 AND s.workspace_path_id=?2 AND s.archived_at IS NULL
         AND w.visibility='normal' AND w.status NOT IN ('completed','cancelled')
         ORDER BY w.lead_session_id,w.updated_at DESC,w.id,i.id",
-    )?;
+        crate::workspace::task_flow::ITEMS
+    ))?;
     let mut rows = stmt.query(rusqlite::params![agent.to_string(), path.id])?;
     let mut result: HashMap<String, Vec<ContactTask>> = HashMap::new();
     while let Some(row) = rows.next()? {
@@ -199,6 +201,7 @@ fn work(
         }
         if let Some(id) = row.get(4)? {
             tasks.last_mut().unwrap().items.push(ContactItem {
+                blocked: row.get(7)?,
                 id,
                 title: row.get(5)?,
                 status: row.get(6)?,

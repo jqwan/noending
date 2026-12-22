@@ -21,6 +21,24 @@ CREATE INDEX IF NOT EXISTS task_activities_by_task ON task_activities(task_id,id
 CREATE INDEX IF NOT EXISTS task_activities_by_item ON task_activities(task_id,item_id,id);
 ";
 
+// Only the latest linked, on-time reply of the current round can affect
+// shared state. Expose its markers, never its text or mailbox identifiers.
+pub(crate) const ITEMS: &str = "(
+    SELECT i.id,i.task_id,i.title,i.description,i.conclusion,i.revision,i.created_at,i.updated_at,
+           CASE WHEN trim(m.body) GLOB '【送验】?*' THEN 'review' ELSE i.status END AS status,
+           coalesce(trim(m.body) GLOB '【受阻】?*',0) AS blocked
+    FROM task_items i
+    LEFT JOIN mailbox_messages m ON m.id=(
+        SELECT r.message_id FROM dispatches d
+        JOIN dispatch_replies r ON r.dispatch_id=d.id AND r.late=0
+        JOIN mailbox_messages reply ON reply.id=r.message_id
+        WHERE i.status='active' AND d.item_id=i.id AND d.task_id=i.task_id
+          AND d.active=1 AND d.delivery='delivered' AND d.feedback='replied'
+          AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
+        ORDER BY reply.seq DESC LIMIT 1
+    )
+)";
+
 pub(crate) fn record(
     conn: &Connection,
     task: &str,

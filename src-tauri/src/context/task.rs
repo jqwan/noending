@@ -56,12 +56,8 @@ fn records(conn: &Connection, id: &str) -> Result<Vec<Value>> {
                 "description",
                 "revision",
                 "status",
-                "progress",
-                "blocker",
-                "next_step",
-                "result_version",
-                "evidence",
-                "review",
+                "blocked",
+                "conclusion",
             ][..],
         ),
         (
@@ -73,6 +69,8 @@ fn records(conn: &Connection, id: &str) -> Result<Vec<Value>> {
                 "round",
                 "delivery",
                 "feedback",
+                "conclusion",
+                "approved",
                 "active",
                 "created_at",
                 "updated_at",
@@ -391,8 +389,8 @@ mod tests {
             .id;
         db.write()
             .execute(
-                "INSERT INTO task_items(id,task_id,title,status,blocker,created_at,updated_at)
-            VALUES('i',?1,'验收事项','blocked','硬件缺失',?2,?2)",
+                "INSERT INTO task_items(id,task_id,title,status,conclusion,created_at,updated_at)
+            VALUES('i',?1,'验收事项','cancelled','硬件缺失',?2,?2)",
                 rusqlite::params![task, crate::storage::now()],
             )
             .unwrap();
@@ -401,7 +399,9 @@ mod tests {
         let read = || snapshot.page(&db.read(), 0, 5, Some("硬件缺失"));
         let page = read().unwrap();
         assert_eq!(page["records"][0]["record"]["type"], "item");
-        assert_eq!(page["records"][0]["record"]["status"], "blocked");
+        assert_eq!(page["records"][0]["record"]["status"], "cancelled");
+        assert_eq!(page["records"][0]["record"]["conclusion"], "硬件缺失");
+        assert_eq!(page["records"][0]["record"]["blocked"], false);
         assert_eq!(page["records"][0]["cursor"], 1);
         assert!(snapshot
             .commit(

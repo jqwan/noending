@@ -193,7 +193,6 @@
 .task-detail .detail-panel-drawer { width: 100%; border-left: 0; box-shadow: none; }
 .task-detail .detail-workspace:has(.detail-panel-drawer:not([hidden])) .detail-main { visibility: hidden; }
 .task-detail .flow-filters { justify-content: space-between; }
-.task-detail .flow-filters .settings-seg button { white-space: nowrap; }
 .task-detail .flow-filters .custom-select-control { max-width: 100%; }
 
 .task-linked-filters { flex-wrap: wrap; }
@@ -278,14 +277,6 @@
 }
 .task-overview .flow-meta .link { margin-inline-start: auto; }
 .task-overview progress { height: var(--space-icon); }
-.task-updates {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-sm) var(--space-lg);
-  margin: 0;
-}
-.task-updates dt { color: var(--text-secondary); line-height: var(--line-height-body); }
-.task-updates dd { margin: 0; }
 .task-item-mark {
   align-items: center;
   justify-content: center;
@@ -308,4 +299,3 @@
 }
 .task-item-mark[data-status="completed"] { color: var(--success); background: var(--success-wash); }
 .task-item-mark[data-status="review"] { color: var(--accent); }
-.task-item-mark[data-status="blocked"] { color: var(--danger); background: var(--danger-wash); }

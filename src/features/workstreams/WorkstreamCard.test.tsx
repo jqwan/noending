@@ -44,12 +44,12 @@ it("keeps linked task alerts, progress and source visible without local manageme
     ref_id: "remote", name: "设备甲", title: "远程验证", kind: "workstream", agent: null, archived: false, hint: "",
     route: { view: "linked", origin: "https://example.test", target: { kind: "task", id: "t" } },
     task: { id: "t", title: "远程验证", description: "检查同步", project_ids: ["p1"],
-      counts: { total: 4, completed: 2, blocked: 1, review: 1 } },
+      counts: { total: 5, cancelled: 1, completed: 2, blocked: 1, review: 1 } },
   };
   const ui = render(<LinkedEntry mode="cards" item={item} navigate={navigate} />);
   expect(screen.getByTitle("受阻、待验收").textContent).toBe("受阻 +1");
   expect(screen.getByRole("img", { name: /来自 设备甲/ })).toBeTruthy();
-  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("2");
+  expect(screen.getByRole("progressbar")).toMatchObject({ value: 2, max: 4 });
   expect(screen.queryByRole("button", { name: /归档/ })).toBeNull();
   fireEvent.click(screen.getByText("远程验证"));
   ui.rerender(<LinkedEntry mode="list" item={item} navigate={navigate} />);

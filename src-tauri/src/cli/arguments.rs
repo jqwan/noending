@@ -320,6 +320,12 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             },
             "agent" if action == "show" => Command::AgentGet { id: id(&words)? },
             "agent" if action == "self" && words.len() == 2 => Command::AgentSelf,
+            "wake" if action == "pull" && words.len() == 2 => {
+                if requested_id.is_none() {
+                    return Err(invalid("ne wake pull 需要 --request-id ID"));
+                }
+                Command::WakePull {}
+            }
             "mailbox" if action == "peers" && words.len() == 2 => Command::MailboxPeers,
             "mailbox" if action == "list" && words.len() == 2 => {
                 Command::MailboxList(crate::mailbox::List {
@@ -648,7 +654,8 @@ fn read_submission(options: &mut Options) -> CliResult<crate::context::summary::
 
 fn help_for(words: &[String]) -> CliResult<Value> {
     let mut usage = match words.first().map(String::as_str) {
-        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne summary --help", "ne request --help", "ne cli --help"],
+        None => vec!["ne status", "ne service --help", "ne freshness --help", "ne mcp serve [--home ABSOLUTE_DIRECTORY]", "ne runtime list", "ne wake --help", "ne mailbox --help", "ne schedule --help", "ne agent --help", "ne search --help", "ne session --help", "ne task --help", "ne project --help", "ne summary --help", "ne request --help", "ne cli --help"],
+        Some("wake") => vec!["ne wake pull --request-id ID"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("agent") => vec!["ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent health ID", "ne agent session-status REQUEST_ID"],
         Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id FULL_UUID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox reply --message-id FULL_UUID --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id FULL_UUID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
@@ -671,15 +678,14 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "当前负责会话可单独提交 version 与 reviewed_through 核对变化，或 version 与 reconcile_message_id 核对原信。原信完整 UUID 取自 task show 返回的 reconcile_pending[].message_id。",
             "ne task transfer TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, action, text",
             "ne task close TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, conclusion",
-            "ne task item create TASK_ID (--input JSON | --file FILE) [--request-id ID]  title",
-            "ne task item update TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, revision 及变更字段",
-            "ne task item review TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, revision, result_version, approved, text",
+            "ne task item create TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, description?",
+            "ne task item update TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, revision, title?, description?, status? (active 开工或重开，cancelled 取消时须传 text 说明原因)",
             "ne task document list TASK_ID [--input JSON | --file FILE]",
             "ne task document get TASK_ID (--input JSON | --file FILE)  id, version?, section?",
             "ne task document save TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, body，更新需 id, base_version",
             "ne task document restore TASK_ID (--input JSON | --file FILE) [--request-id ID]  id, version, base_version",
             "ne task assign TASK_ID (--input JSON | --file FILE) [--request-id ID]  assignments: [{item_id, project_id, tool?, exclude_session_ids?, revision?}] 或 [{item_id, session_id, revision?}]",
-            "ne task review TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, reply_id, approved, text",
+            "ne task review TASK_ID (--input JSON | --file FILE) [--request-id ID]  派工传 item_id, reply_id, approved, text。自办传 item_id, revision, approved=true, text",
             "ne task stop TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
         ],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID"],
@@ -724,9 +730,11 @@ fn help_for(words: &[String]) -> CliResult<Value> {
 #[test]
 fn help_scopes_to_an_operation_and_omits_retired_commands() {
     for name in [
-        "task item review",
+        "task item update",
+        "task review",
         "task assign",
         "schedule trigger",
+        "wake pull",
         "mailbox read",
         "extraction inputs",
     ] {
@@ -742,6 +750,7 @@ fn help_scopes_to_an_operation_and_omits_retired_commands() {
         "sync",
         "path register",
         "task item delete",
+        "task item review",
         "summary config",
         "project archive",
     ] {

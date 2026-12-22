@@ -209,81 +209,73 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
         return Ok(json!({"id":id,"item_id":id,"revision":1}));
     }
     let id = field(a, "item_id")?;
-    let (status,revision,version,evidence):(String,i64,Option<String>,String)=c.query_row("SELECT status,revision,result_version,evidence FROM task_items WHERE id=? AND task_id=?",params![id,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or_else(denied)?;
+    let (status, revision): (String, i64) = c
+        .query_row(
+            "SELECT status,revision FROM task_items WHERE id=? AND task_id=?",
+            params![id, task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(denied)?;
     if a["revision"] != revision {
         return Err(stale());
     }
-    let active=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?;
-    let next = if name == "item_review" {
-        let result = field(a, "result_version")?;
-        if active || status != "review" || version.as_deref() != Some(result) {
-            return Err(stale());
-        }
-        let approved = a["approved"].as_bool().ok_or_else(invalid)?;
-        let text = field(a, "text")?;
-        let next = if approved { "completed" } else { "active" };
-        let review =
-            json!({"approved":approved,"text":text,"result_version":result,"evidence":evidence});
-        c.execute(
-            "UPDATE task_items SET status=?,review=?,revision=revision+1,updated_at=? WHERE id=?",
-            params![next, review.to_string(), now(), id],
-        )?;
-        next
+    let next = a["status"].as_str().unwrap_or(&status);
+    if (!a["status"].is_null() && !matches!(next, "active" | "cancelled"))
+        || (matches!(status.as_str(), "completed" | "cancelled") && next != "active")
+    {
+        return Err(invalid());
+    }
+    let conclusion = if next == "cancelled" {
+        field(a, "text")?
     } else {
-        if active
-            && ["title", "description"]
-                .iter()
-                .any(|key| a.get(key).is_some())
-        {
-            c.execute("UPDATE dispatches SET active=0,feedback='superseded',reason='事项要求已变更',updated_at=?2,
-   delivery=CASE WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END
-   WHERE item_id=?1 AND active=1 AND delivery IN ('queued','sending')",params![id,now()])?;
-            if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE item_id=? AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(other("请先核实并结束当前调度"))}
-        }
-        let next = a["status"].as_str().unwrap_or(&status);
-        if next == "completed"
-            || (matches!(status.as_str(), "cancelled" | "completed") && next != "active")
-        {
+        if !a["text"].is_null() {
             return Err(invalid());
         }
-        if next == "blocked" {
-            field(a, "blocker")?;
-        }
-        if matches!(next, "review" | "cancelled") && active {
-            return Err(other("invalid_state: 请先核实并结束当前调度"));
-        }
-        if next == "cancelled"
-            && a["text"]
-                .as_str()
-                .or(a["progress"].as_str())
-                .unwrap_or("")
-                .trim()
-                .is_empty()
-        {
-            return Err(other("请说明取消原因"));
-        }
-        if next == "review" {
-            let result = field(a, "result_version")?;
-            field(a, "evidence")?;
-            if version.as_deref() == Some(result) {
-                return Err(stale());
-            }
-        }
-        if a.get("title").is_some() {
-            field(a, "title")?;
-        }
-        c.execute("UPDATE task_items SET status=?2,revision=revision+1,updated_at=?3,
-   title=coalesce(json_extract(?4,'$.title'),title),description=coalesce(json_extract(?4,'$.description'),description),
-   progress=coalesce(json_extract(?4,'$.progress'),progress),
-   blocker=CASE WHEN ?2='blocked' THEN json_extract(?4,'$.blocker') ELSE '' END,
-   next_step=coalesce(json_extract(?4,'$.next_step'),next_step),
-   result_version=CASE WHEN ?2='review' THEN json_extract(?4,'$.result_version') ELSE result_version END,
-   evidence=CASE WHEN ?2='review' THEN json_extract(?4,'$.evidence') ELSE evidence END,
-   review=CASE WHEN ?2='review' THEN NULL ELSE review END WHERE id=?1",params![id,next,now(),a.to_string()])?;
-        next
+        ""
     };
+    if a.get("title").is_some() {
+        field(a, "title")?;
+    }
+    // Editing requirements can retire a queued, never-attempted order.
+    // Any other outstanding delivery must be resolved by the lead first.
+    if a.get("title").is_some() || a.get("description").is_some() {
+        c.execute(
+            "UPDATE dispatches SET active=0,feedback='superseded',reason='事项要求已变更',
+                   updated_at=?2,delivery='revoked'
+                   WHERE item_id=?1 AND active=1 AND delivery='queued' AND attempted_at IS NULL",
+            params![id, now()],
+        )?;
+    }
+    ensure_resolved(c, task, id)?;
+    c.execute(
+        "UPDATE task_items SET status=?2,revision=revision+1,updated_at=?3,
+        title=coalesce(?4,title),description=coalesce(?5,description),conclusion=?6 WHERE id=?1",
+        params![
+            id,
+            next,
+            now(),
+            a["title"].as_str(),
+            a["description"].as_str(),
+            conclusion
+        ],
+    )?;
     Ok(json!({"item_id":id,"revision":revision+1,"status":next}))
 }
+
+pub(super) fn ensure_resolved(c: &Connection, task: &str, item: &str) -> Result<()> {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=? AND d.item_id=? AND
+          (d.active=1 OR (d.delivery IN ('uncertain','delivered') AND d.verified_stop='')
+           OR EXISTS(SELECT 1 FROM dispatch_reconcile r WHERE r.original_id=d.message_id)))",
+        params![task, item],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(other("invalid_state: 请先核实并结束当前调度"));
+    }
+    Ok(())
+}
+
 pub(super) fn apply(
     c: &Connection,
     id: &str,
@@ -292,12 +284,36 @@ pub(super) fn apply(
     a: &Value,
 ) -> Result<Value> {
     // The desktop sends untyped JSON. Reject obsolete keys before recording activity.
-    if matches!(
-        name,
-        "task_create" | "task_update" | "item_create" | "item_update"
-    ) && ["goal", "scope", "criteria"]
-        .iter()
-        .any(|key| a.get(key).is_some())
+    let allowed: &[&str] = match name {
+        "item_create" => &["task_id", "title", "description"],
+        "item_update" => &[
+            "task_id",
+            "item_id",
+            "revision",
+            "title",
+            "description",
+            "status",
+            "text",
+        ],
+        "task_review" => &[
+            "task_id", "item_id", "reply_id", "revision", "approved", "text",
+        ],
+        _ => &[],
+    };
+    if !allowed.is_empty() {
+        let fields = a.as_object().ok_or_else(invalid)?;
+        if fields.keys().any(|k| !allowed.contains(&k.as_str()))
+            || ["description", "status", "text", "reply_id"]
+                .iter()
+                .any(|k| !a[k].is_null() && !a[k].is_string())
+        {
+            return Err(invalid());
+        }
+    }
+    if matches!(name, "task_create" | "task_update")
+        && ["goal", "scope", "criteria"]
+            .iter()
+            .any(|key| a.get(key).is_some())
     {
         return Err(invalid());
     }
@@ -341,18 +357,17 @@ pub(super) fn apply(
         if !manage && name != "task_transfer" {
             return Err(denied());
         }
-        if matches!(name, "task_assign" | "task_review" | "task_stop") {
-            let lead = s.ok_or_else(denied)?;
-            if name == "task_stop" {
-                return apply(c, id, s, "dispatch_cancel", a);
-            }
+        if name == "task_stop" {
+            return apply(c, id, s, "dispatch_cancel", a);
+        }
+        if matches!(name, "task_assign" | "task_review") {
             if t.status != "active" {
                 return Err(invalid());
             }
             return if name == "task_assign" {
-                assignments::assign(c, id, lead, t.version, a)
+                assignments::assign(c, id, s.ok_or_else(denied)?, t.version, a)
             } else {
-                assignments::review(c, id, lead, t.version, a)
+                assignments::review(c, id, s, t.version, a)
             };
         }
         if name.starts_with("task_") {
@@ -415,7 +430,7 @@ pub(super) fn apply(
             let mut d = dispatch::change(c, s.ok_or_else(denied)?, name, a)?;
             let item = field(&d, "item_id")?;
             // Queuing work does not mean it was accepted. A returned item
-            // already became active in item_review and stays active here.
+            // stays active until the next verdict.
             c.execute(
                 "UPDATE task_items SET revision=revision+1,updated_at=?2 WHERE id=?1",
                 params![item, now()],
@@ -427,7 +442,7 @@ pub(super) fn apply(
             d["revision"] = revision.into();
             data = json!({"dispatch_id":d["dispatch_id"],"delivery":d["delivery"]});
             d
-        } else if matches!(name, "item_create" | "item_update" | "item_review")
+        } else if matches!(name, "item_create" | "item_update")
             && (t.status == "active" || (name == "item_create" && t.status == "draft"))
         {
             item(c, id, name, a)?

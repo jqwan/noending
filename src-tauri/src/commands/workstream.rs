@@ -123,8 +123,11 @@ pub fn list_workstream_cards(state: State<AppState>) -> Result<Vec<WorkstreamCar
 pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
     let mut cards = Vec::new();
     for w in db.list_workstreams(None)? {
-        let summary_activity: Option<String> = db
-            .read()
+        let projects = workstream::projects_for_workstream(db, &w.id)?;
+        // Item state, dispatch feedback and activity must describe the same snapshot.
+        let conn = db.read();
+        let tx = conn.unchecked_transaction()?;
+        let summary_activity: Option<String> = tx
             .query_row(
                 "SELECT updated_at FROM workstream_context_state WHERE workstream_id=?1",
                 [&w.id],
@@ -132,14 +135,13 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
             )
             .optional()?
             .flatten();
-        let projects = workstream::projects_for_workstream(db, &w.id)?;
-        let item_activity: Option<String> = db.read().query_row(
+        let item_activity: Option<String> = tx.query_row(
             "SELECT MAX(updated_at) FROM task_items WHERE task_id=?1",
             [&w.id],
             |r| r.get(0),
         )?;
         // The sort falls back to updated_at for tasks without work activity.
-        let (flow, latest) = crate::workspace::task_space::card(&db.read(), &w.id)?;
+        let (flow, latest) = crate::workspace::task_space::card(&tx, &w.id)?;
         let last_activity_at = later_ts(&later_ts(&summary_activity, &item_activity), &latest);
         cards.push(WorkstreamCardView {
             flow,

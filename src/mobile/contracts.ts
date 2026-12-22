@@ -11,13 +11,12 @@ export type Task = {
   conclusion?:string;
   status?:keyof typeof import("../taskLabels").taskStatus; priority?:string; due_at?:string|null;
   owner_agent_id?:string|null; owner_name?:string|null; lead_session_id?:string|null;
-  counts?:{total:number;completed:number;review:number;blocked:number} & import("../taskLabels").AttentionCounts;
+  counts?:import("../taskLabels").TaskCounts;
 };
 export type TaskDetail = Task & {
   documents?: {id:string; title:string; version:number}[];
   dispatches?: (import("../taskLabels").DispatchState & {id:string;item_id:string;round:number})[];
-  items: {id:string;title:string;description:string;status?:keyof typeof import("../taskLabels").itemStatus;
-    progress?:string;next_step?:string;blocker?:string;result_version?:string;review?:string;evidence?:string}[];
+  items: import("../taskLabels").TaskItem[];
 };
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;

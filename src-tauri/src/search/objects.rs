@@ -160,8 +160,8 @@ pub fn matching_ids(
             "({} OR w.description LIKE ?1 ESCAPE '!'
           OR w.conclusion LIKE ?1 ESCAPE '!' OR EXISTS(
             SELECT 1 FROM task_items i WHERE i.task_id=w.id AND (
-            i.title LIKE ?1 ESCAPE '!' OR i.description LIKE ?1 ESCAPE '!' OR i.progress LIKE ?1 ESCAPE '!'
-            OR i.blocker LIKE ?1 ESCAPE '!' OR i.next_step LIKE ?1 ESCAPE '!')))",
+            i.title LIKE ?1 ESCAPE '!' OR i.description LIKE ?1 ESCAPE '!' OR i.conclusion LIKE ?1 ESCAPE '!'))
+          OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.conclusion LIKE ?1 ESCAPE '!'))",
             predicate(kind)
         )
     } else {

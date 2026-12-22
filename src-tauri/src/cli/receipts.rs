@@ -24,6 +24,8 @@ struct Receipt {
     task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mail_event: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wake: bool,
     result: Option<CliResult<Value>>,
 }
 fn path(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<PathBuf> {
@@ -97,6 +99,9 @@ fn recover(
     id: &str,
     receipt: &Receipt,
 ) -> CliResult<Option<Value>> {
+    if receipt.wake {
+        return Ok(crate::wake::receipt(&db.read(), session, id)?);
+    }
     if let Some(event) = &receipt.mail_event {
         if event != &mail_event(session, id)? {
             return Err(super::access::denied());
@@ -225,11 +230,28 @@ pub(super) struct Request<'a> {
 }
 
 enum Recovery<'a> {
+    Wake,
     Task {
         digest: String,
         task_id: Option<&'a str>,
     },
     Mail(&'a str),
+}
+
+pub(super) fn execute_wake(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
+    let Request {
+        db,
+        home,
+        session,
+        id,
+    } = request;
+    execute_record(
+        &path(home, id, Some(session))?,
+        command,
+        None,
+        Some((request, Recovery::Wake)),
+        || crate::wake::pull(db, session, id),
+    )
 }
 
 pub(super) fn execute_task(
@@ -323,12 +345,14 @@ fn execute_record(
         task_id: None,
         task_digest: None,
         mail_event: None,
+        wake: false,
     };
     match recovery {
         Some((_, Recovery::Task { digest, task_id })) => {
             receipt.task_digest = Some(digest);
             receipt.task_id = task_id.map(str::to_owned);
         }
+        Some((_, Recovery::Wake)) => receipt.wake = true,
         Some((_, Recovery::Mail(event))) => receipt.mail_event = Some(event.to_owned()),
         None => {}
     }
@@ -339,6 +363,11 @@ fn execute_record(
             "操作异常终止，请查询业务状态",
         ))
     });
+    // The wake result was committed atomically with its events. Keep only
+    // the request identity in the file, including across a post-commit crash.
+    if receipt.wake && result.is_ok() {
+        return result;
+    }
     receipt.result = Some(result.clone());
     save(&mut file, &receipt)?;
     result

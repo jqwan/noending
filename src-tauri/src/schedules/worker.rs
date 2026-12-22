@@ -82,11 +82,16 @@ fn dispatch(
     }
     if matches!(definition, Definition::Heartbeat(_)) {
         require_heartbeat_session(&db.read(), session)?;
-        if !crate::packages::official::session_enabled(db, session)? {
-            return Ok(Delivery::Waiting(
-                "等待投递：该工具的 NoEnding 官方插件已停用",
-            ));
-        }
+    }
+    if trigger == Trigger::Scheduled && !crate::packages::official::session_enabled(db, session)? {
+        return Ok(Delivery::Waiting(
+            "等待投递：该工具的 NoEnding 官方插件已停用",
+        ));
+    }
+    if trigger == Trigger::Scheduled
+        && (crate::wake::pending(db, session)? || crate::wake::fresh_mail(db, session)?)
+    {
+        return Ok(Delivery::Waiting("等待投递：本会话有待查收的唤醒"));
     }
     let prompt = definition.delivery_text(trigger);
     if let Some(terminal) = registry.for_session(session) {
@@ -154,14 +159,25 @@ impl Due {
     }
 
     fn claim(&self, db: &Db, id: &str, now: i64, definition: &Definition) -> Result<()> {
+        self.advance(db, id, now, definition, true)
+    }
+
+    fn advance(
+        &self,
+        db: &Db,
+        id: &str,
+        now: i64,
+        definition: &Definition,
+        notify: bool,
+    ) -> Result<()> {
         let next = definition
             .frequency()
             .ok_or_else(|| other("该指令未设置定时触发"))?
             .next(now)?;
         let changed = db.write().execute(
-            "UPDATE session_schedules SET next_at=?,finished=?,last_at=?,last_result='已开始投递，结果待确认'
+            "UPDATE session_schedules SET wake_at=CASE WHEN ? THEN next_at END,next_at=?,finished=?,last_at=?,last_result='已开始投递，结果待确认'
              WHERE id=? AND session_id=? AND definition=? AND next_at=?",
-            params![next,next.is_none(),now,id,self.session,self.raw,self.at],
+            params![notify,next,next.is_none(),now,id,self.session,self.raw,self.at],
         )?;
         super::require_row(changed)
     }
@@ -198,9 +214,9 @@ impl Due {
                 // Avoid rotating the CLI/MCP revision every poll. A claim may
                 // need undoing if ownership changed at the final write check.
                 let changed = db.write().execute(
-                    "UPDATE session_schedules SET next_at=?1,finished=0,last_at=?2,last_result=?3
+                    "UPDATE session_schedules SET wake_at=CASE WHEN ?7 THEN NULL ELSE wake_at END,next_at=?1,finished=0,last_at=?2,last_result=?3
                  WHERE id=?4 AND session_id=?5 AND definition=?6 AND last_result IS NOT ?3
-                   AND ((?7 AND last_at=?2 AND last_result='已开始投递，结果待确认')
+                   AND ((?7 AND wake_at=?1 AND last_at=?2 AND last_result='已开始投递，结果待确认')
                         OR (NOT ?7 AND next_at=?1))",
                     params![self.at, now, reason, id, self.session, self.raw, claimed],
                 )?;
@@ -209,7 +225,7 @@ impl Due {
         };
         if !claimed {
             // Invalid source, archived target or other permanent rejection.
-            self.claim(db, id, now, &definition)?;
+            self.advance(db, id, now, &definition, false)?;
         }
         save_result(db, id, now, &status)?;
         Ok(true)
@@ -266,7 +282,9 @@ fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
     let rows = {
         let conn = db.read();
         let mut st = conn.prepare(
-            "SELECT id,session_id FROM session_schedules WHERE next_at<=? ORDER BY next_at,id",
+            "SELECT id,session_id FROM session_schedules s WHERE next_at<=?1
+             AND NOT EXISTS(SELECT 1 FROM session_schedules p WHERE p.session_id=s.session_id AND p.wake_at IS NOT NULL AND p.last_at>?1-60)
+             ORDER BY next_at,id",
         )?;
         let rows = st.query_map([Utc::now().timestamp()], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -366,10 +384,7 @@ mod tests {
         let due = Due::load(&db, &id, 165).unwrap().unwrap();
         assert_eq!(due.at, 120);
         due.attempt(&db, &id, 165, |definition, claim| {
-            assert_eq!(
-                definition.delivery_text(Trigger::Scheduled),
-                "【定时指令】\n\n正文"
-            );
+            assert_eq!(definition.delivery_text(Trigger::Scheduled), "【唤醒】");
             claim()?;
             Ok(Delivery::Submitted)
         })
@@ -512,7 +527,7 @@ mod tests {
                     session,
                     definition.delivery_text(Trigger::Scheduled)
                 )),
-            Some(("s".into(), "【定时指令】\n\n【心跳】".into()))
+            Some(("s".into(), "【唤醒】".into()))
         );
         drop(db);
         let db = Db::open(&path).unwrap();
@@ -580,7 +595,7 @@ mod tests {
                     session,
                     definition.delivery_text(Trigger::Scheduled)
                 )),
-            Some(("s".into(), "【定时指令】\n\n核对昨日结果".into()))
+            Some(("s".into(), "【唤醒】".into()))
         );
         assert!(reserve(&db, &id, 1201).unwrap().is_none());
         db.tx(|tx| apply_template(tx, &template, 1202)).unwrap();
@@ -777,7 +792,7 @@ mod tests {
             .is_empty());
         let (session, reserved) = reserve(&db, &id, 400).unwrap().unwrap();
         assert_eq!(session, "s");
-        assert_eq!(reserved.delivery_text(Trigger::Scheduled), "【心跳】");
+        assert_eq!(reserved.delivery_text(Trigger::Scheduled), "【唤醒】");
         assert!(reserve(&db, &id, 401).unwrap().is_none());
         set_schedule_enabled(&db.write(), "s", &id, false, 400).unwrap();
         db.write()

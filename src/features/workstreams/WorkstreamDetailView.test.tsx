@@ -253,8 +253,7 @@ it("allows associating projects directly from task detail page", async () => {
 
 function twoItems() {
   const rows = ["检查配置", "复测同步"].map((title, i) => ({
-    id: "item-" + i, title, status: i ? "review" : "blocked", revision: 1, result_version: "r1",
-    evidence: "运行报告", description: "可恢复", next_step: "", progress: "",
+    id: "item-" + i, title, status: i ? "review" : "active", blocked: !i, revision: 1, description: "可恢复", conclusion: "",
   }));
   return { ...context(), items: rows };
 }
@@ -289,7 +288,7 @@ it("keeps the list and both panel scroll positions while switching items, hiding
   expect(list.scrollTop).toBe(39);
   const updated = twoItems();
   updated.items.reverse();
-  updated.items[1].progress = "已核对配置";
+  updated.items[1].description = "已核对配置";
   vi.mocked(api.taskRead).mockResolvedValue(updated);
   fireEvent(window, new Event("focus"));
   expect(await within(scroll).findByText("已核对配置")).toBeTruthy();

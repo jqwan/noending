@@ -12,7 +12,7 @@ fn db(tag: &str) -> Db {
 
 #[test]
 fn card_activity_comes_from_task_items_and_summary_edits() {
-    use noending::workspace::{task_items, workstream};
+    use noending::workspace::workstream;
 
     let db = db("task-activity");
     let task = workstream::create_workstream(&db, "Summary or progress", "", &[]).unwrap();
@@ -23,19 +23,20 @@ fn card_activity_comes_from_task_items_and_summary_edits() {
     };
     assert!(card().last_activity_at.is_none());
 
-    let item = task_items::create(
-        &db,
-        &task.id,
-        task_items::CreateItem {
-            title: "Verify progress".into(),
-            description: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        card().last_activity_at.as_deref(),
-        Some(item.updated_at.as_str())
-    );
+    let item_at = "2080-01-01T00:00:00Z";
+    db.write()
+        .execute(
+            "INSERT INTO task_items(id,task_id,title,status,conclusion,created_at,updated_at)
+         VALUES('item',?1,'Verify','completed','Confirmed',?2,?2)",
+            rusqlite::params![task.id, item_at],
+        )
+        .unwrap();
+    let updated = card();
+    assert_eq!(updated.last_activity_at.as_deref(), Some(item_at));
+    let counts = &serde_json::to_value(updated).unwrap()["counts"];
+    assert_eq!(counts["completed"], 1);
+    assert_eq!(counts["replies"], 0);
+    assert_eq!(counts["blocked"], 0);
 
     let summary_at = "2090-01-01T00:00:00Z";
     db.write()

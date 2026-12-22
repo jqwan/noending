@@ -48,14 +48,14 @@ it("queries active operation presence without submitting work", async () => {
 });
 
 it("uses trusted user commands with independent task and item revisions", async () => {
-  const args = {task_id:"task",item_id:"work",revision:3,result_version:"42",approved:true,text:"通过"};
+  const args = {task_id:"task",item_id:"work",revision:3,approved:true,text:"通过"};
   await api.taskProjects();
   await api.taskRead("task_get",{task_id:"task"});
-  await api.taskWrite("item_review",args,"request");
+  await api.taskWrite("task_review",args,"request");
   expect(vi.mocked(invoke).mock.calls).toEqual([
     ["task_projects"],
     ["task_read",{name:"task_get",args:{task_id:"task"}}],
-    ["task_write",{name:"item_review",args,requestId:"request"}],
+    ["task_write",{name:"task_review",args,requestId:"request"}],
   ]);
   vi.mocked(invoke).mockResolvedValue(undefined);
 });

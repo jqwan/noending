@@ -19,7 +19,7 @@ import type {
 } from "./types";
 
 export type TaskWrite = "task_create" | "task_update" | "task_transfer" | "task_close"
-  | "item_create" | "item_update" | "item_review" | "document_save" | "document_restore";
+  | "item_create" | "item_update" | "task_review" | "document_save" | "document_restore";
 
 export const api = {
   getOperationStatus: () => invoke<import("./types").OperationStatus[]>("get_operation_status"),

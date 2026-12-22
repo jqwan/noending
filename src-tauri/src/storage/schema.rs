@@ -254,15 +254,15 @@ fn validate(conn: &Connection) -> Result<()> {
         (
             "task_items",
             &[
-                "revision",
+                "id",
+                "task_id",
+                "title",
                 "description",
-                "result_version",
-                "evidence",
-                "review",
                 "status",
-                "progress",
-                "next_step",
-                "blocker",
+                "conclusion",
+                "revision",
+                "created_at",
+                "updated_at",
             ][..],
         ),
         (
@@ -275,6 +275,8 @@ fn validate(conn: &Connection) -> Result<()> {
                 "delivery",
                 "feedback",
                 "active",
+                "conclusion",
+                "approved",
             ][..],
         ),
         ("task_activities", &["task_id", "kind", "data"][..]),
@@ -293,6 +295,7 @@ fn validate(conn: &Connection) -> Result<()> {
             "project_agents",
             &["agent_id", "project_id", "workspace_path_id"][..],
         ),
+        ("wake_receipts", &["session_id", "request_id", "result"][..]),
         ("schedule_templates", &["definition"][..]),
         (
             "session_schedules",
@@ -303,6 +306,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "next_at",
                 "last_at",
                 "last_result",
+                "wake_at",
                 "finished",
             ][..],
         ),
@@ -318,7 +322,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "created_at",
                 "read_at",
                 "revision",
-                "notify_immediately",
+                "wake_seen",
                 "origin",
                 "reply_to",
                 "peer_id",
@@ -465,14 +469,8 @@ const CURRENT_SCHEMA: &str = r#"
       task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
       title TEXT NOT NULL CHECK(length(trim(title)) > 0),
       description TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','blocked','review','completed','cancelled')),
-      progress TEXT NOT NULL DEFAULT '',
-      blocker TEXT NOT NULL DEFAULT '',
-      next_step TEXT NOT NULL DEFAULT '',
-      result_version TEXT,
-      evidence TEXT NOT NULL DEFAULT '',
-      review TEXT,
-      details TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(details) AND json_type(details)='array'),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','completed','cancelled')),
+      conclusion TEXT NOT NULL DEFAULT '',
       revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -519,6 +517,12 @@ const CURRENT_SCHEMA: &str = r#"
       latest_message_seq INTEGER NOT NULL DEFAULT 0,
       UNIQUE(agent_tool, root_native_session_id)
     );
+    CREATE TABLE IF NOT EXISTS wake_receipts (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      request_id TEXT NOT NULL,
+      result TEXT NOT NULL CHECK(json_valid(result)),
+      PRIMARY KEY(session_id,request_id)
+    );
     CREATE TABLE IF NOT EXISTS schedule_templates (
       id TEXT PRIMARY KEY,
       definition TEXT NOT NULL
@@ -531,6 +535,7 @@ const CURRENT_SCHEMA: &str = r#"
       next_at INTEGER,
       last_at INTEGER,
       last_result TEXT,
+      wake_at INTEGER,
       finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1) AND (finished=0 OR next_at IS NULL))
     );
     CREATE INDEX IF NOT EXISTS idx_session_schedules_target ON session_schedules(session_id);
@@ -760,7 +765,7 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   created_at TEXT NOT NULL,
   read_at TEXT,
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
-  notify_immediately INTEGER NOT NULL DEFAULT 0 CHECK(notify_immediately IN (0,1))
+  wake_seen INTEGER NOT NULL DEFAULT 0 CHECK(wake_seen IN (0,1))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_id);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_seq);

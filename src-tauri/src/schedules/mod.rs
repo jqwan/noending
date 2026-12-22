@@ -179,10 +179,7 @@ impl Definition {
             Self::Prompt(definition) if trigger == Trigger::Manual => {
                 definition.description.clone()
             }
-            Self::Prompt(definition) => {
-                format!("【定时指令】\n\n{}", definition.description)
-            }
-            Self::Heartbeat(_) => "【心跳】".into(),
+            _ => crate::terminal::notifications::INCOMING_MAIL_REMINDER.to_owned(),
         }
     }
 }
@@ -362,7 +359,7 @@ fn require_heartbeat_session(conn: &Connection, session: &str) -> Result<()> {
     Ok(())
 }
 
-fn active_session(conn: &Connection, session: &str) -> Result<bool> {
+pub(crate) fn active_session(conn: &Connection, session: &str) -> Result<bool> {
     let active: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions s
          LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
@@ -412,7 +409,7 @@ fn write_schedule(
     let raw = serde_json::to_string(definition)?;
     if let Some(id) = id {
         let changed = conn.execute(
-            "UPDATE session_schedules SET
+            "UPDATE session_schedules SET wake_at=NULL,
                next_at=CASE WHEN ?1 IS NOT NULL AND next_at IS NOT NULL
                             AND json_extract(definition,'$.frequency') IS json_extract(?2,'$.frequency')
                             THEN next_at ELSE ?1 END,
@@ -515,7 +512,7 @@ fn set_schedule_enabled(
         None
     };
     require_row(conn.execute(
-        "UPDATE session_schedules SET next_at=? WHERE id=? AND session_id=?",
+        "UPDATE session_schedules SET wake_at=NULL,next_at=? WHERE id=? AND session_id=?",
         params![next_at, id, session_id],
     )?)
 }
@@ -605,7 +602,7 @@ fn apply_template(conn: &Connection, id: &str, now: i64) -> Result<usize> {
         return Err(other("请先将模板设为有将来触发时间的规则"));
     }
     Ok(conn.execute(
-        "UPDATE session_schedules SET
+        "UPDATE session_schedules SET wake_at=NULL,
            next_at=CASE WHEN json_extract(definition,'$.frequency') IS NULL THEN ?2
                         WHEN next_at IS NULL OR json_extract(definition,'$.frequency') IS json_extract(?1,'$.frequency') THEN next_at ELSE ?2 END,
            finished=finished AND json_extract(definition,'$.frequency') IS json_extract(?1,'$.frequency'),
@@ -651,4 +648,57 @@ pub(crate) fn publish_session_schedule(
         }
         Ok(())
     })
+}
+
+// A single wake can collect multiple occurrences for this session. Do not
+// advance a deadline on a poll with no actual wake, or run a manual prompt.
+pub(crate) fn collect_wakes(
+    c: &Connection,
+    session: &str,
+    at: i64,
+    events: &mut Vec<serde_json::Value>,
+) -> Result<()> {
+    let mut q=c.prepare("SELECT id,definition,wake_at,next_at FROM session_schedules
+        WHERE session_id=?1 AND (wake_at IS NOT NULL OR next_at<=?2) ORDER BY coalesce(wake_at,next_at),id")?;
+    let rows = q
+        .query_map(params![session, at], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if events.is_empty() && !rows.iter().any(|r| r.2.is_some()) {
+        return Ok(());
+    }
+    for (id, raw, pending, next) in rows {
+        let definition: Definition = serde_json::from_str(&raw)?;
+        let mut event = match &definition {
+            Definition::Heartbeat(_) => {
+                if crate::agent::session_agent_id_conn(c, session)?.is_none() {
+                    continue;
+                }
+                serde_json::json!({"type":"heartbeat"})
+            }
+            Definition::Prompt(p) => serde_json::json!({"type":"schedule","text":p.description}),
+        };
+        if next.is_some_and(|due| due <= at) {
+            let Some(freq) = definition.frequency() else {
+                continue;
+            };
+            let upcoming = freq.next(at)?;
+            c.execute("UPDATE session_schedules SET wake_at=NULL,next_at=?1,finished=?1 IS NULL,last_at=?2,last_result='已合并查收' WHERE id=?3",params![upcoming,at,id])?;
+        } else {
+            c.execute(
+                "UPDATE session_schedules SET wake_at=NULL WHERE id=?",
+                [&id],
+            )?;
+        }
+        event["schedule_id"] = serde_json::json!(id);
+        event["due_at"] = serde_json::json!(pending.or(next));
+        events.push(event);
+    }
+    Ok(())
 }

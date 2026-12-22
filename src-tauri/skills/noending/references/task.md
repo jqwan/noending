@@ -18,7 +18,7 @@
 ## 负责会话
 
 - `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前会话自动负责。普通会话的 owner_agent_id 为空，自动关联本项目，`project_ids` 可追加其他普通项目，包括[个人互联项目](#选择与调度)。更新关联项目时保留负责会话所属项目。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
-- `item_create {task_id,title,description}` 随时补充独立成果或复核事项。自办开工用 `item_update {task_id,item_id,revision,status:"active"}`，按需记录 `progress,blocker,next_step`。受阻标 `blocked`，恢复用 `active`。执行者无需更新事项。
+- `item_create {task_id,title,description?}` 随时补充独立成果或复核事项。用 `item_update {task_id,item_id,revision,title?,description?,status?,text?}` 修改标题或要求。自办开工或重开用 `status:"active"`，取消用 `status:"cancelled"` 并在 `text` 写明原因。执行会话只需回复原信。
 
 ## 选择与调度
 
@@ -49,10 +49,9 @@
 
 ## 验收
 
-- 查阅[回信](mailbox.md)，用 `sender_authority.dispatch_id` 对照本轮。本轮最新有效回复以 `【送验】` 开头时显示待验收，回信不会自动完成事项。受阻先协调，未确认停止时不打回。
-- 核实已收尾后用 `task_review {task_id,item_id,reply_id,approved,text}`。传本轮最新回信 ID，区别于指令原信 ID。`text` 写公开验收结论或补做要求，按需提供 `result_version,evidence`。通过即完成。打回自动重派给原会话，原目标失效时整次回滚。
-- 重开已完成或已取消的事项用 `item_update` 标为 `active`，不会自动派工，需要时另用 `task_assign`。
-- 自办事项用 `task_review {task_id,item_id,revision,result_version,evidence,approved:true,text}`。已单独送验的事项用 `item_review {task_id,item_id,revision,result_version,approved,text}` 核对指定版本。
+- 查阅[回信](mailbox.md)，用 `sender_authority.dispatch_id` 对照本轮。最新有效回信以 `【送验】` 开头时，事项显示 `review`。以 `【受阻】` 开头时，事项仍为 `active`，另有 `blocked:true`，先协调解决。两者均由回信决定，勿手动设置。`counts.blocked` 统计受阻事项，`counts.replies` 统计已有回信的有效轮次。
+- 派工验收用 `task_review {task_id,item_id,reply_id,approved,text}`。确认收尾后，传本轮最新有效回信的 ID，勿填指令原信 ID。`text` 写公开结论或补做要求。通过即完成，打回自动重派给原会话，原目标失效时整次回滚。各轮决定和结论见 `dispatches[].approved` 和 `conclusion`。
+- 自办完成用 `task_review {task_id,item_id,revision,approved:true,text}`，传当前事项版本，结论写在 `text`。事项的 `conclusion` 仅记录自办结论或取消原因。重开后需要派工时另用 `task_assign`。
 - 全部事项通过或注明取消原因，至少一项通过，未决轮次处理完，整体验收后用 `task_close {task_id,version,conclusion}` 交付。
 
 ## 心跳和接续

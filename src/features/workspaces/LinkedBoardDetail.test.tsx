@@ -15,7 +15,10 @@ function fixture() {
   const navigate = vi.fn();
   const call = vi.fn(async (path: string, _body?: unknown, device?: string): Promise<unknown> => {
     if (device !== "grant") throw Error("unbound");
-    if (path === "/tasks/t") return { id: "t", title: "检查", description: "", items: [{ id: "i", title: "验收互联", status: "active", details: [] }] };
+    if (path === "/tasks/t") return { id: "t", title: "检查", description: "", items: [
+      { id: "i", title: "验收互联", description: "", status: "active", blocked:true },
+      { id: "old", title: "原计划", description: "", status: "cancelled", conclusion:"改用新方案" },
+    ] };
     throw Error(path);
   });
   const source: LinkedSource = {
@@ -49,6 +52,12 @@ it("opens linked projects and tasks without exposing file browsing", async () =>
   expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "task", id: "t", title: "检查" } });
   board.rerender(element({ kind: "task", id: "t" }));
   await screen.findByText("验收互联");
+  screen.getByText("受阻");
+  expect(screen.queryByText("原计划")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"已取消 1"}));
+  fireEvent.click(screen.getByRole("button", {name:"原计划"}));
+  screen.getByText(/改用新方案/);
+  expect(screen.queryByRole("button", {name:"重新打开事项"})).toBeNull();
   board.rerender(element({ kind: "agent", id: "a" }));
   await screen.findByText("智能体 ID");
   expect(screen.getByText("检查")).toBeTruthy();

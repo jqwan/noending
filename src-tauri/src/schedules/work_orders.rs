@@ -156,9 +156,7 @@ fn deliver(
         }
         writer.schedule_when_idle(db, session, &d.instruction, || claim(false))
     })? {
-        return Ok(sent.then_some(WorkReceipt::Queued(
-            "已进入原生队列，等待原生转录或原信回报",
-        )));
+        return Ok(sent.then_some(WorkReceipt::Queued("已进入原生队列，等待查收原信")));
     }
     if d.resumed {
         return Err(other("未确认原终端就绪，请人工检查，不重复启动"));

@@ -7,7 +7,7 @@ import { notifyDataChanged } from "../../app/routes";
 import { useRefreshSignal } from "../../components/common";
 import { createReadResource } from "../../hooks/readResource";
 
-import { taskStatus, itemStatus, priorityLabels, type DispatchState, stopVerified } from "../../taskLabels";
+import { taskStatus, itemStatus, priorityLabels, type DispatchState, type TaskItem, stopVerified } from "../../taskLabels";
 export { taskStatus, itemStatus, priorityLabels };
 export type TaskStatus = keyof typeof taskStatus;
 export type Priority = keyof typeof priorityLabels;
@@ -17,7 +17,7 @@ export interface Activity {
   id: number; item_id?: string; kind: string; actor: string | null; created_at: string;
   data: {
     dispatch_id?: string; delivery?: Dispatch["delivery"]; feedback?: Dispatch["feedback"];
-    text?: string; result_version?: string; evidence?: string; status?: string; progress?: string; title?: string};
+    text?: string; approved?: boolean; title?: string};
 }
 export interface Dispatch extends DispatchState {
   id:string; item_id:string; round:number; sender_session_id:string;
@@ -28,10 +28,11 @@ export interface Dispatch extends DispatchState {
 export function unresolved(d: Dispatch) {
   return d.active || (["uncertain","delivered"].includes(d.delivery) && !stopVerified(d));
 }
-export interface FlowItem {
-  id: string; title: string; description: string; status: keyof typeof itemStatus;
-  progress: string; next_step: string; blocker: string;
-  result_version: string; evidence: string; review: string; revision: number;
+export interface FlowItem extends TaskItem {
+  status: keyof typeof itemStatus;
+  blocked: boolean;
+  conclusion: string;
+  revision: number;
 }
 export interface Overview extends WorkstreamCardData {
   version:number; status:TaskStatus; priority:Priority;

@@ -32,9 +32,10 @@ CREATE TABLE IF NOT EXISTS dispatches (
  delivery TEXT NOT NULL DEFAULT 'queued' CHECK(delivery IN ('queued','sending','delivered','uncertain','failed','revoked')),
  feedback TEXT NOT NULL DEFAULT 'none' CHECK(feedback IN ('none','replied','ended','superseded')),
  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+ conclusion TEXT NOT NULL DEFAULT '', approved INTEGER CHECK(approved IN (0,1)),
  verified_stop TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
- attempted_at TEXT, confirmed_at TEXT, frontier INTEGER, resumed INTEGER NOT NULL DEFAULT 0,
+ attempted_at TEXT, confirmed_at TEXT, resumed INTEGER NOT NULL DEFAULT 0,
  CHECK((task_id IS NOT NULL AND item_id IS NOT NULL) OR
        (task_id IS NULL AND item_id IS NULL AND sender_session_id LIKE 'peer:%')),
  UNIQUE(item_id,round)
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS dispatch_exclusions (
 CREATE UNIQUE INDEX IF NOT EXISTS dispatch_active ON dispatches(item_id) WHERE active=1;
 CREATE INDEX IF NOT EXISTS dispatch_task ON dispatches(task_id,created_at);
 CREATE INDEX IF NOT EXISTS dispatch_pending ON dispatches(target_session_id,created_at) WHERE active=1;
-CREATE INDEX IF NOT EXISTS dispatch_confirmation ON dispatches(target_session_id,frontier)
+CREATE INDEX IF NOT EXISTS dispatch_confirmation ON dispatches(updated_at)
  WHERE attempted_at IS NOT NULL AND confirmed_at IS NULL AND delivery IN ('queued','uncertain');
 CREATE TRIGGER IF NOT EXISTS dispatch_lost_session AFTER UPDATE OF archived_at,workspace_path_id,root_native_session_id,agent_tool ON sessions
  WHEN new.archived_at IS NOT old.archived_at OR new.workspace_path_id IS NOT old.workspace_path_id
@@ -97,7 +98,6 @@ CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON 
  DELETE FROM mailbox_messages WHERE id=new.message_id AND recipient_session_id=new.target_session_id
  AND read_at IS NULL AND EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=new.message_id);
  END;
-CREATE TABLE IF NOT EXISTS dispatch_silent_mail (message_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
  k TEXT PRIMARY KEY,message_id TEXT NOT NULL,digest TEXT NOT NULL,created_at TEXT NOT NULL,
@@ -189,13 +189,9 @@ fn supported(c: &Connection, to: &str) -> Result<()> {
     Ok(())
 }
 
-// The terminal only receives this fixed envelope. Never paste project data
-// (including user-supplied titles and document names) into a terminal.
-const PREFIX: &str = "【工作指令】请用 NoEnding mailbox_read 查阅信件 ";
-const SUFFIX: &str = "，核对此轮有效后执行并回复原信。当前对话仅保留一句简短结论。";
-
-pub(crate) fn prompt(id: &str) -> String {
-    format!("{PREFIX}{id}{SUFFIX}")
+// Only the server-side original carries the instruction and its identity.
+pub(crate) fn prompt() -> String {
+    crate::terminal::notifications::INCOMING_MAIL_REMINDER.to_owned()
 }
 
 fn letter(
@@ -431,7 +427,7 @@ pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
         Ok(Delivery {
             id: r.get(0)?,
             target_session_id: r.get(1)?,
-            instruction: prompt(&r.get::<_, String>(2)?),
+            instruction: prompt(),
             message_id: r.get(2)?,
             native_id: r.get(3)?,
             tool: r.get(4)?,
@@ -448,7 +444,7 @@ pub(crate) fn next(db: &Db) -> Result<Option<Delivery>> {
 }
 
 fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
-    if d.instruction != prompt(&d.message_id) {
+    if d.instruction != prompt() {
         return Err(other("invalid_state: 工作指令已变化"));
     }
     let (task,item,sender,workspace,project,path):(String,String,String,String,String,String)=c.query_row(
@@ -496,9 +492,9 @@ pub(crate) fn claim(db: &Db, d: &Delivery, resume: bool) -> Result<()> {
  verify(c,d,false)?;
  if unmanaged(c,&d.target_session_id)? {return Err(other("用户已退出托管"))}
  // A cold launch now carries the work letter, so it consumes the same
- // one-shot claim as a live submission, including the transcript frontier.
+ // one-shot claim as a live submission, without exposing any task data.
  let changed=c.execute("UPDATE dispatches SET delivery='sending',reason='',updated_at=?2,attempted_at=?2,
- resumed=?4,frontier=(SELECT coalesce(max(sequence),0) FROM session_messages WHERE session_id=target_session_id)
+ resumed=?4
  WHERE id=?1 AND (?4=0 OR resumed=0) AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=?3 AND x.active=1
  AND (x.delivery IN ('sending','uncertain') OR (x.delivery='queued' AND x.attempted_at IS NOT NULL)))",
  params![d.id,now(),d.target_session_id,resume])?;
@@ -546,7 +542,7 @@ pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     // A verified reply may arrive before a peer's acceptance receipt.
-    // Do not advance unaccepted deliveries, superseded rounds or manual holds.
+    // Do not advance unaccepted deliveries, superseded rounds or closed items.
     if matches!(
         kind,
         "dispatch_accepted" | "dispatch_progress" | "dispatch_feedback"
@@ -575,7 +571,7 @@ pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
 
 // Append the change and invalidate summaries in the same transaction.
 // Drop the RETURNING cursor before any nested write.
-pub(super) fn transitions(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<bool> {
+pub(crate) fn transitions(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<bool> {
     let mut stmt = c.prepare(sql)?;
     let ids = stmt
         .query_map(p, |r| r.get::<_, String>(0))?
@@ -598,7 +594,7 @@ pub(crate) fn finish(db: &Db, id: &str, state: &str, proof: &str) -> Result<()> 
     db.tx(|c|transitions(c,"UPDATE dispatches SET delivery=?2,proof=?3,updated_at=?4,
  reason=CASE ?2 WHEN 'uncertain' THEN '写入结果不明，需人工核实'
  WHEN 'failed' THEN CASE WHEN ?3 LIKE 'unsupported_target:%' THEN '请在原会话手动打开内嵌终端，核对后重新派发' ELSE '无法向原会话提交，请检查终端和目录' END
- WHEN 'revoked' THEN '发前复核未通过' WHEN 'queued' THEN '已提交，等待原生记录或原信回复' ELSE '' END,
+ WHEN 'revoked' THEN '发前复核未通过' WHEN 'queued' THEN '已提交，等待查收原信或回信' ELSE '' END,
  confirmed_at=CASE WHEN ?2='delivered' THEN ?4 END,
  active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END
  WHERE id=?1 AND active=1 AND (delivery='sending' OR (delivery='queued' AND attempted_at IS NULL AND ?2 IN ('failed','revoked'))) RETURNING id",
@@ -611,37 +607,21 @@ pub(crate) fn recover(db: &Db) -> Result<()> {
     Ok(())
 }
 
-// Do not infer receipt from process startup or an unrelated turn. Match the
-// complete native user input including this order's unique reply address.
+// A common wake signal proves nothing about which letter was received.
+// Only the addressed session can confirm a particular attempted order.
 pub(crate) fn confirm(db: &Db) -> Result<bool> {
     db.tx(|c| {
         let ts = now();
-        let confirmed = transitions(
-            c,
-            "UPDATE dispatches SET
-                delivery=CASE WHEN active=0 AND verified_stop='' THEN delivery ELSE 'delivered' END,
-                updated_at=?1,confirmed_at=?1,proof='原会话转录确认完整工作指令',
-                reason=CASE WHEN active=0 THEN reason ELSE '' END
-             WHERE attempted_at IS NOT NULL AND confirmed_at IS NULL AND delivery IN ('queued','uncertain')
-             AND EXISTS(SELECT 1 FROM session_messages m JOIN sessions s ON s.id=m.session_id
-                 WHERE m.session_id=dispatches.target_session_id AND m.sequence>dispatches.frontier
-                 AND m.role='user' AND s.agent_tool=dispatches.tool AND s.root_native_session_id=dispatches.native_id
-                 AND replace(replace(m.content,char(13)||char(10),char(10)),char(13),char(10))=(?2 || dispatches.message_id || ?3))
-             RETURNING id",
-            params![ts,PREFIX,SUFFIX],
-        )?;
-        // A queue receipt is not delivery evidence. Keep the original claim and
-        // allow late transcript/reply confirmation, never a second automatic send.
         let expired = transitions(
             c,
             "UPDATE dispatches SET delivery='uncertain',updated_at=?1,
-                reason='已提交但 2 分钟内未收到原生记录或回信，请检查原会话，禁止自动重发'
+                reason='已提交但 2 分钟内未收到查收确认或回信，请检查原会话，禁止自动重发'
              WHERE active=1 AND delivery='queued' AND attempted_at IS NOT NULL AND confirmed_at IS NULL
              AND NOT (proof='peer_waiting' AND EXISTS(SELECT 1 FROM task_peer_cache p WHERE dispatches.project_id LIKE 'peer:'||p.link||':%' AND unixepoch()-p.seen BETWEEN 0 AND 15))
              AND julianday(updated_at)<=julianday(?1,'-120 seconds') RETURNING id",
             [&ts],
         )?;
-        Ok(confirmed || expired)
+        Ok(expired)
     })
 }
 
@@ -685,7 +665,7 @@ fn attach(
     let at = now();
     let changed=c.execute("INSERT INTO dispatch_replies(message_id,dispatch_id,created_at,late)
  SELECT m.id,d.id,m.created_at,NOT (d.active=1 AND t.status='active' AND t.visibility='normal'
- AND t.lead_session_id IS d.sender_session_id AND i.status IN ('pending','active','blocked'))
+ AND t.lead_session_id IS d.sender_session_id AND i.status IN ('pending','active'))
  FROM dispatches d JOIN workstreams t ON t.id=d.task_id JOIN task_items i ON i.id=d.item_id
  JOIN mailbox_messages m ON m.id=?2 AND m.sender_session_id=?3 AND m.recipient_session_id=?4
  WHERE m.reply_to=?1 AND ((m.origin='local' AND m.peer_id IS NULL) OR
@@ -758,8 +738,7 @@ pub(crate) fn unmanaged(c: &Connection, session: &str) -> Result<bool> {
     )?)
 }
 
-// A native tool can read the UUID before the ingestion worker confirms
-// the transcript. Only the addressed, attempted, still-authorized round
+// Only the addressed, attempted, still-authorized round
 // can be opened early. Only an authenticated mailbox_read acknowledges it.
 pub(crate) fn actionable(c: &Connection, session: &str, message: &str) -> Result<bool> {
     let round=c.query_row(
@@ -814,7 +793,7 @@ pub(crate) fn eligible(db: &Db, d: &Delivery) -> Result<bool> {
 
 pub(crate) fn release_unwritten(db: &Db, id: &str) -> Result<()> {
     db.write().execute(
-        "UPDATE dispatches SET delivery='queued',resumed=0,attempted_at=NULL,frontier=NULL,
+        "UPDATE dispatches SET delivery='queued',resumed=0,attempted_at=NULL,
  reason='发送前状态改变，等待就绪',updated_at=?2 WHERE id=?1 AND delivery='sending' AND active=1",
         params![id, now()],
     )?;
@@ -915,7 +894,7 @@ pub(crate) mod tests {
         let d = next(&db).unwrap().unwrap();
         assert!(
             !d.instruction.contains(a["instruction"].as_str().unwrap())
-                && d.instruction.contains(&d.message_id)
+                && d.instruction == "【唤醒】"
         );
         assert_eq!(db.mailbox_list("x", "all", None, 10).unwrap().total, 0);
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
@@ -1021,12 +1000,14 @@ pub(crate) mod tests {
         assert!(create(&db, &a).is_err());
         db.write().execute("INSERT INTO session_messages(id,session_id,sequence,source_identity_hash,role,content)
  SELECT ?1,'x',coalesce(max(sequence),0)+1,?1,'user',?2 FROM session_messages",params![new_id(),d.instruction]).unwrap();
-        assert!(confirm(&db).unwrap());
+        assert!(!confirm(&db).unwrap());
+        assert_eq!(state(&db, &d.id).0, "uncertain");
+        assert!(automatic::acknowledge(&db, "x", &d.message_id).unwrap());
         assert_eq!(state(&db, &d.id).0, "delivered");
     }
 
     #[test]
-    fn dispatch_recovery_and_native_confirmation_never_repeat_or_mix_targets() {
+    fn dispatch_recovery_requires_the_addressed_session_not_a_wake_transcript() {
         let (dir, db, mut a) = fixture();
         create(&db, &a).unwrap();
         a["item_id"] = json!("j");
@@ -1053,11 +1034,12 @@ pub(crate) mod tests {
             ("x", "user", "unrelated"),
             ("x", "user", &d.instruction),
         ] {
-            let ok = session == "x" && role == "user" && input == d.instruction;
             db.write().execute("INSERT INTO session_messages(id,session_id,sequence,source_identity_hash,role,content)
  SELECT ?1,?2,coalesce(max(sequence),0)+1,?1,?3,?4 FROM session_messages",params![new_id(),session,role,input]).unwrap();
-            assert_eq!(confirm(&db).unwrap(), ok);
+            assert!(!confirm(&db).unwrap());
         }
+        assert!(!automatic::acknowledge(&db, "y", &d.message_id).unwrap());
+        assert!(automatic::acknowledge(&db, "x", &d.message_id).unwrap());
         assert_eq!(state(&db, &d.id).0, "delivered");
         assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
         assert!(db.mailbox_arrivals(0).unwrap().is_empty());

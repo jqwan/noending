@@ -146,7 +146,8 @@ impl Service {
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => {
                 require(access.active_session && access.own_project.is_some())
             }
-            SessionControl {
+            WakePull {}
+            | SessionControl {
                 command: ControlCommand::Schedule { .. },
             } => require(access.active_session),
             SessionControl {

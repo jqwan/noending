@@ -1,5 +1,7 @@
 # NoEnding CLI
 
+收到【唤醒】时，用 `ne wake pull --request-id ID` 领取当前已核验会话的事件。每批使用新编号，断线重试沿用原编号。遇到 `more:true` 再取下一批。工作指令仍需查阅原信并核验权限。
+
 CLI 通过同一 Home 的[后台服务](background.md)核验当前会话，按项目、智能体身份和当前任务的负责会话处理请求。帮助、接入状态和运行工具基础信息可直接查看。普通命令完成后退出，不自动扫描会话、技能或项目。`ne` 是短命令，`noending` 保留完整名称，子命令不使用缩写。输出为 JSON，日志不写入标准输出。
 
 会话也可以使用 `ne mcp serve [--home PATH]` 启动 stdio MCP 服务，直接调用同一业务能力。该服务保持连接期间运行，标准输出专供 MCP 协议；配置及工具见 [MCP 使用说明](mcp.md)。
@@ -69,7 +71,7 @@ macOS 上，Antigravity CLI 的新会话使用原生数据库及其索引。已�
 
 ## 查询
 
-`ne --help` 列出命令组，`ne task --help` 查一组，`ne task item review --help` 只看指定操作。目录登记、来源同步、摘要配置、会话与项目归档恢复、永久删除由用户在桌面操作。
+`ne --help` 列出命令组，`ne task --help` 查一组，`ne task review --help` 只看指定操作。目录登记、来源同步、摘要配置、会话与项目归档恢复、永久删除由用户在桌面操作。
 
 ```sh
 ne --help
@@ -220,7 +222,7 @@ ne mailbox wait [--timeout SECONDS] [--limit 50]
 
 - 已有内嵌终端时，沿用该终端的托管设置。
 - macOS 和 Windows 上，支持本地 App Server 的内嵌 Codex 会在原终端的隔离范围内启动专用服务。Windows 使用仅本机可达的独立端口，按终端认证并校验服务进程。外部 Codex CLI 使用默认共享服务时，NoEnding 会核对数据目录、写入锁、线程 ID、转录路径和空闲状态，再把自动提醒作为工具结果交给原会话。事件可见于当前轮次及转录，未要求跨压缩保留。没有确认回执时不会再补发一次文本。
-- ChatGPT 桌面应用或独立运行的 Codex 进程可能没有共享服务连接。此时仍通过 [Codex 的 `queue` 命令](https://learn.chatgpt.com/docs/developer-commands#codex-queue)向原会话发送 `【来信提醒】`，会留下一条用户输入。若无法核对原会话或缺少可用通道，保留未读，不会另开同一会话。
+- ChatGPT 桌面应用或独立运行的 Codex 进程可能没有共享服务连接。此时仍通过 [Codex 的 `queue` 命令](https://learn.chatgpt.com/docs/developer-commands#codex-queue)向原会话发送 `【唤醒】`，会留下一条用户输入。若无法核对原会话或缺少可用通道，保留未读，不会另开同一会话。
 - macOS 和 Windows 的内嵌 Pi 通过当前终端认证过的扩展唤醒，只在本轮向模型提示查信。会话转录中保留空的自定义事件标记。运行过程中，Codex、Claude Code、Pi 和 Antigravity 仍可通过各自的 Hook 或扩展获知来信。
 - 没有已加载的会话时，支持续接的工具可以恢复原会话并开启自动托管。支持事件的终端会等原会话就绪再投递，其余终端沿用原有输入方式。自动提醒只通知查信，正文由会话读取，不会自动标读。
 - 如果启动前需要确认目录，提醒会留在待处理队列。请在桌面端打开原会话并确认目录，托管终端可以接着处理原信，无需重新发信。
@@ -282,7 +284,7 @@ ne task summary <id>
 
 ## 任务与调度
 
-收到工作指令后，执行会话用完整 ID 读取并核验本轮原信才算接单。按范围执行，交付时以 `【送验】` 开头回复原信，简述改动、已验证和未验证项。受阻或需确认时直接说明，不加标记。需要资料时再查本项目关联任务。默认只参考文档，指令明确要求维护时才编辑。执行方无需更新进度或验收。普通项目会话也可以创建任务，自动负责并关联当前项目，可通过 project_ids 增加其他普通项目。
+收到工作指令后，执行会话用完整 ID 读取并核验本轮原信才算接单。按范围执行，交付时以 `【送验】` 开头回复原信，简述改动、已验证和未验证项。受阻时以 `【受阻】` 开头说明原因和需要的协助，普通反馈不加标记。需要资料时再查本项目关联任务。默认只参考文档，指令明确要求维护时才编辑。执行方无需更新进度或验收。普通项目会话也可以创建任务，自动负责并关联当前项目，可通过 project_ids 增加其他普通项目。
 
 ```sh
 ne mailbox read --message-id MESSAGE_ID
@@ -326,7 +328,14 @@ ne task close TASK_ID --file conclusion.json --request-id close-1
 
 上例第二项用 `exclude_session_ids` 排除开发会话。该字符串数组只接受目标工作区的会话 ID，互联须用同一设备的完整 `peer:<连接ID>:<会话ID>`。省略时按原规则分配，本轮重试仍排除所列会话。
 
-核对返回的逐项结果后先自办余项。收到送验回信，核对成果和证据，确认收尾后用最新回信 ID 验收，打回自动重派给原会话。收到异常通知或手头无事且久无反馈时，用 `ne task show TASK_ID` 核对本轮投递、接单与反馈。
+核对返回的逐项结果后先自办余项。收到送验回信，核对成果和证据，确认收尾后用本轮最新有效回信的 ID 验收，打回自动重派给原会话。收到异常通知或手头无事且久无反馈时，用 `ne task show TASK_ID` 核对本轮投递、接单与反馈。
+
+自办事项开工或重开用 `active`，完成时用当前事项的 `revision` 验收并记录结论。每次写入前用最新版本替换示例数字。取消时将更新命令的 `status` 设为 `cancelled` 并在 `text` 写明原因。
+
+```sh
+ne task item update TASK_ID --input '{"item_id":"SELF_ITEM_ID","revision":1,"status":"active"}' --request-id start-1
+ne task review TASK_ID --input '{"item_id":"SELF_ITEM_ID","revision":2,"approved":true,"text":"断线恢复后阅读位置保持不变"}' --request-id self-1
+```
 
 任务列表用 `--after` 续页，任务详情中的活动用 `--before` 读取更早内容。两者分别传上次查询的 `next_cursor`。
 

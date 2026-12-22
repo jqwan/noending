@@ -684,7 +684,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         "worktree",
     )
     .unwrap();
-    let order = crate::workspace::dispatch::prompt(&crate::storage::new_id());
+    let order = crate::workspace::dispatch::prompt();
     for (case, prompt) in [
         (
             "mail",

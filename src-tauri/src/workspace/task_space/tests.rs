@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::{home::NoEndingHome, task_items, workstream};
+use crate::workspace::{home::NoEndingHome, workstream};
 
 struct Space {
     _root: tempfile::TempDir,
@@ -39,16 +39,17 @@ impl Space {
         )
         .unwrap()
         .id;
-        let item = task_items::create(
+        let item = write(
             &db,
-            &task,
-            task_items::CreateItem {
-                title: "实现文档历史".into(),
-                description: None,
-            },
+            None,
+            "item_create",
+            &json!({"task_id":task,"title":"实现文档历史"}),
+            &new_id(),
         )
-        .unwrap()
-        .id;
+        .unwrap()["item_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         Self {
             _root: root,
             home,
@@ -389,41 +390,69 @@ fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
     }
 }
 #[test]
-fn exact_result_and_conclusion_are_required_for_delivery() {
+fn self_completion_and_cancellation_require_a_current_revision_and_public_conclusion() {
     let f = Space::new();
-    let (lead, _, task, a) = start(&f);
-    let w = |name: &str, mut args: Value| {
+    let (lead, peer, task, a) = start(&f);
+    let item = &a["item_id"];
+    let edit = |mut args: Value| {
         args["task_id"] = json!(task);
-        if name.starts_with("item_") {
-            args["item_id"] = a["item_id"].clone()
-        }
-        write(&f.db, Some(&lead), name, &args, &new_id())
+        args["item_id"] = item.clone();
+        write(&f.db, Some(&lead), "item_update", &args, &new_id())
     };
-    assert!(w("item_update", json!({"revision":1,"status":"completed"})).is_err());
-    let submit = |r, v| {
-        w(
-            "item_update",
-            json!({"revision":r,"status":"review","result_version":v,"evidence":"fixture@1"}),
+    let review = |actor, revision, approved, text| {
+        write(
+            &f.db,
+            actor,
+            "task_review",
+            &json!({"task_id":task,"item_id":item,"revision":revision,"approved":approved,"text":text}),
+            &new_id(),
         )
     };
-    let review = |r, v, ok| {
-        w(
-            "item_review",
-            json!({"revision":r,"result_version":v,"approved":ok,"text":"复核"}),
+    let get = || read(&f.db, Some(&lead), "task_get", &json!({"task_id":task})).unwrap();
+    let close = || {
+        write(
+            &f.db,
+            Some(&lead),
+            "task_close",
+            &json!({"task_id":task,"version":1,"conclusion":"已验收"}),
+            &new_id(),
         )
     };
-    let close = || w("task_close", json!({"version":1,"conclusion":"已验收"}));
-    submit(1, "A").unwrap();
+    for status in ["completed", "blocked", "review", "cancelled"] {
+        assert!(edit(json!({"revision":1,"status":status})).is_err());
+    }
+    for key in [
+        "progress",
+        "blocker",
+        "next_step",
+        "details",
+        "result_version",
+        "review",
+        "evidence",
+    ] {
+        assert!(edit(json!({"revision":1,(key):"obsolete"})).is_err());
+        assert!(get()["items"][0].get(key).is_none());
+    }
+    edit(json!({"revision":1,"status":"cancelled","text":"无需实施"})).unwrap();
+    assert_eq!(get()["items"][0]["conclusion"], "无需实施");
+    assert!(review(Some(&lead), 2, true, "绕过重开").is_err());
     assert!(close().is_err());
-    review(2, "A", false).unwrap();
-    submit(3, "B").unwrap();
-    assert!(review(4, "A", true).is_err());
-    assert!(review(2, "B", true).is_err());
-    review(4, "B", true).unwrap();
+    edit(json!({"revision":2,"status":"active"})).unwrap();
+    assert_eq!(get()["items"][0]["conclusion"], "");
+    assert!(review(Some(&peer), 3, true, "越权").is_err());
+    assert!(review(Some(&lead), 2, true, "过期").is_err());
+    assert!(review(Some(&lead), 3, false, "退回").is_err());
+    assert!(review(Some(&lead), 3, true, " ").is_err());
+    review(None, 3, true, "界面验收").unwrap();
+    assert_eq!(get()["items"][0]["conclusion"], "界面验收");
+    edit(json!({"revision":4,"status":"active"})).unwrap();
+    assert_eq!(get()["items"][0]["conclusion"], "");
+    review(Some(&lead), 5, true, "已核对").unwrap();
     close().unwrap();
-    let t = read(&f.db, Some(&lead), "task_get", &json!({"task_id":task})).unwrap();
+    let t = get();
     assert_eq!(t["status"], "completed");
     assert_eq!(t["counts"]["completed"], 1);
+    assert_eq!(t["items"][0]["conclusion"], "已核对");
 }
 
 #[test]
@@ -551,7 +580,7 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
     dispatch::finish(&f.db, &d.id, "delivered", "transcript").unwrap();
     f.db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'fail'); END;").unwrap();
     let reply =
-        f.db.mailbox_reply_local("technical", &d.message_id, "private-feedback")
+        f.db.mailbox_reply_local("technical", &d.message_id, "【受阻】private-feedback")
             .unwrap();
     let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
     assert_eq!(task(&lead)["reconcile_pending"][0]["message_id"], reply.id);
@@ -566,6 +595,7 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
         row["counts"].clone()
     };
     assert_eq!(desktop_counts()["reconciliation"], 1);
+    assert_eq!(desktop_counts()["blocked"], 0);
     assert_eq!(desktop_counts()["replies"], 0);
     assert!(task(&lead)["counts"].get("reconciliation").is_none());
     for who in [&*lead, &*peer, "technical"] {
@@ -596,6 +626,7 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
     let t = task(&lead);
     assert_eq!(t["reconcile_pending"], json!([]));
     assert_eq!(desktop_counts()["reconciliation"], 0);
+    assert_eq!(desktop_counts()["blocked"], 1);
     assert_eq!(desktop_counts()["replies"], 1);
     assert_eq!(t["dispatches"][0]["feedback"], "replied");
     assert_eq!(t["dispatches"][0]["replies"].as_array().unwrap().len(), 1);
@@ -715,15 +746,13 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(orders["assignments"][1]["error"].is_string());
     let d = dispatch::next(db).unwrap().unwrap();
     assert_eq!(d.message_id, orders["assignments"][0]["message_id"]);
-    assert!(d.instruction.contains(&d.message_id));
+    assert!(!d.instruction.contains(&d.message_id));
     assert!(!d.instruction.contains("重连"));
-    assert!(!d.instruction.contains("来信提醒"));
     assert!(db.mailbox_read("technical", &d.message_id).is_err());
     dispatch::claim(db, &d, false).unwrap();
     dispatch::finish(db, &d.id, "queued", "native").unwrap();
     phase("pending");
-    // The exact ID can arrive before the transcript. It must not make
-    // other queued work discoverable or trigger a second wake.
+    // The addressed worker must open the original to accept the item.
     assert!(db.mailbox_read("design", &d.message_id).is_err());
     assert_eq!(db.mailbox_unread("technical").unwrap(), 0);
     let letter =
@@ -756,16 +785,46 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let mut review = json!({"task_id":task,"item_id":item,"approved":false,"reply_id":reply.id,"text":"补测断网"});
     assert!(write(db, Some(&peer), "task_review", &review, &new_id()).is_err());
     phase("active");
+    let blocked = || {
+        let t = read(db, Some(&peer), "task_get", &json!({"task_id":task})).unwrap();
+        let row = t["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == *item)
+            .unwrap();
+        assert!(!t.to_string().contains("私有阻碍"));
+        assert_eq!(t["counts"]["replies"], 1);
+        assert_eq!(t["counts"]["blocked"], i64::from(row["blocked"] == true));
+        row["blocked"].clone()
+    };
+    assert_eq!(blocked(), false);
+    db.mailbox_reply_local("technical", &d.message_id, "【受阻】私有阻碍")
+        .unwrap();
+    phase("active");
+    assert_eq!(blocked(), true);
     let more = db
         .mailbox_reply_local("technical", &d.message_id, "【送验】私有成果，断网未测")
         .unwrap();
     let revision = phase("review");
+    assert_eq!(blocked(), false);
+    let self_review = json!({"task_id":task,"item_id":item,"revision":revision,"approved":true,"text":"禁止自办绕过派工"});
+    assert!(w("task_review", &self_review).is_err());
+    assert!(write(db, None, "task_review", &self_review, &new_id()).is_err());
     let public = projection::shared_conn(&db.read(), task.as_str().unwrap()).unwrap();
     assert_eq!(public["counts"]["review"], 1);
     assert!(!public.to_string().contains("私有成果"));
     assert!(w("item_review",&json!({"task_id":task,"item_id":item,"revision":revision,"result_version":"fake","approved":true,"text":"skip"})).is_err());
     assert!(w("task_review", &review).is_err());
     review["reply_id"] = json!(more.id);
+    assert!(write(db, None, "task_review", &review, &new_id()).is_err());
+    // A failed requeue must roll back both the verdict and the verified stop.
+    let mut too_long = review.clone();
+    too_long["text"] = "x".repeat(65537).into();
+    assert!(w("task_review", &too_long).is_err());
+    assert_eq!(phase("review"), revision);
+    let unchanged = projection::shared_conn(&db.read(), task.as_str().unwrap()).unwrap();
+    assert_eq!(unchanged["dispatches"], public["dispatches"]);
     let retry = new_id();
     let returned = write(db, Some(&lead), "task_review", &review, &retry).unwrap();
     assert_eq!(
@@ -773,6 +832,10 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         returned
     );
     assert_eq!(returned["assignment"]["round"], 2);
+    let view = || projection::shared_conn(&db.read(), task.as_str().unwrap()).unwrap();
+    assert_eq!(view()["dispatches"][0]["approved"], false);
+    assert_eq!(view()["dispatches"][0]["conclusion"], "补测断网");
+    assert_eq!(view()["dispatches"][1]["approved"], Value::Null);
     phase("active");
     let again = dispatch::next(db).unwrap().unwrap();
     assert_eq!(again.target_session_id, "technical");
@@ -803,11 +866,21 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     review["text"] = json!("已复测，符合要求");
     assert_eq!(w("task_review", &review).unwrap()["status"], "completed");
     phase("completed");
+    let shared = view();
+    assert_eq!(shared["dispatches"][0]["approved"], false);
+    assert_eq!(shared["dispatches"][1]["approved"], true);
+    assert_eq!(shared["dispatches"][1]["conclusion"], "已复测，符合要求");
+    assert_eq!(shared["counts"]["replies"], 0);
+    assert!(shared["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["conclusion"] == ""));
     assert!(w("task_review", &review).is_err());
     w(
         "task_review",
         &json!({"task_id":task,"item_id":other,"revision":1,"approved":true,
-        "result_version":"build-123","evidence":"检查桌面端","text":"通过"}),
+        "text":"通过"}),
     )
     .unwrap();
     w(

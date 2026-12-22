@@ -1,6 +1,7 @@
-type Progress = { completed: number; total: number };
-export default function TaskProgress({ counts, items }: { counts?: Progress; items?: {status:string}[] }) {
-  const total = counts?.total ?? items?.length ?? 0;
+import { progressTotal, type TaskCounts } from "../../taskLabels";
+
+export default function TaskProgress({ counts, items }: { counts?: TaskCounts; items?: {status:string}[] }) {
+  const total = counts ? progressTotal(counts) : items?.filter(i => i.status !== "cancelled").length ?? 0;
   const done = counts?.completed ?? items?.filter(i => i.status === "completed").length ?? 0;
   if (!total) return null;
   return <span className="task-completion" data-complete={done === total}>

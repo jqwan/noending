@@ -698,12 +698,8 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                         "description",
                         "revision",
                         "status",
-                        "progress",
-                        "blocker",
-                        "next_step",
-                        "result_version",
-                        "evidence",
-                        "review",
+                        "blocked",
+                        "conclusion",
                     ],
                 )
             })
@@ -728,6 +724,8 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                         "issue",
                         "delivery",
                         "feedback",
+                        "conclusion",
+                        "approved",
                         "active",
                         "stop_verified",
                         "created_at",
@@ -821,7 +819,7 @@ mod tests {
                 "id":"auto", "item_id":"item", "round":2, "target_session_id":"",
                 "delivery":"queued", "feedback":"none", "active":true, "stop_verified":false,
                 "created_at":at, "updated_at":at, "automatic":true, "attempt":2,
-                "accepted_at":null, "issue":"暂无可用会话"
+                "accepted_at":null, "issue":"暂无可用会话", "conclusion":"", "approved":null
             })
         );
 
@@ -893,19 +891,35 @@ mod tests {
         let result = save(json!({"task_id":task,"title":"说明","body":"初稿"}));
         let id = result["id"].as_str().unwrap();
         save(json!({"task_id":task,"id":id,"base_version":1,"title":"说明","body":"定稿"}));
-        db.write().execute("INSERT INTO task_items(id,task_id,title,status,blocker,next_step,created_at,updated_at)
-            VALUES('blocked',?1,'验证','blocked','硬件缺失','远程测试',?2,?2)",rusqlite::params![task,crate::storage::now()]).unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO task_items(id,task_id,title,status,description,created_at,updated_at)
+            VALUES('blocked',?1,'验证','active','远程测试',?2,?2)",
+                rusqlite::params![task, crate::storage::now()],
+            )
+            .unwrap();
         db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
             project_id,task_version,native_id,tool,path_id,instruction,message_id,proof,created_at,updated_at)
             VALUES('dispatch',?1,'blocked',1,'local','sender','target','p',1,'native','codex','path','私密工作指令','private-mail','内部投递证明',?2,?2)",
             rusqlite::params![task,crate::storage::now()]).unwrap();
+        db.write().execute_batch(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+             VALUES('sender','codex','native','test','test');
+             INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at)
+             VALUES('00000000-0000-4000-8000-000000000001','sender','【受阻】硬件缺失','now');
+             INSERT INTO dispatch_replies SELECT id,'dispatch',created_at,0 FROM mailbox_messages WHERE recipient_session_id='sender';
+             UPDATE dispatches SET delivery='delivered',feedback='replied' WHERE id='dispatch';"
+        ).unwrap();
         let summary = task_detail(&db, &task, None).unwrap();
         assert_eq!(summary["project_ids"], json!(["p"]));
         assert_eq!(tasks(&db, Some("p")).unwrap()[0]["id"], task);
         assert_eq!(tasks(&db, Some("q")).unwrap(), json!([]));
         assert_eq!(summary["counts"]["blocked"], 1);
-        assert_eq!(summary["items"][0]["next_step"], "远程测试");
-        assert_eq!(summary["dispatches"][0]["delivery"], "queued");
+        assert_eq!(summary["items"][0]["description"], "远程测试");
+        assert_eq!(summary["items"][0]["blocked"], true);
+        assert_eq!(summary["items"][0]["status"], "active");
+        assert!(!summary.to_string().contains("硬件缺失"));
+        assert_eq!(summary["dispatches"][0]["delivery"], "delivered");
         assert_eq!(summary["dispatches"][0]["stop_verified"], false);
         assert!(summary["dispatches"][0].get("verified_stop").is_none());
         let list = tasks(&db, None).unwrap();

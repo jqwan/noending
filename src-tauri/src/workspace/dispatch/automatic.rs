@@ -167,7 +167,7 @@ impl Order {
             return Err(denied());
         }
         let n=c.execute("UPDATE dispatches SET target_session_id=?2,tool=?3,native_id=?4,path_id=?5,updated_at=?6,reason='',
- delivery='queued',frontier=CASE WHEN ?7 IS NULL THEN NULL ELSE 0 END
+ delivery='queued'
  WHERE id=?1 AND active=1 AND target_session_id='' AND message_id=?8
  AND ((?7 IS NULL AND attempted_at IS NULL AND delivery='queued') OR
  (?7 IS NOT NULL AND delivery='sending' AND tool=?3 AND path_id=?5 AND (SELECT launch_terminal FROM dispatch_control WHERE dispatch_id=?1)=?7))
@@ -399,7 +399,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         app.state(),
         tool.into(),
         Some(path.canonical_path.clone()),
-        Some(prompt(&o.mid)),
+        Some(prompt()),
         None,
         false,
     );
@@ -414,7 +414,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         }
         Err(_) => {
             // No terminal identity was bound. Even if an orphan process saw
-            // the opaque ID it has no recipient row and cannot claim work.
+            // the wake signal it has no recipient row and cannot claim work.
             db.tx(|c| reject(c, &o.id, "新建会话失败，未绑定接收方", true))?;
 
             Ok(())
@@ -443,7 +443,7 @@ fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
         if !to.is_empty() {
             c.execute("DELETE FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND id IN(SELECT message_id FROM dispatch_originals)",params![mid,to])?;
         }
-        c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,frontier=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
+        c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
         c.execute("UPDATE dispatch_control SET attempt=2,issue='',observed_terminal=NULL,launch_terminal=NULL WHERE dispatch_id=?",[id])?;
         record(c, id, "dispatch_retry")
     } else {

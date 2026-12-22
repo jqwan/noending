@@ -10,6 +10,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct CreateItem {
+    title: String,
+    description: Option<String>,
+}
+
 pub(crate) struct Operation {
     pub name: &'static str,
     pub description: &'static str,
@@ -59,9 +67,9 @@ operations! {
     };
     "task_projects","Discover online personal projects. Select the intended workspace and matching_project_ids; include the returned project id in project_ids before dispatch.",false,true,TaskProjects {};
     "task_targets","For an explicit session choice, list candidate IDs in a linked local or personal project. For random assignment, pass project_id directly to task_assign. Only local projects include launch paths. Active task lead only. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:String,after:Option<u64>,limit:Option<u32>};
-    "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
+    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. The latest valid reply can yield status review (【送验】) or blocked=true (【受阻】). Check each round's approved and conclusion. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
-        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<crate::workspace::task_items::CreateItem>>,
+        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,
         owner_agent_id:Option<String>,lead_session_id:Option<String>
     };
     "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. To reconcile one original letter, send only task_id, version and reconcile_message_id (full UUID from task_get.reconcile_pending). Use task_close for delivery.",true,true,TaskUpdate {
@@ -78,13 +86,9 @@ operations! {
     "item_create","Create a separately reviewable item on a task you lead.",true,true,ItemCreate {
         task_id:String,title:String,description:Option<String>
     };
-    "item_update","Update progress or submit for review at the current revision. Include result_version and evidence for review.",true,true,ItemUpdate {
+    "item_update","Edit title or description at the current revision. Use active to start or reopen, or cancelled with a reason in text. Use task_review to complete an item.",true,true,ItemUpdate {
         task_id:String,item_id:String,revision:i64,title:Option<String>,description:Option<String>,
-        progress:Option<String>,blocker:Option<String>,next_step:Option<String>,status:Option<String>,
-        result_version:Option<String>,evidence:Option<String>,text:Option<String>
-    };
-    "item_review","Accept or return only the exact submitted result version. Explain the decision.",true,true,ItemReview {
-        task_id:String,item_id:String,revision:i64,result_version:String,approved:bool,text:String
+        status:Option<ItemStatus>,text:Option<String>
     };
     "document_list","List shared task documents. Continue with the same snapshot and next offset.",false,false,DocumentList {
         task_id:String,search:Option<String>,item_id:Option<String>,limit:Option<u32>,offset:Option<u32>,snapshot:Option<u64>
@@ -101,12 +105,19 @@ operations! {
     "task_assign","As lead, pass item_id with a linked project_id for random assignment (optional tool and exclude_session_ids) or session_id for an exact target. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_review","Confirm the latest reply ends the round, then approve or return it to the original session with public feedback. For self-completed work provide revision, result_version and evidence.",true,true,TaskReview {
-        task_id:String,item_id:String,reply_id:Option<String>,approved:bool,text:String,revision:Option<i64>,result_version:Option<String>,evidence:Option<String>
+    "task_review","After confirming work has stopped, use the latest reply_id to approve or return the round to the original session. For your own work use revision and approved=true without reply_id. Put the public conclusion or rework instructions in text.",true,true,TaskReview {
+        task_id:String,item_id:String,reply_id:Option<String>,revision:Option<i64>,approved:bool,text:String
     };
     "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
     };
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ItemStatus {
+    Active,
+    Cancelled,
 }
 
 #[derive(Deserialize, JsonSchema)]

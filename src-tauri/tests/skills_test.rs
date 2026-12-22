@@ -1763,7 +1763,7 @@ fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_s
     let entry = fs::read_to_string(entry).unwrap();
     let task = fs::read_to_string(directory.join("references/task.md")).unwrap();
     let mailbox = fs::read_to_string(directory.join("references/mailbox.md")).unwrap();
-    assert!(task.contains("task_assign") && task.contains("item_review"));
+    assert!(task.contains("task_assign") && task.contains("task_review"));
     let sample = mailbox
         .split_once("```json")
         .unwrap()

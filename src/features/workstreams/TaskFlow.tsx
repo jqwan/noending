@@ -12,14 +12,14 @@ import { ReadFailure } from "../../components/ActionDialog";
 import CustomSelect from "../../components/CustomSelect";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
-import { peerAddress, deliveries, feedback, dispatchStatus, itemRows, requiresCheck, itemStatus } from "../../taskLabels";
-import { unresolved, options, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
+import { peerAddress, deliveries, feedback, dispatchStatus, itemRows, filterItems, requiresCheck } from "../../taskLabels";
+import { unresolved, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
 import { TaskStats } from "./WorkstreamCard";
 
 type Navigate = (r: Route) => void;
 const verbs:Record<string,string> = {task_reviewed:"确认已查阅",task_create:"创建任务",task_update:"更新任务",task_close:"交付任务",task_transfer:"变更负责会话",
-  item_create:"创建事项",item_update:"更新事项",item_review:"验收事项",document_save:"保存文档",document_restore:"恢复文档",
+  item_create:"创建事项",item_update:"更新事项",task_review:"验收事项",document_save:"保存文档",document_restore:"恢复文档",
   dispatch_create:"创建调度",dispatch_cancel:"结束调度",mailbox_reply:"原信回复",
   dispatch_accepted:"执行会话接单",dispatch_progress:"同步派工进展",
   dispatch_delivery:"记录投递状态",dispatch_feedback:"关联调度回信"};
@@ -42,7 +42,7 @@ function ActivityRow({ event, task }: { event: Activity; task: Overview }) {
       <time>{taskDate(event.created_at)}</time>
     </div>
     <small className="flow-wrap">{source}</small>
-    <div className="flow-wrap">{[data.title,data.progress,data.result_version,data.evidence,data.text].filter(Boolean).join("\n")}</div>
+    <div className="flow-wrap">{[data.title, data.approved == null ? "" : data.approved ? "通过" : "退回", data.text].filter(Boolean).join("\n")}</div>
   </li>;
 }
 
@@ -72,8 +72,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const panel = useDetailPanel()!;
   const [selected, setSelected] = useViewState<FocusTarget>("task.selection." + task.id, {});
   const [tab, setTab] = useViewState<"item" | "info">("task.tab." + task.id, "item");
-  const [filter,setFilter] = useViewState("task.filter." + task.id, "all");
-  const [onlyAttention, setOnlyAttention] = useViewState("task.attention." + task.id, false);
+  const [filter,setFilter] = useViewState("task.items.filter." + task.id, "all");
   const [intent,setIntent] = useState<Intent>();
   const [history,setHistory] = useState(false);
   const focus = useRef<FocusTarget>();
@@ -83,7 +82,8 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     lastPage.current = Boolean(documents);
   }, [panel, documents]);
   const rows = itemRows(task.items, task.dispatches, task.reconcile_pending);
-  const current = rows.find(row => row.item.id === selected.itemId) ?? rows[0];
+  const {shown, filters} = filterItems(rows, filter, true);
+  const current = shown.find(row => row.item.id === selected.itemId) ?? shown[0];
   useLayoutEffect(() => {
     if (current && current.item.id !== selected.itemId && !focus.current) {
       setSelected({itemId: current.item.id});
@@ -95,16 +95,10 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const canClose = executing && !task.reconcile_pending?.length && task.items.some(i=>i.status==="completed") &&
     task.items.every(i=>i.status==="completed" || i.status==="cancelled") && !task.dispatches.some(unresolved);
   const checks = task.dispatches.filter(requiresCheck);
-  const filtered = rows.filter(({item, active, replied}) => filter === "all" || filter === item.status ||
-    (filter === "replied" && replied) ||
-    (filter === "waiting" && active?.feedback === "none" && !requiresCheck(active)));
-  const attention = filtered.filter(row => row.flags.length);
-  const visible = onlyAttention ? attention : filtered;
   const select = (itemId: string, dispatchId?: string) => {
     // An explicit link to an old round takes precedence over a remembered filter.
-    if (!visible.some(row => row.item.id === itemId)) {
-      setOnlyAttention(false);
-      setFilter("all");
+    if (!shown.some(row => row.item.id === itemId)) {
+      setFilter(rows.find(row => row.item.id === itemId)?.item.status === "cancelled" ? "cancelled" : "all");
     }
     const target = {itemId, dispatchId};
     focus.current = target;
@@ -162,11 +156,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
                 onClick={() => navigate({view:"session",sessionId:task.lead_session_id!})}>负责会话 <Icon name="chevronRight"/></button>}
             </div>
             <TaskProgress counts={task.counts} items={task.items} />
-            {task.conclusion ? <div className="flow-result flow-wrap">交付结论 · {task.conclusion}</div> :
-              (task.progress || task.next_step) && <dl className="task-updates">
-                {task.progress && <><dt>最近进展</dt><dd className="flow-wrap">{task.progress}</dd></>}
-                {task.next_step && <><dt>下一步</dt><dd className="flow-wrap">{task.next_step}</dd></>}
-              </dl>}
+            {task.conclusion && <div className="flow-result flow-wrap">交付结论 · {task.conclusion}</div>}
             {task.transfer_agent_id && <span className="flow-wrap">待接收移交 · {task.transfer_agent_id}</span>}
             <ReconcileQueue task={task} open={d => select(d.item_id, d.id)} />
             {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
@@ -179,34 +169,26 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
             {canClose && <button className="btn small primary" onClick={()=>setIntent({type:"close",task})}>交付任务</button>}
           </div>
         </DetailSection>
-        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{task.items.length}）</>}
+        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{shown.length}）</>}
           actions={manage && ["active","draft"].includes(task.status) && <button className="btn small" onClick={()=>setIntent({type:"create",task})}>
             <Icon name="plus" />新建事项</button>}>
           <div className="flow-filters">
-            <div className="settings-seg" role="group" aria-label="事项范围">
-              <button aria-pressed={!onlyAttention} className={!onlyAttention ? "on" : ""}
-                onClick={() => setOnlyAttention(false)}>全部</button>
-              <button aria-pressed={onlyAttention} className={onlyAttention ? "on" : ""}
-                onClick={() => setOnlyAttention(true)}>需关注 {attention.length}</button>
-            </div>
             <CustomSelect ariaLabel="筛选事项" value={filter} onChange={setFilter}
-              options={[{value:"all",label:"全部状态"},...options(itemStatus),
-                {value:"waiting",label:"等待反馈"},{value:"replied",label:"待处理回信"}]}/>
+              options={filters.map(({value,label,count}) => ({value, label:label + " " + count}))}/>
           </div>
-          {!visible.length && <p className="detail-empty">{!rows.length ? "暂无事项" : "没有符合条件的事项"}</p>}
-          <DetailList label="任务事项列表">{visible.map(({item:i, flags, active, check, unlinked}) => {
-            const state = flags[0] ?? itemStatus[i.status];
+          {!shown.length && <p className="detail-empty">{!rows.length ? "暂无事项" : "没有符合条件的事项"}</p>}
+          <DetailList label="任务事项列表">{shown.map(({item:i, states, history, active, check, unlinked}) => {
             const hint = check ? "请先核实原会话" : unlinked ? "回信尚未关联到原轮次" :
-              i.blocker || i.next_step || i.progress || (active && dispatchStatus(active)) || i.result_version || i.description;
+              (active && dispatchStatus(active)) || i.conclusion || (i.status === "completed" && history[0]?.conclusion) || i.description;
             return <DetailListRow key={i.id} title={i.title} description={hint}
               icon={<span className="task-item-mark" data-status={i.status}>
                 {i.status === "completed" && <Icon name="check" />}
                 {i.status === "cancelled" && <Icon name="minus" />}
-                {i.status === "blocked" && <Icon name="pause" />}
                 {i.status === "review" && <Icon name="clock" />}
               </span>}
               selected={panel.open && showing && current.item.id===i.id}
-              meta={<span className="task-state" data-state={state}>{state}</span>}
+              meta={<span className="flow-meta">{states.map(state =>
+                <span key={state} className="task-state" data-state={state}>{state}</span>)}</span>}
               onOpen={() => select(i.id, (check ?? unlinked)?.id)} />;
           })}</DetailList>
         </DetailSection>

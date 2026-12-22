@@ -49,7 +49,6 @@ pub mod project;
 pub mod resolver;
 pub mod session;
 pub(crate) mod task_flow;
-pub mod task_items;
 pub(crate) mod task_space;
 pub(crate) mod vault;
 pub mod wiring;

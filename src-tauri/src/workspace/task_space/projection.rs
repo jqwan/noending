@@ -8,29 +8,41 @@ pub struct Card {
     due_at: Option<String>,
     counts: Value,
 }
-// A reply awaiting the lead's verdict is still attached to the live
-// dispatch. Keep its body private and leave manual, versioned reviews alone.
-// Use the same latest non-late reply as assignments::review, even after repair.
-const ITEM_STATUS: &str = "CASE WHEN i.status='active' AND EXISTS (
-    SELECT 1 FROM dispatches d WHERE d.item_id=i.id AND d.active=1 AND d.feedback='replied'
-    AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
-    AND (SELECT trim(m.body) GLOB '【送验】?*' FROM dispatch_replies r
-         JOIN mailbox_messages m ON m.id=r.message_id
-         WHERE r.dispatch_id=d.id AND r.late=0 ORDER BY m.seq DESC LIMIT 1)
-) THEN 'review' ELSE i.status END";
-
-pub(crate) fn card(c: &Connection, id: &str) -> Result<(Card, Option<String>)> {
+fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
     let mut counts = json!({"total":0,"pending":0,"active":0,"blocked":0,"review":0,"completed":0,"cancelled":0});
     let mut total = 0;
+    let mut blocked = 0;
     let mut st = c.prepare(&format!(
-        "SELECT {ITEM_STATUS},count(*) FROM task_items i WHERE task_id=? GROUP BY 1"
+        "SELECT status,count(*),sum(blocked) FROM {} WHERE task_id=? GROUP BY status",
+        task_flow::ITEMS
     ))?;
-    for row in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        let (k, n) = row?;
-        counts[k] = n.into();
+    let mut rows = st.query([id])?;
+    while let Some(row) = rows.next()? {
+        let status: String = row.get(0)?;
+        let n: i64 = row.get(1)?;
+        counts[status] = n.into();
         total += n;
+        blocked += row.get::<_, i64>(2)?;
     }
     counts["total"] = total.into();
+    counts["blocked"] = blocked.into();
+    let (pending, checks, replies): (i64, i64, i64) = c.query_row(
+        "SELECT count(*),
+                count(*) FILTER (WHERE verified_stop='' AND
+                    (delivery='uncertain' OR (delivery='delivered' AND active=0))),
+                count(*) FILTER (WHERE active=1 AND feedback='replied')
+         FROM dispatches WHERE task_id=? AND
+            (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    counts["checks"] = checks.into();
+    counts["replies"] = replies.into();
+    Ok((counts, pending))
+}
+
+pub(crate) fn card(c: &Connection, id: &str) -> Result<(Card, Option<String>)> {
+    let (counts, _) = counts(c, id)?;
     Ok(c.query_row("SELECT status,priority,due_at,(SELECT max(created_at) FROM task_activities WHERE task_id=?1 AND kind!='task_create') FROM workstreams WHERE id=?1",[id],|r|Ok((Card{status:r.get(0)?,priority:r.get(1)?,due_at:r.get(2)?,counts},r.get(3)?)))?)
 }
 // Only explicit projections may cross this boundary. Never serialize a table wholesale.
@@ -45,7 +57,14 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
             row[*k] = match r.get_ref(i)? {
                 Null => Value::Null,
                 Text(_) => Value::String(r.get(i)?),
-                Integer(n) if matches!(*k, "active" | "late" | "stop_verified") => json!(n != 0),
+                Integer(n)
+                    if matches!(
+                        *k,
+                        "active" | "late" | "stop_verified" | "blocked" | "approved" | "automatic"
+                    ) =>
+                {
+                    json!(n != 0)
+                }
                 Integer(n) => json!(n),
                 _ => return Err(invalid()),
             };
@@ -70,20 +89,9 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
                 .is_some_and(|due| due < chrono::Utc::now())
     );
     // The board needs actionable rounds separately from normal in-flight work.
-    let (pending, checks, replies): (i64, i64, i64) = c.query_row(
-        "SELECT count(*),
-                count(*) FILTER (WHERE verified_stop='' AND
-                    (delivery='uncertain' OR (delivery='delivered' AND active=0))),
-                count(*) FILTER (WHERE active=1 AND feedback='replied')
-         FROM dispatches WHERE task_id=? AND
-            (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let (counts, pending) = counts(c, id)?;
     t["pending_count"] = pending.into();
-    t["counts"] = card(c, id)?.0.counts;
-    t["counts"]["checks"] = checks.into();
-    t["counts"]["replies"] = replies.into();
+    t["counts"] = counts;
     let lead = t["lead_session_id"].as_str().map(str::to_owned);
     t["needs_takeover"] = json!(match lead.as_deref() {
         Some(s) => !valid_lead(c, id, t["owner_agent_id"].as_str(), s)?,
@@ -92,9 +100,6 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     if let Some(lead) = lead.filter(|_| t["owner_agent_id"].is_null()) {
         // Avoid copying a session title or a prompt into a shared task.
         t["owner_name"] = format!("项目会话 · {}", lead.chars().take(8).collect::<String>()).into();
-    }
-    for key in ["progress", "blocker", "next_step"] {
-        t[key]=c.query_row(&format!("SELECT {key} FROM task_items WHERE task_id=? AND {key}!='' ORDER BY updated_at DESC,id LIMIT 1"),[id],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default().into();
     }
     Ok(t)
 }
@@ -108,7 +113,7 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
         c,
         &format!(
             "SELECT d.id,d.task_id,d.item_id,d.round,d.sender_session_id,d.target_session_id,
-                    d.project_id,d.task_version,d.delivery,d.feedback,d.active,
+                    d.project_id,d.task_version,d.delivery,d.feedback,d.active,d.conclusion,d.approved,
                     d.verified_stop!='' AS stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
                     coalesce(dc.automatic,0) AS automatic,coalesce(dc.attempt,1) AS attempt,
                     dc.accepted_at,coalesce(dc.issue,'') AS issue{private}
@@ -118,7 +123,6 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
         params![id, only],
     )?;
     for d in &mut rounds {
-        d["automatic"] = json!(d["automatic"] == 1);
         // Never forward free-form diagnostics or a private delivery reason as an issue.
         if !matches!(
             d["issue"].as_str(),
@@ -158,10 +162,9 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
     t["items"] = Value::Array(rows(
         c,
         &format!(
-        "SELECT id,task_id,title,description,{ITEM_STATUS} AS status,progress,blocker,next_step,
-         revision,coalesce(result_version,'') result_version,evidence,coalesce(review,'') review,
-         created_at,updated_at FROM task_items i WHERE task_id=? ORDER BY created_at,id"
-    ),
+            "SELECT id,task_id,title,description,status,blocked,conclusion,revision,created_at,updated_at
+             FROM {} WHERE task_id=? ORDER BY created_at,id", task_flow::ITEMS
+        ),
         [id],
     )?);
     t["dispatches"] = Value::Array(rounds(c, id, None, user)?);

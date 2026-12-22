@@ -357,21 +357,63 @@ mod tests {
         }
     }
 
+    fn resolve(name: &str, args: Value, scope: Scope) -> CliResult<Resolution> {
+        let specs = entries();
+        let (cmd, id) = specs
+            .iter()
+            .find(|s| s.tool.name == name)
+            .unwrap()
+            .command(args)?;
+        let Command::Mcp { request } = serde_json::from_slice(&serde_json::to_vec(&cmd)?)? else {
+            panic!()
+        };
+        request.resolve_scoped(id.as_deref(), scope)
+    }
+
+    #[test]
+    fn wake_pull_accepts_only_empty_arguments_and_an_outer_write_id() {
+        let scope = Scope::default();
+        let target = json!({"name":"wake_pull"});
+        let Resolution::Catalog(wake) = resolve("workspace_tools", target, scope).unwrap() else {
+            panic!()
+        };
+        assert_eq!(wake["tool"]["via"], "workspace_write");
+        let schema = &wake["tool"]["arguments_schema"];
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"], json!({}));
+
+        let pull = json!({"name":"wake_pull","arguments":{}});
+        for via in ["workspace_read", "workspace_write"] {
+            assert_eq!(
+                resolve(via, pull.clone(), scope).err().unwrap().code,
+                "invalid_arguments"
+            );
+        }
+        let write = |args| {
+            resolve(
+                "workspace_write",
+                json!({
+                    "name":"wake_pull","arguments":args,"request_id":"pull-1"
+                }),
+                scope,
+            )
+        };
+        for invalid in [
+            json!({"session":"other"}),
+            json!({"limit":1}),
+            json!({"request_id":"nested"}),
+        ] {
+            assert_eq!(write(invalid).err().unwrap().code, "invalid_arguments");
+        }
+        let Resolution::Operation(command) = write(json!({})).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(command, Command::WakePull {}));
+        assert!(command.is_write() && command.available_to_external_session());
+    }
+
     #[test]
     fn scope_filters_catalog_schema_and_invocation_on_each_call() {
-        let resolve = |name: &str, args: Value, scope| -> CliResult<Resolution> {
-            let specs = entries();
-            let (cmd, id) = specs
-                .iter()
-                .find(|s| s.tool.name == name)
-                .unwrap()
-                .command(args)?;
-            let Command::Mcp { request } = serde_json::from_slice(&serde_json::to_vec(&cmd)?)?
-            else {
-                panic!()
-            };
-            request.resolve_scoped(id.as_deref(), scope)
-        };
         let ordinary = Scope {
             can_lead: true,
             tasks: true,
@@ -403,6 +445,7 @@ mod tests {
                 ("task_assign", scope.manages),
                 ("session_start", scope.agent || scope.manages),
                 ("mailbox_reply", true),
+                ("wake_pull", true),
             ] {
                 assert_eq!(
                     index["tools"]

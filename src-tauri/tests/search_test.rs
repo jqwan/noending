@@ -1036,20 +1036,33 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
 }
 
 #[test]
-fn task_board_search_matches_shared_progress_within_the_candidate_set() {
+fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
     use noending::search::objects::{matching_ids, ObjectKind};
-    let db = open_db("shared-progress");
+    let db = open_db("shared-conclusions");
     for id in ["visible", "excluded"] {
         db.upsert_workstream(&support::workstream(id.into(), "Build"))
             .unwrap();
         db.write()
             .execute(
-                "INSERT INTO task_items(id, task_id, title, blocker, created_at, updated_at)
+                "INSERT INTO task_items(id, task_id, title, conclusion, created_at, updated_at)
             VALUES(?1,?1,'compile','待补跨平台验收',?2,?2)",
                 rusqlite::params![id, noending::storage::now()],
             )
             .unwrap();
     }
-    let ids = matching_ids(&db, ObjectKind::Workstream, "跨平台", &["visible".into()]).unwrap();
-    assert_eq!(ids, ["visible"]);
+    db.write()
+        .execute(
+            "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
+          target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,
+          conclusion,approved,active,created_at,updated_at)
+         VALUES('d','visible','visible',1,'local','s','x','p',1,'n','codex','p','私有指令','m',
+          '回归通过',1,0,'t','t')",
+            [],
+        )
+        .unwrap();
+    let search =
+        |query| matching_ids(&db, ObjectKind::Workstream, query, &["visible".into()]).unwrap();
+    assert_eq!(search("跨平台"), ["visible"]);
+    assert_eq!(search("回归通过"), ["visible"]);
+    assert!(search("私有指令").is_empty());
 }

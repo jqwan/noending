@@ -57,8 +57,6 @@ pub(crate) struct MailboxHeader {
     dispatch_answered: bool,
 }
 
-// Format 1 retains the retired notification column with its default. All
-// deliveries use the terminal’s management state, so mailbox reads omit it.
 const MESSAGE_COLUMNS: &str =
     "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,origin,peer_id,remote_id,dispatch_answered";
 
@@ -75,7 +73,7 @@ const INBOX: &str = "(SELECT m.*, (m.dispatch_id IS NOT NULL AND EXISTS (
 // Reopening a session and processing new arrivals must use the same filter.
 // Replies are normal arrivals even though they have a dispatch_id.
 const REMINDABLE: &str = "NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id)
-    AND NOT EXISTS(SELECT 1 FROM dispatch_silent_mail WHERE message_id=m.id)";
+    AND m.wake_seen=0";
 const UNREAD: &str = "read_at IS NULL AND NOT dispatch_answered";
 
 struct Projection<T> {
@@ -805,7 +803,7 @@ impl Db {
             return Err(other("消息已变化，请重新读取"));
         }
         if old.read_at.is_some() != read {
-            tx.execute("UPDATE mailbox_messages SET read_at=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,read.then(now)])?;
+            tx.execute("UPDATE mailbox_messages SET read_at=?3,wake_seen=CASE WHEN ?3 IS NULL THEN 0 ELSE wake_seen END,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,read.then(now)])?;
         }
         let result = message(&tx, session, id)?;
         tx.commit()?;
@@ -837,7 +835,7 @@ impl Db {
         if old.revision != revision || old.read_at.is_some() {
             return Err(other("消息已变化或已读，请刷新"));
         }
-        tx.execute("UPDATE mailbox_messages SET body=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,body])?;
+        tx.execute("UPDATE mailbox_messages SET body=?3,wake_seen=0,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,body])?;
         let result = message(&tx, session, id)?;
         tx.commit()?;
         Ok(result)
@@ -907,7 +905,7 @@ mod tests {
                 insert_message(tx, id, "a", None, "body")?;
             }
             tx.execute(
-                "INSERT INTO dispatch_silent_mail VALUES(?),(?)",
+                "UPDATE mailbox_messages SET wake_seen=1 WHERE id IN (?,?)",
                 params![silent1, silent2],
             )?;
             insert_message(tx, &foreign, "b", None, "body")

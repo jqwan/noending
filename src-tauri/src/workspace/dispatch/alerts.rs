@@ -33,7 +33,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
          WHERE w.status='active' AND w.visibility='normal' AND d.task_id!=''
-           AND i.status IN ('pending','active','blocked')
+           AND i.status IN ('pending','active')
            AND d.feedback='none' AND d.verified_stop='' AND d.delivery!='revoked'
            AND (d.active=1 OR d.delivery='failed')
            AND (d.delivery IN ('failed','uncertain') OR overdue OR trim(k.issue)!='')

@@ -260,9 +260,6 @@ export interface Workstream {
   due_at?: string | null;
   status?: import("./features/workstreams/taskSpace").TaskStatus;
   pending_count?: number;
-  progress?: string;
-  blocker?: string;
-  next_step?: string;
   conclusion?: string;
   needs_takeover?: boolean;
   id: string;
@@ -274,7 +271,7 @@ export interface Workstream {
 }
 
 export interface WorkstreamCardData extends Workstream {
-  counts?: {total: number; completed: number; blocked: number; review: number} & import("./taskLabels").AttentionCounts;
+  counts?: import("./taskLabels").TaskCounts;
   projects: WorkstreamProject[];
   last_activity_at: string | null;
 }

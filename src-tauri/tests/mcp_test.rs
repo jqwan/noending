@@ -578,6 +578,8 @@ impl Client {
             | "task_create"
             | "task_update"
             | "item_create"
+            | "item_update"
+            | "task_review"
             | "task_assign"
             | "task_stop"
             | "document_save" => "workspace_write",
@@ -2007,6 +2009,93 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
 }
 
 #[test]
+fn task_item_contract_separates_updates_from_review_and_rejects_retired_fields() {
+    let f = Fixture::new();
+    let _host = f.manager();
+    let mut lead = f.start_as("manager");
+    let created = lead.ok(
+        "task_create",
+        json!({"title":"Check","description":"","items":[{"title":"Verify"}]}),
+    );
+    let task = &created["task_id"];
+    let item = &created["items"][0];
+    let id = &item["item_id"];
+    let revision = &item["revision"];
+    assert_eq!(
+        lead.call("workspace_tools", json!({"name":"item_review"}))["error"]["code"],
+        "tool_unavailable"
+    );
+    for (name, fields) in [
+        (
+            "item_update",
+            "description item_id revision status task_id text title",
+        ),
+        (
+            "task_review",
+            "approved item_id reply_id revision task_id text",
+        ),
+    ] {
+        let spec = lead.ok("workspace_tools", json!({"name":name}));
+        let mut keys: Vec<_> = spec["tool"]["arguments_schema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys.join(" "), fields, "{name}");
+    }
+    for status in ["pending", "review", "blocked", "completed"] {
+        let args = json!({"task_id":task,"item_id":id,"revision":revision,"status":status});
+        assert_eq!(
+            lead.call("item_update", args)["error"]["code"],
+            "invalid_arguments"
+        );
+    }
+    let mut review =
+        json!({"task_id":task,"item_id":id,"revision":revision,"approved":true,"text":"verified"});
+    for key in ["result_version", "evidence"] {
+        let mut stale = review.clone();
+        stale[key] = json!("obsolete");
+        assert_eq!(
+            lead.call("task_review", stale)["error"]["code"],
+            "invalid_arguments"
+        );
+    }
+    let cancelled = lead.ok(
+        "item_update",
+        json!({"task_id":task,"item_id":id,"revision":revision,"status":"cancelled","text":"duplicate"}),
+    );
+    let detail = lead.ok("task_get", json!({"task_id":task}));
+    assert_eq!(detail["items"][0]["conclusion"], "duplicate");
+    let reopened = lead.ok(
+        "item_update",
+        json!({"task_id":task,"item_id":id,"revision":cancelled["revision"],"status":"active"}),
+    );
+    review["revision"] = reopened["revision"].clone();
+    lead.ok("task_review", review);
+    let detail = lead.ok("task_get", json!({"task_id":task}));
+    let saved = &detail["items"][0];
+    assert_eq!(saved["status"], "completed");
+    assert_eq!(saved["conclusion"], "verified");
+    assert_eq!(saved["blocked"], false);
+    assert_eq!(detail["counts"]["blocked"], 0);
+    assert_eq!(detail["counts"]["replies"], 0);
+    for key in [
+        "details",
+        "progress",
+        "blocker",
+        "next_step",
+        "result_version",
+        "evidence",
+        "review",
+    ] {
+        assert!(saved.get(key).is_none(), "{key}: {saved}");
+    }
+    lead.finish();
+}
+
+#[test]
 fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
@@ -2106,6 +2195,8 @@ fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
     let dispatch = json!({"task_id":task,"dispatch_id":queued["dispatch_id"]});
     let shared = worker.ok("task_get", json!({"task_id":task}));
     assert_eq!(shared["dispatches"][0]["delivery"], "queued");
+    assert_eq!(shared["dispatches"][0]["conclusion"], "");
+    assert_eq!(shared["dispatches"][0].get("approved"), Some(&Value::Null));
     assert!(shared["dispatches"][0].get("message_id").is_none());
     assert_eq!(worker.ok("mailbox_list", json!({}))["unread"], 0);
     let mut cancel = dispatch;

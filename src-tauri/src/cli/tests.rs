@@ -397,26 +397,27 @@ fn task_writes_are_versioned_and_old_or_forged_routes_are_rejected() {
             r#"{"title":"验收"}"#,
         ])
         .unwrap();
-    let mut args = json!({"item_id":item["item_id"],"revision":item["revision"],"status":"review","result_version":"r1","evidence":"test"});
-    let submitted = f
-        .call(&["task", "item", "update", id, "--input", &args.to_string()])
+    let start = json!({"item_id":item["item_id"],"revision":item["revision"],"status":"active"});
+    let started = f
+        .call(&["task", "item", "update", id, "--input", &start.to_string()])
         .unwrap();
-    args = json!({"item_id":item["item_id"],"revision":submitted["revision"],"result_version":"stale","approved":true,"text":"passed"});
+    assert_eq!(started["status"], "active");
+    let mut args = json!({"item_id":item["item_id"],"revision":item["revision"],"approved":true,"text":"passed"});
     assert_eq!(
-        f.call(&["task", "item", "review", id, "--input", &args.to_string()])
+        f.call(&["task", "review", id, "--input", &args.to_string()])
             .unwrap_err()
             .code,
         "version_conflict"
     );
-    args["result_version"] = json!("r1");
+    args["revision"] = started["revision"].clone();
     let reviewed = f
-        .call(&["task", "item", "review", id, "--input", &args.to_string()])
+        .call(&["task", "review", id, "--input", &args.to_string()])
         .unwrap();
     assert_eq!(reviewed["status"], "completed");
-    assert_eq!(
-        f.call(&["task", "show", id]).unwrap()["items"][0]["status"],
-        "completed"
-    );
+    let detail = f.call(&["task", "show", id]).unwrap();
+    assert_eq!(detail["items"][0]["status"], "completed");
+    assert_eq!(detail["items"][0]["conclusion"], "passed");
+    assert_eq!(detail["dispatches"], json!([]));
     assert_eq!(
         f.call(&["task", "list", "--mine"]).unwrap()["items"][0]["id"],
         id
@@ -426,6 +427,7 @@ fn task_writes_are_versioned_and_old_or_forged_routes_are_rejected() {
         "room join x",
         "task space read x",
         "task item note x",
+        "task item review x",
         "task count",
         "task project list x",
         "mailbox send --session x --message y --task id",
@@ -906,6 +908,47 @@ pub fn seed_summary(
         _ => panic!("invalid fixture kind"),
     }
     Ok(summary)
+}
+
+#[test]
+fn wake_pull_requires_a_request_id_and_replays_only_the_callers_batch() {
+    let f = Fixture::new();
+    let actor = f.session();
+    for args in [
+        "wake pull",
+        "wake pull other --request-id pull-1",
+        "wake pull --session other --request-id pull-1",
+        "wake pull --limit 1 --request-id pull-1",
+    ] {
+        assert_eq!(
+            f.call(&args.split_whitespace().collect::<Vec<_>>())
+                .unwrap_err()
+                .code,
+            "invalid_arguments"
+        );
+    }
+    assert!(service::connector_command(json!({"action":"wake_pull","session":"other"})).is_err());
+    let pull = |id| f.call(&["wake", "pull", "--request-id", id]);
+    let first = pull("pull-1").unwrap();
+    assert_eq!(first["events"], json!([]));
+    assert_eq!(first["request_id"], "pull-1");
+    let letter = f.db().mailbox_send(&actor, None, "new mail").unwrap();
+    assert_eq!(pull("pull-1").unwrap(), first);
+    let next = pull("pull-2").unwrap();
+    assert_eq!(next["events"][0]["type"], "mail");
+    assert_eq!(next["events"][0]["message_id"], letter.id);
+    assert_eq!(pull("pull-2").unwrap(), next);
+    let receipt = f.call(&["request", "show", "pull-2"]).unwrap();
+    assert_eq!(receipt["response"]["data"]["events"], next["events"]);
+
+    f.db()
+        .write()
+        .execute(
+            "UPDATE sessions SET archived_at=?1 WHERE id=?2",
+            rusqlite::params![now(), actor],
+        )
+        .unwrap();
+    assert_eq!(pull("pull-2").unwrap_err().code, "permission_denied");
 }
 
 #[test]

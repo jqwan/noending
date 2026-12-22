@@ -527,25 +527,10 @@ fn windows_hook_command(
 }
 
 #[cfg(any(target_os = "macos", windows))]
-pub(super) fn submit_pi_event(
-    stream: TcpStream,
-    native: &str,
-    text: &str,
-) -> std::io::Result<bool> {
-    submit_pi_packet(stream, serde_json::json!({"session":native,"text":text}))
-}
-
-#[cfg(any(target_os = "macos", windows))]
-pub(super) fn submit_pi_work(
-    stream: TcpStream,
-    native: &str,
-    message_id: &str,
-) -> std::io::Result<bool> {
-    crate::storage::mailbox::require_id(message_id)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+pub(super) fn submit_pi_event(stream: TcpStream, native: &str) -> std::io::Result<bool> {
     submit_pi_packet(
         stream,
-        serde_json::json!({"session":native,"work_id":message_id}),
+        serde_json::json!({"session":native,"text":super::notifications::INCOMING_MAIL_REMINDER}),
     )
 }
 
@@ -577,7 +562,7 @@ fn pi_extension(
     empty_start: bool,
 ) -> Result<String> {
     let hint = serde_json::to_string(super::notifications::MAIL_CONTEXT)?;
-    let work_prompt = serde_json::to_string(&crate::workspace::dispatch::prompt("{message_id}"))?;
+    let wake = serde_json::to_string(super::notifications::INCOMING_MAIL_REMINDER)?;
     let events = include_str!("identity/pi-events.mjs");
     let settings = serde_json::json!({
         "host": address.ip().to_string(),
@@ -592,7 +577,7 @@ export default function(pi) {{
   let turn = 0;
   let failed = false;
   let notice;
-  const workPrompt = {work_prompt};
+  const wake = {wake};
   {events}
   const report = (source, ctx, activity = null, input = null) => new Promise((resolve) => {{
     const native_id = ctx.sessionManager.getSessionId();
@@ -1568,9 +1553,7 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
 
     #[cfg(any(target_os = "macos", windows))]
     #[test]
-    fn pi_wakes_are_scoped_and_work_requires_a_matching_idle_empty_editor() {
-        let message_id = "f99f19d2-22dd-40dd-97fa-c7e3681bfd60";
-        let prompt = crate::workspace::dispatch::prompt(message_id);
+    fn pi_wakes_require_a_matching_idle_empty_editor_and_expire_with_the_turn() {
         let mut cmd = command();
         cmd.args.clear();
         let prepared = prepare(&cmd, AgentTool::Pi, "terminal").unwrap().unwrap();
@@ -1582,34 +1565,31 @@ console.log(JSON.stringify({args,status:result.status,output:result.stdout,error
 const {pathToFileURL} = await import('node:url');
 const {default:extension}=await import(pathToFileURL(process.argv[1]).href);
 const handlers=new Map();
-let tool, sends=0;
+let previous;
 const run=(name,e={})=>handlers.get(name)(e,ctx);
 let state="draft";
 const ctx={sessionManager:{getSessionId:()=>state==="switched"?"other":"target",getCwd:()=>"/fixture",getSessionFile:()=>null},
   mode:"tui",hasUI:true,isIdle:()=>state!=="busy",hasPendingMessages:()=>state==="pending",
   ui:{getEditorText:()=>state==="draft" ? " ":""},
-  model:{},modelRegistry:{hasConfiguredAuth:()=>true}};
-extension({on:(k,h)=>handlers.set(k,h),registerTool:t=>tool=t,
+  model:{},modelRegistry:{hasConfiguredAuth:()=>state!=="unauthorized"}};
+extension({on:(k,h)=>handlers.set(k,h),
   sendMessage(message,opts){
-    if(!opts.triggerTurn || message.content || message.display) throw Error("bad trigger");
+    if(!opts.triggerTurn || opts.deliverAs!=="followUp" || message.content || message.display
+       || message.customType!=="noending-wake" || Object.keys(message.details).join()!=="id") throw Error("bad trigger");
     setImmediate(async()=>{
       await run("agent_start");
-      const messages=[{role:"custom",...message}];
+      const current={role:"custom",...message};
+      const messages=previous ? [previous,current] : [current];
       const visible=(await run("context",{messages})).messages;
-      if(visible.length!==1 || visible[0].role!=="system" || visible[0].content.includes("secret"))throw Error("invalid event context");
-      if(++sends===3 && (await tool.execute()).content[0].text!=="【定时指令】\n\nsecret")throw Error("wrong instruction");
-      if(sends===4) {
-        if(visible[0].content!==process.argv[2])throw Error("wrong work prompt");
-        if(Object.keys(message.details).join()!=="id")throw Error("persisted work payload");
-        state="switched";
-        if((await run("context",{messages})).messages.length)throw Error("wrong session");
-        state="ready";
-        await (await import("node:assert/strict")).rejects(tool.execute(), /本轮无定时指令/);
-      }
+      if(visible.length!==1 || visible[0].role!=="system" || visible[0].content!=="【唤醒】")throw Error("invalid event context");
+      state="switched";
+      if((await run("context",{messages})).messages.length)throw Error("wrong session");
+      state="ready";
       await run("agent_end",{messages:[]});
       if((await run("context",{messages})).messages.length)throw Error("stale event");
       await run("agent_settled",{aborted:false});
-      if(sends===4) { clearTimeout(timer); await run("session_shutdown"); }
+      if(previous) { clearTimeout(timer); await run("session_shutdown"); }
+      previous=current;
     });
   }});
 const timer=setTimeout(()=>process.exit(2),8000);
@@ -1624,7 +1604,6 @@ process.stdin.on("data",async bytes=>{
         let mut child = Command::new("node")
             .args(["--input-type=module", "--eval", script])
             .arg(&prepared.command.args[1])
-            .arg(&prompt)
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
@@ -1639,74 +1618,48 @@ process.stdin.on("data",async bytes=>{
                 break;
             }
         };
-        let send = |text: &str| {
-            submit_pi_event(prepared.bridge.pi_inbox("target").unwrap(), "target", text).unwrap()
-        };
+        let inbox = || prepared.bridge.pi_inbox("target").unwrap();
+        let wake = || submit_pi_event(inbox(), "target").unwrap();
         wait("startup");
         assert!(prepared.bridge.pi_inbox("another").is_none());
-        assert!(!send("【来信提醒】"));
-        let inbox = || prepared.bridge.pi_inbox("target").unwrap();
-        let work = || submit_pi_work(inbox(), "target", message_id).unwrap();
-        assert!(!work());
+        assert!(!wake());
         let mut input = child.stdin.take().unwrap();
-        for state in ["pending", "busy", "switched", "ready"] {
+        for state in ["pending", "busy", "switched", "unauthorized", "ready"] {
             input.write_all(state.as_bytes()).unwrap();
             if state == "ready" {
                 wait("resume");
             } else {
                 wait("ui_prompt_end");
-                assert!(!work(), "{state}");
+                assert!(!wake(), "{state}");
             }
         }
         drop(input);
-        assert!(!submit_pi_work(inbox(), "other", message_id).unwrap());
-        assert!(!send(&prompt));
-        for invalid in [
-            message_id.to_uppercase(),
-            format!("{message_id}\nsecret"),
-            uuid::Uuid::nil().to_string(),
+        assert!(!submit_pi_event(inbox(), "other").unwrap());
+        for packet in [
+            serde_json::json!({"session":"target","text":"private command"}),
+            serde_json::json!({"session":"target","text":"【唤醒】","extra":"private"}),
+            serde_json::json!({"session":"target","message_id":crate::storage::new_id()}),
         ] {
-            assert_eq!(
-                submit_pi_work(inbox(), "target", &invalid)
-                    .unwrap_err()
-                    .kind(),
-                std::io::ErrorKind::InvalidInput
-            );
-            // A malformed packet must also be refused by the extension itself.
-            assert!(!submit_pi_packet(
-                inbox(),
-                serde_json::json!({"session":"target","work_id":invalid})
-            )
-            .unwrap());
+            assert!(!submit_pi_packet(inbox(), packet).unwrap());
         }
-        assert!(!submit_pi_packet(
-            inbox(),
-            serde_json::json!({
-                "session":"target","work_id":message_id,"text":"【定时指令】\n\nsecret"
-            })
-        )
-        .unwrap());
-        for text in ["【来信提醒】", "【心跳】", "【定时指令】\n\nsecret"] {
-            assert!(send(text));
+        for _ in 0..2 {
+            assert!(wake());
             wait("agent_settled");
         }
-        assert!(work());
-        wait("agent_settled");
         assert!(child.wait().unwrap().success());
     }
 
     #[cfg(any(target_os = "macos", windows))]
     #[test]
-    fn pi_work_sends_only_the_letter_id_once_even_when_acknowledgement_is_uncertain() {
+    fn pi_sends_only_the_wake_once_even_when_acknowledgement_is_uncertain() {
         use std::io::{BufRead, BufReader};
-        let message_id = crate::storage::new_id();
         for status in ["lost", "mismatched", "invalid"] {
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
             let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (server, _) = listener.accept().unwrap();
             server.set_read_timeout(Some(ACK_TIMEOUT)).unwrap();
             std::thread::scope(|scope| {
-                let submit = scope.spawn(|| submit_pi_work(client, "target", &message_id));
+                let submit = scope.spawn(|| submit_pi_event(client, "target"));
                 let mut reader = BufReader::new(server);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
@@ -1714,7 +1667,7 @@ process.stdin.on("data",async bytes=>{
                 let id = packet["id"].as_str().unwrap();
                 assert_eq!(
                     packet,
-                    serde_json::json!({"id":id,"session":"target","work_id":message_id})
+                    serde_json::json!({"id":id,"session":"target","text":"【唤醒】"})
                 );
                 match status {
                     "mismatched" => {
@@ -1818,7 +1771,7 @@ const original = [{role:"user",content:"input"}];
 const hinted = await run("context",{messages:original});
 if (original.length !== 1 || hinted.messages.length !== 2 || original[0] !== hinted.messages[0]
     || hinted.messages[1].customType !== "noending-mail" || hinted.messages[1].display !== false
-    || !hinted.messages[1].content.startsWith("【来信提醒】")) throw Error("invalid mail context");
+    || hinted.messages[1].content !== process.argv[2]) throw Error("invalid mail context");
 const afterRead = [...original, {role:"assistant"}, {role:"toolResult"}];
 const next = await run("context", {messages:afterRead});
 if (next.messages[1] !== hinted.messages[1] || next.messages.length !== 4 ||
@@ -1841,6 +1794,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
         let mut child = Command::new("node")
             .args(["--input-type=module", "--eval", script])
             .arg(&prepared.command.args[1])
+            .arg(crate::terminal::notifications::MAIL_CONTEXT)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()

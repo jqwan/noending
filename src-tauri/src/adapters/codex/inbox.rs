@@ -202,7 +202,7 @@ impl Writer {
                         {
                             return Ok(false);
                         }
-                        client.submit(prompt.unwrap_or(INCOMING_MAIL_REMINDER))?;
+                        client.submit()?;
                         return Ok(true);
                     }
                     Destination::Waiting => return Ok(false),
@@ -211,7 +211,16 @@ impl Writer {
                 }
             }
         }
-        self.queue_when_idle(db, session, prompt, still_eligible, claim, || Ok(true))
+        // A scheduled wake needs the post-claim checks even on a queue-only
+        // host. The schedule body stays in NoEnding.
+        self.queue_when_idle(
+            db,
+            session,
+            prompt.map(|_| INCOMING_MAIL_REMINDER),
+            still_eligible,
+            claim,
+            || Ok(true),
+        )
     }
 
     pub(crate) fn schedule_when_idle(
@@ -260,7 +269,7 @@ impl Writer {
         // Never pass arbitrary text to a Windows batch script. Preserve the
         // fixed notice for older CLI wrappers but defer unsupported schedules.
         #[cfg(windows)]
-        let entry = if prompt.is_some()
+        let entry = if prompt.is_some_and(|text| text != INCOMING_MAIL_REMINDER)
             && !cli
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
@@ -547,14 +556,14 @@ exit /b 0
     }
 
     #[test]
-    fn verified_writer_queues_only_the_notice_for_mail_and_full_text_for_schedules() {
+    fn verified_writer_queues_only_wakes_for_automation_and_preserves_direct_input() {
         // Use a separate test process so other tests never see our CODEX_HOME.
         const CHILD: &str = "NE_TEST_CODEX_MAIL_FIXTURE";
         let Some(folder) = std::env::var_os(CHILD) else {
             let temp = tempfile::tempdir().unwrap();
             // Use a physical, non-verbatim CODEX_HOME for the Windows Node process.
             let root = paths::normalize_external_path(&temp.path().canonicalize().unwrap());
-            let case = "adapters::codex::inbox::tests::verified_writer_queues_only_the_notice_for_mail_and_full_text_for_schedules";
+            let case = "adapters::codex::inbox::tests::verified_writer_queues_only_wakes_for_automation_and_preserves_direct_input";
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", case, "--nocapture"])
                 .env(CHILD, &root)
@@ -615,7 +624,7 @@ exit /b 0
         let notice = if cfg!(windows) {
             "notice"
         } else {
-            "【来信提醒】"
+            "【唤醒】"
         };
         let expected = ["queue", "--thread", &id, "--message", notice];
         assert_eq!(
@@ -667,24 +676,34 @@ exit /b 0
             )
             .unwrap();
         };
-        let text = "【定时指令】\n\n检查 $HOME 和 '引号' & %PATH%";
+        let text = "检查 $HOME 和 '引号' & %PATH%";
         mark("task_started");
         assert_eq!(schedule(text), Some(false));
         assert!(!log.exists());
         assert_eq!(reserved.get(), 0);
         mark("task_complete");
+        let writer = loaded(&db.get_session(&s).unwrap().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(writer
+            .automatic_when_idle(&db, &s, Some("private schedule"), || true, || Ok(()))
+            .unwrap());
+        assert_eq!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            expected
+        );
+        fs::remove_file(&log).unwrap();
         #[cfg(unix)]
         {
             assert_eq!(schedule(text), Some(true));
-            assert_eq!(schedule("【心跳】"), Some(true));
-            assert_eq!(reserved.get(), 2);
+            assert_eq!(reserved.get(), 1);
             let entries = fs::read_to_string(&log).unwrap();
             let request = |body: &str| format!("queue\n--thread\n{id}\n--message\n{body}\n");
-            assert_eq!(entries, request(text) + &request("【心跳】"));
+            assert_eq!(entries, request(text));
             // A new turn may have started during the SQLite claim itself.
-            let writer = loaded(&db.get_session(&s).unwrap().unwrap())
-                .unwrap()
-                .unwrap();
             assert!(!writer
                 .schedule_when_idle(&db, &s, text, || {
                     mark("task_started");

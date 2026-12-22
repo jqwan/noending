@@ -979,15 +979,13 @@ trust_level="trusted"
     assert_eq!(
         items
             .iter()
-            .filter(
-                |v| v["type"] == "function_call_output" && v.to_string().contains("【来信提醒】")
-            )
+            .filter(|v| v["type"] == "function_call_output" && v.to_string().contains("【唤醒】"))
             .count(),
         1
     );
     assert!(!items
         .iter()
-        .any(|v| v["role"] == "user" && v.to_string().contains("【来信提醒】")));
+        .any(|v| v["role"] == "user" && v.to_string().contains("【唤醒】")));
 }
 
 #[test]

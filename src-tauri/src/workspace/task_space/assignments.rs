@@ -90,79 +90,74 @@ fn queue(
     )
 }
 
-// A natural-language reply never changes the verdict. Only the current lead
-// can attest that the latest reply ends this round and record a public decision.
+// A self-completion is bound to the item revision. A delegated verdict
+// belongs to the exact round and must be made by its current lead.
 pub(super) fn review(
     c: &Connection,
     task: &str,
-    lead: &str,
+    actor: Option<&str>,
     version: i64,
     a: &Value,
 ) -> Result<Value> {
     let item = field(a, "item_id")?;
     let text = field(a, "text")?;
     let approved = a["approved"].as_bool().ok_or_else(invalid)?;
-    let revision;
-    let target = if let Some(reply) = a["reply_id"].as_str() {
+    let mut data = json!({"approved":approved,"text":text});
+    let (revision, rework) = if let Some(reply) = a["reply_id"].as_str() {
+        let lead = actor.ok_or_else(denied)?;
         let (dispatch,session,current):(String,String,i64)=c.query_row(
             "SELECT d.id,d.target_session_id,i.revision FROM dispatches d
              JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id
              WHERE d.task_id=?1 AND d.item_id=?2 AND d.sender_session_id=?3 AND d.active=1
-             AND d.feedback='replied' AND d.delivery='delivered' AND i.status IN ('active','blocked')
+             AND d.feedback='replied' AND d.delivery='delivered' AND i.status='active'
              AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile WHERE original_id=d.message_id)
              AND ?4=(SELECT r.message_id FROM dispatch_replies r JOIN mailbox_messages m ON m.id=r.message_id
                       WHERE r.dispatch_id=d.id AND r.late=0 ORDER BY m.seq DESC LIMIT 1)",
             params![task,item,lead,reply],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(stale)?;
-        if a["revision"].as_i64().is_some_and(|v| v != current) {
+        if !a["revision"].is_null() && a["revision"] != current {
             return Err(stale());
         }
         let ended = apply(
             c,
             task,
-            Some(lead),
+            actor,
             "dispatch_cancel",
             &json!({"task_id":task,"dispatch_id":dispatch,
             "reason":"负责人核对回信并结束本轮","verified_stop":format!("负责人核验回信 {reply} 后确认收尾")}),
         )?;
-        revision = ended["revision"].as_i64().ok_or_else(invalid)?;
-        Some((session, dispatch))
+        c.execute(
+            "UPDATE dispatches SET conclusion=?2,approved=?3 WHERE id=?1",
+            params![dispatch, text, approved],
+        )?;
+        data["dispatch_id"] = dispatch.into();
+        (
+            ended["revision"].as_i64().ok_or_else(invalid)?,
+            (!approved).then_some((lead, session)),
+        )
     } else {
         if !approved {
             return Err(other("invalid_arguments: 打回必须指定当前回信"));
         }
-        revision = a["revision"].as_i64().ok_or_else(invalid)?;
-        None
+        (a["revision"].as_i64().ok_or_else(invalid)?, None)
     };
-    let (result, evidence) = match &target {
-        Some((_, dispatch)) => (
-            a["result_version"].as_str().unwrap_or(dispatch.as_str()),
-            a["evidence"].as_str().unwrap_or(text),
-        ),
-        None => (field(a, "result_version")?, field(a, "evidence")?),
-    };
-    let submitted = apply(
-        c,
-        task,
-        Some(lead),
-        "item_update",
-        &json!({"task_id":task,"item_id":item,"revision":revision,
-        "status":"review","result_version":result,"evidence":evidence}),
-    )?;
-    let mut reviewed = apply(
-        c,
-        task,
-        Some(lead),
-        "item_review",
-        &json!({"task_id":task,"item_id":item,"revision":submitted["revision"],
-        "result_version":result,"approved":approved,"text":text}),
-    )?;
-    if !approved {
+    mutations::ensure_resolved(c, task, item)?;
+    let status = if approved { "completed" } else { "active" };
+    let conclusion = if a["reply_id"].is_null() { text } else { "" };
+    let revision = c.query_row(
+        "UPDATE task_items SET status=?4,conclusion=?5,revision=revision+1,updated_at=?6
+         WHERE id=?1 AND task_id=?2 AND revision=?3 AND status IN ('pending','active') RETURNING revision",
+        params![item,task,revision,status,conclusion,now()], |r| r.get::<_,i64>(0)
+    ).optional()?.ok_or_else(stale)?;
+    let activity = task_flow::record(c, task, Some(item), actor, "task_review", &data)?;
+    let mut reviewed =
+        json!({"item_id":item,"revision":revision,"status":status,"activity_id":activity});
+    if let Some((lead, session)) = rework {
         let next = queue(
             c,
             task,
             lead,
             version,
-            &json!({"item_id":item,"session_id":target.map(|(session,_)|session)}),
+            &json!({"item_id":item,"session_id":session}),
             Some(text),
         )?;
         reviewed["revision"] = next["revision"].clone();

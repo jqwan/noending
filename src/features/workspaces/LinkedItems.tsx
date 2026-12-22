@@ -1,3 +1,4 @@
+import { progressTotal } from "../../taskLabels";
 import { TaskBoardEntry } from "../workstreams/WorkstreamCard";
 import { useMemo } from "react";
 import type { LinkedRoute, Route } from "../../app/routes";
@@ -65,7 +66,8 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
       }
       if (!kind || kind === "workstream") for (const t of tasks) {
         const counts = t.counts;
-        const progress = counts ? counts.completed + " / " + counts.total + " 已完成" : "";
+        const total = counts && progressTotal(counts);
+        const progress = counts && total ? counts.completed + " / " + total + " 已完成" : "";
         items.push({ ...entry("task", t.id, t.title, [progress, t.description].filter(Boolean).join(" · ")), task: t, status: t.status,
           date: t.updated_at, created: t.created_at, projects: t.project_ids?.map(id => linkedKey(origin, id)) });
       }
