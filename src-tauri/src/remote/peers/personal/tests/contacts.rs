@@ -16,7 +16,7 @@ impl Site {
             &other.device.id,
             Some(&self.device.id),
             Some(&known),
-            Some((&details, live, false)),
+            Some((&details, live, false, "")),
         )
         .unwrap();
         assert!(!raw.to_string().contains("PRIVATE"));

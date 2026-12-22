@@ -46,7 +46,12 @@ impl Site {
             &other.device.id,
             Some(&self.device.id),
             None,
-            Some((&format!("w1:auto.{revision}:"), vec![], exclusions)),
+            Some((
+                &format!("w1:auto.{revision}:"),
+                vec![],
+                exclusions,
+                &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
+            )),
         )
         .unwrap();
         assert!(!raw.to_string().contains("/private"));
@@ -296,6 +301,107 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert_eq!(detail()["items"][0]["status"], "active");
     b.work(&a);
     assert_eq!(dispatch::pending(&b.db).unwrap().len(), 1);
+}
+
+#[test]
+fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
+    let lead = Site::new("lead");
+    let worker = Site::new("worker");
+    lead.project("https://example.org/demo");
+    worker.project("https://example.org/demo");
+    lead.work(&worker);
+    worker.work(&lead);
+    lead.work(&worker);
+    let remote = linked_tasks::projects(&lead.db.read()).unwrap()[0]["id"].clone();
+    let task = lead.change(
+        "task_create",
+        json!({"title":"work","project_ids":[remote],"items":[{"title":"first"},{"title":"next"}]}),
+    );
+    let assign = |item: &Value| {
+        let batch = lead.change(
+            "task_assign",
+            json!({"task_id":task["id"],"assignments":[{"item_id":item,"project_id":remote}]}),
+        );
+        let order = &batch["assignments"][0];
+        assert_eq!(order["delivery"], "queued", "{order}");
+        worker.work(&lead);
+        order["message_id"].as_str().unwrap().to_owned()
+    };
+    let first = &task["items"][0]["id"];
+    let mid = assign(first);
+    dispatch::automatic::test_bind(&worker.db, &mid, &worker.session).unwrap();
+    let delivery = dispatch::next(&worker.db).unwrap().unwrap();
+    assert_eq!(delivery.message_id, mid);
+    dispatch::claim(&worker.db, &delivery, false).unwrap();
+    dispatch::finish(&worker.db, &delivery.id, "delivered", "mock").unwrap();
+    assert_eq!(worker.read()["sender_authority"]["actionable"], true);
+    worker.reply(&mid, "【送验】done");
+    lead.work(&worker);
+    let reply = lead.read();
+    assert_eq!(reply["body"], "【送验】done");
+
+    // The owner can temporarily stop advertising an order before review.
+    // This also reproduces the old receiver's inactive, ended, unverified row.
+    lead.db.write().execute("INSERT OR REPLACE INTO settings(key,value) VALUES('plugins.noending.codex','disabled')",[]).unwrap();
+    worker.work(&lead);
+    let status = || {
+        worker
+            .db
+            .read()
+            .query_row(
+                "SELECT active,feedback,verified_stop!='' FROM dispatches WHERE message_id=?",
+                [&mid],
+                |r| {
+                    Ok((
+                        r.get::<_, bool>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(status(), (false, "ended".into(), false));
+    lead.db
+        .write()
+        .execute(
+            "DELETE FROM settings WHERE key='plugins.noending.codex'",
+            [],
+        )
+        .unwrap();
+
+    // Retry the same order so only the original round's state changes.
+    let next = assign(&task["items"][1]["id"]);
+    let bind = || dispatch::automatic::test_bind(&worker.db, &next, &worker.session);
+    assert!(bind().is_err(), "reply alone must not release the session");
+    let approved = lead.change(
+        "task_review",
+        json!({
+            "task_id":task["id"], "item_id":first, "reply_id":reply["id"],
+            "approved":true, "text":"verified"
+        }),
+    );
+    assert_eq!(approved["status"], "completed");
+    assert!(bind().is_err(), "the worker has not received approval yet");
+    // Never expose historical ids to older peers or to another link.
+    let confirmed = |link: &str, checks: &str| {
+        let packet = linked_tasks::export(&lead.db, link, "auto.", true, checks).unwrap();
+        serde_json::to_value(packet).unwrap()["snapshot"]["verified_stops"].clone()
+    };
+    let link = remote.as_str().unwrap().split(':').nth(1).unwrap();
+    assert!(confirmed(link, "").is_null());
+    assert!(confirmed(&new_id(), &mid).is_null());
+    assert_eq!(confirmed(link, &mid), json!([mid]));
+    worker.work(&lead);
+    assert_eq!(status(), (false, "ended".into(), true));
+    assert!(linked_tasks::stop_checks(&worker.db, &worker.device.id)
+        .unwrap()
+        .is_empty());
+    bind().expect("synced approval must release the remote session for automatic dispatch");
+    let delivery = dispatch::next(&worker.db).unwrap().unwrap();
+    assert!(delivery.automatic);
+    assert_eq!(delivery.message_id, next);
+    assert_eq!(delivery.target_session_id, worker.session);
 }
 
 #[test]

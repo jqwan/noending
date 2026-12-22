@@ -99,22 +99,40 @@ impl Order {
         Ok(())
     }
     fn candidates(&self, c: &Connection) -> Result<Vec<String>> {
-        // SQL random order is intentionally independent of past completion, tool usage and titles.
-        let mut q=c.prepare("SELECT s.id FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
+        self.scan(c, |_, _| {})
+    }
+
+    fn scan(&self, c: &Connection, mut skip: impl FnMut(String, String)) -> Result<Vec<String>> {
+        // Local review and peer confirmation both fill verified_stop. Losing
+        // sight of an order (even a replied one) never proves that it stopped.
+        let mut q=c.prepare("SELECT s.id, CASE
+ WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
+ WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
+ WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id
+   AND x.delivery IN ('uncertain','delivered') AND x.verified_stop='') THEN 'unverified_stop'
+ WHEN EXISTS(SELECT 1 FROM dispatch_exclusions e WHERE e.subject=s.id AND e.kind='session'
+   AND (e.scope=?4 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch())) THEN 'session_blocked'
+ END FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
  WHERE w.project_id=?1 AND s.id!=?2 AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
  AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND (?3='' OR s.agent_tool=?3)
- AND NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)
- AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND
- (x.active=1 OR (x.delivery IN ('uncertain','delivered') AND x.verified_stop='' AND x.feedback!='superseded')))
- AND NOT EXISTS(SELECT 1 FROM dispatch_exclusions e WHERE e.subject=s.id AND e.kind='session'
- AND (e.scope=?4 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch()))
  ORDER BY random()")?;
-        let rows = q.query_map(
-            params![self.project, self.lead, self.selection.tool, self.scope],
-            |r| r.get(0),
-        )?;
-        let mut ids = rows.collect::<rusqlite::Result<Vec<String>>>()?;
-        ids.retain(|id| !self.selection.exclude_session_ids.contains(id));
+        let mut rows = q.query(params![
+            self.project,
+            self.lead,
+            self.selection.tool,
+            self.scope
+        ])?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if self.selection.exclude_session_ids.contains(&id) {
+                skip(id, "excluded_this_round".into());
+            } else if let Some(reason) = row.get(1)? {
+                skip(id, reason);
+            } else {
+                ids.push(id);
+            }
+        }
         Ok(ids)
     }
     fn bind(
@@ -185,39 +203,91 @@ fn model(db: &Db, tool: AgentTool) -> Result<String> {
     ))
 }
 
-fn can_resume(
+type Check<T> = std::result::Result<T, &'static str>;
+
+fn check_resume(
     registry: &TerminalRegistry,
     s: &crate::domain::Session,
     writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
-) -> bool {
+) -> Check<()> {
     if uuid::Uuid::parse_str(&s.root_native_session_id).is_err() {
-        return false;
+        return Err("invalid_native_id");
     }
-    match s.agent {
+    let busy = match s.agent {
         AgentTool::Codex => {
-            crate::terminal::codex_work_source(
+            if !crate::terminal::codex_work_source(
                 std::path::Path::new(&s.source_path),
                 &s.root_native_session_id,
-            ) && matches!(crate::adapters::codex::inbox::loaded(s), Ok(None))
+            ) {
+                return Err("codex_source_unavailable");
+            }
+            crate::adapters::codex::inbox::loaded(s)
+                .map_err(|_| "writer_unknown")?
+                .is_some()
         }
-        AgentTool::Antigravity => matches!(
-            crate::adapters::antigravity::cli_writer_active(s),
-            Ok(false)
-        ),
+        AgentTool::Antigravity => {
+            crate::adapters::antigravity::cli_writer_active(s).map_err(|_| "writer_unknown")?
+        }
         AgentTool::ClaudeCode | AgentTool::Pi => writers
             .get_or_insert_with(|| crate::platform::work_presence::Writers::inspect(registry).ok())
             .as_ref()
-            .is_some_and(|w| !w.busy(s)),
-        _ => false,
+            .ok_or("writer_unknown")?
+            .busy(s),
+        _ => return Err("unsupported_tool"),
+    };
+    if busy {
+        return Err("writer_busy");
     }
+    Ok(())
+}
+
+fn check_worker(
+    db: &Db,
+    registry: &TerminalRegistry,
+    s: &crate::domain::Session,
+    writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
+) -> Check<String> {
+    if registry.has_live(&s.id) {
+        registry.automatic_readiness(&s.id)?;
+    } else {
+        check_resume(registry, s, writers)?;
+        crate::schedules::require_terminal(db, &s.id).map_err(|_| "resume_unavailable")?;
+    }
+    model(db, s.agent).map_err(|_| "model_unavailable")
+}
+
+type Skipped = std::collections::BTreeMap<String, String>;
+
+fn log_skips(dir: &std::path::Path, order: &Order, skipped: &Skipped) {
+    if skipped.is_empty() {
+        return;
+    }
+    let at = chrono::Utc::now();
+    // Local identifiers and fixed reason codes only. Do not forward peer diagnostics.
+    let _ = crate::diagnostic_log::append_record(
+        &dir.join("dispatch"),
+        at.date_naive(),
+        &json!({"at":at.to_rfc3339(),"dispatch_id":order.id,"message_id":order.mid,"skipped":skipped}),
+    );
 }
 
 fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
+    let mut skipped = Skipped::new();
+    let result = select_worker(app, db, order, &mut skipped);
+    if let Some(home) = crate::commands::noending_home(app) {
+        log_skips(&home.logs_dir, order, &skipped);
+    }
+    result
+}
+
+fn select_worker(app: &AppHandle, db: &Db, order: &Order, skipped: &mut Skipped) -> Result<bool> {
     let registry = app.state::<TerminalRegistry>();
     let candidates = {
         let c = db.read();
         order.valid(&c)?;
-        order.candidates(&c)?
+        order.scan(&c, |id, reason| {
+            skipped.insert(id, reason);
+        })?
     };
     let mut writers = None;
     // Keep SQL's random order within each group. Reuse a live worker
@@ -226,30 +296,35 @@ fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
         candidates.into_iter().partition(|id| registry.has_live(id));
     for id in live.into_iter().chain(closed) {
         let Some(s) = db.get_session(&id)? else {
+            skipped.insert(id, "session_missing".into());
             continue;
         };
-        let live = registry.has_live(&id);
-        if live {
-            if !registry.automatic_idle(&id) {
+        let key = match check_worker(db, &registry, &s, &mut writers) {
+            Ok(key) => key,
+            Err(reason) => {
+                skipped.insert(id, reason.into());
                 continue;
             }
-        } else {
-            if !can_resume(&registry, &s, &mut writers)
-                || crate::schedules::require_terminal(db, &id).is_err()
-            {
-                continue;
-            }
-        }
-        let Ok(key) = model(db, s.agent) else {
-            continue;
         };
-        if blocked(&db.read(), "model", &key)?
-            || blocked(&db.read(), "tool", s.agent.as_str())?
-            || !crate::packages::official::enabled(db, s.agent)
         {
-            continue;
+            let c = db.read();
+            if blocked(&c, "model", &key)? {
+                skipped.insert(id, "model_blocked".into());
+                continue;
+            }
+            if blocked(&c, "tool", s.agent.as_str())? {
+                skipped.insert(id, "tool_blocked".into());
+                continue;
+            }
+            if !crate::packages::official::enabled_conn(&c, s.agent)? {
+                skipped.insert(id, "plugin_disabled".into());
+                continue;
+            }
         }
-        db.tx(|c| order.bind(c, &id, None, &key))?;
+        if let Err(error) = db.tx(|c| order.bind(c, &id, None, &key)) {
+            skipped.insert(id, "binding_failed".into());
+            return Err(error);
+        }
         return Ok(true);
     }
     Ok(false)
@@ -546,9 +621,15 @@ mod tests {
             let zst = path.with_extension("jsonl.zst");
             std::fs::write(&zst, b"compressed").unwrap();
             s.source_path = zst.to_string_lossy().into_owned();
-            assert!(!can_resume(&registry, &s, &mut None));
+            assert_eq!(
+                check_resume(&registry, &s, &mut None),
+                Err("codex_source_unavailable")
+            );
             s.source_path = path.to_string_lossy().into_owned();
-            assert!(!can_resume(&registry, &s, &mut None));
+            assert_eq!(
+                check_resume(&registry, &s, &mut None),
+                Err("codex_source_unavailable")
+            );
             std::fs::write(&path, b"head").unwrap();
             assert!(crate::terminal::codex_work_source(&path, &id));
             assert!(!crate::terminal::codex_work_source(&path, &new_id()));
@@ -622,6 +703,65 @@ mod tests {
         assert_eq!(mails(&db, &o), 1);
         assert!(db.mailbox_arrivals(0).unwrap().is_empty());
     }
+    #[test]
+    fn unverified_delivery_blocks_reuse_even_when_the_peer_order_disappears() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let first = send(&db, "i");
+        test_bind(&db, mid(&first), "x").unwrap();
+        let next = send(&db, "j");
+        let mut order = Order::load(&db.read(), next["dispatch_id"].as_str().unwrap()).unwrap();
+        order.body = "private instruction".into();
+        let scan = || {
+            let mut skipped = Skipped::new();
+            let ids = order
+                .scan(&db.read(), |id, reason| {
+                    skipped.insert(id, reason);
+                })
+                .unwrap();
+            (ids, skipped)
+        };
+        assert_eq!(scan().1["x"], "active_order");
+        let update = |set: &str| {
+            assert_eq!(
+                db.write()
+                    .execute(
+                        &format!("UPDATE dispatches SET {set} WHERE message_id=?"),
+                        [mid(&first)]
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        update("active=0,delivery='delivered',feedback='ended'");
+        let (ids, skipped) = scan();
+        assert!(ids.is_empty(), "a local order still requires proof");
+        assert_eq!(skipped["x"], "unverified_stop");
+        log_skips(dir.path(), &order, &skipped);
+        let entry = std::fs::read_dir(dir.path().join("dispatch"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let record: Value = serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+        assert_eq!(record["message_id"], mid(&next));
+        assert_eq!(record["dispatch_id"], order.id);
+        assert_eq!(record["skipped"], json!({"x":"unverified_stop"}));
+        assert!(!record.to_string().contains(&order.body));
+        update("task_id=NULL,item_id=NULL,sender_session_id='peer:l:s',delivery='uncertain'");
+        assert_eq!(scan().1["x"], "unverified_stop");
+        update("feedback='superseded'");
+        assert_eq!(scan().1["x"], "unverified_stop");
+        update("delivery='delivered',feedback='replied'");
+        assert_eq!(scan().1["x"], "unverified_stop");
+        update("feedback='ended'");
+        assert_eq!(scan().1["x"], "unverified_stop");
+        update("verified_stop='peer_confirmed'");
+        assert_eq!(scan().0, ["x"]);
+        // An unrelated active order still takes priority over the old peer reply.
+        test_bind(&db, mid(&next), "x").unwrap();
+        assert_eq!(scan().1["x"], "active_order");
+    }
+
     #[test]
     fn exclusions_survive_retry_but_do_not_spread_to_other_items_or_rounds() {
         let (_dir, db, _) = dispatch::tests::fixture();

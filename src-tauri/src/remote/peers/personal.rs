@@ -21,6 +21,7 @@ use tauri::{AppHandle, Manager};
 pub(in crate::remote) const CONTACTS_PREFIX: &str = "3-";
 // Keep the revision cursor intact: older peers ignore this opt-in and
 // can still return incremental directory updates.
+pub(in crate::remote) const STOP_CHECK_HEADER: &str = "x-noending-stop-check";
 pub(in crate::remote) const EXCLUSIONS_HEADER: &str = "x-noending-session-exclusions";
 pub(in crate::remote) const CONTACTS_HEADER: &str = "x-noending-contacts";
 
@@ -256,18 +257,24 @@ pub(in crate::remote) fn outbox(
     grant: &str,
     target: Option<&str>,
     known: Option<&str>,
-    requested: Option<(&str, Vec<TerminalSummary>, bool)>,
+    requested: Option<(&str, Vec<TerminalSummary>, bool, &str)>,
 ) -> CliResult<Value> {
-    let (cards, agents, entries) =
-        directory::read(db, home, requested.as_ref().map(|(_, v, _)| v.as_slice()))?;
+    let (cards, agents, entries) = directory::read(
+        db,
+        home,
+        requested.as_ref().map(|(_, v, _, _)| v.as_slice()),
+    )?;
     let revision = digest(&serde_json::to_string(&(grant, (&cards, &agents)))?);
     let changed = known != Some(&revision);
     // Opt in separately without changing legacy strict packets or invitation mail.
-    let exclusions = requested.as_ref().is_some_and(|(_, _, enabled)| *enabled);
+    let (exclusions, checks) = requested
+        .as_ref()
+        .map(|(_, _, enabled, checks)| (*enabled, *checks))
+        .unwrap_or_default();
     let work_known = requested
         .as_ref()
-        .and_then(|(h, _, _)| h.strip_prefix("w1:")?.split_once(':'));
-    let details = if let Some((known_details, _, _)) = requested {
+        .and_then(|(h, _, _, _)| h.strip_prefix("w1:")?.split_once(':'));
+    let details = if let Some((known_details, _, _, _)) = requested {
         let known_details = work_known.map_or(known_details, |(_, details)| details);
         let encoded = serde_json::to_string(&(&revision, &entries))?;
         let detail_revision = digest(&encoded);
@@ -318,9 +325,9 @@ pub(in crate::remote) fn outbox(
             )
         };
         let work = match (work_known, target.as_ref(), all.get(grant)) {
-            (Some((known, _)), Some(_), Some(c)) if c.link.online() => {
-                Some(linked_tasks::export(db, &c.link.id, known, exclusions)?)
-            }
+            (Some((known, _)), Some(_), Some(c)) if c.link.online() => Some(linked_tasks::export(
+                db, &c.link.id, known, exclusions, checks,
+            )?),
             _ => None,
         };
         let mut packet = json!(Packet {
@@ -501,7 +508,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
     let grant = device.id.clone();
     let home = remote.home.clone();
     let db = app.state::<AppState>().db.clone();
-    let (path, details) = tokio::task::spawn_blocking(move || {
+    let (path, details, checks) = tokio::task::spawn_blocking(move || {
         channels(&home, false, |all| {
             let mut path = format!("/personal-mail?target={grant}");
             if let Some(c) = all.get(&grant) {
@@ -512,7 +519,8 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 .map(|c| c.detail_revision.as_str())
                 .unwrap_or_default();
             let revision:String=db.read().query_row("SELECT revision FROM task_peer_cache WHERE grant_id=? AND unixepoch()-seen BETWEEN 0 AND 15",[&grant],|r|r.get(0)).optional()?.unwrap_or_default();
-            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.{revision}:{details}")))
+            let checks = linked_tasks::stop_checks(&db, &grant)?;
+            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.{revision}:{details}"), checks))
         })
     })
     .await
@@ -522,6 +530,11 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
         .ok()?
         .header(CONTACTS_HEADER, details)
         .header(EXCLUSIONS_HEADER, "1");
+    let req = if checks.is_empty() {
+        req
+    } else {
+        req.header(STOP_CHECK_HEADER, checks)
+    };
     let mut reply = client::envelope(req.send().await.ok()?).await.ok()?;
     let db = app.state::<AppState>().db.clone();
     let arrived = tokio::task::spawn_blocking(move || -> CliResult<bool> {

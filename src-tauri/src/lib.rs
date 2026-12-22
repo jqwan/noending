@@ -8,6 +8,7 @@ mod background;
 pub mod cli;
 pub mod commands;
 pub mod context;
+mod diagnostic_log;
 pub mod domain;
 pub mod error;
 mod external_session;

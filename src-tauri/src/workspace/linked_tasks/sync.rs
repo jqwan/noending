@@ -18,6 +18,8 @@ struct Snapshot {
     directory: Directory,
     orders: Vec<Order>,
     receipts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    verified_stops: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     progress: BTreeMap<String, super::progress::Progress>,
 }
@@ -64,10 +66,56 @@ pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn export(db: &Db, link: &str, known: &str, exclusions: bool) -> Result<Update> {
-    db.tx(|c| export_conn(c, link, known, exclusions))
+// Ask only about unresolved deliveries on this authenticated link, including
+// older records. Bound the header and give older rows a chance on each poll.
+const CHECK_LIMIT: usize = 64;
+pub(crate) fn stop_checks(db: &Db, grant: &str) -> Result<String> {
+    let c = db.read();
+    let mut q=c.prepare("SELECT d.message_id FROM dispatches d JOIN task_peer_cache h ON d.workspace_id=h.link
+ WHERE h.grant_id=?1 AND d.task_id IS NULL AND d.verified_stop='' AND d.delivery IN ('delivered','uncertain')
+ ORDER BY random() LIMIT ?2")?;
+    let ids = q
+        .query_map(params![grant, CHECK_LIMIT], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids.join(","))
 }
-fn export_conn(c: &Connection, link: &str, known: &str, exclusions: bool) -> Result<Update> {
+
+fn confirmed_stops(c: &Connection, link: &str, checks: &str) -> Result<BTreeSet<String>> {
+    if checks.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let ids: Vec<_> = checks.split(',').collect();
+    if ids.len() > CHECK_LIMIT || !ids.iter().all(|id| uuid(id)) {
+        return Err(denied());
+    }
+    let mut q = c.prepare(
+        "SELECT message_id FROM dispatches WHERE task_id IS NOT NULL
+ AND project_id LIKE ?1 AND active=0 AND verified_stop!=''
+ AND message_id IN (SELECT value FROM json_each(?2))",
+    )?;
+    let rows = q.query_map(
+        params![format!("peer:{link}:%"), serde_json::to_string(&ids)?],
+        |r| r.get(0),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn export(
+    db: &Db,
+    link: &str,
+    known: &str,
+    exclusions: bool,
+    checks: &str,
+) -> Result<Update> {
+    db.tx(|c| export_conn(c, link, known, exclusions, checks))
+}
+fn export_conn(
+    c: &Connection,
+    link: &str,
+    known: &str,
+    exclusions: bool,
+    checks: &str,
+) -> Result<Update> {
     let modern = known.starts_with("auto.");
     let known = known.strip_prefix("auto.").unwrap_or(known);
     // Only opt-in readers can decode the extra fields in strict snapshots.
@@ -155,6 +203,7 @@ fn export_conn(c: &Connection, link: &str, known: &str, exclusions: bool) -> Res
         },
         orders,
         receipts,
+        verified_stops: confirmed_stops(c, link, checks)?,
     };
     let revision = hash(&serde_json::to_string(&data)?);
     Ok(Update {
@@ -285,6 +334,21 @@ fn accept_conn(
  delivery=CASE WHEN attempted_at IS NULL THEN 'revoked' WHEN delivery='delivered' THEN delivery ELSE 'uncertain' END
  WHERE task_id IS NULL AND workspace_id=?1 AND feedback NOT IN ('ended','superseded') AND message_id NOT IN (SELECT value FROM json_each(?2))",
  params![link,serde_json::to_string(&active)?,now()])?>0;
+    // Missing from a snapshot can also mean temporary loss of access. Only
+    // the owner can confirm closure, and only for its own inactive orders.
+    if !data.verified_stops.is_empty() {
+        if data.verified_stops.len() > CHECK_LIMIT
+            || data
+                .verified_stops
+                .iter()
+                .any(|id| !uuid(id) || active.contains(&id))
+        {
+            return Err(denied());
+        }
+        changed |= c.execute("UPDATE dispatches SET verified_stop='peer_confirmed',updated_at=?3
+ WHERE task_id IS NULL AND workspace_id=?1 AND active=0 AND verified_stop='' AND delivery IN ('delivered','uncertain')
+ AND message_id IN (SELECT value FROM json_each(?2))",params![link,serde_json::to_string(&data.verified_stops)?,now()])?>0;
+    }
     if !data.orders.is_empty() {
         let local = directory(c)?;
         for order in &data.orders {

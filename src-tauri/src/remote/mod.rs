@@ -748,6 +748,10 @@ fn route(
                             headers
                                 .get(peers::personal::EXCLUSIONS_HEADER)
                                 .is_some_and(|v| v == "1"),
+                            headers
+                                .get(peers::personal::STOP_CHECK_HEADER)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default(),
                         )
                     }),
             )

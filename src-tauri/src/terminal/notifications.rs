@@ -170,7 +170,7 @@ impl ReminderKind<'_> {
             && r.notification.queued_inputs == 0
             && (!d.automatic
                 || matches!(self, Self::AgyStartup(..))
-                || automatic_ready(r, &d.target_session_id))
+                || automatic_ready(r, &d.target_session_id).is_ok())
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
@@ -206,45 +206,56 @@ pub(crate) fn allows_cold_wake(
 
 // The final check runs while this submission owns the writer. Callers
 // acquiring it must also check notification.writing under the same lock.
-fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> bool {
+type Readiness = std::result::Result<(), &'static str>;
+
+fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> Readiness {
     use crate::domain::AgentTool;
     let n = &r.notification;
-    r.summary.live
-        && matches!(
+    if !r.summary.live
+        || !matches!(
             r.summary.agent,
             AgentTool::Codex | AgentTool::Pi | AgentTool::ClaudeCode | AgentTool::Antigravity
         )
-        && r.summary.session_id.as_deref() == Some(session)
-        && !session.is_empty()
-        && !r.session_access.is_empty()
-        && r.root_native_session_id
+        || r.summary.session_id.as_deref() != Some(session)
+        || session.is_empty()
+        || r.session_access.is_empty()
+        || !r
+            .root_native_session_id
             .as_deref()
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-        && r.writer.is_some()
-        && matches!(
-            r.summary.activity.state,
-            ActivityState::Idle | ActivityState::Completed
-        )
-        && n.managed
-        && !n.manual_input
-        && n.awaiting_input_hook.is_none()
-        && n.error.is_none()
-        && n.agy_paste_prefix.is_none()
-        && n.delivery_queue_clear()
+        || r.writer.is_none()
+    {
+        return Err("terminal_unbound");
+    }
+    if !n.managed {
+        return Err("unmanaged");
+    }
+    if n.manual_input {
+        return Err("manual_input");
+    }
+    if !matches!(
+        r.summary.activity.state,
+        ActivityState::Idle | ActivityState::Completed
+    ) {
+        return Err("terminal_not_idle");
+    }
+    if n.awaiting_input_hook.is_some() || n.agy_paste_prefix.is_some() || !n.delivery_queue_clear()
+    {
+        return Err("pending_input");
+    }
+    if n.error.is_some() {
+        return Err("delivery_error");
+    }
+    Ok(())
 }
 
-fn automatic_ready(r: &super::TerminalRecord, session: &str) -> bool {
-    if !automatic_candidate(r, session) {
-        return false;
-    }
+fn automatic_ready(r: &super::TerminalRecord, session: &str) -> Readiness {
+    automatic_candidate(r, session)?;
     #[cfg(any(target_os = "macos", windows))]
-    {
-        events::bound_worker(r)
+    if events::bound_worker(r) {
+        return Ok(());
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        false
-    }
+    Err("terminal_unbound")
 }
 
 fn untouched_agy(r: &super::TerminalRecord, session: &str) -> bool {
@@ -782,24 +793,26 @@ impl TerminalRegistry {
     }
 
     pub(crate) fn automatic_idle(&self, session: &str) -> bool {
-        let Some(terminal) = self.for_session(session) else {
-            return false;
-        };
-        let Some(record) = self
+        self.automatic_readiness(session).is_ok()
+    }
+
+    pub(crate) fn automatic_readiness(&self, session: &str) -> Readiness {
+        let terminal = self.for_session(session).ok_or("terminal_missing")?;
+        let record = self
             .records
             .lock()
             .ok()
             .and_then(|records| records.get(&terminal.terminal_id).cloned())
-        else {
-            return false;
-        };
+            .ok_or("terminal_missing")?;
         #[cfg(windows)]
         if !events::authorized(&record) {
-            return false;
+            return Err("terminal_unauthorized");
         }
-        record
-            .lock()
-            .is_ok_and(|r| !r.notification.writing && automatic_ready(&r, session))
+        let r = record.lock().map_err(|_| "terminal_unavailable")?;
+        if r.notification.writing {
+            return Err("terminal_writing");
+        }
+        automatic_ready(&r, session)
     }
 
     /// A known pause has its own recovery action. Absence of a reliable
@@ -1467,44 +1480,44 @@ mod dispatch_startup_tests {
         ] {
             r.summary.activity.state = state;
             assert_eq!(
-                automatic_candidate(&r, "s"),
+                automatic_candidate(&r, "s").is_ok(),
                 matches!(state, Idle | Completed)
             );
         }
-        assert!(!automatic_candidate(&r, "other"));
-        assert!(!automatic_ready(&r, "s"));
+        assert!(automatic_candidate(&r, "other").is_err());
+        assert!(automatic_ready(&r, "s").is_err());
         r.notification.agy_paste_prefix = Some(0);
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
         r.notification.agy_paste_prefix = None;
         r.notification.managed = false;
-        assert!(!automatic_candidate(&r, "s"));
+        assert_eq!(automatic_candidate(&r, "s"), Err("unmanaged"));
         r.notification.managed = true;
         r.notification.manual_check = true;
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
         r.notification.manual_check = false;
         r.notification.pending.push("letter".into());
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
         r.notification.pending.clear();
         r.notification.queued_inputs = 1;
-        assert!(!automatic_candidate(&r, "s"));
+        assert_eq!(automatic_candidate(&r, "s"), Err("pending_input"));
         r.notification.turn_started();
-        assert!(automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_ok());
         r.notification.mark_manual_input(None);
-        assert!(!automatic_candidate(&r, "s"));
+        assert_eq!(automatic_candidate(&r, "s"), Err("manual_input"));
         r.notification.manual_input = false;
         r.notification.awaiting_input_hook = Some(0);
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
         r.notification.awaiting_input_hook = None;
-        assert!(automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_ok());
         r.notification.error = Some("未确认".into());
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
         r.notification.error = None;
-        assert!(automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_ok());
         r.summary.agent = AgentTool::Qoder;
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
         r.summary.agent = agent;
         r.session_access.clear();
-        assert!(!automatic_candidate(&r, "s"));
+        assert!(automatic_candidate(&r, "s").is_err());
     }
 
     #[test]
@@ -1523,7 +1536,7 @@ mod dispatch_startup_tests {
             r.root_native_session_id = Some(native.clone());
             r.summary.activity.state = ActivityState::Idle;
             r.notification.managed = true;
-            assert!(automatic_candidate(&r, &session), "{agent:?}");
+            assert!(automatic_candidate(&r, &session).is_ok(), "{agent:?}");
             r.summary.clone()
         };
         let mut d = crate::workspace::dispatch::Delivery {

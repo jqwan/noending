@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-pub(crate) use sync::{accept, export, invalidate, Update};
+pub(crate) use sync::{accept, export, invalidate, stop_checks, Update};
 
 fn denied() -> crate::error::AppError {
     other("permission_denied: 请核对个人互联、关联项目、在线状态和目标会话")

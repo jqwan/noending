@@ -1,12 +1,10 @@
 //! Privacy-safe operation logging for explicit Context extraction.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::fs;
+use std::path::PathBuf;
 use std::time::Instant;
 
-use chrono::{DateTime, Days, Utc};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::adapters::ExecOptions;
@@ -15,7 +13,6 @@ use crate::error::{AppError, ContextUpdateFailure};
 use crate::workspace::home::NoEndingHome;
 
 const LOG_SUBDIR: &str = "context-extraction";
-static LOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn runtime_dir(home: &NoEndingHome) -> PathBuf {
     home.runtime_dir.join(LOG_SUBDIR)
@@ -132,7 +129,7 @@ impl ContextOperation {
             return;
         };
         let dir = log_dir(home);
-        let date = self.started_at.format("%Y-%m-%d").to_string();
+        let date = self.started_at.date_naive();
         let record = ContextLogRecord {
             operation_id: &self.operation_id,
             operation_type: self.target_type,
@@ -151,7 +148,7 @@ impl ContextOperation {
             error_code,
             message,
         };
-        let _ = append_record(&dir, &date, &record);
+        let _ = crate::diagnostic_log::append_record(&dir, date, &record);
     }
 }
 
@@ -174,44 +171,6 @@ struct ContextLogRecord<'a> {
     outcome: &'a str,
     error_code: Option<&'a str>,
     message: Option<&'a str>,
-}
-
-fn append_record(dir: &Path, date: &str, record: &impl Serialize) -> std::io::Result<()> {
-    let _guard = LOG_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    fs::create_dir_all(dir)?;
-    prune_old_logs(dir, Utc::now().date_naive());
-    let path = dir.join(format!("{date}.jsonl"));
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    let mut line = serde_json::to_vec(record)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    line.push(b'\n');
-    file.write_all(&line)
-}
-
-fn prune_old_logs(dir: &Path, today: chrono::NaiveDate) {
-    let Some(cutoff) = today.checked_sub_days(Days::new(14)) else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let Some(date) = name.strip_suffix(".jsonl") else {
-            continue;
-        };
-        let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
-            continue;
-        };
-        if date < cutoff {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 fn safe_error(error: &AppError, stage: &str) -> (&'static str, &'static str) {
@@ -289,6 +248,7 @@ pub fn cli_failure(
 mod tests {
     use super::*;
     use crate::workspace::home::NoEndingHome;
+    use std::path::Path;
 
     fn home(root: &Path) -> NoEndingHome {
         NoEndingHome::new(root.to_str().unwrap(), None).unwrap()
@@ -338,24 +298,6 @@ mod tests {
         assert!(line.contains("\"stage\":\"database_commit\""));
         assert!(line.contains("\"error_code\":\"storage_failed\""));
         assert!(!line.contains("private database value"));
-        let _ = fs::remove_dir_all(base);
-    }
-
-    #[test]
-    fn daily_log_prunes_only_own_files_older_than_fourteen_days() {
-        let base = std::env::temp_dir().join(format!("context-prune-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&base).unwrap();
-        fs::write(base.join("2020-01-01.jsonl"), "old").unwrap();
-        fs::write(base.join("2026-09-20.jsonl"), "recent").unwrap();
-        fs::write(base.join("keep.txt"), "other").unwrap();
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 26).unwrap();
-        prune_old_logs(&base, today);
-        assert!(!base.join("2020-01-01.jsonl").exists());
-        assert!(
-            base.join("2026-09-20.jsonl").exists(),
-            "a log inside the fourteen-day window survives"
-        );
-        assert!(base.join("keep.txt").exists());
         let _ = fs::remove_dir_all(base);
     }
 }
