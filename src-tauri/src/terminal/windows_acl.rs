@@ -543,7 +543,7 @@ impl<'a> HomeFence<'a> {
             Some(self.root.path()),
             harness,
         )?;
-        super::spawn_prepared(tool, target, Some(prepared))
+        super::spawn_prepared(tool, target, || Ok(()), Some(prepared))
     }
 }
 

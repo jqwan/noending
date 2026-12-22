@@ -156,7 +156,7 @@ pub struct EmbeddedSpawn<'a> {
     pub reconnect: Option<&'a crate::terminal::TerminalSummary>,
     /// Set only by verified, direct users. Scheduled and agent requests leave it false.
     pub user_initiated: bool,
-    pub spawn: fn(
+    pub spawn: &'a dyn Fn(
         &AgentToolCommand,
         &crate::terminal::EmbeddedTarget,
     ) -> Result<crate::platform::launcher::LaunchOutcome>,
@@ -558,7 +558,10 @@ impl SessionLauncher {
                             "无法排除外部工具占用原会话",
                         ));
                     }
-                    crate::workspace::dispatch::verify_submission(db, work)?;
+                    // The durable claim is made after platform preparation.
+                    if !crate::workspace::dispatch::eligible(db, work)? {
+                        return Err(other("用户已退出托管"));
+                    }
                 }
                 let outcome = (embedded.spawn)(
                     &cmd,

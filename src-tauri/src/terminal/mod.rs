@@ -46,6 +46,33 @@ pub mod spawn;
 #[cfg(any(target_os = "macos", windows))]
 mod transcript;
 
+/// History ingestion can read compressed Codex pages. Embedded resume
+/// requires a writable JSONL head, including when earlier pages are compressed.
+/// Only a prefilter: the platform must still pin and validate the chosen file.
+pub(crate) fn codex_work_source(path: &std::path::Path, id: &str) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        if !path.is_absolute()
+            || !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+        {
+            return false;
+        }
+        // sessions/YYYY/MM/DD/file or archived_sessions/file. The native
+        // store can also be inside an older isolated terminal directory.
+        [2, 5].into_iter().any(|depth| {
+            path.ancestors()
+                .nth(depth)
+                .and_then(|root| path.strip_prefix(root).ok())
+                .is_some_and(|relative| transcript::is_layout(relative, AgentTool::Codex, id))
+        }) && path.is_file()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (path, id);
+        false
+    }
+}
+
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::Mutex;
@@ -1606,9 +1633,18 @@ pub fn spawn_embedded(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
+    spawn_guarded(cmd, target, || Ok(()))
+}
+
+pub(crate) fn spawn_guarded(
+    cmd: &AgentToolCommand,
+    target: &EmbeddedTarget,
+    before_spawn: impl FnOnce() -> Result<()>,
+) -> Result<crate::platform::launcher::LaunchOutcome> {
     spawn_prepared(
         cmd,
         target,
+        before_spawn,
         #[cfg(windows)]
         None,
     )
@@ -1617,6 +1653,7 @@ pub fn spawn_embedded(
 fn spawn_prepared(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
+    before_spawn: impl FnOnce() -> Result<()>,
     #[cfg(windows)] isolated: Option<windows_acl::Prepared>,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
     let _permit = crate::background::begin_terminal(target.registry.app.as_ref())?;
@@ -1782,6 +1819,9 @@ fn spawn_prepared(
         .map_err(|_| other("terminal identity lock poisoned"))?;
     let reader = pty.take_reader()?;
     let writer = pty.take_writer()?;
+    // No argv or worker script can reach a process until this point.
+    // Once inside spawn_command even a failed launch may have consumed it.
+    before_spawn()?;
     let child = pty.spawn_command(&wrapped)?;
     let pid = child.process_id();
     #[cfg(windows)]
@@ -1801,7 +1841,9 @@ fn spawn_prepared(
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(error);
+                    return Err(crate::error::AppError::AgentLaunchUncertain(
+                        error.to_string(),
+                    ));
                 }
             }
         } else {
@@ -3340,10 +3382,23 @@ mod tests {
     #[test]
     fn terminal_spawn_replays_output_and_reports_exit() {
         let registry = registry();
-        let outcome = spawn_embedded(
-            &sh("printf 'hello-pty'; exit 7"),
-            &target(&registry, "s-exit"),
-        )
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("worker-started");
+        let mut cmd = sh("touch worker-started; printf 'hello-pty'; exit 7");
+        cmd.cwd = Some(dir.path().to_owned());
+        let target = target(&registry, "s-exit");
+        let refused = spawn_guarded(&cmd, &target, || Err(other("dispatch cancelled")));
+        assert!(
+            matches!(refused, Err(crate::error::AppError::Other(e)) if e=="dispatch cancelled")
+        );
+        assert!(!marker.exists());
+        assert!(registry.list().is_empty());
+        let mut claimed = false;
+        let outcome = spawn_guarded(&cmd, &target, || {
+            assert!(!marker.exists());
+            claimed = true;
+            Ok(())
+        })
         .unwrap();
         let id = outcome.terminal_id.clone().unwrap();
 
@@ -3351,6 +3406,7 @@ mod tests {
             registry.attach(&id).ok().filter(|s| !s.summary.live)
         });
         let snap = registry.attach(&id).unwrap();
+        assert!(claimed && marker.exists());
         assert_eq!(snap.summary.exit_code, Some(7));
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&snap.scrollback)

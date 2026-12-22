@@ -507,7 +507,7 @@ pub(crate) fn launch_embedded_resume_with_origin(
         user_initiated,
         reconnect: None,
         registry: &terminal,
-        spawn: crate::terminal::spawn_embedded,
+        spawn: &crate::terminal::spawn_embedded,
     };
     let result = with_db(&state, |db| {
         launcher.launch_prepared_in(db, &prepared, &workspace, Some(&embedded))
@@ -578,7 +578,7 @@ pub(crate) fn launch_embedded_new_with_origin(
         user_initiated,
         reconnect: None,
         registry: &terminal,
-        spawn: crate::terminal::spawn_embedded,
+        spawn: &crate::terminal::spawn_embedded,
     };
     with_db(&state, |db| {
         launcher.launch_prepared_in(db, &prepared, &workspace, Some(&embedded))
@@ -716,13 +716,17 @@ pub(crate) fn resume_in_background(
 pub(crate) fn resume_work(
     app: &AppHandle,
     work: &crate::workspace::dispatch::Delivery,
+    claim: &dyn Fn() -> Result<()>,
 ) -> Result<String> {
     resume_if_eligible(
         app,
         &work.target_session_id,
         Some(&work.instruction),
         None,
-        Some(work),
+        Some(crate::workspace::dispatch::ResumeWork {
+            delivery: work,
+            claim,
+        }),
     )?
     .ok_or_else(|| other("未获得会话终端"))
 }
@@ -732,7 +736,7 @@ fn resume_if_eligible(
     session: &str,
     prompt: Option<&str>,
     arrivals: Option<&[String]>,
-    work: Option<&crate::workspace::dispatch::Delivery>,
+    work: Option<crate::workspace::dispatch::ResumeWork<'_>>,
 ) -> Result<Option<String>> {
     let state = app.state::<AppState>();
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
@@ -741,7 +745,7 @@ fn resume_if_eligible(
     let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
     prepared.desktop_open = None;
     prepared.embedded = true;
-    prepared.work = work.cloned();
+    prepared.work = work.map(|w| w.delivery.clone());
     // agy 1.6.1 can consume --prompt-interactive before its first lifecycle
     // handlers become active. Resume without a prompt, then use the same
     // guarded PTY transport as subsequent messages. Never submit both ways.
@@ -751,7 +755,13 @@ fn resume_if_eligible(
         user_initiated: false,
         registry: &terminal,
         reconnect: None,
-        spawn: crate::terminal::spawn_embedded,
+        spawn: &|cmd, target| {
+            // AGY starts without a prompt and claims only when its PTY is ready.
+            if let Some(w) = work.filter(|_| deferred.is_none()) {
+                return crate::terminal::spawn_guarded(cmd, target, w.claim);
+            }
+            crate::terminal::spawn_embedded(cmd, target)
+        },
     };
     // Resume preparation may probe a slow CLI. Recheck the same arrivals
     // immediately before committing to a cold launch.
@@ -801,7 +811,7 @@ pub fn terminal_reconnect(
             user_initiated: true,
             registry: &terminal,
             reconnect: Some(&expected),
-            spawn: crate::terminal::spawn_embedded,
+            spawn: &crate::terminal::spawn_embedded,
         };
         launcher.launch_prepared_in(db, &prepared, &workspace, Some(&embedded))
     })?;

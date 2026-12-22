@@ -136,7 +136,7 @@ fn an_embedded_new_launch_spawns_unbound() {
                         user_initiated: true,
                         reconnect: None,
                         registry: &noending::terminal::TerminalRegistry::new(None),
-                        spawn: unbound_embedded_spawn,
+                        spawn: &unbound_embedded_spawn,
                     }),
                 )
                 .expect("empty embedded new launch must succeed");
@@ -258,7 +258,7 @@ fn embedded_new_launch_passes_the_first_user_message_to_each_cli() {
                     user_initiated: true,
                     reconnect: None,
                     registry: &registry,
-                    spawn: capture_embedded_new_message,
+                    spawn: &capture_embedded_new_message,
                 }),
             )
             .unwrap();
@@ -599,7 +599,7 @@ fn an_embedded_resume_launch_spawns_through_the_embedded_seam() {
         user_initiated: true,
         reconnect: None,
         registry: &registry,
-        spawn: fake_embedded_spawn,
+        spawn: &fake_embedded_spawn,
     };
     let result = launcher
         .launch_prepared_with_in(
@@ -652,7 +652,7 @@ fn an_embedded_resume_launch_refuses_an_existing_reservation_before_spawn() {
                 user_initiated: true,
                 reconnect: None,
                 registry: &registry,
-                spawn: unexpected_embedded_spawn,
+                spawn: &unexpected_embedded_spawn,
             }),
         )
         .expect_err("concurrent resume must be refused");
@@ -697,7 +697,7 @@ fn an_embedded_resume_launch_releases_its_reservation_after_spawn_failure() {
                 user_initiated: true,
                 reconnect: None,
                 registry: &registry,
-                spawn: failed_embedded_spawn,
+                spawn: &failed_embedded_spawn,
             }),
         )
         .expect_err("spawn fails");
@@ -731,7 +731,7 @@ fn an_external_resume_does_not_consume_an_embedded_reservation() {
                 user_initiated: true,
                 reconnect: None,
                 registry: &registry,
-                spawn: unexpected_embedded_spawn,
+                spawn: &unexpected_embedded_spawn,
             }),
         )
         .expect("external resumes do not use the embedded registry");

@@ -272,7 +272,7 @@ fn resume_existing(
         user_initiated: true,
         registry,
         reconnect: None,
-        spawn: crate::terminal::spawn_embedded,
+        spawn: &crate::terminal::spawn_embedded,
     };
     // The shared reservation excludes concurrent desktop/remote Resume through
     // process spawn and registration. A live terminal is never restarted.

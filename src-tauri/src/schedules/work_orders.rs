@@ -84,12 +84,13 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         Err(e) => return Err(e),
         _ => (),
     }
-    let mut claimed = false;
+    let claimed = std::cell::Cell::new(false);
     let result = deliver(app, db, d, |resume| {
         dispatch::claim(db, d, resume)?;
-        claimed = true;
+        claimed.set(true);
         Ok(())
     });
+    let claimed = claimed.get();
     match result {
         Ok(Some(WorkReceipt::Queued(proof))) if claimed => {
             dispatch::finish(db, &d.id, "queued", proof)?
@@ -103,23 +104,6 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
             dispatch::release_unwritten(db, &d.id)?;
             if d.automatic {
                 dispatch::automatic::unsubmitted(db, &d.id)?;
-            }
-        }
-        Err(e @ (AppError::DirectoryConfirmationRequired | AppError::SessionOccupied(_)))
-            if claimed =>
-        {
-            dispatch::release_unwritten(db, &d.id)?;
-            if d.automatic {
-                dispatch::automatic::unsubmitted(db, &d.id)?;
-            } else {
-                return dispatch::waiting(
-                    db,
-                    &d.id,
-                    match e {
-                        AppError::DirectoryConfirmationRequired => "等待用户确认目录",
-                        _ => "无法排除原会话占用，等待工具释放",
-                    },
-                );
             }
         }
         Err(_) if claimed => {
@@ -151,7 +135,7 @@ fn deliver(
     app: &AppHandle,
     db: &Db,
     d: &Delivery,
-    mut claim: impl FnMut(bool) -> Result<()>,
+    claim: impl Fn(bool) -> Result<()>,
 ) -> Result<Option<WorkReceipt>> {
     let session = &d.target_session_id;
     let registry = app.state::<TerminalRegistry>();
@@ -186,10 +170,21 @@ fn deliver(
     {
         return Err(other("unsupported_target: 原生会话 ID 无法核验"));
     }
+    // An explicitly addressed session may not switch targets. Also
+    // recheck here if a live candidate closed after it was selected.
+    if d.tool == "codex" {
+        let row = db
+            .get_session(session)?
+            .ok_or_else(|| other("会话已移除"))?;
+        if !crate::terminal::codex_work_source(std::path::Path::new(&row.source_path), &d.native_id)
+        {
+            return Err(other(
+                "Codex 当前记录缺少可续接的原始 JSONL 文件，请刷新会话后再试",
+            ));
+        }
+    }
     require_terminal(db, session)?;
-    claim(true)?;
-    dispatch::verify_submission(db, d)?;
-    let terminal = resume_work(app, d)?;
+    let terminal = resume_work(app, d, &|| claim(true))?;
     db.write().execute(
         "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
         rusqlite::params![d.id, terminal],

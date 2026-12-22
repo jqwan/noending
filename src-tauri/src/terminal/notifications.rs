@@ -703,7 +703,7 @@ impl TerminalRegistry {
         session: &str,
         text: &str,
         arrivals: Option<&[String]>,
-        work: Option<&crate::workspace::dispatch::Delivery>,
+        work: Option<crate::workspace::dispatch::ResumeWork<'_>>,
     ) -> Result<()> {
         use std::time::{Duration, Instant};
         let record = self
@@ -771,10 +771,11 @@ impl TerminalRegistry {
         if let Some(file) = prompt.file {
             self.retain_runtime_file(id, file)?;
         }
-        self.write_reminder(
+        self.write_when_ready(
             db,
             id,
-            ReminderKind::AgyStartup(session, &prompt.text, arrivals, work),
+            ReminderKind::AgyStartup(session, &prompt.text, arrivals, work.map(|w| w.delivery)),
+            || work.map_or(Ok(()), |w| (w.claim)()),
         )?
         .ok_or_else(|| other("Antigravity 启动消息未投递，终端已变化或来信已处理"))?;
         Ok(())
@@ -1070,7 +1071,12 @@ impl TerminalRegistry {
             .map_err(|e| other(e.message))?;
         // Persist an automatic occurrence only after the readiness checks.
         // Recheck the binding and draft after the database write.
-        claim()?;
+        let startup_claim = if matches!(kind, ReminderKind::AgyStartup(_, _, _, Some(_))) {
+            Some(claim)
+        } else {
+            claim()?;
+            None
+        };
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live
@@ -1135,9 +1141,10 @@ impl TerminalRegistry {
                 self.emit_activity();
                 return Ok(());
             }
-            if let ReminderKind::AgyStartup(_, _, _, Some(d)) = kind {
-                crate::workspace::dispatch::verify_submission(db, d)
-                    .map_err(std::io::Error::other)?;
+            // A resumed AGY process has seen no work until the first paste.
+            // Claim rechecks the original letter and authorization atomically.
+            if let Some(claim) = startup_claim {
+                claim().map_err(std::io::Error::other)?;
             }
             input.write_all(
                 messaging::paste_frame(summary.agent, prompt, cfg!(windows)).as_bytes(),

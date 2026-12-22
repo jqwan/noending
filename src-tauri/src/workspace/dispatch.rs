@@ -382,6 +382,14 @@ pub(crate) struct Delivery {
     pub automatic: bool,
 }
 
+// Resuming must reserve this exact order only at the first operation
+// that can expose the prompt to the worker.
+#[derive(Clone, Copy)]
+pub(crate) struct ResumeWork<'a> {
+    pub delivery: &'a Delivery,
+    pub claim: &'a dyn Fn() -> Result<()>,
+}
+
 // Inspect without consuming. A busy destination must not starve another target.
 pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
     let c = db.read();

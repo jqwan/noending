@@ -602,7 +602,7 @@ exit /b 0
                     user_initiated: false,
                     reconnect: None,
                     registry: &registry,
-                    spawn: |_, _| Err(other("reached isolated spawn")),
+                    spawn: &|_, _| Err(other("reached isolated spawn")),
                 }),
             )
         };

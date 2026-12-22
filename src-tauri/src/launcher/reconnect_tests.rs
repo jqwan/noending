@@ -113,7 +113,7 @@ fn reconnect_replaces_the_old_terminal_after_a_successful_spawn() {
                 user_initiated: true,
                 registry: &registry,
                 reconnect: Some(&expected),
-                spawn: controlled_reconnect_spawn,
+                spawn: &controlled_reconnect_spawn,
             }),
         )
         .unwrap();
@@ -146,7 +146,7 @@ fn reconnect_failure_keeps_the_stopped_terminal_and_releases_the_reservation() {
             user_initiated: true,
             registry: &registry,
             reconnect: Some(&expected),
-            spawn: |_, target| {
+            spawn: &|_, target| {
                 assert!(target
                     .registry
                     .reserve_resume(target.session_id.unwrap())
@@ -184,7 +184,7 @@ fn reconnect_validates_archive_state_before_stopping_the_terminal() {
             user_initiated: true,
             registry: &registry,
             reconnect: Some(&expected),
-            spawn: |_, _| unreachable!("archived sessions cannot reconnect"),
+            spawn: &|_, _| unreachable!("archived sessions cannot reconnect"),
         }),
     );
     assert!(result.is_err());

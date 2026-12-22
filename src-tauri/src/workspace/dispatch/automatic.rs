@@ -153,7 +153,12 @@ fn can_resume(
         return false;
     }
     match s.agent {
-        AgentTool::Codex => matches!(crate::adapters::codex::inbox::loaded(s), Ok(None)),
+        AgentTool::Codex => {
+            crate::terminal::codex_work_source(
+                std::path::Path::new(&s.source_path),
+                &s.root_native_session_id,
+            ) && matches!(crate::adapters::codex::inbox::loaded(s), Ok(None))
+        }
         AgentTool::Antigravity => matches!(
             crate::adapters::antigravity::cli_writer_active(s),
             Ok(false)
@@ -482,6 +487,31 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap()
+    }
+    #[test]
+    fn closed_codex_candidates_require_a_matching_uncompressed_head() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let registry = TerminalRegistry::new(None);
+        let mut s = db.get_session("x").unwrap().unwrap();
+        let id = new_id();
+        s.root_native_session_id = id.clone();
+        let stem = format!("rollout-2026-09-26T16-29-12-{id}");
+        for (subdir, name) in [
+            ("sessions/2026/09/26", stem.clone()),
+            ("archived_sessions", format!("{stem}_{}", new_id())),
+        ] {
+            let path = dir.path().join(subdir).join(format!("{name}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let zst = path.with_extension("jsonl.zst");
+            std::fs::write(&zst, b"compressed").unwrap();
+            s.source_path = zst.to_string_lossy().into_owned();
+            assert!(!can_resume(&registry, &s, &mut None));
+            s.source_path = path.to_string_lossy().into_owned();
+            assert!(!can_resume(&registry, &s, &mut None));
+            std::fs::write(&path, b"head").unwrap();
+            assert!(crate::terminal::codex_work_source(&path, &id));
+            assert!(!crate::terminal::codex_work_source(&path, &new_id()));
+        }
     }
     #[test]
     fn every_tool_binds_only_matching_sessions_and_claims_a_resume_once() {
