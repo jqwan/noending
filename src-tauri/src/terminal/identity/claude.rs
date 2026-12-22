@@ -15,11 +15,28 @@ struct Transcript {
     offset: u64,
     line: Vec<u8>,
     oversized: bool,
-    pending: VecDeque<String>,
+    pending: VecDeque<Option<ActivitySignal>>,
 }
 impl InputTracker {
     pub(super) fn arm(&mut self, event: &NativeIdentityEvent, active: &Path) {
-        let (Some(input), Some(path)) = (&event.input, &event.source_path) else {
+        // A persisted user line can arrive *after* Stop. Keep the input
+        // confirmation, but never replay a stale start over a newer hook.
+        if let Some(signal) = &event.activity {
+            if let Some(stream) = self
+                .stream
+                .as_mut()
+                .filter(|s| s.event.native_id == event.native_id)
+            {
+                for start in &mut stream.pending {
+                    if signal.starts_turn
+                        || start.as_ref().is_some_and(|s| s.turn_id == signal.turn_id)
+                    {
+                        *start = None;
+                    }
+                }
+            }
+        }
+        let (Some(_), Some(path)) = (&event.input, &event.source_path) else {
             return;
         };
         let path = PathBuf::from(path);
@@ -38,9 +55,7 @@ impl InputTracker {
         }
         let stream = self.stream.as_mut().unwrap();
         if stream.pending.len() < MAX_PENDING_EVENTS {
-            stream
-                .pending
-                .push_back(input.id.clone().unwrap_or_default());
+            stream.pending.push_back(event.activity.clone());
         }
     }
     pub(super) fn poll(&mut self, callback: &HookCallback) {
@@ -89,16 +104,11 @@ impl InputTracker {
             }
             if !stream.oversized {
                 if let Some(input_event) = user_input(&stream.line, &stream.event.native_id) {
-                    if !stream.pending.is_empty() {
-                        stream.pending.pop_front();
+                    if let Some(activity) = stream.pending.pop_front() {
                         let mut event = stream.event.clone();
                         event.source = Some("user_message".into());
                         event.input = Some(input_event);
-                        event.activity = Some(ActivitySignal {
-                            state: ActivityState::Working,
-                            turn_id: None,
-                            starts_turn: true,
-                        });
+                        event.activity = activity;
                         callback(event, &mut false);
                     }
                 }
@@ -166,7 +176,11 @@ mod tests {
             source_path: Some(path.to_string_lossy().into()),
             cwd: None,
             source: None,
-            activity: None,
+            activity: Some(ActivitySignal {
+                state: ActivityState::Working,
+                turn_id: Some("turn".into()),
+                starts_turn: true,
+            }),
             input: Some(NativeInput { id: None }),
         };
         let mut tracker = InputTracker::default();
@@ -205,6 +219,25 @@ mod tests {
         let input_event = rx.try_recv().unwrap();
         assert_eq!(input_event.input.unwrap().id.as_deref(), Some("new"));
         assert_eq!(input_event.source.as_deref(), Some("user_message"));
+        assert_eq!(input_event.activity, event.activity);
+
+        tracker.arm(&event, &active);
+        let mut stop = event.clone();
+        stop.input = None;
+        stop.activity = Some(ActivitySignal {
+            state: ActivityState::Completed,
+            turn_id: Some("turn".into()),
+            starts_turn: false,
+        });
+        tracker.arm(&stop, &active);
+        append(row("user", "late").as_bytes());
+        tracker.poll(&callback);
+        let late = rx.try_recv().unwrap();
+        assert_eq!(late.input.unwrap().id.as_deref(), Some("late"));
+        assert_eq!(
+            late.activity, None,
+            "a late transcript must not restart a completed turn"
+        );
         tracker.arm(&event, &active);
         std::fs::write(&active, record("switched")).unwrap();
         append(row("user", "after-switch").as_bytes());
