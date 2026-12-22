@@ -5,7 +5,7 @@ use crate::{
     commands::{noending_home, resume_in_background, AppState},
     error::{other, AppError, Result},
     storage::Db,
-    terminal::TerminalRegistry,
+    terminal::{notifications::WorkReceipt, TerminalRegistry},
     workspace::dispatch::{self, Delivery},
 };
 use std::{
@@ -78,7 +78,15 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         Ok(())
     });
     match result {
-        Ok(Some(proof)) if claimed => dispatch::finish(db, &d.id, "queued", proof)?,
+        Ok(Some(WorkReceipt::Queued(proof))) if claimed => {
+            dispatch::finish(db, &d.id, "queued", proof)?
+        }
+        Ok(Some(WorkReceipt::Confirmed(turn))) if claimed => dispatch::finish(
+            db,
+            &d.id,
+            "delivered",
+            &format!("原生 Codex 已在绑定会话确认工作轮次 {turn}"),
+        )?,
         Ok(None) if claimed => {
             // Transport explicitly refused before touching input. This is different
             // from a partial write or a queue timeout.
@@ -110,19 +118,19 @@ fn deliver(
     db: &Db,
     d: &Delivery,
     claim: impl FnOnce() -> Result<()>,
-) -> Result<Option<&'static str>> {
+) -> Result<Option<WorkReceipt>> {
     let session = &d.target_session_id;
     let registry = app.state::<TerminalRegistry>();
     if let Some(terminal) = registry.for_session(session) {
-        return Ok(registry
-            .submit_work(db, &terminal, d, claim)?
-            .then_some("已向绑定终端提交，等待原生转录或原信回报"));
+        return registry.submit_work(db, &terminal, d, claim);
     }
     let home = noending_home(app).ok_or_else(|| other("工作区尚未初始化"))?;
     if let Some(sent) = registry.external_delivery(db, &home, session, |writer| {
         writer.schedule_when_idle(db, session, &d.instruction, claim)
     })? {
-        return Ok(sent.then_some("已进入原生队列，等待原生转录或原信回报"));
+        return Ok(sent.then_some(WorkReceipt::Queued(
+            "已进入原生队列，等待原生转录或原信回报",
+        )));
     }
     if d.resumed {
         return Err(other("未确认原终端就绪，请人工检查，不重复启动"));
@@ -146,5 +154,5 @@ fn deliver(
     if d.tool == "codex" {
         registry.record_work_resume(&_id, &d.id);
     }
-    Ok(Some("原会话已启动"))
+    Ok(Some(WorkReceipt::Queued("原会话已启动")))
 }

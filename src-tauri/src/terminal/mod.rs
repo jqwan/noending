@@ -3907,9 +3907,10 @@ mod tests {
             ReminderWriter(bytes.clone(), false),
         ))));
         let denied = || {
-            assert!(!registry
+            assert!(registry
                 .submit_work(&db, &terminal, &d, || panic!("unsafe claim"))
-                .unwrap())
+                .unwrap()
+                .is_none())
         };
         registry
             .set_managed(&db, &id, terminal.identity_revision, true)
@@ -3934,7 +3935,8 @@ mod tests {
         assert!(!crate::workspace::dispatch::unmanaged(&db.read(), &session).unwrap());
         assert!(registry
             .submit_work(&db, &terminal, &d, || dispatch::claim(&db, &d, false))
-            .unwrap());
+            .unwrap()
+            .is_some());
         denied();
         let expected =
             messaging::paste_frame(AgentTool::Codex, &d.instruction, cfg!(windows)) + "\t";

@@ -1,5 +1,5 @@
-//! Automatic delivery only. Actual user input and work orders still use the
-//! terminal's normal editor. Never retry as keystrokes after an uncertain ACK.
+//! Automatic events and work orders for a verified Windows Codex worker.
+//! Never retry as keystrokes after an uncertain ACK.
 use super::ReminderKind;
 use crate::{
     adapters::codex::events::{Destination, Turn},
@@ -26,6 +26,17 @@ pub(super) enum Route {
     Pi(TcpStream, String),
 }
 
+fn uses_events(kind: ReminderKind<'_>, agent: AgentTool, windows: bool) -> bool {
+    matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
+        || (windows && agent == AgentTool::Codex && matches!(kind, ReminderKind::Work(..)))
+}
+
+pub(super) enum Receipt {
+    Deferred,
+    Accepted,
+    Turn(String),
+}
+
 impl Route {
     pub(super) fn prepare(
         db: &Db,
@@ -34,7 +45,7 @@ impl Route {
         session: &str,
         kind: ReminderKind<'_>,
     ) -> Result<Self> {
-        if !matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..)) {
+        if !uses_events(kind, summary.agent, cfg!(windows)) {
             return Ok(Self::Keyboard);
         }
         #[cfg(windows)]
@@ -58,6 +69,9 @@ impl Route {
                 return Ok(b.pi_inbox(&id).map_or(Self::Wait, |s| Self::Pi(s, id)));
             }
             let Some(server) = b.events.clone() else {
+                if matches!(kind, ReminderKind::Work(..)) {
+                    return Err(other("unsupported_target: 当前 Windows Codex 不支持原生工作指令，请检查运行工具版本"));
+                }
                 return Ok(Self::Keyboard);
             };
             let Some(root) = b.native_root() else {
@@ -126,9 +140,17 @@ impl Route {
         record: &Arc<Mutex<TerminalRecord>>,
         summary: &TerminalSummary,
         app: Option<&tauri::AppHandle>,
-    ) -> std::io::Result<bool> {
+    ) -> std::io::Result<Receipt> {
         match self {
-            Self::Pi(inbox, native) => identity::submit_pi_event(inbox, &native, prompt),
+            Self::Pi(inbox, native) => {
+                identity::submit_pi_event(inbox, &native, prompt).map(|ok| {
+                    if ok {
+                        Receipt::Accepted
+                    } else {
+                        Receipt::Deferred
+                    }
+                })
+            }
             Self::Codex(client) => {
                 let turn_id = client.submit(prompt).map_err(std::io::Error::other)?;
                 // Tool-output turns skip UserPromptSubmit. Correlate their
@@ -144,10 +166,10 @@ impl Route {
                         starts_turn: true,
                     });
                     if let Some(app) = app {
-                        watch_completion(app, record, r.summary.clone(), turn_id);
+                        watch_completion(app, record, r.summary.clone(), turn_id.clone());
                     }
                 }
-                Ok(true)
+                Ok(Receipt::Turn(turn_id))
             }
             _ => unreachable!("only native events reach this path"),
         }
@@ -219,4 +241,17 @@ fn watch_completion(
                 return;
             }
         });
+}
+
+#[test]
+fn windows_codex_work_uses_events_but_manual_input_and_other_tools_keep_their_editor() {
+    let (_dir, db, args) = crate::workspace::dispatch::tests::fixture();
+    db.tx(|c| crate::workspace::dispatch::change(c, "s", "dispatch_create", &args))
+        .unwrap();
+    let d = crate::workspace::dispatch::next(&db).unwrap().unwrap();
+    let work = ReminderKind::Work(1, &d);
+    assert!(uses_events(work, AgentTool::Codex, true));
+    assert!(!uses_events(work, AgentTool::Codex, false));
+    assert!(!uses_events(work, AgentTool::Pi, true));
+    assert!(!uses_events(ReminderKind::Manual, AgentTool::Codex, true));
 }

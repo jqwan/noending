@@ -92,7 +92,12 @@ impl NotificationState {
         }
     }
 }
+pub(crate) enum WorkReceipt {
+    Queued(&'static str),
+    Confirmed(String),
+}
 pub(super) struct Submission {
+    turn: Option<String>,
     session: String,
     batch: Vec<String>,
 }
@@ -845,7 +850,7 @@ impl TerminalRegistry {
         terminal: &super::TerminalSummary,
         d: &crate::workspace::dispatch::Delivery,
         claim: impl FnOnce() -> Result<()>,
-    ) -> Result<bool> {
+    ) -> Result<Option<WorkReceipt>> {
         if terminal.agent.as_str() != d.tool {
             return Err(other("运行工具已变化"));
         }
@@ -854,7 +859,11 @@ impl TerminalRegistry {
             && terminal.agent == crate::domain::AgentTool::Codex
             && terminal.activity.state == ActivityState::Unknown
         {
-            return self.submit_cold_codex(db, terminal, d, claim);
+            return self.submit_cold_codex(db, terminal, d, claim).map(|ok| {
+                ok.then_some(WorkReceipt::Queued(
+                    "已进入原生队列，等待原生转录或原信回报",
+                ))
+            });
         }
         self.write_when_ready(
             db,
@@ -862,7 +871,12 @@ impl TerminalRegistry {
             ReminderKind::Work(terminal.identity_revision, d),
             claim,
         )
-        .map(|sent| sent.is_some())
+        .map(|sent| {
+            sent.map(|s| match s.turn {
+                Some(turn) => WorkReceipt::Confirmed(turn),
+                None => WorkReceipt::Queued("已向绑定终端提交，等待原生转录或原信回报"),
+            })
+        })
     }
 
     pub(crate) fn submit_scheduled_prompt(
@@ -1106,6 +1120,8 @@ impl TerminalRegistry {
         self.emit_notifications();
         #[cfg(any(target_os = "macos", windows))]
         let mut deferred = false;
+        #[allow(unused_mut)]
+        let mut turn = None;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
                 ReminderKind::AgyStartup(_, prompt, _)
@@ -1117,7 +1133,15 @@ impl TerminalRegistry {
             };
             #[cfg(any(target_os = "macos", windows))]
             if native {
-                deferred = !route.submit(prompt, &record, &summary, self.app.as_ref())?;
+                if let ReminderKind::Work(_, d) = kind {
+                    crate::workspace::dispatch::verify_submission(db, d)
+                        .map_err(std::io::Error::other)?;
+                }
+                match route.submit(prompt, &record, &summary, self.app.as_ref())? {
+                    events::Receipt::Deferred => deferred = true,
+                    events::Receipt::Accepted => (),
+                    events::Receipt::Turn(id) => turn = Some(id),
+                }
                 self.emit_activity();
                 return Ok(());
             }
@@ -1220,6 +1244,7 @@ impl TerminalRegistry {
         result
             .map(|_| {
                 Some(Submission {
+                    turn,
                     session: session.to_owned(),
                     batch,
                 })
