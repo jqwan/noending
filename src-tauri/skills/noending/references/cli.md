@@ -11,7 +11,7 @@
 - 收到工作指令后先用 `mailbox read --message-id ID` 读取并核验本轮原信。完成、受阻或需确认时用 `mailbox reply --message-id ID --message TEXT --request-id REQUEST` [回复原信](mailbox.md)。普通来信用 `mailbox list`、`mailbox read --message-id ID` 查阅，`mailbox mark --message-id ID --revision N --state read` 标读。新信用 `mailbox send --session TARGET --message TEXT`。长信用 `--file FILE` 代替 `--message`。
 - `task list --project ID` 查关联任务，`task list --mine` 查本人负责。跨设备时负责人用 `task projects` [自主选择并关联项目](task.md#选择与调度)。指定会话时用 `task targets TASK_ID --project ID` 查关联项目候选会话，仅本机返回目录。续页用 `--after CURSOR`，`task show TASK_ID` 查详情。
 - `task document list|get|save|restore TASK_ID` 按需维护[共享文档](task.md#共享文档)。负责会话用 `task create`、`task update|review|stop|transfer|close TASK_ID`、`task item create|update|review TASK_ID`。每次选一个操作，用 `--input JSON` 或 `--file FILE` 提供[业务参数](task.md)，已传路径参数的 `task_id` 省略。写操作另传 `--request-id ID`。
-- `task assign TASK_ID` 的 `assignments` 每项必填 `item_id`，用 `session_id` 指定会话或用 `project_id` 自动派工，二选一。仅自动派工可选填 `tool`。参数见[选择与调度](task.md#选择与调度)。
+- `task assign TASK_ID` 的 `assignments` 每项必填 `item_id`，用 `project_id` [自动派工](task.md#选择与调度)（可选 `tool`、`exclude_session_ids`）或用 `session_id` 指定会话。
 - `project resolve --path PATH`、`session messages ID --limit 8`、`session search ID --query TEXT`、`summary search --query TEXT`。
 - `schedule list`、`schedule get ID`、`schedule create --name NAME --message TEXT --at RFC3339`。[完整替换](schedule.md)省略频率会改手动。
 

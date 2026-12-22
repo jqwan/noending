@@ -249,7 +249,7 @@ fn letter(
             "\n\n参考《{title}》 document_get(task_id={task}, id={doc}, version={version})"
         ));
     }
-    body.push_str(&format!("\n\n按项目规则执行，参考文档仅按要求修改。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请用 workspace_write 调用 mailbox_reply，arguments 传 message_id={id} 和 message，外层传唯一 request_id。也可用 ne mailbox reply --message-id {id} --file <反馈文件>。\n完成、受阻或需要确认时回复原信，说明实际结果、验证情况、未覆盖项或待解决问题。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
+    body.push_str(&format!("\n\n按项目规则执行，参考文档仅按要求修改。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请用 workspace_write 调用 mailbox_reply，arguments 传 message_id={id} 和 message，外层传唯一 request_id。也可用 ne mailbox reply --message-id {id} --file <反馈文件>。\n交付时以【送验】开头回复原信，写明改动、已验证和未验证项。受阻或需确认时直接说明问题。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
     let text = body.replace("\r\n", "\n");
     if text.len() > 65536
         || text
@@ -318,8 +318,34 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let workspace = field(args, "workspace_id")?;
     let auto = args["project_id"].as_str();
     let to = args["target_session_id"].as_str().unwrap_or_default();
+    let excluded = match &args["exclude_session_ids"] {
+        Value::Null => Vec::new(),
+        Value::Array(ids) if auto.is_some() => ids
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && s.trim() == *s && !s.contains(char::is_control))
+                    .ok_or_else(|| other("invalid_arguments: exclude_session_ids 需要有效会话 ID"))
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => {
+            return Err(other(
+                "invalid_arguments: exclude_session_ids 仅用于项目自动派工，须为会话 ID 数组",
+            ))
+        }
+    };
+    let selection = auto
+        .map(|project| -> Result<_> {
+            let tool = args["tool"].as_str();
+            let exclude_session_ids =
+                automatic::validate(tx, task, item, session, project, tool, &excluded)?;
+            Ok(automatic::Selection {
+                tool: tool.unwrap_or_default().into(),
+                exclude_session_ids,
+            })
+        })
+        .transpose()?;
     let (project, tool, native, path) = if let Some(project) = auto {
-        automatic::validate(tx, task, item, session, project, args["tool"].as_str())?;
         (
             project.to_owned(),
             String::new(),
@@ -359,10 +385,10 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,instruction,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12,?13,?14,?15)",
  params![id,task,item,round,session,to,project,version,input,mid,at,workspace,tool,native,path])?;
-    if auto.is_some() {
+    if let Some(selection) = selection {
         tx.execute(
             "UPDATE dispatch_control SET automatic=1,requested_tool=?2 WHERE dispatch_id=?1",
-            params![id, args["tool"].as_str().unwrap_or_default()],
+            params![id, selection.encode()?],
         )?;
     }
     Ok(

@@ -397,7 +397,7 @@ pub(super) fn dispatch(
     path: &[&str],
     q: &HashMap<String, String>,
     body: &[u8],
-    personal_contacts: Option<&str>,
+    personal_contacts: Option<(&str, bool)>,
 ) -> CliResult<Value> {
     let state = app.state::<AppState>();
     let db = &state.db;
@@ -411,7 +411,7 @@ pub(super) fn dispatch(
                 device,
                 q.get("target").map(String::as_str),
                 q.get("known").map(String::as_str),
-                personal_contacts.map(|known| (known, registry.list())),
+                personal_contacts.map(|(known, exclusions)| (known, registry.list(), exclusions)),
             )
         }
         ("GET", ["directory-version"]) => {

@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use sync::{accept, export, invalidate, Update};
 
 fn denied() -> crate::error::AppError {
@@ -55,6 +55,8 @@ fn origin(raw: &str) -> Option<String> {
 struct Directory {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    session_exclusions: bool,
     projects: BTreeMap<String, Project>,
     sessions: BTreeMap<String, Candidate>,
 }
@@ -127,6 +129,7 @@ fn directory(c: &Connection) -> Result<Directory> {
         projects,
         sessions,
         automatic: false,
+        session_exclusions: false,
     })
 }
 fn online(c: &Connection, link: &str) -> Result<(String, Directory)> {
@@ -217,12 +220,27 @@ pub(crate) fn reply_route(
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE task_id IS NOT NULL AND message_id=? AND target_session_id=? AND sender_session_id=? AND attempted_at IS NOT NULL)",params![id,from,to],|r|r.get(0))?)
 }
 
-pub(crate) fn automatic_project(c: &Connection, task: &str, project: &str) -> Result<()> {
+pub(crate) fn automatic_project(
+    c: &Connection,
+    task: &str,
+    project: &str,
+    excluded: &[&str],
+) -> Result<BTreeSet<String>> {
     linked(c, task, project)?;
     let (link, id) = parts(project)?;
     let (_, d) = online(c, link)?;
+    let ids = excluded
+        .iter()
+        .map(|address| match parts(address) {
+            Ok((peer, session)) if peer == link => Ok(session.to_owned()),
+            _ => Err(other("invalid_arguments: 请使用目标设备的完整互联会话 ID")),
+        })
+        .collect::<Result<BTreeSet<_>>>()?;
+    if !excluded.is_empty() && !d.session_exclusions {
+        return Err(other("unsupported_target: 请升级对端后再按会话排除派工"));
+    }
     if !d.automatic || !d.projects.contains_key(id) {
         return Err(other("unsupported_target: 请升级并连接对端后再自动派工"));
     }
-    Ok(())
+    Ok(ids)
 }

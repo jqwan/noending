@@ -47,12 +47,15 @@ pub(super) fn apply(
     {
         return Err(denied());
     }
-    let Some((id,project,old,auto,prev,accepted))=c.query_row("SELECT d.id,d.project_id,d.target_session_id,k.automatic,k.attempt,k.accepted_at IS NOT NULL
+    let Some((id,project,old,auto,prev,accepted,selection))=c.query_row("SELECT d.id,d.project_id,d.target_session_id,k.automatic,k.attempt,k.accepted_at IS NOT NULL,k.requested_tool
  FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE d.task_id IS NOT NULL AND d.message_id=? AND d.project_id LIKE ? AND d.attempted_at IS NOT NULL AND d.active=1",
- params![mid,format!("peer:{link}:%")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?))).optional()? else{return Ok(false)};
+ WHERE d.task_id IS NOT NULL AND d.message_id=? AND d.project_id LIKE ? AND d.attempted_at IS NOT NULL AND d.active=1 AND d.proof!='peer_conflict'",
+ params![mid,format!("peer:{link}:%")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?,r.get::<_,dispatch::automatic::Selection>(6)?))).optional()? else{return Ok(false)};
     if p.attempt < prev {
         return Ok(false);
+    }
+    if selection.exclude_session_ids.contains(&p.session) {
+        return super::sync::conflict(c, mid, "对端报告了已排除会话，请核实原调度");
     }
     let target = if p.session.is_empty() {
         String::new()

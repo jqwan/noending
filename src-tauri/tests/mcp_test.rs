@@ -2076,12 +2076,18 @@ fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
             .unwrap()
     });
     assert_eq!(assignment["required"], json!(["item_id"]));
-    for key in ["project_id", "tool", "session_id", "revision"] {
+    for key in [
+        "project_id",
+        "tool",
+        "session_id",
+        "revision",
+        "exclude_session_ids",
+    ] {
         assert!(assignment["properties"][key].is_object(), "{key}");
     }
     // Reach the domain version check without relying on a live pool of idle sessions.
     let automatic = json!({"task_id":task,"version":0,"assignments":[{
-        "item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"]
+        "item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"],"exclude_session_ids":["worker"]
     }]});
     assert_eq!(
         manager.call("task_assign", automatic)["error"]["code"],

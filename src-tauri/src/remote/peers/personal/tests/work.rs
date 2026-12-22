@@ -26,6 +26,9 @@ impl Site {
         id
     }
     fn work(&self, other: &Self) {
+        self.work_with(other, true);
+    }
+    fn work_with(&self, other: &Self, exclusions: bool) {
         let revision: String = self
             .db
             .read()
@@ -43,7 +46,7 @@ impl Site {
             &other.device.id,
             Some(&self.device.id),
             None,
-            Some((&format!("w1:auto.{revision}:"), vec![])),
+            Some((&format!("w1:auto.{revision}:"), vec![], exclusions)),
         )
         .unwrap();
         assert!(!raw.to_string().contains("/private"));
@@ -293,4 +296,133 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert_eq!(detail()["items"][0]["status"], "active");
     b.work(&a);
     assert_eq!(dispatch::pending(&b.db).unwrap().len(), 1);
+}
+
+#[test]
+fn exclusions_require_peer_support_and_filter_on_the_receiving_workspace() {
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    a.project("https://example.org/demo");
+    let project = b.project("https://example.org/demo");
+    let alternate = new_id();
+    b.db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+        VALUES(?1,'codex',?1,'test','/alternate',?2)",params![alternate,project]).unwrap();
+    a.work(&b);
+    b.work(&a);
+    a.work_with(&b, false);
+    let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
+    let task = a.change(
+        "task_create",
+        json!({"title":"Review","items":[{"title":"check"}],"project_ids":[remote]}),
+    );
+    let peer = remote.as_str().unwrap().rsplit_once(':').unwrap().0;
+    let excluded = format!("{peer}:{}", b.session);
+    let assign = |id: &str| {
+        a.change(
+            "task_assign",
+            json!({"task_id":task["id"],"assignments":[{
+                "item_id":task["items"][0]["id"],"project_id":remote,"exclude_session_ids":[id]
+            }]}),
+        )["assignments"][0]
+            .clone()
+    };
+    assert!(assign(&excluded)["error"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported_target"));
+    a.work(&b);
+    for wrong in [
+        b.session.clone(),
+        format!("peer:{}:{}", new_id(), b.session),
+    ] {
+        assert!(assign(&wrong)["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid_arguments"));
+    }
+    let sent = assign(&excluded);
+    assert_eq!(sent["delivery"], "queued", "{sent}");
+    let mid = sent["message_id"].as_str().unwrap();
+    b.work(&a);
+    b.work(&a);
+    assert!(dispatch::automatic::test_bind(&b.db, mid, &b.session).is_err());
+    assert!(dispatch::pending(&b.db).unwrap().is_empty());
+    dispatch::automatic::test_bind(&b.db, mid, &alternate).unwrap();
+    a.work(&b);
+    let detail = task_space::read(
+        &a.db,
+        Some(&a.session),
+        "task_get",
+        &json!({"task_id":task["id"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        detail["dispatches"][0]["target_session_id"],
+        format!("{peer}:{alternate}")
+    );
+}
+
+#[test]
+fn constrained_orders_fail_closed_on_peer_downgrade_or_conflicting_receipts() {
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    a.project("https://example.org/demo");
+    b.project("https://example.org/demo");
+    a.work(&b);
+    b.work(&a);
+    a.work(&b);
+    let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
+    let excluded = format!(
+        "{}:{}",
+        remote.as_str().unwrap().rsplit_once(':').unwrap().0,
+        b.session
+    );
+    let task = a.change("task_create",json!({"title":"work","items":[{"title":"before"},{"title":"after"},{"title":"receipt"}],"project_ids":[remote]}));
+    let assign = |i: usize| {
+        a.change("task_assign",json!({"task_id":task["id"],"assignments":[{
+        "item_id":task["items"][i]["id"],"project_id":remote,"exclude_session_ids":[excluded]
+    }]}))["assignments"][0]["message_id"].as_str().unwrap().to_owned()
+    };
+    let state = |mid: &str| {
+        a.db.read().query_row(
+        "SELECT delivery, active, target_session_id, confirmed_at FROM dispatches WHERE message_id=?",
+        [mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?))
+    ).unwrap()
+    };
+    let after = assign(1);
+    b.work(&a);
+    a.work(&b);
+    assert_eq!(state(&after).0, "queued");
+    let before = assign(0);
+    b.work_with(&a, false);
+    assert_eq!(
+        state(&before),
+        ("failed".into(), false, String::new(), None)
+    );
+    b.work(&a);
+    a.work(&b);
+    assert_eq!(
+        state(&after),
+        ("uncertain".into(), true, String::new(), None)
+    );
+    let receipt = assign(2);
+    b.work(&a);
+    // Simulate a peer returning an invalid binding and delivered in one frame.
+    assert_eq!(
+        b.db.write()
+            .execute(
+                "UPDATE dispatches SET target_session_id=?,delivery='delivered' WHERE message_id=?",
+                params![b.session, receipt]
+            )
+            .unwrap(),
+        1
+    );
+    a.work(&b);
+    assert_eq!(
+        state(&receipt),
+        ("uncertain".into(), true, String::new(), None)
+    );
+    b.work(&a);
+    a.work(&b);
+    assert_eq!(state(&receipt).0, "uncertain");
 }

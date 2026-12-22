@@ -4,6 +4,7 @@
 use super::super::{dispatch, task_space};
 use super::*;
 use crate::storage::{new_id, now};
+use dispatch::automatic::Selection;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +39,23 @@ struct Order {
 struct Auto {
     scope: String,
     tool: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    exclude_session_ids: BTreeSet<String>,
 }
+// If the peer can no longer honour the selection, never re-export this
+// round or treat a receipt in the same frame as proof of delivery.
+pub(super) fn conflict(c: &Connection, mid: &str, reason: &str) -> Result<bool> {
+    dispatch::transitions(
+        c,
+        "UPDATE dispatches SET
+        delivery=CASE WHEN attempted_at IS NULL THEN 'failed' ELSE 'uncertain' END,
+        active=(attempted_at IS NOT NULL),reason=?2,proof='peer_conflict',updated_at=?3
+        WHERE message_id=?1 AND active=1 AND delivery IN ('queued','uncertain')
+        AND proof!='peer_conflict' RETURNING id",
+        params![mid, reason, now()],
+    )
+}
+
 pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
     db.write().execute(
         "UPDATE task_peer_cache SET seen=0 WHERE (?1 IS NULL OR grant_id=?1) AND seen!=0",
@@ -47,16 +64,19 @@ pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn export(db: &Db, link: &str, known: &str) -> Result<Update> {
-    db.tx(|c| export_conn(c, link, known))
+pub(crate) fn export(db: &Db, link: &str, known: &str, exclusions: bool) -> Result<Update> {
+    db.tx(|c| export_conn(c, link, known, exclusions))
 }
-fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
+fn export_conn(c: &Connection, link: &str, known: &str, exclusions: bool) -> Result<Update> {
     let modern = known.starts_with("auto.");
     let known = known.strip_prefix("auto.").unwrap_or(known);
+    // Only opt-in readers can decode the extra fields in strict snapshots.
+    let exclusions = modern && exclusions;
     let mut orders = vec![];
     let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id,coalesce(k.automatic,0),k.requested_tool FROM dispatches d
  LEFT JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE active=1 AND task_id IS NOT NULL AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain') ORDER BY message_id")?;
+ WHERE active=1 AND task_id IS NOT NULL AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain')
+ AND proof!='peer_conflict' ORDER BY message_id")?;
     let mut rows = stmt.query([format!("peer:{link}:%")])?;
     while let Some(r) = rows.next()? {
         let from: String = r.get(1)?;
@@ -72,9 +92,6 @@ fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
             continue;
         }
         let automatic: bool = r.get(8)?;
-        if automatic && !modern {
-            continue;
-        }
         let (l, to) = if automatic {
             (link, "")
         } else {
@@ -84,15 +101,31 @@ fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
         if l != link || pl != link || !uuid(&from) {
             continue;
         }
+        let auto = if automatic {
+            let selection: Selection = r.get(9)?;
+            if !exclusions && !selection.exclude_session_ids.is_empty() {
+                // A peer changing capability must not leave peer_waiting exempt
+                // from timeout, or turn a constrained order into ordinary work.
+                conflict(
+                    c,
+                    &r.get::<_, String>(0)?,
+                    "对端不支持排除会话，请核实原调度",
+                )?;
+                continue;
+            }
+            if !modern {
+                continue;
+            }
+            Some(Auto {
+                scope: task,
+                tool: selection.tool,
+                exclude_session_ids: selection.exclude_session_ids,
+            })
+        } else {
+            None
+        };
         orders.push(Order {
-            auto: if automatic {
-                Some(Auto {
-                    scope: task,
-                    tool: r.get(9)?,
-                })
-            } else {
-                None
-            },
+            auto,
             message: r.get(0)?,
             from,
             to: to.into(),
@@ -112,6 +145,7 @@ fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
         .collect::<rusqlite::Result<_>>()?;
     let mut directory = directory(c)?;
     directory.automatic = modern;
+    directory.session_exclusions = exclusions;
     let data = Snapshot {
         directory,
         progress: if modern {
@@ -158,6 +192,7 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     if let Some(auto) = auto {
         if !to.is_empty()
             || !uuid(&auto.scope)
+            || auto.exclude_session_ids.iter().any(|id| !uuid(id))
             || !matches!(
                 auto.tool.as_str(),
                 "" | "codex" | "claude_code" | "pi" | "antigravity"
@@ -169,7 +204,11 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         let valid = local.projects.contains_key(project);
         c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
         VALUES(?1,?2,?3,?4,'',?5,0,'','','',?6,?7,?8,?9,?10,?10)", params![id,round,link,sender,project,body,message,if valid{"queued"}else{"failed"},valid,now()])?;
-        c.execute("UPDATE dispatch_control SET automatic=1,requested_tool=?2,scope=?3 WHERE dispatch_id=?1",params![id,auto.tool,format!("peer:{link}:{}",auto.scope)])?;
+        let selection = Selection {
+            tool: auto.tool.clone(),
+            exclude_session_ids: auto.exclude_session_ids.clone(),
+        };
+        c.execute("UPDATE dispatch_control SET automatic=1,requested_tool=?2,scope=?3 WHERE dispatch_id=?1",params![id,selection.encode()?,format!("peer:{link}:{}",auto.scope)])?;
         return Ok(true);
     }
     let target = local
@@ -269,6 +308,7 @@ fn accept_conn(
  proof='个人互联对端投递回执',confirmed_at=CASE WHEN ?2='delivered' THEN ?3 END,
  active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END
  WHERE message_id=?1 AND task_id IS NOT NULL AND project_id LIKE ?4 AND active=1 AND attempted_at IS NOT NULL
+ AND proof!='peer_conflict'
  AND delivery IN ('queued','uncertain') AND delivery!=?2 RETURNING id",params![mid,state,now(),format!("peer:{link}:%")])?;
     }
     Ok(changed)

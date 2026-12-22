@@ -52,11 +52,11 @@ fn queue(
     let session = entry.get("session_id").is_some_and(|v| !v.is_null());
     let project = entry.get("project_id").is_some_and(|v| !v.is_null());
     if session == project
-        || (session && !entry["tool"].is_null())
+        || (session && (!entry["tool"].is_null() || !entry["exclude_session_ids"].is_null()))
         || (!entry["tool"].is_null() && !entry["tool"].is_string())
     {
         return Err(other(
-            "invalid_arguments: session_id 和 project_id 二选一，tool 仅用于项目自动派工",
+            "invalid_arguments: session_id 和 project_id 二选一，tool 和 exclude_session_ids 仅用于项目自动派工",
         ));
     }
     field(entry, if session { "session_id" } else { "project_id" })?;
@@ -85,7 +85,8 @@ fn queue(
         Some(lead),
         "dispatch_create",
         &json!({"task_id":task,"version":version,"workspace_id":workspace,
-        "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"project_id":entry["project_id"],"tool":entry["tool"],"instruction":note}),
+        "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"project_id":entry["project_id"],"tool":entry["tool"],
+        "exclude_session_ids":entry["exclude_session_ids"],"instruction":note}),
     )
 }
 

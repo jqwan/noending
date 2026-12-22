@@ -247,16 +247,36 @@ mod tests {
         assert!(schema.get("api_revision").is_none());
         assert_eq!(schema["connector_revision"], 1);
         assert_eq!(schema["tool"]["via"], "workspace_write");
-        assert!(schema["tool"]["arguments_schema"]["properties"]["assignments"].is_object());
-        let op = json!({"kind":"write","name":"task_assign","arguments":{"task_id":"t","assignments":[{"item_id":"i","session_id":"s"}]}});
+        let args_schema = &schema["tool"]["arguments_schema"];
+        let item = &args_schema["properties"]["assignments"]["items"];
+        let assignment = item["$ref"].as_str().map_or(item, |reference| {
+            args_schema
+                .pointer(reference.strip_prefix('#').unwrap())
+                .unwrap()
+        });
+        assert_eq!(assignment["required"], json!(["item_id"]));
+        let exclusions = &assignment["properties"]["exclude_session_ids"];
+        assert_eq!(exclusions["items"]["type"], "string");
+
+        let mut op = json!({"kind":"write","name":"task_assign","arguments":{"task_id":"t","assignments":[
+            {"item_id":"i","session_id":"s"},
+            {"item_id":"j","project_id":"p","tool":"codex","exclude_session_ids":["s"]}
+        ]}});
         assert!(matches!(
             request(op.clone(), manager).unwrap(),
-            Resolution::Operation(Command::TaskSpaceWrite { .. })
+            Resolution::Operation(Command::TaskSpaceWrite { args, .. }) if args == op["arguments"]
         ));
         assert_eq!(
-            request(op, Scope::default()).err().unwrap().code,
+            request(op.clone(), Scope::default()).err().unwrap().code,
             "permission_denied"
         );
+        for invalid in [json!("s"), json!(["s", 1])] {
+            op["arguments"]["assignments"][1]["exclude_session_ids"] = invalid;
+            assert_eq!(
+                request(op.clone(), manager).err().unwrap().code,
+                "invalid_arguments"
+            );
+        }
         assert!(matches!(
             request(json!({"kind":"read","name":"task_list"}), manager).unwrap(),
             Resolution::Operation(Command::TaskSpaceRead { .. })

@@ -46,6 +46,8 @@ struct Assignment {
     item_id: String,
     project_id: Option<String>,
     tool: Option<String>,
+    /// Sessions to skip this round for automatic assignment by project_id only.
+    exclude_session_ids: Option<Vec<String>>,
     session_id: Option<String>,
     revision: Option<i64>,
 }
@@ -96,7 +98,7 @@ operations! {
     "document_restore","Restore a historical document version as a new version using the current base_version.",true,false,DocumentRestore {
         task_id:String,id:String,base_version:i64,version:i64
     };
-    "task_assign","As lead, send item_id and a linked project_id directly for random assignment, optionally filtered by tool. For an exact target, send item_id and session_id only. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
+    "task_assign","As lead, pass item_id with a linked project_id for random assignment (optional tool and exclude_session_ids) or session_id for an exact target. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
     "task_review","Confirm the latest reply ends the round, then approve or return it to the original session with public feedback. For self-completed work provide revision, result_version and evidence.",true,true,TaskReview {
@@ -256,4 +258,23 @@ impl Scope {
                 "agent_health" | "agent_session_start" | "agent_session_status"
             )
     }
+}
+
+#[test]
+fn task_assign_cli_preserves_exclusions_per_assignment() {
+    use super::arguments::{parse, Invocation};
+    use serde_json::json;
+
+    let assignments = json!([
+        {"item_id":"a","project_id":"p","exclude_session_ids":["s1","s2"]},
+        {"item_id":"b","project_id":"p"},
+        {"item_id":"c","session_id":"s1"}
+    ]);
+    let input = json!({"assignments":assignments}).to_string();
+    let args = ["task", "assign", "t", "--input", &input].map(String::from);
+    let Invocation::Request { command, .. } = parse(&args).unwrap() else {
+        panic!("expected a task assignment request")
+    };
+    assert_eq!(command["command"]["name"], "task_assign");
+    assert_eq!(command["command"]["args"]["assignments"], assignments);
 }

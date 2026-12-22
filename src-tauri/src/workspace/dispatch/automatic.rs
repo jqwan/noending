@@ -22,18 +22,55 @@ pub(super) fn validate(
     lead: &str,
     project: &str,
     tool: Option<&str>,
-) -> Result<()> {
+    excluded: &[&str],
+) -> Result<std::collections::BTreeSet<String>> {
     if tool.is_some_and(|t| !matches!(t, "codex" | "claude_code" | "pi" | "antigravity")) {
         return Err(other("unsupported_target: 此工具不支持自动派工"));
     }
     if !task_space::can_manage_task_conn(c,lead,task)? || !c.query_row(
  "SELECT EXISTS(SELECT 1 FROM workstreams w JOIN task_items i ON w.id=i.task_id WHERE w.id=? AND w.status='active' AND w.visibility='normal' AND i.id=? AND i.status IN ('pending','active'))",params![task,item],|r|r.get::<_,bool>(0))?{return Err(denied())}
     if project.starts_with("peer:") {
-        return linked_tasks::automatic_project(c, task, project);
+        return linked_tasks::automatic_project(c, task, project, excluded);
+    }
+    if excluded.iter().any(|s| s.contains(':')) {
+        return Err(other("invalid_arguments: 本地项目只能排除本地会话"));
     }
     if !ordinary(c,project)?|| !c.query_row("SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",params![task,project],|r|r.get::<_,bool>(0))?{return Err(denied())}
-    Ok(())
+    Ok(excluded.iter().map(|id| (*id).to_owned()).collect())
 }
+
+// The existing requested_tool column holds one immutable selection per round.
+// Keep plain tool names for ordinary orders. A legacy reader cannot match or
+// launch a JSON selector as a tool, so rollback never drops a constraint.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selection {
+    pub tool: String,
+    pub exclude_session_ids: std::collections::BTreeSet<String>,
+}
+impl Selection {
+    pub fn encode(&self) -> Result<String> {
+        if self.exclude_session_ids.is_empty() {
+            Ok(self.tool.clone())
+        } else {
+            Ok(serde_json::to_string(self)?)
+        }
+    }
+}
+impl rusqlite::types::FromSql for Selection {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let raw = value.as_str()?;
+        if raw.starts_with('{') {
+            serde_json::from_str(raw).map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
+        } else {
+            Ok(Self {
+                tool: raw.into(),
+                exclude_session_ids: Default::default(),
+            })
+        }
+    }
+}
+
 struct Order {
     id: String,
     project: String,
@@ -42,7 +79,7 @@ struct Order {
     lead: String,
     link: String,
     scope: String,
-    tool: String,
+    selection: Selection,
     mid: String,
     body: String,
 }
@@ -51,11 +88,11 @@ impl Order {
         c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,k.scope,k.requested_tool,d.message_id,d.instruction
  FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
  WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND k.automatic=1 AND d.project_id NOT LIKE 'peer:%'",
- [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,tool:r.get(6)?,mid:r.get(7)?,body:r.get(8)?})).optional()?.ok_or_else(denied)
+ [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?,body:r.get(8)?})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
         if let (Some(task),Some(item))=(&self.task,&self.item){
- validate(c,task,item,&self.lead,&self.project,None)?;
+ validate(c,task,item,&self.lead,&self.project,None,&[])?;
  let row=Db::get_session_conn(c,&self.lead)?.ok_or_else(denied)?;
  if !crate::packages::official::enabled_conn(c,row.agent)?{return Err(denied())}
  }else if !ordinary(c,&self.project)? || !c.query_row("SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",[&self.link],|r|r.get::<_,bool>(0))?{return Err(denied())}
@@ -73,10 +110,12 @@ impl Order {
  AND (e.scope=?4 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch()))
  ORDER BY random()")?;
         let rows = q.query_map(
-            params![self.project, self.lead, self.tool, self.scope],
+            params![self.project, self.lead, self.selection.tool, self.scope],
             |r| r.get(0),
         )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut ids = rows.collect::<rusqlite::Result<Vec<String>>>()?;
+        ids.retain(|id| !self.selection.exclude_session_ids.contains(id));
+        Ok(ids)
     }
     fn bind(
         &self,
@@ -87,7 +126,9 @@ impl Order {
     ) -> Result<()> {
         self.valid(c)?;
         let fresh = terminal.is_some();
-        if !fresh && !self.candidates(c)?.iter().any(|s| s == session) {
+        if self.selection.exclude_session_ids.contains(session)
+            || (!fresh && !self.candidates(c)?.iter().any(|s| s == session))
+        {
             return Err(denied());
         }
         let row = Db::get_session_conn(c, session)?.ok_or_else(denied)?;
@@ -96,7 +137,7 @@ impl Order {
         if row.is_archived()
             || row.root_native_session_id.is_empty()
             || session == self.lead
-            || (!self.tool.is_empty() && self.tool != tool)
+            || (!self.selection.tool.is_empty() && self.selection.tool != tool)
             || unmanaged(c, session)?
             || !crate::packages::official::enabled_conn(c, row.agent)?
             || !c.query_row(
@@ -215,10 +256,10 @@ fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
 }
 
 fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
-    let agent = if o.tool.is_empty() {
+    let agent = if o.selection.tool.is_empty() {
         crate::commands::default_tool_of(db)?
     } else {
-        AgentTool::parse(&o.tool)
+        AgentTool::parse(&o.selection.tool)
     }
     .filter(|a| matches!(a.as_str(), "codex" | "claude_code" | "pi" | "antigravity"))
     .ok_or_else(|| other("unsupported_target: 无可用工具"))?;
@@ -551,6 +592,11 @@ mod tests {
             json!({"project_id":"q"}),
             json!({"session_id":"x","project_id":"p"}),
             json!({"session_id":"x","tool":"codex"}),
+            json!({"session_id":"x","exclude_session_ids":["y"]}),
+            json!({"project_id":"p","exclude_session_ids":"x"}),
+            json!({"project_id":"p","exclude_session_ids":["x",1]}),
+            json!({"project_id":"p","exclude_session_ids":[" x"]}),
+            json!({"project_id":"p","exclude_session_ids":["peer:other:x"]}),
             json!({"project_id":"p","tool":"bad"}),
             json!({}),
         ] {
@@ -576,6 +622,60 @@ mod tests {
         assert_eq!(mails(&db, &o), 1);
         assert!(db.mailbox_arrivals(0).unwrap().is_empty());
     }
+    #[test]
+    fn exclusions_survive_retry_but_do_not_spread_to_other_items_or_rounds() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('z','codex','nz','p','test','/z')",[]).unwrap();
+        let args = json!({"task_id":"t","assignments":[
+            {"item_id":"i","project_id":"p","tool":"codex","exclude_session_ids":["x","x"]},
+            {"item_id":"j","project_id":"p","exclude_session_ids":[]}
+        ]});
+        let key = new_id();
+        let write = || task_space::write(&db, Some("s"), "task_assign", &args, &key).unwrap();
+        let batch = write();
+        assert_eq!(write(), batch);
+        let review = &batch["assignments"][0];
+        let other = &batch["assignments"][1];
+        let id = review["dispatch_id"].as_str().unwrap();
+        let pool = || {
+            let c = db.read();
+            Order::load(&c, id).unwrap().candidates(&c).unwrap()
+        };
+        let registry = TerminalRegistry::new(None);
+        monitor(&db, &registry).unwrap();
+        assert_eq!(pool(), ["z"]);
+        let raw: String = db
+            .read()
+            .query_row(
+                "SELECT requested_tool FROM dispatch_control WHERE dispatch_id=?",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!raw.is_empty() && AgentTool::parse(&raw).is_none());
+        assert!(test_bind(&db, mid(review), "x").is_err());
+        assert_eq!(mails(&db, review), 0);
+        test_bind(&db, mid(review), "z").unwrap();
+        unsubmitted(&db, id).unwrap();
+        monitor(&db, &registry).unwrap();
+        assert!(pool().is_empty());
+        assert!(test_bind(&db, mid(review), "x").is_err());
+
+        test_bind(&db, mid(other), "x").unwrap();
+        for order in [review, other] {
+            task_space::write(
+                &db,
+                Some("s"),
+                "task_stop",
+                &json!({"task_id":"t","dispatch_id":order["dispatch_id"]}),
+                &new_id(),
+            )
+            .unwrap();
+        }
+        let next = send(&db, "i");
+        test_bind(&db, mid(&next), "x").unwrap();
+    }
+
     #[test]
     fn definite_failure_removes_original_and_retries_once_with_task_local_exclusion() {
         let (_dir, db, _) = dispatch::tests::fixture();
@@ -647,10 +747,18 @@ mod tests {
     #[test]
     fn new_work_requires_the_exact_terminal_and_path_before_any_read() {
         let (_dir, db, _) = dispatch::tests::fixture();
-        let o = send(&db, "i");
+        let args = json!({"task_id":"t","assignments":[{"item_id":"i","project_id":"p","exclude_session_ids":["z"]}]});
+        let o = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap()
+            ["assignments"][0]
+            .clone();
         let id = o["dispatch_id"].as_str().unwrap();
-        db.write().execute_batch("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET launch_terminal='a'").unwrap();
+        db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path)
+            VALUES('z','codex','nz','p','test','/z');
+            UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET launch_terminal='a'").unwrap();
         let order = Order::load(&db.read(), id).unwrap();
+        assert!(db
+            .tx(|c| order.bind(c, "z", Some("a"), "codex:test"))
+            .is_err());
         assert!(db
             .tx(|c| order.bind(c, "x", Some("b"), "codex:test"))
             .is_err());

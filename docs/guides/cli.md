@@ -282,11 +282,11 @@ ne task summary <id>
 
 ## 任务与调度
 
-收到工作指令后，执行会话用完整 ID 读取并核验本轮原信才算接单。按范围执行，完成、受阻或需确认时直接回复原信。需要资料时再查本项目关联任务。默认只参考文档，指令明确要求维护时才编辑。执行方无需更新进度或验收。普通项目会话也可以创建任务，自动负责并关联当前项目，可通过 project_ids 增加其他普通项目。
+收到工作指令后，执行会话用完整 ID 读取并核验本轮原信才算接单。按范围执行，交付时以 `【送验】` 开头回复原信，简述改动、已验证和未验证项。受阻或需确认时直接说明，不加标记。需要资料时再查本项目关联任务。默认只参考文档，指令明确要求维护时才编辑。执行方无需更新进度或验收。普通项目会话也可以创建任务，自动负责并关联当前项目，可通过 project_ids 增加其他普通项目。
 
 ```sh
 ne mailbox read --message-id MESSAGE_ID
-ne mailbox reply --message-id MESSAGE_ID --message "已修复断线重连。macOS 通过，Windows 待测。" --request-id reply-1
+ne mailbox reply --message-id MESSAGE_ID --message "【送验】已修复断线重连。macOS 通过，Windows 待测。" --request-id reply-1
 ne task list --project PROJECT_ID --limit 10
 ne task list --project PROJECT_ID --limit 10 --after NEXT_CURSOR
 ne task show TASK_ID
@@ -313,23 +313,24 @@ ne task create --input '{"title":"断线重连","description":"重连后仍打�
 ne task update TASK_ID --file scope.json --request-id scope-1
 ne task item create TASK_ID --input '{"title":"恢复阅读位置","description":"修复重连后阅读位置丢失，验证同名会话与断线恢复。"}' --request-id item-1
 ne task targets TASK_ID --project PROJECT_ID
-ne task assign TASK_ID --input '{"assignments":[{"item_id":"ITEM_ID","session_id":"SESSION_ID"},{"item_id":"OTHER_ITEM_ID","project_id":"PROJECT_ID","tool":"codex"}]}' --request-id assign-1
-ne task show TASK_ID
+ne task assign TASK_ID --input '{"assignments":[{"item_id":"ITEM_ID","session_id":"SESSION_ID"},{"item_id":"REVIEW_ITEM_ID","project_id":"PROJECT_ID","tool":"codex","exclude_session_ids":["DEV_SESSION_ID"]}]}' --request-id assign-1
 ne task review TASK_ID --input '{"item_id":"ITEM_ID","reply_id":"REPLY_ID","approved":false,"text":"请补测窄屏"}' --request-id review-1
 ne task review TASK_ID --input '{"item_id":"ITEM_ID","reply_id":"NEW_REPLY_ID","approved":true,"text":"复测通过"}' --request-id review-2
 ne task close TASK_ID --file conclusion.json --request-id close-1
 ```
 
-可在创建任务时用 `items` 一次列出多个事项。只有当前负责会话可派工。上例一次派出两个不同事项，单项派工只保留一项。每项必填 `item_id`，并在以下两种方式中选一种。
+可在创建任务时用 `items` 一次列出多个事项。只有当前负责会话可派工。`assignments` 每项必填 `item_id`，并选择一种方式。
 
 - `session_id` 精确指定会话，不自动换人。
-- `project_id` 在该关联普通项目的合格可用会话中随机选择，不查历史。仅此方式可选填 `tool`。
+- `project_id` 在该关联普通项目的合格可用会话中随机选择，不查历史。仅此方式可选填 `tool` 和 `exclude_session_ids`。
 
-两种方式都支持个人互联，使用返回的完整 ID。逐项检查 `assignments` 中的结果。信件包含工作要求、参考文档及返工意见。执行方只收到简短查信指令，按原信自然回复。负责人核实本轮已收尾后用最新回信 ID 验收，退回会自动给原会话发送下一轮工作指令。
+上例第二项用 `exclude_session_ids` 排除开发会话。该字符串数组只接受目标工作区的会话 ID，互联须用同一设备的完整 `peer:<连接ID>:<会话ID>`。省略时按原规则分配，本轮重试仍排除所列会话。
+
+核对返回的逐项结果后先自办余项。收到送验回信，核对成果和证据，确认收尾后用最新回信 ID 验收，打回自动重派给原会话。收到异常通知或手头无事且久无反馈时，用 `ne task show TASK_ID` 核对本轮投递、接单与反馈。
 
 任务列表用 `--after` 续页，任务详情中的活动用 `--before` 读取更早内容。两者分别传上次查询的 `next_cursor`。
 
-创建调度后先查 `delivery`。自动派工时，系统仅在确认未发出后重试，最多一次。收到异常提示时用 `ne task show TASK_ID` 核对本轮投递、接单与反馈。可能已发出时勿重投。收到反馈后，核对成果版本和证据再验收。异常取消或改派时，已送达的工作可能仍在执行，先确认收尾，再用 `ne task stop TASK_ID --file stop.json --request-id stop-1`。已反馈的轮次用 `reason` 说明结束原因。投递中、待核实、已尝试发送但仍在排队或已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据。正常验收无需另行停止本轮。
+自动派工仅在确认未发出时重试，最多一次。可能已发出时勿重投。异常取消或改派时，已送达的工作可能仍在执行，先确认收尾，再用 `ne task stop TASK_ID --file stop.json --request-id stop-1`。已反馈的轮次用 `reason` 说明结束原因。投递中、待核实、已尝试发送但仍在排队或已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据。正常验收无需另行停止本轮。
 
 用 `ne task transfer TASK_ID --file transfer.json --request-id transfer-1` 办理接续或移交。接管后重新查阅详情。跨智能体移交需要对方明确接受。原信回复仍返回原发起会话。详见[任务、调度与验收](tasks.md)。
 

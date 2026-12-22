@@ -19,6 +19,9 @@ use tauri::{AppHandle, Manager};
 // Version 3 omits the old profile field. Other versions still exchange the
 // base directory, messages and receipts without optional contact metadata.
 pub(in crate::remote) const CONTACTS_PREFIX: &str = "3-";
+// Keep the revision cursor intact: older peers ignore this opt-in and
+// can still return incremental directory updates.
+pub(in crate::remote) const EXCLUSIONS_HEADER: &str = "x-noending-session-exclusions";
 pub(in crate::remote) const CONTACTS_HEADER: &str = "x-noending-contacts";
 
 #[derive(Serialize, Deserialize)]
@@ -253,17 +256,18 @@ pub(in crate::remote) fn outbox(
     grant: &str,
     target: Option<&str>,
     known: Option<&str>,
-    requested: Option<(&str, Vec<TerminalSummary>)>,
+    requested: Option<(&str, Vec<TerminalSummary>, bool)>,
 ) -> CliResult<Value> {
     let (cards, agents, entries) =
-        directory::read(db, home, requested.as_ref().map(|(_, v)| v.as_slice()))?;
+        directory::read(db, home, requested.as_ref().map(|(_, v, _)| v.as_slice()))?;
     let revision = digest(&serde_json::to_string(&(grant, (&cards, &agents)))?);
     let changed = known != Some(&revision);
     // Opt in separately without changing legacy strict packets or invitation mail.
+    let exclusions = requested.as_ref().is_some_and(|(_, _, enabled)| *enabled);
     let work_known = requested
         .as_ref()
-        .and_then(|(h, _)| h.strip_prefix("w1:")?.split_once(':'));
-    let details = if let Some((known_details, _)) = requested {
+        .and_then(|(h, _, _)| h.strip_prefix("w1:")?.split_once(':'));
+    let details = if let Some((known_details, _, _)) = requested {
         let known_details = work_known.map_or(known_details, |(_, details)| details);
         let encoded = serde_json::to_string(&(&revision, &entries))?;
         let detail_revision = digest(&encoded);
@@ -315,7 +319,7 @@ pub(in crate::remote) fn outbox(
         };
         let work = match (work_known, target.as_ref(), all.get(grant)) {
             (Some((known, _)), Some(_), Some(c)) if c.link.online() => {
-                Some(linked_tasks::export(db, &c.link.id, known)?)
+                Some(linked_tasks::export(db, &c.link.id, known, exclusions)?)
             }
             _ => None,
         };
@@ -516,7 +520,8 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
     .ok()?;
     let req = client::request(&net, &origin, &path, None)
         .ok()?
-        .header(CONTACTS_HEADER, details);
+        .header(CONTACTS_HEADER, details)
+        .header(EXCLUSIONS_HEADER, "1");
     let mut reply = client::envelope(req.send().await.ok()?).await.ok()?;
     let db = app.state::<AppState>().db.clone();
     let arrived = tokio::task::spawn_blocking(move || -> CliResult<bool> {

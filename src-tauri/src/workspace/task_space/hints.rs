@@ -59,7 +59,7 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
     }
     let pending = task["pending_count"].as_u64().unwrap_or_default();
     if pending > 0 && pending >= count("pending") + count("active") {
-        return "用 task_get 核对投递和接单，等待原信反馈，勿重复派工。";
+        return "等待回信或异常通知，久无反馈再用 task_get 核对，勿重复派工。";
     }
     if count("pending") > 0 {
         if task["project_ids"].as_array().is_some_and(Vec::is_empty) {

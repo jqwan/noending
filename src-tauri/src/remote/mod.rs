@@ -741,7 +741,15 @@ fn route(
                 headers
                     .get(peers::personal::CONTACTS_HEADER)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.strip_prefix(peers::personal::CONTACTS_PREFIX)),
+                    .and_then(|s| s.strip_prefix(peers::personal::CONTACTS_PREFIX))
+                    .map(|known| {
+                        (
+                            known,
+                            headers
+                                .get(peers::personal::EXCLUSIONS_HEADER)
+                                .is_some_and(|v| v == "1"),
+                        )
+                    }),
             )
         },
         |path| asset(app, path),

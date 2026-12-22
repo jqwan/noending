@@ -678,7 +678,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
             "ne task document get TASK_ID (--input JSON | --file FILE)  id, version?, section?",
             "ne task document save TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, body，更新需 id, base_version",
             "ne task document restore TASK_ID (--input JSON | --file FILE) [--request-id ID]  id, version, base_version",
-            "ne task assign TASK_ID (--input JSON | --file FILE) [--request-id ID]  assignments: [{item_id, session_id}]",
+            "ne task assign TASK_ID (--input JSON | --file FILE) [--request-id ID]  assignments: [{item_id, project_id, tool?, exclude_session_ids?, revision?}] 或 [{item_id, session_id, revision?}]",
             "ne task review TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, reply_id, approved, text",
             "ne task stop TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
         ],
