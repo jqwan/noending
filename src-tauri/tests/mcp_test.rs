@@ -484,6 +484,7 @@ impl Client {
         let guidance = initialized["result"]["instructions"].as_str().unwrap();
         if external {
             // Hosts can repeat these instructions for every tool they expose.
+            assert!(guidance.contains("NoEnding Skill"));
             assert!(guidance.chars().count() <= 256, "{guidance}");
             for phrase in [
                 "NoEnding",
@@ -539,8 +540,8 @@ impl Client {
         // remain direct and malformed public calls use request() below.
         let via = match name {
             "session_resolve" | "session_terminals" | "schedule_list" | "mailbox_peers"
-            | "summary_context" | "summary_input" | "task_get" | "task_list" | "document_get"
-            | "document_list" => "workspace_read",
+            | "summary_context" | "summary_input" | "task_get" | "task_targets" | "task_list"
+            | "document_get" | "document_list" => "workspace_read",
             "session_resume"
             | "session_start"
             | "agent_session_start"
@@ -2168,6 +2169,31 @@ fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
             .unwrap()
             .len(),
         1
+    );
+    assert!(visible(&mut worker, "task_create"));
+    assert!(!visible(&mut worker, "task_assign"));
+    let work = worker.ok(
+        "task_create",
+        json!({"title":"普通负责人","description":"验证","request_id":"ordinary-create"}),
+    );
+    let id = &work["task_id"];
+    let detail = worker.ok("task_get", json!({"task_id":id}));
+    assert_eq!(detail["can_manage"], true);
+    assert_eq!(detail["lead_session_id"], "worker");
+    assert_eq!(detail["project_ids"], json!([path.project_id]));
+    assert!(visible(&mut worker, "task_assign"));
+    assert!(visible(&mut worker, "session_start"));
+    assert!(!visible(&mut worker, "agent_session_start"));
+    assert_eq!(
+        worker.ok(
+            "task_targets",
+            json!({"task_id":id,"project_id":path.project_id})
+        )["paths"][0]["path_id"],
+        path.id
+    );
+    assert_eq!(
+        manager.ok("task_get", json!({"task_id":id}))["can_manage"],
+        false
     );
     worker.finish();
     manager.finish();

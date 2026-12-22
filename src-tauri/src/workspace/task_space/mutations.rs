@@ -10,27 +10,24 @@ fn validate_projects(c: &Connection, id: &str, a: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn check_pair(c: &Connection, owner: Option<&str>, lead: Option<&str>) -> Result<()> {
+fn check_pair(c: &Connection, task: &str, owner: Option<&str>, lead: Option<&str>) -> Result<()> {
     let Some(lead) = lead else {
         return Err(denied());
     };
-    if owner.is_none() || local_agent(c, lead)?.as_deref() != owner {
+    if !valid_lead(c, task, owner, lead)? {
         return Err(denied());
     }
     Ok(())
 }
 fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value> {
     let own = match s {
-        Some(who) => Some(local_agent(c, who)?.ok_or_else(denied)?),
+        Some(who) => local_agent(c, who)?,
         None => None,
     };
     let owner = a["owner_agent_id"].as_str().or(own.as_deref());
     let lead = a["lead_session_id"].as_str().or(s);
     if s.is_some() && (lead != s || owner != own.as_deref()) {
         return Err(denied());
-    }
-    if owner.is_some() || lead.is_some() {
-        check_pair(c, owner, lead)?
     }
     let status = if lead.is_some() { "active" } else { "draft" };
     let title = field(a, "title")?.trim();
@@ -39,6 +36,16 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
  VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![id,title,description,owner,lead,status,now()])?;
     crate::storage::context_repo::ensure_workstream_state_conn(c, id)?;
     validate_projects(c, id, a)?;
+    if let (Some(session), None) = (s, owner) {
+        let project = ordinary_project(c, session)?.ok_or_else(denied)?;
+        c.execute(
+            "INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) VALUES(?,?)",
+            params![id, project],
+        )?;
+    }
+    if lead.is_some() || owner.is_some() {
+        check_pair(c, id, owner, lead)?;
+    }
     let mut result = json!({"id":id,"version":1,"status":status});
     if let Some(items) = a["items"].as_array() {
         if items.len() > 100 {
@@ -100,9 +107,9 @@ impl Task {
                 )?;
                 return Ok(());
             }
-            "accept" if s.is_some() => (self.transfer.as_deref(), s),
-            "takeover" if s.is_some() && s != self.lead.as_deref() => {
-                check_pair(c, self.owner.as_deref(), self.lead.as_deref())?;
+            "accept" if s.is_some() && self.transfer.is_some() => (self.transfer.as_deref(), s),
+            "takeover" if self.owner.is_some() && s.is_some() && s != self.lead.as_deref() => {
+                check_pair(c, id, self.owner.as_deref(), self.lead.as_deref())?;
                 (self.owner.as_deref(), s)
             }
             _ => return Err(denied()),
@@ -114,7 +121,7 @@ impl Task {
         {
             return Err(denied());
         }
-        check_pair(c, target, lead)?;
+        check_pair(c, id, target, lead)?;
         revoke(c, id, "负责人变更，请核实原会话")?;
         c.execute("UPDATE workstreams SET owner_agent_id=?,lead_session_id=?,transfer_agent_id=NULL WHERE id=?",params![target,lead,id])?;
         Ok(())
@@ -149,7 +156,7 @@ impl Task {
             return Err(invalid());
         }
         if status == "active" && visibility == "normal" {
-            check_pair(c, self.owner.as_deref(), self.lead.as_deref())?
+            check_pair(c, id, self.owner.as_deref(), self.lead.as_deref())?
         }
         if matches!(self.status.as_str(), "completed" | "cancelled")
             && status == self.status
@@ -177,6 +184,10 @@ impl Task {
             let before = projects()?;
             validate_projects(c, id, a)?;
             let after = projects()?;
+            if self.owner.is_none() && self.lead.is_some() {
+                check_pair(c, id, None, self.lead.as_deref())
+                    .map_err(|_| other("请保留负责会话所属项目，或先变更负责会话。"))?;
+            }
             projects_changed = before != after;
         }
         if status != "active" || visibility != "normal" || fields_changed || projects_changed {

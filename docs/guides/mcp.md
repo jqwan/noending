@@ -103,7 +103,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 任务与调度
 
-普通项目会话可读本项目关联任务的全部共享内容。智能体可读工作区共享任务，只能管理自己负责且由本会话主持的任务。可见且未归档时均可维护共享文档。解除关联或失去权限后，详情、摘要、搜索、文档与回执内容一并重新核验。跨项目任务不扩展其他项目的历史、文件和私人信件权限。详见[会话的默认权限](agents.md#会话的默认权限)。
+普通项目会话可读本项目关联任务的共享内容。智能体可读工作区共享任务。两者都能创建任务，管理权限限具体负责会话。可见且未归档时均可维护共享文档。解除关联或失去权限后，详情、摘要、搜索、文档与回执内容一并重新核验。跨项目任务不扩展其他项目的历史、文件和私人信件权限。详见[会话的默认权限](agents.md#会话的默认权限)。
 
 在 `workspace_read` 查阅关联任务，将返回的 `next_cursor` 传入 `after` 续页。
 
@@ -121,7 +121,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 查询 | 参数及返回值 |
 | --- | --- |
-| `task_list` | `{project_id?,mine?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。智能体可用 `mine:true` 筛本人负责。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
+| `task_list` | `{project_id?,mine?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。用 `mine:true` 按普通会话 ID 或智能体 ID 筛本人负责。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
 | `task_get` | `{task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。返回任务字段、所在工作区的 `workspace_id` 及 `items,projects,activities,dispatches`。核对 `can_manage,can_edit_documents,needs_takeover` |
 | `document_list` | `{task_id,search?,item_id?,limit?,offset?,snapshot?}` 按任务查目录，翻页沿用快照 |
 | `document_get` | `{task_id,id,version?,section?}` 按版本或 Markdown 章节读取 |
@@ -130,12 +130,13 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | --- | --- |
 | `document_save` | `{task_id,title,body,item_ids?,summary?,id?,base_version?}` 新建时省略文档 ID，编辑带 ID 和当前版本。跨作者修改无需调度凭证 |
 | `document_restore` | `{task_id,id,base_version,version}` 恢复指定内容，保留历史并生成新版 |
-| `task_create` | `{title,description,project_ids?,items?}` 自动绑定当前智能体和会话，items 可传多条 `{title,description}` |
-| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，可修改关联项目和状态。草稿进入执行前需绑定一名智能体和本人的具体会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。核对未关联原信时，单独提交 `{task_id,version,reconcile_message_id}`，完整 UUID 取自 `task_get` 返回的 `reconcile_pending[].message_id` |
+| `task_create` | `{title,description,project_ids?,items?}` 自动绑定当前负责会话，普通会话自动关联本项目，items 可传多条 `{title,description}` |
+| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，可修改关联项目和状态。进入执行前要指定负责会话。关联项目中须保留普通负责会话所属项目。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。核对未关联原信时，单独提交 `{task_id,version,reconcile_message_id}`，完整 UUID 取自 `task_get` 返回的 `reconcile_pending[].message_id` |
 | `task_transfer` | `{task_id,version,action,owner_agent_id?,lead_session_id?,text}` 本人其他分身接续用 `takeover`，跨智能体移交用 `request` 和 `accept`，用户直接指定仅限受信界面 |
 | `item_create` | `{task_id,title,description?}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,...}` 更新 `progress,blocker,next_step,status`，送验时传 `status:"review",result_version,evidence` |
 | `item_review` | `{task_id,item_id,revision,result_version,approved,text}` 验收当前版本，退回保留证据和理由 |
+| `task_targets` | `{task_id,project_id,after?,limit?}` 仅进行中任务的负责会话可查关联普通项目的启动目录和候选会话 ID、工具、目录 ID，按 next_cursor 续页 |
 | `task_assign` | `{task_id,assignments:[{item_id,session_id,revision?}],version?}` 仅当前负责会话。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
 | `task_review` | `{task_id,item_id,reply_id,approved,text}` 负责人确认本轮已收尾后，按最新回信通过或打回。打回自动向原执行会话指派新一轮。可补充 `revision,result_version,evidence`，自办时不传回信，须提供这三项且只能通过 |
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |

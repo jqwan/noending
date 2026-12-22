@@ -86,3 +86,8 @@ export function itemRows<I extends Item, D extends Round>(
     return { item, history, active, check, unlinked, replied, flags };
   }).sort((a,b) => Number(!!b.flags.length) - Number(!!a.flags.length) || itemRank(a.item) - itemRank(b.item));
 }
+
+// An agent's siblings share one filter. Ordinary leads are individual sessions.
+export function taskOwnerKey(task?: {owner_agent_id?:string|null; lead_session_id?:string|null} | null) {
+  return task?.owner_agent_id || (task?.lead_session_id ? "session:" + task.lead_session_id : null);
+}

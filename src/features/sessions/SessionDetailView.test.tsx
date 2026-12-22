@@ -186,11 +186,11 @@ it("reads session permissions on demand and shows their current sources and scop
   expect(navigate).toHaveBeenCalledWith({view:"workstream",workstreamId:"release"});
   vi.mocked(api.getSessionPermissions).mockResolvedValue({
     session_id:"s1",agent_id:null,project_id:"p",project_name:"普通项目", history_scope:"project",
-    file_scope:"project",task_scope:"project",can_dispatch:false,can_edit_documents:true,managed_task_ids:[],mailbox_scope:"self"
+    file_scope:"project",task_scope:"project",can_dispatch:true,can_edit_documents:true,managed_task_ids:[],mailbox_scope:"self"
   });
   fireEvent.click(screen.getByRole("button",{name:"刷新会话权限"}));
   await screen.findByText("本项目关联任务");
-  expect(screen.getByText("不可调度")).toBeTruthy();
+  expect(screen.getByText("所负责任务关联的普通项目会话")).toBeTruthy();
   expect(screen.queryByRole("button",{name:"release"})).toBeNull();
 });
 

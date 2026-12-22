@@ -1,6 +1,6 @@
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {attention,needsStopCheck,itemRows,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
+import {attention,taskOwnerKey,needsStopCheck,itemRows,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -109,7 +109,7 @@ function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (
 function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
   const { data, error } = useRead(() => api.tasks(), epoch, onError);
   const [filter,setFilter] = useState("");
-  const shown = data?.filter(t => !filter || (filter==="attention" ? attention(t.counts).length > 0 : filter==="unowned" ? !t.owner_agent_id :
+  const shown = data?.filter(t => !filter || (filter==="attention" ? attention(t.counts).length > 0 : filter==="unowned" ? !taskOwnerKey(t) :
     filter==="blocked" || filter==="review" ? !!t.counts?.[filter] : t.status===filter));
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
     {!!data?.length && <div className="mobile-segment mobile-task-filters" role="group" aria-label="筛选任务">

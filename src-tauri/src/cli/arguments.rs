@@ -546,6 +546,15 @@ fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
             }
             return super::task_space::command("task_list", args);
         }
+        ["task", "targets", id] if !id.trim().is_empty() => {
+            let project = options
+                .take("project")
+                .ok_or_else(|| invalid("请指定 --project PROJECT_ID"))?;
+            return super::task_space::command(
+                "task_targets",
+                json!({"task_id":id,"project_id":project,"after":options.optional_number::<u64>("after")?,"limit":options.optional_number::<u32>("limit")?}),
+            );
+        }
         ["task", "show", id] if !id.trim().is_empty() => {
             return super::task_space::command(
                 "task_get",
@@ -653,6 +662,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
         Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec![
             "ne task list [--project ID] [--mine] [--pending-changes] [--status STATUS] [--visibility normal|archived] [--dispatch-id ID] [--after CURSOR] [--limit N]",
+            "ne task targets TASK_ID --project PROJECT_ID [--after CURSOR] [--limit N]",
             "ne task show TASK_ID [--before CURSOR] [--limit N]",
             "ne task summary TASK_ID [--item-id ID | --item NUMBER] [--revision REVISION]",
             "ne task create (--input JSON | --file FILE) [--request-id ID]  title, description, project_ids?, items?",

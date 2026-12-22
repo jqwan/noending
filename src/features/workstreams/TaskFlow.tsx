@@ -168,7 +168,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
               {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
             </button>)}
             {manage && !["completed","cancelled"].includes(task.status) && (task.needs_takeover || !task.lead_session_id) &&
-              <button className="btn small" onClick={()=>setIntent({type:"transfer",task})}>{task.owner_agent_id ? "变更负责会话" : "指定负责人"}</button>}
+              <button className="btn small" onClick={()=>setIntent({type:"transfer",task})}>{task.lead_session_id ? "变更负责会话" : "指定负责人"}</button>}
             {manage && task.status==="draft" && task.lead_session_id && !task.needs_takeover &&
               <button className="btn primary small" onClick={()=>setIntent({type:"configure",task})}>设置并开始执行</button>}
             {canClose && <button className="btn small primary" onClick={()=>setIntent({type:"close",task})}>交付任务</button>}

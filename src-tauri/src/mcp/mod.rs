@@ -201,18 +201,18 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
+        const GUIDE: &str = "简单工作直接做。需协作时按 NoEnding Skill 建任务、指派、跟进并验收。收到【工作指令】查原信并回信。";
         if self.backend.connector().is_some() {
             // Some hosts append initialize.instructions to every tool. Keep
             // domain-specific guidance in the corresponding tool descriptions.
-            return config.with_instructions(concat!(
-                "NoEnding checks session_identity and permissions per call. Act with user authorization. ",
-                "Discover more via workspace_tools. Retry writes with identical request_id and arguments, check request_get after disconnects."
+            return config.with_instructions(format!(
+                "NoEnding checks session_identity and permissions. Act with user authorization. Use workspace_tools. Retry with identical request_id and arguments. Check request_get after disconnects. {GUIDE}"
             ));
         }
         let more = if self.backend.has_verified_identity() {
-            " Discover more via workspace_tools."
+            format!(" Discover more via workspace_tools. {GUIDE}")
         } else {
-            ""
+            String::new()
         };
         config.with_instructions(format!("NoEnding checks session identity and permissions. Only act with user authorization. mailbox_read does not mark read. mailbox_send stores a letter. Retry writes with identical request_id and arguments, check request_get after disconnects.{more}"))
     }

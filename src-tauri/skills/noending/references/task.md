@@ -1,10 +1,10 @@
 # 任务、调度与验收
 
-操作经 [MCP 通用读写入口](service.md)调用，以下列业务参数。写操作外层传唯一 `request_id`。权限被拒即停，版本冲突重读后再决定。普通会话只查所属项目关联的共享内容，按指令维护文档，结果[回复原信](mailbox.md)。
+操作经 [MCP 通用读写入口](service.md)调用，以下列业务参数。写操作外层传唯一 `request_id`。权限被拒即停，版本冲突重读后再决定。普通会话可负责跨项目任务，查阅范围限本项目关联的共享内容。作为执行方，按指令维护文档，结果[回复原信](mailbox.md)。
 
 ## 查任务
 
-- `task_list {project_id?,mine?,pending_changes?,status?,after?,limit?}` 取 `items`，保留筛选用 `next_cursor` 作为 `after` 续页。智能体用 `mine:true` 查本人负责的任务。加 `pending_changes:true` 筛选有未核对变化或待关联回信的任务。
+- `task_list {project_id?,mine?,pending_changes?,status?,after?,limit?}` 取 `items`，保留筛选用 `next_cursor` 作为 `after` 续页。用 `mine:true` 查本人负责的任务。普通会话按会话 ID 筛选，智能体按智能体 ID 筛选。加 `pending_changes:true` 筛选有未核对变化或待关联回信的任务。
 - `task_get {task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。核对目标、范围、验收标准、关联项目、事项、活动和调度。`owner_agent_id` 与 `lead_session_id` 确定负责人和负责会话。按 `can_manage`、`can_edit_documents`、`needs_takeover` 判断当前操作范围。
 
 心跳只跟进本人担任负责会话的进行中任务。比较 `activity_cursor` 和 `reviewed_through`，有新活动时结合待核实、未反馈、受阻、待验收与期限检查。完成本次核对后单独提交 `task_update {task_id,version,reviewed_through}`，传本次已核实的活动游标。发现新变化先重读。没有变化也要留意期限和仍未反馈的工作，不重复派工。
@@ -17,13 +17,13 @@
 
 ## 负责会话
 
-- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前智能体和会话自动负责。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
+- `task_create {title,description,project_ids?,items?}` 描述保留用户要求与已定方案。当前会话自动负责。普通会话的 owner_agent_id 为空，自动关联本项目，project_ids 可追加其他普通项目。更新关联项目时保留负责会话所属项目。可一次传多个 `{title,description}` 事项，返回同序的 `items[].item_id`。`task_update {task_id,version,...}` 用 description 维护需求和验收标准，可调整优先级、期限和状态。归档后只读。
 - `item_create {task_id,title,description}` 按成果拆分。`item_update {task_id,item_id,revision,...}` 记录 `progress,blocker,next_step`。受阻时标 `blocked`，恢复用 `active`。执行者无需更新事项。
 
 ## 选择与调度
 
 1. 续办、返工、复测先查原轮次，原会话可安全续接就优先复用。
-2. 再用 `object_list {kind:"session",project}` 查项目已有会话，结合摘要及覆盖时间、工具、状态、占用和工作内容判断。缺失或过期须明示，必要时才定向查原文。不能仅凭标题、活跃度或排序派工。
+2. 负责会话用 `task_targets {task_id,project_id,after?,limit?}` 查询执行中任务的关联项目，按 next_cursor 续页。paths 给出启动目录，items 给出候选会话 ID、工具、目录 ID。跨项目不开放历史或私信。结合工作内容确认执行对象，身份不清时新建专用会话。
 3. 没有合适会话或需要独立视角时，选定目录、工具和可用模型，按[身份与权限](identity.md)新建。绑定真实会话 ID 后再调度。
 
 只有当前负责会话可以用 `task_assign`。目标限同一工作区的关联普通项目会话或本人其他分身。事项描述即工作要求，写明限制、验收标准和允许改动的文档。任务通用文档及关联本事项的文档按当时版本附引用。一次可指派 1 至 100 个不同事项。

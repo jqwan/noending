@@ -119,7 +119,7 @@ fn session_permissions(
         "session_id":session_id, "agent_id":a.agent_id,
         "project_id":a.own_project, "project_name":project.map(|p|p.name),
         "history_scope":history, "file_scope":files, "task_scope":tasks,
-        "can_dispatch":a.active_agent,"managed_task_ids":a.managed,
+        "can_dispatch":a.can_lead(),"managed_task_ids":a.managed,
         "can_edit_documents":tasks!="none","mailbox_scope":"self"
     }))
 }
@@ -166,6 +166,8 @@ fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
 
     let inspect = |id| session_permissions(&db, &home, id).unwrap();
     assert_eq!(inspect("s")["history_scope"], "project");
+    assert_eq!(inspect("s")["can_dispatch"], true);
+    assert_eq!(inspect("alone")["can_dispatch"], false);
     assert_eq!(inspect("alone")["history_scope"], "self");
     let card = inspect("review");
     assert_eq!(card["project_name"], "Reviewer");

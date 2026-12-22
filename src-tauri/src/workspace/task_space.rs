@@ -84,12 +84,38 @@ pub(crate) fn can_read_task_conn(c: &Connection, s: &str, id: &str) -> Result<bo
  AND p.id!='noending-system' AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id))))",
  params![id,agent,s],|r|r.get(0))?)
 }
-pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
-    let Some(agent) = local_agent(c, s)? else {
+// An ordinary lead is a specific live session, never an agent with a missing identity.
+fn ordinary_project(c: &Connection, s: &str) -> Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT p.id FROM sessions s JOIN project_session_membership m ON m.session_id=s.id
+        JOIN projects p ON p.id=m.project_id WHERE s.id=? AND s.archived_at IS NULL
+        AND p.visibility='normal' AND p.id!='noending-system'
+        AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id)",
+        [s],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+fn valid_lead(c: &Connection, task: &str, owner: Option<&str>, lead: &str) -> Result<bool> {
+    if let Some(owner) = owner {
+        return Ok(local_agent(c, lead)?.as_deref() == Some(owner));
+    }
+    let Some(project) = ordinary_project(c, lead)? else {
         return Ok(false);
     };
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=? AND owner_agent_id=? AND lead_session_id=? AND visibility='normal')",
- params![id,agent,s],|r|r.get(0))?)
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
+        params![task, project],
+        |r| r.get(0),
+    )?)
+}
+pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
+    let owner = c.query_row("SELECT owner_agent_id FROM workstreams WHERE id=? AND lead_session_id=? AND visibility='normal'",
+        params![id,s],|r|r.get::<_,Option<String>>(0)).optional()?;
+    match owner {
+        Some(agent) => valid_lead(c, id, agent.as_deref(), s),
+        None => Ok(false),
+    }
 }
 fn doc_args(args: &Value, kind: &str) -> Result<Value> {
     let mut a = args.clone();

@@ -123,3 +123,20 @@ it("filters actionable tasks consistently in cards and list without treating all
   fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
   expect(screen.getByText("等待执行")).toBeTruthy();
 });
+
+it("distinguishes ordinary session leads from unassigned tasks", () => {
+  const lead = "项目会话 · abcdef12";
+  state.cards = [
+    {...card("已认领"), owner_agent_id:null, lead_session_id:"abcdef12-4567", owner_name:lead},
+    card("待认领"),
+  ];
+  render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
+  fireEvent.click(screen.getByRole("button",{name:/筛选负责人/}));
+  fireEvent.click(screen.getByRole("option",{name:lead}));
+  expect(screen.getByText("已认领")).toBeTruthy();
+  expect(screen.queryByText("待认领")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:/筛选负责人/}));
+  fireEvent.click(screen.getByRole("option",{name:"无负责人"}));
+  expect(screen.getByText("待认领")).toBeTruthy();
+  expect(screen.queryByText("已认领")).toBeNull();
+});

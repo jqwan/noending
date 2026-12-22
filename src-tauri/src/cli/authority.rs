@@ -50,7 +50,7 @@ pub(crate) fn authorized_launch_directory(
         ));
     }
     let project = resolved.project.ok_or_else(super::access::denied)?;
-    require(access.active_agent && access.ordinary_projects().contains(&project.id))?;
+    require(access.can_launch_in(&project.id))?;
     Ok(physical)
 }
 
@@ -84,7 +84,7 @@ pub(crate) fn check_resume(
         )?;
         return Ok(());
     }
-    require(access.active_agent && access.ordinary_projects().contains(&project))?;
+    require(access.can_launch_in(&project))?;
     // The launcher uses the recorded directory.
     // A moved directory must still belong to the session's authorized project.
     let cwd = target
@@ -206,7 +206,7 @@ pub(super) fn permissions(_db: &Db, a: &Access, p: Permissions) -> CliResult<ser
     let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
         "own_schedules":a.active_session,"agent_session_start":a.active_agent,
         "own_session_resume":a.active_agent,
-        "can_dispatch":a.active_agent,"mailbox_scope":"self",
+        "can_dispatch":a.can_lead(),"mailbox_scope":"self",
         "requires_user_authorization":["schedule_changes"]});
     match (p.task, p.project) {
         (Some(_), Some(_)) => {
@@ -221,7 +221,7 @@ pub(super) fn permissions(_db: &Db, a: &Access, p: Permissions) -> CliResult<ser
         }
         (None, Some(project)) => {
             info["project"] = json!({"id":project,"read":a.ordinary_projects().contains(&project)||a.project_read(&project),
-               "read_history":a.project_read(&project),"manage":false});
+               "read_history":a.project_read(&project),"can_launch":a.can_launch_in(&project),"manage":false});
         }
         _ => {}
     }

@@ -814,3 +814,181 @@ fn task_and_item_requirements_use_only_descriptions() {
         assert!(view.get(key).is_none() && view["items"][0].get(key).is_none());
     }
 }
+
+#[test]
+fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
+    use crate::cli::{access::Access, authority};
+    let f = Space::new();
+    let db = &f.db;
+    let (agent, _, agent_id) = f.leads();
+    let alias = "planning";
+    let w = |caller: &str, op: &str, args: Value| write(db, Some(caller), op, &args, &new_id());
+    let rights = |caller: &str| Access::load(db, &f.home, caller).unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let dir =
+        crate::workspace::resolver::physical_directory(&remote.path().to_string_lossy()).unwrap();
+    let cwd = dir.as_str();
+    db.write()
+        .execute_batch(
+            "INSERT INTO projects(id,name,created_at,updated_at) VALUES('q','Other','x','x');",
+        )
+        .unwrap();
+    let path =
+        crate::storage::workspace::insert_workspace_path_conn(&db.write(), cwd, "q").unwrap();
+    db.write().execute("UPDATE sessions SET workspace_path_id=?,cwd=?,title='private-title' WHERE id='quality'",params![path,cwd]).unwrap();
+    let launch = || authority::authorized_launch_directory(db, &f.home, &rights(alias), cwd);
+    let resume = || authority::check_resume(db, &f.home, &rights(alias), "quality");
+    assert!(launch().is_err() && resume().is_err());
+    for forged in [
+        json!({"owner_agent_id":agent_id}),
+        json!({"lead_session_id":"engineering"}),
+    ] {
+        let mut args = forged;
+        args["title"] = json!("pretend");
+        assert!(w(alias, "task_create", args).is_err());
+    }
+    let t = w(
+        alias,
+        "task_create",
+        json!({"title":"Delivery","description":"test","project_ids":["q"],
+        "items":[{"title":"check","description":"test reload"}]}),
+    )
+    .unwrap();
+    let id = &t["task_id"];
+    let item = &t["items"][0]["item_id"];
+    let get = |caller: &str| read(db, Some(caller), "task_get", &json!({"task_id":id}));
+    let own = get(alias).unwrap();
+    assert_eq!(own["lead_session_id"], alias);
+    assert!(own["owner_agent_id"].is_null());
+    assert_eq!(own["project_ids"], json!(["p", "q"]));
+    assert_eq!(own["can_manage"], true);
+    assert_eq!(own["needs_takeover"], false);
+    assert_eq!(get("engineering").unwrap()["can_manage"], false);
+    assert_eq!(get(&agent).unwrap()["can_manage"], false);
+    assert_eq!(
+        read(db, Some(alias), "task_list", &json!({"mine":true})).unwrap()["items"][0]["id"],
+        *id
+    );
+    assert_eq!(
+        read(db, Some("engineering"), "task_list", &json!({"mine":true})).unwrap()["items"],
+        json!([])
+    );
+    let list = |caller: &str| {
+        read(
+            db,
+            Some(caller),
+            "task_targets",
+            &json!({"task_id":id,"project_id":"q"}),
+        )
+    };
+    let targets = list(alias).unwrap();
+    assert_eq!(targets["items"][0]["session_id"], "quality");
+    assert!(!targets.to_string().contains("private-title"));
+    assert!(list("engineering").is_err() && list(&agent).is_err());
+    assert!(rights(alias).manages_task(id.as_str().unwrap()));
+    assert!(!rights(alias).session_read("quality"));
+    assert!(launch().is_ok() && resume().is_ok());
+    assert!(authority::check_resume(db, &f.home, &rights("engineering"), "quality").is_err());
+    assert!(authority::check_resume(db, &f.home, &rights(alias), &agent).is_err());
+    assert!(w(
+        alias,
+        "task_update",
+        json!({"task_id":id,"version":1,"project_ids":["q"]})
+    )
+    .is_err());
+    for action in ["takeover", "accept", "force"] {
+        assert!(w(
+            "engineering",
+            "task_transfer",
+            json!({"task_id":id,"version":1,"action":action,"text":"take"})
+        )
+        .is_err());
+    }
+    let order =
+        |target: &str| json!({"task_id":id,"assignments":[{"item_id":item,"session_id":target}]});
+    assert!(w("engineering", "task_assign", order("quality")).is_err());
+    for target in [alias, &agent] {
+        assert!(
+            w(alias, "task_assign", order(target)).unwrap()["assignments"][0]["error"].is_string()
+        );
+    }
+    let first = w(alias, "task_assign", order("quality")).unwrap();
+    assert_eq!(first["assignments"][0]["round"], 1);
+    for round in 1..=2 {
+        let d = dispatch::next(db).unwrap().unwrap();
+        assert_eq!(d.target_session_id, "quality");
+        dispatch::claim(db, &d, false).unwrap();
+        dispatch::finish(db, &d.id, "delivered", "test").unwrap();
+        let mail =
+            crate::mailbox::read_with_context(db, &f.home, "quality", &d.message_id).unwrap();
+        assert_eq!(mail["sender_authority"]["actionable"], true);
+        assert_eq!(mail["sender_authority"]["kind"], "session");
+        if round == 2 {
+            assert!(mail["body"].as_str().unwrap().contains("retest"));
+        }
+        let reply = db
+            .mailbox_reply_local("quality", &d.message_id, "report")
+            .unwrap();
+        let verdict = json!({"task_id":id,"item_id":item,"reply_id":reply.id,"approved":round==2,"text":"retest"});
+        assert!(w("quality", "task_review", verdict.clone()).is_err());
+        let result = w(alias, "task_review", verdict).unwrap();
+        if round == 1 {
+            assert_eq!(result["assignment"]["round"], 2);
+        } else {
+            assert_eq!(result["status"], "completed");
+        }
+    }
+    w(
+        alias,
+        "task_update",
+        json!({"task_id":id,"version":1,"project_ids":["p"]}),
+    )
+    .unwrap();
+    assert!(get("quality").is_err() && list(alias).is_err());
+    assert!(launch().is_err() && resume().is_err());
+    w(
+        alias,
+        "task_close",
+        json!({"task_id":id,"version":2,"conclusion":"ok"}),
+    )
+    .unwrap();
+    assert!(!rights(alias).can_launch_in("p"));
+}
+
+#[test]
+fn ordinary_lead_default_project_and_revocation_are_checked_at_delivery() {
+    let f = Space::new();
+    let w = |caller: &str, op: &str, args: Value| write(&f.db, Some(caller), op, &args, &new_id());
+    let create = |s: &str| {
+        w(
+            s,
+            "task_create",
+            json!({"title":"task","description":"test","items":[{"title":"item"}]}),
+        )
+    };
+    assert!(create("quality").is_err());
+    let task = create("planning").unwrap();
+    let id = &task["task_id"];
+    let get = || read(&f.db, None, "task_get", &json!({"task_id":id})).unwrap();
+    assert_eq!(get()["project_ids"], json!(["p"]));
+    let item = &task["items"][0]["item_id"];
+    w(
+        "planning",
+        "task_assign",
+        json!({"task_id":id,"assignments":[{"item_id":item,"session_id":"engineering"}]}),
+    )
+    .unwrap();
+    let d = dispatch::next(&f.db).unwrap().unwrap();
+    assert!(dispatch::eligible(&f.db, &d).unwrap());
+    f.db.write()
+        .execute(
+            "UPDATE sessions SET archived_at='now' WHERE id='planning'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(get()["needs_takeover"], true);
+    assert!(create("planning").is_err());
+    assert!(dispatch::claim(&f.db, &d, false).is_err());
+    write(&f.db,None,"task_transfer",&json!({"task_id":id,"version":1,"action":"force","lead_session_id":"engineering","text":"接续"}),&new_id()).unwrap();
+    assert!(can_manage_task_conn(&f.db.read(), "engineering", id.as_str().unwrap()).unwrap());
+}

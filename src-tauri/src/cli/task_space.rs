@@ -53,8 +53,9 @@ operations! {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
+    "task_targets","List registered launch paths and candidate session IDs and tools for one linked ordinary project. Active task lead only. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:String,after:Option<u64>,limit:Option<u32>};
     "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
-    "task_create","Create a task led by your own agent. Include the original request and linked ordinary project IDs.",true,true,TaskCreate {
+    "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<crate::workspace::task_items::CreateItem>>,
         owner_agent_id:Option<String>,lead_session_id:Option<String>
     };
@@ -211,6 +212,7 @@ pub(super) fn write(
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Scope {
     pub agent: bool,
+    pub can_lead: bool,
     pub tasks: bool,
     pub documents: bool,
     pub manages: bool,
@@ -222,6 +224,7 @@ impl Scope {
         let tasks = access.scoped_ids(super::service::Kind::Task);
         Ok(Self {
             agent: access.active_agent,
+            can_lead: access.can_lead(),
             tasks: access.active_agent || !tasks.is_empty(),
             documents: tasks.iter().any(|id| access.can_edit_documents(id)),
             manages: tasks.iter().any(|id| access.manages_task(id)),
@@ -230,19 +233,24 @@ impl Scope {
     pub(crate) fn allows(self, name: &str) -> bool {
         if let Some(op) = operation(name) {
             if op.manager_only {
-                return self.agent
-                    && (matches!(name, "task_create" | "task_transfer") || self.manages);
+                return match name {
+                    "task_create" => self.can_lead,
+                    "task_transfer" => self.agent || self.manages,
+                    _ => self.manages,
+                };
+            }
+            if name == "task_list" {
+                return self.can_lead;
             }
             return if op.write { self.documents } else { self.tasks };
+        }
+        if matches!(name, "session_start" | "session_resume") {
+            return self.agent || self.manages;
         }
         self.agent
             || !matches!(
                 name,
-                "agent_health"
-                    | "agent_session_start"
-                    | "agent_session_status"
-                    | "session_resume"
-                    | "session_start"
+                "agent_health" | "agent_session_start" | "agent_session_status"
             )
     }
 }

@@ -102,7 +102,7 @@ ne project list --scope unarchived
 ne project show <id>
 ```
 
-任务详情中 `owner_agent_id` 和 `lead_session_id` 分别指向负责智能体和具体负责会话。见[任务与调度](#任务与调度)。
+任务详情用 `lead_session_id` 标识负责会话。普通项目会话负责时 `owner_agent_id` 为空。见[任务与调度](#任务与调度)。
 
 各命令支持 `--help`。项目和会话列表支持 `--cursor` 和 `--limit`，默认每页 20 项、最多 50 项，按 ID 排序；项目和会话默认查询未归档项，也可选择 `archived` 或 `all`。
 
@@ -144,7 +144,7 @@ ne runtime list
 
 每个已核验的活跃智能体都可用 `ne agent start 本人ID --tool codex --message "核对当前工作"` 新建自己的档案会话，用 `ne session resume SESSION_ID` 续接自己档案内其他未归档会话。新建时使用本人登记的档案目录和原始消息。已在运行的内嵌会话不会重复启动。
 
-智能体还可以在已登记的普通项目目录启动会话或续接已有会话。新建时等待真实会话绑定，取得会话 ID 再调度。联系其他智能体用普通信件。向已运行终端直接输入由用户在界面操作。
+普通会话可在本会话负责的进行中任务关联的普通项目中新建和续接会话。智能体还可以在已登记的普通项目目录启动会话或续接已有会话。新建时等待真实会话绑定，取得会话 ID 再调度。联系其他智能体用普通信件。向已运行终端直接输入由用户在界面操作。
 
 ```sh
 ne session new --tool codex --cwd /absolute/project --message "开始工作"
@@ -280,13 +280,14 @@ ne task summary <id>
 
 ## 任务与调度
 
-普通项目会话收到工作指令后，按范围执行，完成、受阻或需确认时直接回复原信。需要资料时再查本项目关联任务。默认只参考文档，指令明确要求维护时才编辑。普通会话不更新进度或验收。
+普通项目会话收到工作指令后，按范围执行，完成、受阻或需确认时直接回复原信。需要资料时再查本项目关联任务。默认只参考文档，指令明确要求维护时才编辑。执行方无需更新进度或验收。普通项目会话也可以创建任务，自动负责并关联当前项目，可通过 project_ids 增加其他普通项目。
 
 ```sh
 ne mailbox reply --message-id MESSAGE_ID --message "已修复断线重连。macOS 通过，Windows 待测。" --request-id reply-1
 ne task list --project PROJECT_ID --limit 10
 ne task list --project PROJECT_ID --limit 10 --after NEXT_CURSOR
 ne task show TASK_ID
+ne task targets TASK_ID --project PROJECT_ID
 ne task show TASK_ID --before ACTIVITY_CURSOR --limit 10
 ne task document list TASK_ID --input '{}'
 ne task document get TASK_ID --input '{"id":"DOC_ID"}'
@@ -309,6 +310,7 @@ ne task update TASK_ID --file scope.json --request-id scope-1
 ne task item create TASK_ID --input '{"title":"恢复阅读位置","description":"修复重连后阅读位置丢失，验证同名会话与断线恢复。"}' --request-id item-1
 ne task assign TASK_ID --input '{"assignments":[{"item_id":"ITEM_ID","session_id":"SESSION_ID"}]}' --request-id assign-1
 ne task show TASK_ID
+ne task targets TASK_ID --project PROJECT_ID
 ne task review TASK_ID --input '{"item_id":"ITEM_ID","reply_id":"REPLY_ID","approved":false,"text":"请补测窄屏"}' --request-id review-1
 ne task review TASK_ID --input '{"item_id":"ITEM_ID","reply_id":"NEW_REPLY_ID","approved":true,"text":"复测通过"}' --request-id review-2
 ne task close TASK_ID --file conclusion.json --request-id close-1

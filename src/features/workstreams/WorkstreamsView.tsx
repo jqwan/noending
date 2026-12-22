@@ -1,5 +1,5 @@
 import TaskProgress from "./TaskProgress";
-import { attention } from "../../taskLabels";
+import { attention, taskOwnerKey } from "../../taskLabels";
 import { DeviceMark } from "../workspaces/linked";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
@@ -69,17 +69,23 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
 
   const directory = useLinkedItems("workstream");
   const owners = new Map<string,string>();
-  for (const task of cards ?? []) if (task.owner_agent_id) owners.set(task.owner_agent_id, task.owner_name || task.owner_agent_id);
-  for (const item of directory) if (item.task?.owner_agent_id) owners.set(JSON.stringify([item.route.origin,item.task.owner_agent_id]), (item.task.owner_name || item.task.owner_agent_id)+" · "+item.name);
+  for (const task of cards ?? []) {
+    const key = taskOwnerKey(task);
+    if (key) owners.set(key, task.owner_name || key);
+  }
+  for (const item of directory) {
+    const key = taskOwnerKey(item.task);
+    if (key) owners.set(JSON.stringify([item.route.origin,key]), (item.task?.owner_name || key)+" · "+item.name);
+  }
   const filtersActive = (!archivedMode && onlyAttention) || owner !== "all" ||
     query.trim() !== "" || status !== "all" || projectId !== "all";
 
   const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
-      .filter(c => (owner==="all" || owner===(c.owner_agent_id || "none")) && (status==="blocked" || status==="review" ? !!c.counts?.[status] : status==="all" || c.status===status))
+      .filter(c => (owner==="all" || owner===(taskOwnerKey(c) || "none")) && (status==="blocked" || status==="review" ? !!c.counts?.[status] : status==="all" || c.status===status))
       .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status, owner]);
   const linked = archivedMode ? [] : directory.filter(item =>
     (projectId === "all" || (projectId === "none" ? item.projects?.length === 0 : item.projects?.includes(projectId))) &&
-    (owner==="all" || owner===(item.task?.owner_agent_id ? JSON.stringify([item.route.origin,item.task.owner_agent_id]) : "none")) &&
+    (owner==="all" || owner===(taskOwnerKey(item.task) ? JSON.stringify([item.route.origin,taskOwnerKey(item.task)]) : "none")) &&
     (status==="blocked" || status==="review" ? !!item.task?.counts?.[status] : status === "all" || item.status === status) && matchesLinked(item, query));
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("workstream", query, cards, candidateIds);

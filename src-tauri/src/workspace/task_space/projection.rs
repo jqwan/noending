@@ -72,11 +72,15 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     t["counts"] = card(c, id)?.0.counts;
     t["counts"]["checks"] = checks.into();
     t["counts"]["replies"] = replies.into();
-    let lead = t["lead_session_id"].as_str();
-    t["needs_takeover"] = json!(match lead {
-        Some(s) => local_agent(c, s)?.is_none_or(|a| t["owner_agent_id"] != a),
+    let lead = t["lead_session_id"].as_str().map(str::to_owned);
+    t["needs_takeover"] = json!(match lead.as_deref() {
+        Some(s) => !valid_lead(c, id, t["owner_agent_id"].as_str(), s)?,
         None => true,
     });
+    if let Some(lead) = lead.filter(|_| t["owner_agent_id"].is_null()) {
+        // Avoid copying a session title or a prompt into a shared task.
+        t["owner_name"] = format!("项目会话 · {}", lead.chars().take(8).collect::<String>()).into();
+    }
     for key in ["progress", "blocker", "next_step"] {
         t[key]=c.query_row(&format!("SELECT {key} FROM task_items WHERE task_id=? AND {key}!='' ORDER BY updated_at DESC,id LIMIT 1"),[id],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default().into();
     }
@@ -112,7 +116,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     };
     let mut stmt=c.prepare("SELECT w.id FROM workstreams w WHERE (?1 IS NULL OR status=?1)
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
- AND (?3=0 OR owner_agent_id=?4) AND (?5 IS NULL OR visibility=?5)
+ AND (?3=0 OR owner_agent_id=?4 OR (?4 IS NULL AND owner_agent_id IS NULL AND lead_session_id=?8)) AND (?5 IS NULL OR visibility=?5)
  AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
   coalesce((SELECT max(id) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed'),0)
   > coalesce((SELECT max(json_extract(data,'$.reviewed_through')) FROM task_activities
@@ -127,7 +131,8 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             agent,
             args["visibility"].as_str(),
             args["dispatch_id"].as_str(),
-            args["pending_changes"] == true
+            args["pending_changes"] == true,
+            session
         ],
         |r| r.get::<_, String>(0),
     )?;
@@ -184,6 +189,33 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         }
     }
     match name {
+        "task_targets" => {
+            let caller = session.ok_or_else(denied)?;
+            if !can_manage_task_conn(c, caller, id)? {
+                return Err(denied());
+            }
+            let project = field(args, "project_id")?;
+            let paths=rows(c,"SELECT w.id AS path_id,w.canonical_path AS cwd FROM workstreams t
+                JOIN workstream_projects l ON l.workstream_id=t.id JOIN projects p ON p.id=l.project_id
+                JOIN workspace_paths w ON w.project_id=p.id
+                WHERE t.id=? AND t.status='active' AND p.id=? AND p.visibility='normal'
+                AND p.id!='noending-system' AND NOT EXISTS(SELECT 1 FROM project_agents WHERE project_id=p.id)
+                ORDER BY w.id", params![id,project])?;
+            if paths.is_empty() {
+                return Err(denied());
+            }
+            let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
+            let offset = args["after"].as_u64().unwrap_or(0);
+            // A lead may inspect routing metadata, never another project's prompts or titles.
+            let mut items=rows(c,"SELECT s.id AS session_id,s.agent_tool AS tool,s.workspace_path_id AS path_id
+                FROM sessions s JOIN project_session_membership m ON m.session_id=s.id
+                WHERE m.project_id=? AND s.id!=? AND s.archived_at IS NULL
+                AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND trim(s.root_native_session_id)!=''
+                ORDER BY s.id LIMIT ? OFFSET ?",params![project,caller,limit+1,offset])?;
+            let cursor = (items.len() > limit).then(|| offset + limit as u64);
+            items.truncate(limit);
+            Ok(json!({"project_id":project,"paths":paths,"items":items,"next_cursor":cursor}))
+        }
         "task_get" => {
             let mut t = detail(c, id, session.is_none())?;
             t["workspace_id"] = json!(c.query_row(

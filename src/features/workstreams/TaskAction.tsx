@@ -9,7 +9,7 @@ import { unresolved, itemStatus, options, priorityLabels, taskStatus, useTaskWri
 export type Intent = { type: "create" | "edit" | "review" | "transfer" | "close" | "configure"; task: Overview; item?: FlowItem };
 const titles = { create:"新建事项", edit:"更新事项", review:"验收成果", transfer:"指定负责会话", close:"交付任务", configure:"设置任务" };
 
-function LeadPicker({select}: {select:(agent:string, session:string)=>void}) {
+function LeadPicker({task,select}: {task: Overview; select:(agent:string, session:string)=>void}) {
   const [rows,setRows] = useState<{agent:string; session:string; label:string}[]>();
   const [error,setError] = useState("");
   const [selected,setSelected] = useState("");
@@ -17,18 +17,22 @@ function LeadPicker({select}: {select:(agent:string, session:string)=>void}) {
     let live = true;
     Promise.all([api.listAgentBoardProfiles(), api.listProjectCards(), api.listSessions()]).then(([agents,projects,sessions]) => {
       if (!live) return;
-      setRows(agents.flatMap(a => {
-        const project = projects.find(p => p.id === a.project_id && p.visibility === "normal");
-        return project ? sessions.filter(s => !s.archived_at && s.project_id === a.project_id).map(s => ({
-          agent:a.id, session:s.id, label:[project.name, s.title || "未命名会话", s.agent, s.id].join(" · "),
-        })) : [];
+      const linked = new Set(task.projects.map(p=>p.id));
+      const names = new Map(projects.filter(p=>p.visibility==="normal").map(p=>[p.id,p]));
+      const profiles = new Map(agents.map(a=>[a.project_id,a.id]));
+      setRows(sessions.flatMap(s => {
+        if (s.archived_at || !s.project_id) return [];
+        const project = names.get(s.project_id);
+        const agent = profiles.get(s.project_id);
+        if (!project || (!agent && (project.is_agent || !linked.has(project.id)))) return [];
+        return [{agent:agent ?? "",session:s.id,label:[project.name,s.title || "未命名会话",s.agent,s.id].join(" · ")}];
       }));
     }, e => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, []);
+  }, [task.projects]);
   if (error) return <p role="alert">{error}</p>;
-  if (!rows?.length) return <p>{rows ? "暂无可用的智能体会话" : "正在读取会话…"}</p>;
-  return <CustomSelect ariaLabel="负责会话" value={selected} placeholder="选择智能体及具体会话"
+  if (!rows?.length) return <p>{rows ? "暂无可用会话，请先关联项目或新建智能体会话" : "正在读取会话…"}</p>;
+  return <CustomSelect ariaLabel="负责会话" value={selected} placeholder="选择关联项目会话或智能体会话"
     options={rows.map(r => ({value:r.session,label:r.label}))} onChange={id => {
       const row = rows.find(r => r.session === id);
       if (row) { setSelected(id); select(row.agent,id); }
@@ -69,7 +73,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
         ...(draft.status==="cancelled" && {progress:draft.progress})}); break;
       case "review": await write({kind:"item_review",item_id:item!.id,revision:item!.revision,
         result_version:item!.result_version, approved:verdict==="yes",text:text.trim()}); break;
-      case "transfer": await write({kind:"task_transfer",action:"force",version,...target,text:text.trim()}); break;
+      case "transfer": await write({kind:"task_transfer",action:"force",version,lead_session_id:target.lead_session_id,...(target.owner_agent_id && {owner_agent_id:target.owner_agent_id}),text:text.trim()}); break;
       case "close": await write({kind:"task_close",version,conclusion:text.trim()}); break;
       case "configure": await write({kind:"task_update",version,status:phase,priority,
         due_at: due === (task.due_at ? taskDate(task.due_at).replace(" ","T") : "") ? task.due_at :
@@ -103,7 +107,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
             options={[{value:"yes",label:"通过"},{value:"no",label:"退回修改"}]}/>
         </>}
         {type==="transfer" && <><p>指定后由所选会话负责，原会话不再管理此任务。</p>
-          <LeadPicker select={(owner_agent_id,lead_session_id) => setTarget({owner_agent_id,lead_session_id})}/></>}
+          <LeadPicker task={task} select={(owner_agent_id,lead_session_id) => setTarget({owner_agent_id,lead_session_id})}/></>}
         {type==="configure" && <>
           <CustomSelect ariaLabel="任务状态" value={phase} onChange={v => setPhase(v as Overview["status"])}
             options={options(taskStatus).filter(o => o.value===task.status || o.value==="active" || (!closed && (o.value==="cancelled" || (o.value==="paused" && task.status==="active"))))}/>

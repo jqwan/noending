@@ -41,11 +41,11 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
   return <DetailFields>
     <Field label="身份" copyValue={p.agent_id} copyTitle="复制智能体 ID">{p.agent_id ? p.project_name || p.agent_id : project ? "普通项目会话" : "独立会话"}</Field>
     <Field label="原文与摘要">{project && p.project_id ? <button className="link" onClick={() => navigate({view:"project",projectId:p.project_id!})}>{p.project_name || scope}</button> : scope}</Field>
-    <Field label="可写目录">{({ordinary_projects:"普通项目关联目录和本人档案",project:"本项目关联目录",self:"本人目录",none:"无项目目录"})[p.file_scope]}</Field>
+    <Field label="内嵌终端文件">{agent ? "普通文件和本人档案" : "普通文件，受系统与工具权限约束"}</Field>
     <Field label="任务查阅">{p.task_scope === "workspace" ? "全部共享任务" : p.task_scope === "project" ? "本项目关联任务" : "无"}</Field>
     <Field label="共享文档">{p.can_edit_documents ? "可维护能查阅的未归档任务文档" : "无"}</Field>
-    <Field label="任务管理">{agent ? <>本人负责的任务，其他分身须先接续{p.managed_task_ids.map(id => <button key={id} className="link" onClick={() => navigate({view:"workstream",workstreamId:id})}>{id}</button>)}</> : "无"}</Field>
-    <Field label="会话调度">{p.can_dispatch ? "关联普通项目会话和本人分身" : "不可调度"}</Field>
+    <Field label="任务管理">{agent || project ? <>{agent ? "本人负责的任务，其他分身须先接续" : "可创建任务，仅管理本会话负责的任务"}{p.managed_task_ids.map(id => <button key={id} className="link" onClick={() => navigate({view:"workstream",workstreamId:id})}>{id}</button>)}</> : "无"}</Field>
+    <Field label="会话调度">{!p.can_dispatch ? "不可调度" : agent ? "关联普通项目会话和本人分身" : "所负责任务关联的普通项目会话"}</Field>
     <Field label="信箱">仅本会话</Field>
   </DetailFields>;
 }

@@ -88,7 +88,7 @@ export default function WorkstreamDetailView({
                 <Icon name="settings" />设置任务
               </PopupMenuItem>}
               {!archived && <PopupMenuItem role="menuitem" onClick={() => setIntent({type:"transfer",task})}>
-                <Icon name="chat" />{task.owner_agent_id ? "变更负责会话" : "指定负责人"}
+                <Icon name="chat" />{task.lead_session_id ? "变更负责会话" : "指定负责人"}
               </PopupMenuItem>}
               {!archived ? (
                 <PopupMenuItem role="menuitem" title="归档任务并撤销待发调度" onClick={() => setArchive(task)}>

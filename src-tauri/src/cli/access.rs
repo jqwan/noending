@@ -16,6 +16,7 @@ pub(crate) struct Access {
     pub(crate) active_agent: bool,
     pub(crate) own_project: Option<String>,
     ordinary: Ids,
+    launch_projects: Ids,
     projects: Ids,
     readable_sessions: Ids,
     tasks: Ids,
@@ -88,7 +89,7 @@ impl Access {
         if !projects.is_empty() {
             let mut stmt = tx.prepare(
                 "SELECT w.id,w.visibility='normal',
-                coalesce(w.owner_agent_id=?3 AND w.lead_session_id=?4,0)
+                coalesce(w.owner_agent_id IS ?3 AND w.lead_session_id=?4,0)
                 FROM workstreams w WHERE ?1 OR EXISTS(SELECT 1 FROM workstream_projects p
                     WHERE p.workstream_id=w.id AND p.project_id=?2)",
             )?;
@@ -101,7 +102,7 @@ impl Access {
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
                 if r.get::<_, bool>(1)? {
-                    if active_agent && r.get::<_, bool>(2)? {
+                    if r.get::<_, bool>(2)? {
                         managed.insert(id.clone());
                     }
                     editable.insert(id.clone());
@@ -109,7 +110,18 @@ impl Access {
                 tasks.insert(id);
             }
         }
+        let launch_projects = if active_agent {
+            ordinary.clone()
+        } else if !managed.is_empty() {
+            ids(tx,"SELECT DISTINCT l.project_id FROM workstream_projects l JOIN workstreams w ON w.id=l.workstream_id
+                WHERE w.id IN (SELECT value FROM json_each(?)) AND w.status='active'",
+                [serde_json::to_string(&managed)?])?
+                .intersection(&ordinary).cloned().collect()
+        } else {
+            Ids::new()
+        };
         Ok(Self {
+            launch_projects,
             session: session.into(),
             agent_id,
             active_agent,
@@ -134,6 +146,16 @@ impl Access {
     }
     pub(crate) fn project_read(&self, id: &str) -> bool {
         self.projects.contains(id)
+    }
+    pub(crate) fn can_lead(&self) -> bool {
+        self.active_agent
+            || self
+                .own_project
+                .as_ref()
+                .is_some_and(|id| self.ordinary.contains(id))
+    }
+    pub(crate) fn can_launch_in(&self, project: &str) -> bool {
+        self.launch_projects.contains(project)
     }
     pub(crate) fn manages_task(&self, id: &str) -> bool {
         self.managed.contains(id)

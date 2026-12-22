@@ -92,28 +92,21 @@ fn target(
     if from == to {
         return Err(denied());
     }
-    let owner = crate::agent::session_agent_id_conn(c, from)?.ok_or_else(denied)?;
-    if !crate::agent::active_agent(c, owner)? {
-        return Err(denied());
-    }
+    let owner = crate::agent::session_agent_id_conn(c, from)?;
     let valid: bool = c.query_row(
         "SELECT EXISTS(
  SELECT 1 FROM workstreams t JOIN task_items i ON t.id=i.task_id
- JOIN sessions s ON s.id=t.lead_session_id
- JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
- JOIN projects p ON p.id=a.project_id
  WHERE t.id=?1 AND i.id=?2 AND t.status='active' AND t.visibility='normal'
- AND i.status IN ('active','pending') AND s.id=?3 AND s.archived_at IS NULL
- AND p.visibility='normal' AND t.owner_agent_id=?4 AND a.agent_id=?4
- AND (SELECT value FROM settings WHERE key='dispatch.workspace_id')=?5)",
-        params![task, item, from, owner.to_string(), workspace],
+ AND i.status IN ('active','pending') AND t.lead_session_id=?3
+ AND (SELECT value FROM settings WHERE key='dispatch.workspace_id')=?4)",
+        params![task, item, from, workspace],
         |r| r.get(0),
     )?;
     if !valid {
         return Err(denied());
     }
     let agent = crate::agent::session_agent_id_conn(c, to)?;
-    if agent.is_some_and(|id| id != owner)
+    if agent.is_some_and(|id| Some(id) != owner)
         || (agent.is_some() && !super::task_space::can_read_task_conn(c, to, task)?)
     {
         return Err(denied());

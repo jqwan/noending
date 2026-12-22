@@ -11,7 +11,7 @@ export function TaskStats({ card, detail, compact }: { card: WorkstreamCardData;
   const flags = attention(card.counts);
   return <>
     <span>{card.owner_name || card.owner_agent_id?.slice(0, 8) || "无负责人"}</span>
-    {card.owner_agent_id && card.needs_takeover && <span className="flow-warn">需要接续</span>}
+    {card.lead_session_id && card.needs_takeover && <span className="flow-warn">需要接续</span>}
     {card.status && <span>{taskStatus[card.status]}</span>}
     {card.priority && card.priority !== "normal" && <span className={card.priority === "urgent" ? "flow-urgent" : ""}>{priorityLabels[card.priority]}优先级</span>}
     {!compact && card.due_at && <span title={taskDate(card.due_at)}><Icon name="clock" />{taskDate(card.due_at)} 截止</span>}
