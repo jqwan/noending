@@ -1,200 +1,162 @@
-/* NoEnding - Settings Feature Styles */
-
-/* ---------- Settings ---------- */
+/* 设置分区沿用公共 ui-section，内部用间距和细线分组。 */
 .settings-page { max-width: none; }
 .settings-page .background-settings { scroll-margin-top: calc(var(--page-head-height) + var(--head-gap)); }
-.settings-pane section { margin-bottom: var(--space-lg); }
-.settings-pane section > h3:first-child { margin-top: 0; }
-.settings-pane .settings-row-hint { overflow-wrap: anywhere; }
-.theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-md); }
-.theme-options > button {
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font: inherit;
-  cursor: pointer;
-  transition: all var(--duration-normal) ease;
+.settings-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+  max-width: var(--document-max-width);
+  margin-inline: auto;
 }
-.theme-options > button:hover {
-  border-color: var(--border-default);
-  background: var(--bg-panel);
+.settings-pane > .ui-section { padding-inline: min(4%, var(--space-xl)); }
+.settings-pane > .ui-section:has(> .theme-options, > .extraction-controls-row) {
+  container: settings / inline-size;
 }
-.theme-options > button.on {
-  border-color: var(--accent);
-  color: var(--text-primary);
-  box-shadow: var(--selection-ring);
-}
-.theme-preview { display: flex; height: 66px; gap: var(--space-sm); padding: 10px; margin-bottom: 8px; border-radius: var(--radius-sm); background: #f5f5f3; border: 1px solid #ccc; }
-.theme-preview > span:first-child { width: 25%; background: #d8d8d5; border-radius: var(--radius-xs); }
-.theme-preview > span:last-child { flex: 1; border-top: 6px solid #a4a4a0; margin-top: 5px; }
-.theme-preview-dark { background: #202020; border-color: #555; }
-.theme-preview-dark > span:first-child { background: #444; }
-.theme-preview-system { background: linear-gradient(90deg, #f5f5f3 50%, #202020 50%); }
-.settings-row-hint { color: var(--text-muted); font-size: var(--font-size-sm); margin-top: 1px; }
-
-/* ---------- Settings storage section ---------- */
 .settings-section-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-md);
-  margin-bottom: 14px;
 }
-.settings-section-header h3 {
-  margin: 0;
+.settings-section-header > div { min-width: 0; }
+.settings-section-header p { margin: var(--space-xs) 0 0; }
+.settings-section-header p, .settings-row-hint, .extraction-subtool-info .small {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
 }
-.settings-storage-card {
-  display: flex;
-  flex-direction: column;
+.settings-row-hint { display: block; margin-top: var(--space-2xs); }
+
+.theme-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-md);
-  margin-bottom: 14px;
 }
-.extraction-settings-card {
+.theme-options > button {
+  padding: var(--space-sm);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-base);
+  cursor: pointer;
+}
+.theme-options > button:hover { background: var(--bg-hover); }
+.theme-options > button[aria-pressed="true"] {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+.theme-options > button[aria-pressed="true"]:hover { background: var(--accent-wash-hover); }
+.theme-options > button:active { box-shadow: var(--selection-ring); }
+
+/* 用系统色分别展示浅色和深色样例，不随应用当前主题反转。 */
+.theme-preview {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-md);
-  margin-bottom: 14px;
+  height: 60px;
+  margin-bottom: var(--space-icon);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
 }
+.theme-preview-light { color-scheme: light; }
+.theme-preview-dark { color-scheme: dark; }
+.theme-preview > span {
+  flex: 1;
+  background: Canvas;
+  border-inline-start: 1.5em solid color-mix(in srgb, CanvasText 10%, Canvas);
+  padding: var(--space-md) var(--space-sm);
+}
+.theme-preview > span::before,
+.theme-preview > span::after {
+  content: "";
+  display: block;
+  border-radius: var(--radius-pill);
+  height: var(--space-xs);
+}
+.theme-preview > span::before { width: 44%; background: var(--accent); }
+.theme-preview > span::after {
+  margin-top: var(--space-sm);
+  background: color-mix(in srgb, CanvasText 18%, Canvas);
+  box-shadow: 0 var(--space-sm) color-mix(in srgb, CanvasText 10%, Canvas);
+}
+
+/* 摘要设置 */
 .extraction-controls-row {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: var(--space-md);
-  flex-wrap: wrap;
 }
-.extraction-control-group {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  min-width: 0;
-}
-.extraction-control-label {
+.extraction-control-label, .workspace-pair-form label {
   font-size: var(--font-size-base);
   font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-  white-space: nowrap;
 }
-.extraction-subtools {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: var(--space-md);
-  margin-bottom: 8px;
+.extraction-controls-row .new-session-runtime-pill-btn {
+  width: 100%;
+  max-width: none;
 }
+.extraction-controls-row .runtime-pill-chevron { margin-inline-start: auto; }
 .extraction-subtool-card {
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  border-radius: var(--radius-md);
-  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-md);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-md);
+  gap: var(--space-sm);
 }
-.extraction-subtool-info {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2xs);
-  min-width: 0;
-}
-.extraction-subtool-title {
+.extraction-subtool-info { display: grid; gap: var(--space-2xs); }
+.extraction-subtool-title, .settings-storage-title {
   font-size: var(--font-size-base);
   font-weight: var(--weight-medium);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-icon);
-  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
-.extraction-subtool-title .ui-icon {
+.extraction-subtool-title .ui-icon, .settings-storage-title .ui-icon {
   width: var(--icon-size-sm);
   height: var(--icon-size-sm);
   color: var(--text-secondary);
 }
-.settings-storage-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-md);
-  flex-wrap: wrap;
-}
-.settings-storage-card-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  font-size: var(--font-size-title);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-}
+
+/* 存储路径与联机配置中的可复制文本 */
+.settings-storage-location { display: grid; gap: var(--space-xs); min-width: 0; }
+.settings-storage-location + .settings-storage-location { margin-top: var(--space-xs); }
 .settings-storage-path-box {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-md);
-  padding: 10px 12px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-}
-.settings-storage-path-text {
-  font-family: var(--mono);
-  font-size: var(--font-size-base);
-  color: var(--text-primary);
-  word-break: break-all;
-  flex: 1;
-}
-.settings-storage-subpaths {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: var(--space-md);
-}
-.settings-storage-subpath-item {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
   gap: var(--space-sm);
-}
-.settings-storage-subpath-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-}
-.settings-storage-subpath-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-icon);
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-medium);
-  color: var(--text-primary);
-}
-.settings-storage-subpath-path {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  padding: 6px 10px;
+  padding: var(--space-icon) var(--space-sm) var(--space-icon) var(--space-md);
   background: var(--bg-panel);
   border-radius: var(--radius-sm);
+}
+.settings-storage-path-box > :is(.path-link, .settings-storage-path-text) {
   font-family: var(--mono);
   font-size: var(--font-size-sm);
   color: var(--text-primary);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
-/* ---------- Agents ---------- */
+.settings-storage-path-box > button { flex: none; }
+@container settings (width < 500px) {
+  .theme-options { gap: var(--space-icon); }
+  .theme-options > button { padding: var(--space-xs); font-size: var(--font-size-sm); }
+  .theme-preview { height: 48px; }
+  .theme-preview > span { border-inline-start-width: var(--space-sm); padding: var(--space-sm) var(--space-xs); }
+  .extraction-controls-row { grid-template-columns: minmax(0, 1fr); }
+}
 
-.ui-section .settings-section-header { margin-bottom: 0; }
-.ui-section .settings-storage-card, .ui-section .extraction-settings-card { margin-bottom: 0; }
-
+/* 远程联机 */
 .remote-settings .settings-section-header { align-items: center; }
-.remote-settings header p { margin: var(--space-xs) 0 0; }
 .remote-settings .detail-list-row { padding-block: var(--space-sm); }
 .remote-devices-heading, .remote-address-link {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm);
 }
-.settings-start-option .settings-row-hint { display: block; }
 .settings-start-option {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
   gap: var(--space-sm); padding-block: var(--space-sm); cursor: pointer;
@@ -241,11 +203,11 @@
 }
 .background-option + .background-option { border-top: 1px solid var(--border-subtle); }
 .background-option:last-child { padding-bottom: 0; }
-.background-option:has(:disabled) { cursor: not-allowed; }
-.background-option .settings-row-hint { display: block; color: var(--text-secondary); }
+.settings-start-option:has(:disabled), .background-option:has(:disabled) { cursor: not-allowed; }
 .background-option .detail-list-icon { align-self: start; margin-top: var(--space-2xs); }
 
 .remote-devices-heading {
+  flex-wrap: wrap;
   border-top: 1px solid var(--border-subtle); margin-top: var(--space-md); padding-top: var(--space-md);
 }
 .remote-devices-heading h4 { margin: 0; font-size: var(--font-size-base); }
@@ -261,10 +223,10 @@
 .remote-access-hint { margin-inline-start: calc(var(--icon-size-sm) + var(--space-sm)); }
 .remote-settings .detail-list-description { color: var(--text-secondary); }
 @container remote-settings (max-width: 400px) {
-  .remote-settings .detail-list-compact .detail-list-row { flex-wrap: wrap; gap: var(--space-xs); }
-  .remote-settings .detail-list-compact .detail-list-content { flex-basis: 100%; }
-  .remote-settings .detail-list-compact .detail-list-trailing { flex: 1; max-width: none; }
-  .remote-settings .detail-list-compact .detail-list-meta { margin-inline-end: auto; }
+  .remote-settings .detail-list-row { flex-wrap: wrap; gap: var(--space-xs); }
+  .remote-settings .detail-list-content { flex-basis: 100%; }
+  .remote-settings .detail-list-trailing { flex: 1; max-width: none; }
+  .remote-settings .detail-list-meta { margin-inline-end: auto; }
   .remote-settings .detail-list-title { white-space: normal; overflow-wrap: anywhere; }
 }
 .remote-settings-guide { margin: 0; padding-inline-start: var(--space-xl); }
@@ -273,7 +235,7 @@
 .remote-settings-guide p { color: var(--text-secondary); }
 .remote-address { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-lg); }
 .remote-address > div { flex: 1 1 16rem; min-width: 0; }
-.remote-address img { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.remote-address img { max-width: 100%; height: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
 .remote-address-link { justify-content: flex-start; }
 .remote-address-link code { overflow-wrap: anywhere; font-size: var(--font-size-sm); }
 .workspace-links .remote-devices-heading, .workspace-link-toolbar {

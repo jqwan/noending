@@ -102,6 +102,7 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
         {items.map((item) => (
           <button
             key={item.section}
+            data-section={item.section}
             className={`rail-button${item.active ? " active" : ""}`}
             aria-label={item.label}
             title={item.label}

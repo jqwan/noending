@@ -20,14 +20,15 @@
 .package-market-option { padding: 4px 0 8px; border-bottom: 1px solid var(--border-subtle); }
 .package-market-option:last-child { border-bottom: none; padding-bottom: 0; }
 .package-market-plugin-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.package-card-version { display: flex; min-width: 0; }
 .package-version-text { font-size: var(--font-size-sm); color: var(--text-muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.package-version { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.package-card-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.package-origin { display: flex; align-items: baseline; gap: var(--space-sm); min-width: 0; max-width: 100%; }
+.package-origin .truncate { flex: none; max-width: 100%; }
+.package-card .package-origin .truncate:not(:only-child) { max-width: 60%; }
 /* Inline spans wrapping svg icons sit on the text baseline and gain a descent
    gap; inline-flex removes it so the icon centers against the title. */
 .package-card .ws-card-title > span[role="img"],
-.package-list-title > span[role="img"] { display: inline-flex; align-items: center; }
+.package-list-title > span[role="img"] { display: inline-flex; align-items: center; flex: none; }
+.package-list-title > .badge { flex: none; }
 .package-pick-btn { white-space: nowrap; flex: none; }
 .official-plugin { display: grid; gap: var(--space-sm); min-width: 0; }
 .official-plugin .official-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }

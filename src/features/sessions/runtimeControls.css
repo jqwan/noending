@@ -2,38 +2,51 @@
 
 .new-session-runtime-control {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 .new-session-runtime-pill-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-icon);
-  height: 32px;
-  padding: 0 10px;
+  height: var(--control-height);
+  padding-inline: var(--space-sm);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   color: var(--text-primary);
-  font-size: var(--font-size-sm);
+  font-family: inherit;
+  font-size: var(--font-size-base);
   cursor: pointer;
-  transition: all var(--duration-fast) ease;
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease;
   user-select: none;
-  max-width: 260px;
+  max-width: min(260px, 100%);
 }
-.new-session-runtime-pill-btn:hover,
-.new-session-runtime-pill-btn.open {
+.new-session-runtime-pill-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-default);
 }
+.new-session-runtime-pill-btn:active:not(:disabled) { background: var(--bg-active); }
+.new-session-runtime-pill-btn.open:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-wash);
+  border-color: var(--accent);
+}
+.new-session-runtime-pill-btn:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
 .new-session-runtime-pill-btn .runtime-pill-model {
   min-width: 0;
 }
 .new-session-runtime-pill-btn .runtime-pill-effort {
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
-  line-height: 1.2;
-  padding: 1px 5px;
+  line-height: var(--line-height-ui);
+  padding: var(--space-2xs) var(--space-icon);
   border-radius: var(--radius-xs);
-  background: var(--bg-hover);
+  background: var(--bg-surface);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 .new-session-runtime-pill-btn .runtime-pill-chevron {
@@ -49,15 +62,14 @@
 
 .new-session-runtime-popover {
   position: absolute;
-  bottom: calc(100% + 8px);
-  right: 0;
-  width: 280px;
+  bottom: calc(100% + var(--space-sm));
+  left: 0;
+  width: min(280px, 100cqi - var(--space-3xl));
 }
 .new-session-runtime-popover.popover-down {
   bottom: auto;
-  top: calc(100% + 6px);
-  right: auto;
-  left: 0;
+  top: calc(100% + var(--space-icon));
+  width: min(100%, 360px);
 }
 .new-session-popover-main {
   display: flex;
@@ -70,6 +82,7 @@
 }
 .popover-row-val {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: var(--space-icon);
   color: var(--text-secondary);
@@ -91,9 +104,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 6px 6px;
+  padding: var(--space-xs) var(--space-icon) var(--space-icon);
   border-bottom: 1px solid var(--border-subtle);
-  margin-bottom: 4px;
+  margin-bottom: var(--space-xs);
 }
 .popover-subpage-title {
   font-size: var(--font-size-base);
@@ -104,7 +117,7 @@
   transform: rotate(180deg);
 }
 .popover-options-list {
-  max-height: 220px;
+  max-height: min(220px, 34vh);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -113,3 +126,8 @@
 }
 
 .new-session-popover-row { justify-content: space-between; }
+.popover-options-list [role="alert"] {
+  margin: var(--space-xs);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}

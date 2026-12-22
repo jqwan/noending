@@ -82,16 +82,16 @@ export default function ScheduleTemplatesBoard({ navigate, creating, onCloseCrea
                     <Icon name="clock" /><span className="truncate">{row.definition.name}</span>
                   </button>
                 </div>
-                <div className="ws-card-body"><p className="ws-card-desc">{row.definition.description}</p></div>
-                <div className="ws-card-meta"><span className="muted small truncate">{frequencyLabel(row.definition.frequency)}</span></div>
+                <div className="ws-card-body"><p className="ws-card-desc" title={row.definition.description}>{row.definition.description}</p></div>
+                <div className="ws-card-meta"><span className="schedule-card-frequency truncate" title={frequencyLabel(row.definition.frequency)}>{frequencyLabel(row.definition.frequency)}</span></div>
               </article>
             ) : (
               <article key={row.id} className="board-list-row">
                 <button type="button" className="board-row-open" aria-label={row.definition.name} onClick={() => open(row)}>
-                  <span className="board-list-title"><Icon name="clock" /><span>{row.definition.name}</span></span>
+                  <span className="board-list-title" title={row.definition.name}><Icon name="clock" /><span>{row.definition.name}</span></span>
                   <span className="board-list-meta">
                     <span className="truncate">{frequencyLabel(row.definition.frequency)}</span>
-                    <span className="board-list-description">{row.definition.description}</span>
+                    <span className="board-list-description" title={row.definition.description}>{row.definition.description}</span>
                   </span>
                 </button>
               </article>

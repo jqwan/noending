@@ -148,6 +148,12 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
           const userEntries = locations.filter(l => l.scope === "user");
           const enabled = userEntries.length > 0 || projectEntriesOf(locations).length > 0;
           const canConfigure = row.registered;
+          const status = row.error ? <span className="badge warn">配置异常</span>
+            : !enabled && <span className="badge">未启用</span>;
+          const source = <>
+            {row.registered ? "已托管" : "本地发现"}
+            {row.error && !enabled && <> · <span>未启用</span></>}
+          </>;
 
           if (viewMode === "cards") {
             return (
@@ -177,10 +183,7 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
                     <Icon name="skill" />
                     <span className="truncate">{row.name}</span>
                   </h3>
-                  <div className="ws-card-side">
-                    {row.error && <span className="badge warn">配置异常</span>}
-                    {!enabled && <span className="badge">未启用</span>}
-                  </div>
+                  {status && <div className="ws-card-side">{status}</div>}
                 </header>
 
                 <div className="ws-card-body">
@@ -192,9 +195,7 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
                 </div>
 
                 <footer className="ws-card-meta">
-                  <span className="muted small">
-                    {row.registered ? "已托管" : "本地发现"}
-                  </span>
+                  <span className="muted small">{source}</span>
                   <div className="ws-card-actions" onClick={e => e.stopPropagation()}>
                     {canConfigure ? (
                       <button
@@ -249,18 +250,12 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
                 <div className="skill-list-title" title={row.name}>
                   <Icon name="skill" />
                   <span>{row.name}</span>
-                  {row.error && <span className="badge warn">配置异常</span>}
-                  {!enabled && <span className="badge">未启用</span>}
+                  {status}
                 </div>
                 <div className="skill-list-meta">
-                  <span>{row.registered ? "已托管" : "本地发现"}</span>
+                  <span>{source}</span>
                   {row.description && (
-                    <>
-                      <span>·</span>
-                      <span className="skill-list-desc truncate" title={row.description}>
-                        {row.description}
-                      </span>
-                    </>
+                    <span className="skill-list-desc" title={row.description}>{row.description}</span>
                   )}
                 </div>
               </button>

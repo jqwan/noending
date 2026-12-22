@@ -86,6 +86,8 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       {message.dispatch_id && <span className="badge">{message.reply_to ? "工作回信" : "工作指令"}</span>}
       <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
+    </span>
+    <span className="mailbox-history-state">
       {message.dispatch_answered && <span className="badge">已反馈</span>}
       {message.read_at ? <span className="badge">已读</span>
         : !message.dispatch_answered && <span className="badge accent">未读</span>}
@@ -138,7 +140,7 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
   return <div className="mailbox-message-detail">
     <MailboxMetadata linked={linked} message={message} navigate={navigate} />
     <div className="mailbox-body">{message.body}</div>
-    {message.dispatch_id && <div className="flow-wrap small">
+    {message.dispatch_id && <div className="mailbox-dispatch small">
       调度 ID · {message.dispatch_id}
       {!linked && !remote && <DispatchLink key={message.dispatch_id} id={message.dispatch_id} navigate={navigate}/>}
       {message.reply_to ? <p>原信 ID · <MailId id={message.reply_to} label="原信 ID"/></p> : <p>{message.dispatch_answered

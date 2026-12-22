@@ -4,36 +4,37 @@
 
 :root {
   /* 背景分层：窗口外框 / 聊天与终端画布 / 会话侧栏 / 内容底板 / 卡片与弹层 / 内嵌区域。 */
-  --bg-chrome: #f0f0f2;
+  --bg-chrome: #e9ecf2;
   --bg-app: #ffffff;
-  --bg-sidebar: #f5f5f7;
-  --bg-canvas: #fafafb;
+  --bg-sidebar: #f1f3f8;
+  --bg-canvas: #f7f8fb;
   --bg-surface: #ffffff;
-  --bg-panel: #f1f1f4;
-  --bg-hover: #e9e9ee;
-  --bg-active: #e1e1e8;
+  --bg-panel: #f1f3f7;
+  --bg-hover: #e7ebf3;
+  --bg-active: #dfe5f1;
 
   /* text */
-  --text-primary: #111111;
-  --text-secondary: #555552;
-  --text-muted: #8a8a86;
+  --text-primary: #1a2130;
+  --text-secondary: #495369;
+  --text-muted: #657086;
 
   /* borders */
-  --border-subtle: #e3e3e8;
-  --border-default: #c7c7ce;
-  --focus-color: #61748a;
+  --border-subtle: #dfe4ed;
+  --border-default: #c1c9d8;
+  --focus-color: #4463ce;
 
   /* accents — used sparingly, interactive states only */
-  --accent: #4c6fff;
-  --accent-wash: #eef1ff;
+  --accent: #385acc;
+  --accent-solid: #385acc;
+  --accent-wash: #e5ecff;
   /* 悬停在强调底色的块上时用（用户消息气泡）——直接用 --bg-hover 会把蓝调洗掉，
      看起来像换了个人在说话。 */
-  --accent-wash-hover: #e2e8ff;
-  --success: #2e7d46;
-  --warning: #b26a00;
+  --accent-wash-hover: #d8e3ff;
+  --success: #197247;
+  --warning: #955300;
   --warning-wash: #fdf3e7;
-  --danger: #c0392b;
-  --danger-solid: #c0392b;
+  --danger: #b52d36;
+  --danger-solid: #b52d36;
   --success-wash: #edf6ef;
   --danger-wash: #fbeeea;
   --on-solid: #ffffff;
@@ -57,6 +58,7 @@
   --control-height-sm: 28px;
   --control-height-xs: 24px;
   --rail-button-size: 36px;
+  --board-card-min: 252px;
   --icon-size: 18px;
   --icon-size-sm: 16px;
   --icon-size-xs: 14px;
@@ -76,7 +78,7 @@
   --detail-list-max-height: min(320px, 45vh);
   --detail-content-max-height: min(480px, 60vh);
   --document-max-width: 880px;
-  --card-padding: 12px 14px;
+  --card-padding: var(--space-md) var(--space-lg);
   --modal-padding-block: 24px;
   --modal-padding-inline: 28px;
   --duration-fast: 120ms;
@@ -103,7 +105,7 @@
   --panel-resizer-line-width: 2px;
   --panel-resizer-active-width: 3px;
 
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 2px 5px rgba(26, 33, 48, 0.06);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.12);
   --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
@@ -114,30 +116,30 @@
 }
 
 [data-theme="dark"] {
-  --bg-chrome: #1e1e20;
-  --bg-app: #141413;
-  --bg-sidebar: #141416;
-  --bg-canvas: #0f0f12;
-  --bg-surface: #1c1c1f;
-  --bg-panel: #242428;
-  --bg-hover: #29292e;
-  --bg-active: #313137;
+  --bg-chrome: #181a21;
+  --bg-app: #14161b;
+  --bg-sidebar: #191b22;
+  --bg-canvas: #121419;
+  --bg-surface: #1d2028;
+  --bg-panel: #252933;
+  --bg-hover: #2b303c;
+  --bg-active: #343b4b;
 
-  --text-primary: #ececea;
-  --text-secondary: #b5b5b0;
-  --text-muted: #8a8a86;
+  --text-primary: #edf0f7;
+  --text-secondary: #bec5d5;
+  --text-muted: #939eb3;
 
-  --border-subtle: #29292e;
-  --border-default: #45454d;
-  --focus-color: #92a2b4;
+  --border-subtle: #303540;
+  --border-default: #475063;
+  --focus-color: #9ab6ff;
 
-  --accent: #7d92ff;
-  --accent-wash: #242c4e;
-  --accent-wash-hover: #2d3763;
-  --success: #5cb377;
-  --warning: #d9a04a;
+  --accent: #94b2ff;
+  --accent-wash: #263656;
+  --accent-wash-hover: #2e4169;
+  --success: #68ce99;
+  --warning: #f2bf6b;
   --warning-wash: #3a2f1c;
-  --danger: #e07a6a;
+  --danger: #ff948c;
   --success-wash: #203426;
   --danger-wash: #3b2520;
 
@@ -153,30 +155,30 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) {
-    --bg-chrome: #1e1e20;
-    --bg-app: #141413;
-    --bg-sidebar: #141416;
-    --bg-canvas: #0f0f12;
-    --bg-surface: #1c1c1f;
-    --bg-panel: #242428;
-    --bg-hover: #29292e;
-    --bg-active: #313137;
+    --bg-chrome: #181a21;
+    --bg-app: #14161b;
+    --bg-sidebar: #191b22;
+    --bg-canvas: #121419;
+    --bg-surface: #1d2028;
+    --bg-panel: #252933;
+    --bg-hover: #2b303c;
+    --bg-active: #343b4b;
 
-    --text-primary: #ececea;
-    --text-secondary: #b5b5b0;
-    --text-muted: #8a8a86;
+    --text-primary: #edf0f7;
+    --text-secondary: #bec5d5;
+    --text-muted: #939eb3;
 
-    --border-subtle: #29292e;
-    --border-default: #45454d;
-    --focus-color: #92a2b4;
+    --border-subtle: #303540;
+    --border-default: #475063;
+    --focus-color: #9ab6ff;
 
-    --accent: #7d92ff;
-    --accent-wash: #242c4e;
-    --accent-wash-hover: #2d3763;
-    --success: #5cb377;
-    --warning: #d9a04a;
+    --accent: #94b2ff;
+    --accent-wash: #263656;
+    --accent-wash-hover: #2e4169;
+    --success: #68ce99;
+    --warning: #f2bf6b;
     --warning-wash: #3a2f1c;
-    --danger: #e07a6a;
+    --danger: #ff948c;
     --success-wash: #203426;
     --danger-wash: #3b2520;
 

@@ -164,6 +164,7 @@ export default function SidebarSessionRow({
       <button
         ref={rowButton}
         className="sidebar-session-link"
+        aria-current={active ? "page" : undefined}
         aria-haspopup={s.linked || s.sessionId ? "menu" : undefined}
         onKeyDown={event => {
           if ((s.linked || s.sessionId) && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {

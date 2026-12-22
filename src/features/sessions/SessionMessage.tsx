@@ -1,4 +1,5 @@
 import "./sessions.css";
+import Icon from "../../components/Icon";
 import DialogActions from "../../components/DialogActions";
 import { useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -77,12 +78,12 @@ export default function SessionMessage({ msg, ordinal, highlighted }: {
       <div className={`event ${cls}${highlighted ? " is-search-hit" : ""}`} data-seq={msg.sequence}
         tabIndex={highlighted ? -1 : undefined} aria-current={highlighted ? "location" : undefined}>
         <div className="head">
-          <span className="who">{msg.who}</span>
-          <span className="when mono">{stamp}</span>
+          <span className="who">{msg.role === "assistant" && <Icon name="spark" />}{msg.who}</span>
+          <span className="when">{stamp}</span>
         </div>
         <div
           ref={bodyRef}
-          className={`body${md ? " md-body" : ""}${readable ? " clickable" : ""}${clamped ? " is-clamped" : ""}`}
+          className={`body${md ? " md-body message-prose" : ""}${readable ? " clickable" : ""}${clamped ? " is-clamped" : ""}`}
           role={readable ? "button" : undefined}
           tabIndex={readable ? 0 : undefined}
           title={readable ? "查看完整消息" : undefined}
@@ -135,7 +136,7 @@ function MessageModal({ who, stamp, text, previewable, onClose }: {
         </div>
       )}
       {preview ? (
-        <div className="md-body">
+        <div className="md-body message-prose">
           {/* 不开 rehype-raw：转录内容不可信，而这个 webview 能直接调 Tauri IPC。
               react-markdown 默认只生成 React 节点、不注入 HTML，这就够了。 */}
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{text}</ReactMarkdown>

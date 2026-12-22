@@ -6,9 +6,6 @@ export interface AgentBoardDetails {
 }
 
 export default function AgentBoardSummary({ details }: { details?: AgentBoardDetails }) {
-  if (!details) return null;
-  const { profile } = details;
-  return <>
-    {profile.warning && <span className="agent-board-line"><span className="badge warn">{profile.warning}</span></span>}
-  </>;
+  const warning = details?.profile.warning;
+  return warning ? <span className="badge warn">{warning}</span> : null;
 }

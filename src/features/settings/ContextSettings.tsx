@@ -3,6 +3,7 @@ import CustomSelect from "../../components/CustomSelect";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { showToast } from "../../components/Toast";
+import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import { AGENT_TOOL_LABELS, type AgentRuntimeOverrides, type ExtractionSettings } from "../../types";
@@ -78,11 +79,11 @@ export default function ContextSettings() {
     <section className="ui-section">
       <div className="settings-section-header">
         <div>
-          <h3 style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
+          <h3>
             <Icon name="spark" />
             <span>摘要</span>
           </h3>
-          <p className="muted small" style={{ margin: "4px 0 0" }}>
+          <p className="muted small">
             会话与任务摘要的后台提取运行配置与更新诊断。设置自动生效。
           </p>
         </div>
@@ -90,17 +91,17 @@ export default function ContextSettings() {
 
       {!settings ? (
         error ? (
-          <div role="alert">
+          <Notice>
             {error}
             <button className="btn small" onClick={() => setAttempt(value => value + 1)}>重试</button>
-          </div>
+          </Notice>
         ) : (
           <p className="muted small" role="status">正在读取提取配置…</p>
         )
       ) : (
-        <div className="inset-card extraction-settings-card">
+        <>
           <div className="extraction-controls-row">
-            <div className="extraction-control-group">
+            <div className="dialog-field">
               <span className="extraction-control-label">运行工具</span>
               <CustomSelect ariaLabel="运行工具" value={settings.tool} disabled={saving}
                 options={EXTRACTION_TOOLS.map(tool => ({
@@ -112,7 +113,7 @@ export default function ContextSettings() {
             </div>
 
             {settings.tool !== "none" && (
-              <div className="extraction-control-group">
+              <div className="dialog-field">
                 <span className="extraction-control-label">模型与推理</span>
                 <RuntimePopover
                   agent={settings.tool}
@@ -133,30 +134,26 @@ export default function ContextSettings() {
           )}
 
           {(error || (settings.tool !== "none" && runtime.error)) && (
-            <p role="alert" className="danger" style={{ margin: 0 }}>
-              {error || runtime.error}
-            </p>
+            <Notice>{error || runtime.error}</Notice>
           )}
-        </div>
+        </>
       )}
 
-      <div className="extraction-subtools">
-        <div className="extraction-subtool-card">
-          <div className="extraction-subtool-info">
-            <span className="extraction-subtool-title">
-              <Icon name="terminal" />
-              <span>Context 更新诊断</span>
-            </span>
-            <span className="muted small">记录更新时间、目标与失败阶段，保留 14 天</span>
-          </div>
-          <button
-            type="button"
-            className="btn small ghost"
-            onClick={openDiagnosticsLogs}
-          >
-            打开日志目录
-          </button>
+      <div className="extraction-subtool-card">
+        <div className="extraction-subtool-info">
+          <span className="extraction-subtool-title">
+            <Icon name="terminal" />
+            <span>Context 更新诊断</span>
+          </span>
+          <span className="muted small">记录更新时间、目标与失败阶段，保留 14 天</span>
         </div>
+        <button
+          type="button"
+          className="btn small ghost"
+          onClick={openDiagnosticsLogs}
+        >
+          打开日志目录
+        </button>
       </div>
     </section>
   );

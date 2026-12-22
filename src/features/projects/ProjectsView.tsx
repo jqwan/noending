@@ -9,6 +9,8 @@ import { useViewState, useViewScroll, useViewPreference, preferenceValues } from
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import "../workstreams/workstreams.css";
+import "./projectBoard.css";
+import CompactPath from "../../components/CompactPath";
 import { api } from "../../api";
 
 import PageHeader from "../../layout/PageHeader";
@@ -345,7 +347,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
               <article className="project-list-row" key={`list-${c.id}`}>
                 <button
                   type="button"
-                  className="project-open"
+                  className="project-open project-entry"
                   onClick={() => openProject(c.id, c.name)}
                 >
                   <div className="project-list-title" title={c.name}>
@@ -356,23 +358,13 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
                       <span className="badge warn">全部目录缺失</span>
                     )}
                   </div>
-                  {agentOnly && <AgentBoardSummary details={agentDetails?.get(c.id)} />}
+                  {!agentOnly && <ProjectPath card={c} list />}
                   <div className="project-list-meta">
                     {!agentOnly && <><span>{c.path_count} 目录</span><span>{c.workstream_count} 任务</span></>}
+                    {agentOnly && <AgentBoardSummary details={agentDetails?.get(c.id)} />}
                     <span>{c.session_count} 会话</span>
-                    <span title={c.last_activity_at ?? c.updated_at ?? undefined}>{timeAgo(c.last_activity_at ?? c.updated_at)}</span>
+                    <span className="muted" title={c.last_activity_at ?? c.updated_at}>{timeAgo(c.last_activity_at ?? c.updated_at)}</span>
                   </div>
-                  {!agentOnly && c.representative_paths.length > 0 && (
-                    <div className="project-list-path mono" title={c.representative_paths[0]}>
-                      <Icon name="folder" />
-                      <span>{c.representative_paths[0]}</span>
-                      {c.path_count > 1 && (
-                        <span className="muted" style={{ marginLeft: 6 }}>
-                          另有 {c.path_count - 1} 个目录
-                        </span>
-                      )}
-                    </div>
-                  )}
                 </button>
                 <div className="project-list-actions">
                   <ProjectLifecycleActions project={c} onChanged={refresh} onRequestDelete={setDeleteTarget} />
@@ -406,6 +398,16 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   );
 }
 
+function ProjectPath({ card, list }: { card: ProjectCardData; list?: boolean }) {
+  const path = card.representative_paths[0];
+  if (!path) return null;
+  return <span className="project-list-path project-location" title={path}>
+    <Icon name="folder" />
+    <CompactPath path={path} />
+    {list && card.path_count > 1 && <span className="muted">另有 {card.path_count - 1} 个目录</span>}
+  </span>;
+}
+
 /** 信息密度受控的卡片：名字、可用性、计数、最近活动。 */
 function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged, onRequestDelete }: {
   card: ProjectCardData;
@@ -424,7 +426,7 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
       }}
     >
       <div className="ws-card-head">
-        <button type="button" className="ws-card-title board-card-open" title={card.name}
+        <button type="button" className="ws-card-title board-card-open project-heading" title={card.name}
           aria-label={card.name} onClick={onOpen}>
           <Icon name={card.is_agent ? "spark" : "project"} />
           <span className="truncate">{card.name}</span>
@@ -438,14 +440,20 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
       </div>
 
       <div className="ws-card-body">
-        {agentOnly ? <AgentBoardSummary details={agentDetail} /> : <div className="board-stats">
-          <span title="工作目录"><Icon name="folder" />{card.path_count}<span>目录</span></span>
-          <span title="与本项目有工作路径关联的任务"><Icon name="tasks" />{card.workstream_count}<span>任务</span></span>
-          <span title="会话"><Icon name="chat" />{card.session_count}<span>会话</span></span>
-        </div>}
+        {!agentOnly && <ProjectPath card={card} />}
+        <div className="project-summary">
+          <div className="board-stats">
+            {!agentOnly && <>
+              <span title="工作目录">{card.path_count}<span>目录</span></span>
+              <span title="与本项目有工作路径关联的任务">{card.workstream_count}<span>任务</span></span>
+            </>}
+            <span>{agentOnly && <Icon name="chat" />}{card.session_count}<span>会话</span></span>
+          </div>
+          {agentOnly && <AgentBoardSummary details={agentDetail} />}
+        </div>
       </div>
       <div className="ws-card-meta">
-        <span className="muted small">{agentOnly && `${card.session_count} 会话 · `}{timeAgo(card.last_activity_at ?? card.updated_at)}</span>
+        <span className="muted small" title={card.last_activity_at ?? card.updated_at}>{timeAgo(card.last_activity_at ?? card.updated_at)}</span>
         <div className="ws-card-actions" onClick={(e) => e.stopPropagation()}>
           <ProjectLifecycleActions project={card} onChanged={onChanged} onRequestDelete={onRequestDelete} />
           {card.visibility !== "archived" && offersNewSession(card) && (

@@ -79,15 +79,18 @@ button.btn {
 button.btn:where(:not(.primary, .accent, .danger)):hover:not(:disabled) { border-color: var(--border-default); background: var(--bg-hover); }
 button.btn:active:not(:disabled) { transform: scale(0.985); }
 button.btn:where(:not(.primary, .accent, .danger)):active:not(:disabled) { background: var(--bg-active); }
-button.btn.primary { background: var(--text-primary); color: var(--bg-app); border-color: var(--text-primary); }
-button.btn.primary:hover:not(:disabled) { opacity: 0.9; background: var(--text-primary); }
-button.btn.accent { background: var(--accent); border-color: var(--accent); color: var(--on-solid); }
-button.btn.accent:hover:not(:disabled) { opacity: 0.9; }
+button.btn:is(.primary, .accent) {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: var(--on-solid);
+}
+button.btn:is(.primary, .accent):hover:not(:disabled) { filter: brightness(1.1); }
+button.btn:is(.primary, .accent):active:not(:disabled) { filter: brightness(.94); }
 /* 破坏性确认（Session 删除）：与 primary 同形、不同色，只用在
    modal 内的最终确认键上——红底大面积出现会稀释它的警示价值。 */
 button.btn.danger { background: var(--danger-solid); border-color: var(--danger-solid); color: var(--on-solid); }
 button.btn.danger:hover:not(:disabled) { opacity: 0.9; }
-button.btn.small { min-height: 28px; padding: 3px 10px; font-size: var(--font-size-sm); }
+button.btn.small { min-height: var(--control-height-sm); padding: 3px 10px; font-size: var(--font-size-sm); }
 button.btn.ghost { border-color: transparent; background: transparent; color: var(--text-secondary); }
 button.btn.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); border-color: transparent; }
 button.btn.ghost:active:not(:disabled) { background: var(--bg-active); }
@@ -119,6 +122,7 @@ input[type="text"], input[type="search"], input:where(.input):is([type="number"]
 input:where(:not([type]), [type="text"], [type="search"], [type="password"], [type="email"], [type="url"], [type="number"], [type="time"], [type="datetime-local"]):focus,
 textarea:where(:not(.terminal-host .xterm-helper-textarea)):focus, select:focus {
   border-color: var(--focus-color);
+  box-shadow: var(--selection-ring);
   outline: none;
 }
 textarea:where(:not(.terminal-host .xterm-helper-textarea)) { resize: vertical; min-height: 64px; }
@@ -145,7 +149,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
     border-radius: 50%;
     background: var(--on-solid);
   }
-  input.setting-switch[type="checkbox"]:checked { background: var(--accent); }
+  input.setting-switch[type="checkbox"]:checked { background: var(--accent-solid); }
   input.setting-switch:checked::before { transform: translateX(var(--space-md)); }
   input.setting-switch[type="checkbox"]:disabled { cursor: not-allowed; }
   input.setting-switch:enabled:hover { box-shadow: 0 0 0 var(--space-2xs) var(--bg-hover); }
@@ -193,13 +197,13 @@ label.field span { display: block; font-size: var(--font-size-sm); color: var(--
 .inset-card.compact { padding: var(--card-padding); }
 
 .empty {
-  padding: var(--space-4xl) var(--space-sm);
-  color: var(--text-muted);
-  text-align: left;
+  padding: var(--space-4xl) var(--space-lg);
+  color: var(--text-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
-.empty-title { font-weight: var(--weight-medium); color: var(--text-secondary); margin-bottom: var(--space-xs); }
-.empty .invite { margin-top: 10px; }
-.empty .invite button { margin-right: 8px; }
+.empty-title { font-size: var(--font-size-title); font-weight: var(--weight-semibold); color: var(--text-primary); margin-bottom: var(--space-xs); }
+.empty .invite { display: flex; flex-wrap: wrap; gap: var(--space-sm); justify-content: center; margin-top: var(--space-lg); }
 
 /* ---------- Modal: create / confirm / edit-relationship / danger only ---------- */
 .modal-backdrop {
@@ -208,7 +212,7 @@ label.field span { display: block; font-size: var(--font-size-sm); color: var(--
   animation: backdrop-in 140ms ease-out;
 }
 .modal {
-  background: var(--bg-surface); border-radius: var(--radius-lg); width: 640px; max-width: 92vw;
+  background: var(--bg-surface); border-radius: var(--radius-xl); width: 640px; max-width: 92vw;
   max-height: 84vh; overflow-y: auto; padding: var(--modal-padding-block) var(--modal-padding-inline);
   border: 1px solid var(--border-default);
   box-shadow: var(--shadow-modal);
@@ -235,7 +239,7 @@ label.field span { display: block; font-size: var(--font-size-sm); color: var(--
   background: var(--bg-panel);
 }
 .modal-header-actions .btn.icon-button .ui-icon { width: var(--icon-size-sm); height: var(--icon-size-sm); }
-.modal-header h2 { margin: 0; font-size: var(--font-size-heading); }
+.modal-header h2 { margin: 0; font-size: var(--font-size-heading); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .modal-actions {
   position: sticky;
   bottom: calc(-1 * var(--modal-padding-block));

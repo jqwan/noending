@@ -55,8 +55,16 @@
   gap: var(--space-sm);
 }
 
-.workspace-overview-tools { flex-wrap: wrap; margin-bottom: var(--space-lg); }
-.workspace-overview-tools nav { overflow: auto; margin-inline-end: auto; }
+.workspace-overview-tools {
+  flex-wrap: wrap;
+  margin-bottom: var(--space-md);
+  padding: var(--space-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+.workspace-overview-tools nav { min-width: 0; max-width: 100%; overflow: auto; margin-inline-end: auto; }
+.workspace-overview-tools nav button:focus-visible { outline-offset: -2px; }
 .workspace-overview-tools .mobile-search { width: min(270px, 75%); margin: 0; }
 .workspace-overview-tools .mobile-search input[type="search"] { min-height: var(--control-height); }
 .workspace-overview-tools nav button.btn { flex: none; }
@@ -92,7 +100,12 @@
 }
 .workspace-group .workspace-group-title > .ui-icon:first-child { color: var(--accent); }
 .workspace-group .workspace-group-title > .ui-icon:last-child { color: var(--text-secondary); }
-.workspace-group .workspace-overview-row { margin-top: var(--space-xs); }
+.workspace-group .workspace-overview-row {
+  padding-block: var(--space-sm);
+  min-height: 44px;
+  align-content: center;
+}
+.workspace-overview-row + .workspace-overview-row { border-top: 1px solid var(--border-subtle); border-radius: 0; }
 .workspace-group { max-height: 72dvh; overflow-y: auto; }
 .workspace-group button {
   width: 100%;
@@ -114,7 +127,7 @@
 .workspace-group p { padding-inline: var(--space-md); }
 @media (max-width: 700px) {
   .workspace-overview-tools nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; gap: 0; }
-  .workspace-overview-tools nav .btn { flex-direction: column; padding: var(--space-xs); font-size: var(--font-size-sm); }
+  .workspace-overview-tools nav .btn { min-width: 0; flex-direction: column; padding: var(--space-xs) 0; font-size: var(--font-size-sm); }
   .workspace-overview { padding-top: var(--space-md); }
   .workspace-overview-tools { gap: var(--space-md) var(--space-sm); }
   .workspace-overview-tools .mobile-search { flex: 1; min-width: 0; }

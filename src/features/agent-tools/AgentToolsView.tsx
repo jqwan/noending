@@ -717,10 +717,24 @@ export default function AgentToolsView({
                   >
                     <header className="ws-card-head">
                       <h3 className="ws-card-title" title={AGENT_TOOL_LABELS[agent]}>
-                        <AgentToolIcon agent={agent} size={18} />
+                        <AgentToolIcon agent={agent} size={16} />
                         <span className="truncate">{AGENT_TOOL_LABELS[agent]}</span>
                       </h3>
-                      <div className="ws-card-side">
+                      <div className="board-stats">
+                        <span title="会话">
+                          <Icon name="chat" />
+                          {sessionCounts[agent] ?? 0}<span>会话</span>
+                          <span className="sr-only">{sessionCounts[agent] ?? 0} 个会话</span>
+                        </span>
+                      </div>
+                    </header>
+
+                    <div className="ws-card-body">
+                      {!hasCli && !hasDesktop && <span className="badge" title="仅同步历史会话">仅同步</span>}
+                      <div className="agent-card-status-line">
+                        <span className="small truncate" title={formatCliStatus(agent, entry)}>
+                          {formatCliStatus(agent, entry)}
+                        </span>
                         {hasCli && (
                           <span
                             className={`badge ${entry?.detected ? "accent" : ""}`}
@@ -729,6 +743,13 @@ export default function AgentToolsView({
                             TUI
                           </span>
                         )}
+                      </div>
+                      <div className="agent-card-status-line">
+                        <span className="small truncate" title={hasDesktop ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）` : "未配置桌面应用"}>
+                          {hasDesktop
+                            ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`
+                            : "未配置桌面应用"}
+                        </span>
                         {hasDesktop && (
                           <span
                             className={`badge ${entry?.desktop_app_present ? "accent" : ""}`}
@@ -737,45 +758,16 @@ export default function AgentToolsView({
                             桌面端
                           </span>
                         )}
-                        {!hasCli && !hasDesktop && (
-                          <span className="badge" title="仅同步历史会话">
-                            仅同步
-                          </span>
-                        )}
-                      </div>
-                    </header>
-
-                    <div className="ws-card-body agent-card-body">
-                      <div className="agent-card-status-line">
-                        <Icon name="terminal" />
-                        <span className="small truncate" title={formatCliStatus(agent, entry)}>
-                          {formatCliStatus(agent, entry)}
-                        </span>
-                      </div>
-                      <div className="agent-card-status-line muted">
-                        <Icon name="desktop" />
-                        <span className="small truncate" title={hasDesktop ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）` : "未配置桌面应用"}>
-                          {hasDesktop
-                            ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`
-                            : "未配置桌面应用"}
-                        </span>
-                      </div>
-                      <div className="board-stats">
-                        <span title="会话">
-                          <Icon name="chat" />
-                          {sessionCounts[agent] ?? 0}<span>会话</span>
-                          <span className="sr-only">{sessionCounts[agent] ?? 0} 个会话</span>
-                        </span>
                       </div>
                     </div>
 
-                    <footer className="ws-card-meta agent-card-footer">
+                    <footer className="ws-card-meta">
                       <span className="muted small">
                         {agentSources.length === 0
                           ? "未配置来源目录"
                           : `${agentSources.length} 个来源目录`}
                       </span>
-                      <div className="ws-card-actions agent-card-actions" onClick={(e) => e.stopPropagation()}>
+                      <div className="ws-card-actions" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           className="btn small ghost icon-button"
@@ -851,15 +843,12 @@ export default function AgentToolsView({
                       </span>
                       <span className="agent-list-meta">
                         <span>{formatCliStatus(agent, entry)}</span>
-                        <span>·</span>
                         <span>
                           {hasDesktop
                             ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`
                             : "未配置桌面应用"}
                         </span>
-                        <span>·</span>
                         <span>{sessionCounts[agent] ?? 0} 个会话</span>
-                        <span>·</span>
                         <span>
                           {agentSources.length === 0
                             ? "未配置来源目录"

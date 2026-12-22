@@ -2,9 +2,7 @@
 .skill-check input { margin: 0; width: auto; }
 .skill-warnings { margin-bottom: 16px; font-size: var(--font-size-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
 .skill-warnings summary { cursor: pointer; }
-.skill-card.ws-card {
-  height: 100%;
-}
+.skill-list-title > .badge { flex: none; }
 .skill-card .skill-description {
   margin: 0;
   white-space: normal;

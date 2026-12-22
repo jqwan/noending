@@ -32,7 +32,7 @@ function PairForm({ action, allowed, busy, error, edit, close }: {
         ? "请使用同一 Tailscale 私网内可信电脑发来的一次性邀请码。加入端无需配置 Serve。"
         : "只把一次性邀请码交给同一 Tailscale 私网内的可信电脑。对方加入后，请在两台电脑上核对验证码。"}
         配对后需各自选择共享会话。</p>
-      <label>本机名称<input data-dialog-autofocus value={name} disabled={busy} autoComplete="off"
+      <label>本机名称<input type="text" data-dialog-autofocus value={name} disabled={busy} autoComplete="off"
         placeholder="对方看到的工作区名称" onChange={e => setName(e.target.value)} /></label>
       {longName && <Notice>本机名称最多 48 个字符。</Notice>}
       {joining && <label>工作区邀请码<textarea value={code} disabled={busy} rows={3} spellCheck={false}

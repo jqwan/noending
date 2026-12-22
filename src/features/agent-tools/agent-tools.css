@@ -26,50 +26,19 @@
   margin-bottom: 0;
 }
 
-.agent-card.ws-card {
-  height: 100%;
-}
-
-.agent-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-icon);
-  flex: 1;
-}
-
 .agent-card-status-line {
   display: flex;
   align-items: center;
   gap: var(--space-icon);
   font-size: var(--font-size-sm);
-  line-height: 1.4;
-  min-height: 18px;
+  color: var(--text-secondary);
+  min-height: var(--control-height-xs);
 }
 
-.agent-card-status-line .ui-icon {
-  width: var(--icon-size-xs);
-  height: var(--icon-size-xs);
-  color: var(--text-muted);
-  flex-shrink: 0;
+.agent-card-status-line .badge {
+  margin-inline-start: auto;
+  flex: none;
 }
-
-.agent-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.agent-card-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-icon);
-  flex-shrink: 0;
-}
-
 
 /* AgentTool Detail: Models and Effort Fact Display */
 .agent-model-content {

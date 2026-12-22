@@ -24,16 +24,6 @@
   margin-top: var(--space-sm);
 }
 
-.agent-board-line {
-  display: flex;
-  align-items: center;
-  gap: var(--space-icon);
-  min-width: 0;
-  max-width: 100%;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-}
-
 .agent-card-name {
   display: flex;
   align-items: center;

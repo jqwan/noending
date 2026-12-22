@@ -157,6 +157,11 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
     return parts.filter(Boolean).join(" · ");
   };
 
+  const packageMeta = (entry: PackageEntry) => <span className="package-origin">
+    <span className="truncate" title={cardMetaTitle(entry)}>{cardMeta(entry)}</span>
+    {entry.version && <span className="package-version-text" title={entry.version}>v{shortVersion(entry.version)}</span>}
+  </span>;
+
   // The owning agent tool is the most useful per-card identity, so it takes the
   // title icon slot; agentless imports fall back to the resource icon.
   const titleIcon = (entry: PackageEntry) => entry.agent
@@ -219,11 +224,10 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
               <div className="ws-card-side">{stateBadge(entry)}</div>
             </header>
             <div className="ws-card-body">
-              {entry.version && <div className="package-card-version" title={entry.version}><span className="package-version-text">v{shortVersion(entry.version)}</span></div>}
               {entry.description && <p className="ws-card-desc" title={entry.description}>{entry.description}</p>}
             </div>
             <footer className="ws-card-meta">
-              <span className="muted small package-card-meta" title={cardMetaTitle(entry)}>{cardMeta(entry)}</span>
+              {packageMeta(entry)}
               {(configurable(entry) || entry.capabilities.uninstall) && <div className="ws-card-actions" onClick={e => e.stopPropagation()}>
                 {entry.capabilities.uninstall && <button type="button" className="btn small ghost icon-button danger"
                   aria-label="卸载插件包" title="卸载插件包"
@@ -243,11 +247,10 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
               <div className="package-list-title" title={entry.name}>
                 {titleIcon(entry)}
                 <span>{entry.name}</span>
-                {entry.version && <span className="package-version-text package-version" title={entry.version}>v{shortVersion(entry.version)}</span>}
                 {stateBadge(entry)}
               </div>
               <div className="package-list-meta">
-                <span>{cardMeta(entry)}</span>
+                {packageMeta(entry)}
                 {entry.description && <span className="package-list-desc" title={entry.description}>{entry.description}</span>}
               </div>
             </button>

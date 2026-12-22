@@ -28,3 +28,8 @@
 .schedule-template-actions { flex-wrap: wrap; }
 
 .schedule-timing-toggle { display: flex; align-items: center; gap: var(--space-sm); }
+
+.schedule-card-frequency {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}

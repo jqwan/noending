@@ -11,10 +11,16 @@ function LaunchResultModal({ result, onClose }: {
 }) {
   return (
     <Modal title="启动详情" onClose={onClose}>
-      <div className="badge accent" style={{ marginBottom: 12 }}>已通过 {result.launched_via} 启动</div>
-      <p className="small">{result.note}</p>
-      <h3>执行的命令</h3>
-      <div className="card mono small">{result.command_line}</div>
+      <div className="ui-form">
+        <div className="dialog-field">
+          <div><span className="badge accent">已通过 {result.launched_via} 启动</span></div>
+          {result.note && <p className="detail-description">{result.note}</p>}
+        </div>
+        <div className="dialog-field">
+          <h3 className="dialog-form-group">执行的命令</h3>
+          <code className="inset-card compact mono detail-description">{result.command_line}</code>
+        </div>
+      </div>
       <DialogActions>
         <button className="btn primary" onClick={onClose}>关闭</button>
       </DialogActions>

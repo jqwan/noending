@@ -60,16 +60,29 @@ function Loading({ loaded, error, empty }: { loaded: boolean; error: string; emp
   return <><NoticeError error={error} />{!loaded && !error && <p className="mobile-placeholder" role="status" data-mobile-loading>正在读取…</p>}
     {loaded && empty && <EmptyState title="暂无内容" />}</>;
 }
-function Row({ title, subtitle, badge, icon, onClick, current }: { current?: boolean; title: string; subtitle?: string; badge?: string; icon: IconName; onClick: () => void }) {
+function Row({ title, subtitle, badge, counts, icon, onClick, current }: {
+  current?: boolean; title: string; subtitle?: string; badge?: ReactNode; counts?: Task["counts"];
+  icon: IconName; onClick: () => void;
+}) {
   return <button className="mobile-row" aria-current={current ? "page" : undefined} onClick={onClick}>
     <span className="mobile-row-icon"><Icon name={icon} /></span>
-    <span className="mobile-row-text"><strong>{title}</strong>{subtitle && <span className="muted">{subtitle}</span>}</span>
-    {badge && <span className="badge">{badge}</span>}<Icon name="chevronRight" />
+    <span className="mobile-row-text">
+      <strong>{title}</strong>
+      {subtitle && <span className="muted">{subtitle}</span>}
+      {badge}
+      {counts && <TaskProgress counts={counts} />}
+    </span>
+    <Icon name="chevronRight" />
   </button>;
+}
+function ActivityBadge({ session }: { session: Session }) {
+  const state = session.live && !session.archived_at ? session.activity?.state : undefined;
+  const tone = state === "working" ? "accent" : state === "waiting" ? "warn" : "";
+  return <span className={`badge ${tone}`}>{activityLabel(session)}</span>;
 }
 function SessionRows({ sessions, open, selected }: { selected?: string; sessions: Session[]; open: (route: Route) => void }) {
   return <>{sessions.map(s => <Row key={s.id} current={selected === s.id} icon="chat" title={sessionTitle(s)} subtitle={[s.agent, sessionTimeLabel(s.last_activity_at)].filter(Boolean).join(" · ")}
-    badge={activityLabel(s)} onClick={() => open({ kind: "session", id: s.id, title: sessionTitle(s) })} />)}</>;
+    badge={<ActivityBadge session={s} />} onClick={() => open({ kind: "session", id: s.id, title: sessionTitle(s) })} />)}</>;
 }
 function Search({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return <div className="mobile-search">
@@ -117,7 +130,7 @@ function Tasks({ selected, api, epoch, onError, open }: ViewProps & { open: (rou
         <button className="btn ghost small" key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</button>)}
     </div>}
     {!!data?.length && !shown?.length && <EmptyState title="没有符合条件的任务"/>}
-    {shown?.map(t => <Row key={t.id} current={selected === t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}</>;
+    {shown?.map(t => <TaskRow key={t.id} task={t} open={open} current={selected === t.id} />)}</>;
 }
 function ProjectDetail({ api, id, epoch, onError, open }: ViewProps & { id: string; open: (route: Route) => void }) {
   const { data, error } = useRead(async () => {
@@ -130,16 +143,17 @@ function ProjectDetail({ api, id, epoch, onError, open }: ViewProps & { id: stri
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
       <h3>项目任务</h3>
-      {data.tasks.map(t => <Row key={t.id} icon="tasks" title={t.title} subtitle={taskCaption(t)} onClick={() => open({ kind: "task", id: t.id, title: t.title })} />)}
+      {data.tasks.map(t => <TaskRow key={t.id} task={t} open={open} />)}
       {!data.tasks.length && <EmptyState title="暂无关联任务" />}
     </>}
   </>;
 }
-function taskCaption(flow: Task) {
-  if (!flow.counts) return flow.description;
-  const { total, completed } = flow.counts;
-  return [flow.owner_name || "无负责人", flow.status && taskStatus[flow.status], total && `${completed}/${total} 完成`, ...attention(flow.counts)]
-    .filter(Boolean).join(" · ");
+function TaskRow({ task, open, current }: { task: Task; open: (route: Route) => void; current?: boolean }) {
+  const subtitle = task.counts
+    ? [task.owner_name || "无负责人", task.status && taskStatus[task.status], ...attention(task.counts)].filter(Boolean).join(" · ")
+    : task.description;
+  return <Row current={current} icon="tasks" title={task.title} subtitle={subtitle} counts={task.counts}
+    onClick={() => open({ kind: "task", id: task.id, title: task.title })} />;
 }
 
 function DocumentBody({ api, task, id, version, onError }: Pick<ViewProps, "api" | "onError"> & { task: string; id: string; version: number }) {
@@ -172,7 +186,7 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
         .map(([key, name, count]) => <button className="btn ghost small" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{name} {count}</button>)}
     </div>}
     {shown.map(({item,history,flags}) => <article className="mobile-document mobile-task-item" key={item.id}>
-      <div className="mobile-task-title"><strong>{item.title}</strong>
+      <div className="mobile-task-title" data-status={item.status}><strong>{item.title}</strong>
         <span>{[...new Set([...flags, item.status && itemStatus[item.status]])].filter(Boolean).join(" · ")}</span></div>
       {item.blocker && <p>阻碍 · {item.blocker}</p>}
       {item.progress && <p>{item.progress}</p>}
@@ -319,7 +333,7 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
   return <div className="mobile-session">
     <NoticeError error={error} />
     {session && <div className="mobile-activity">
-      <span className="badge">{activityLabel(session)}</span>{session.activity?.unread ? <span className="muted small">有未查看运行动态</span> : null}
+      <ActivityBadge session={session} />{session.activity?.unread ? <span className="muted small">有未查看运行动态</span> : null}
       {!session.live && session.can_resume && !session.archived_at && <button className="btn small primary" disabled={locked} onClick={() => intents.start(id, "resume")}>接续原会话</button>}
       {!session.live && !session.can_resume && session.resume_reason && <span className="muted small">{session.resume_reason}</span>}
       {session.activity?.state === "waiting" && <span className="muted small">请到电脑处理授权或确认。</span>}
@@ -357,8 +371,7 @@ function AgentDetail({ api, id, epoch, onError, open }: ViewProps & { id: string
       <h3>最近会话</h3>
       <SessionRows sessions={data.sessions} open={open} />
       {!data.sessions.length && <EmptyState title="暂无关联会话" />}
-      {!!data.tasks.length && <><h3>负责的任务</h3>{data.tasks.map(t=><Row key={t.id} icon="tasks" title={t.title}
-        subtitle={taskCaption(t)} onClick={()=>open({kind:"task",id:t.id,title:t.title})}/>)}</>}
+      {!!data.tasks.length && <><h3>负责的任务</h3>{data.tasks.map(t => <TaskRow key={t.id} task={t} open={open} />)}</>}
     </>}
   </>;
 }

@@ -9,6 +9,7 @@ import PageHeader from "../../layout/PageHeader";
 import { workspaceSettingsResource } from "./settingsResources";
 import { copyToClipboard, openPath } from "../../components/common";
 import { showToast } from "../../components/Toast";
+import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
 
 /** Settings：设置页合并为统一平铺视图，聚焦于主题外观、摘要提取与本地存储数据。 */
@@ -50,19 +51,22 @@ function AppearanceSettings() {
     <section className="ui-section">
       <div className="settings-section-header">
         <div>
-          <h3 style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 0 }}>
+          <h3>
             <Icon name="palette" />
             <span>主题外观</span>
           </h3>
-          <p className="muted small" style={{ margin: "4px 0 0" }}>
+          <p className="muted small">
             选择应用色彩模式，跟随系统时自动切换浅色与深色。
           </p>
         </div>
       </div>
       <div className="theme-options" role="group" aria-label="主题">
         {(Object.keys(THEME_LABELS) as Theme[]).map((t) => (
-          <button key={t} className={theme === t ? "on" : ""} aria-pressed={theme === t} onClick={() => apply(t)}>
-            <span className={`theme-preview theme-preview-${t}`} aria-hidden="true"><span /><span /></span>
+          <button key={t} aria-pressed={theme === t} onClick={() => apply(t)}>
+            <span className="theme-preview" aria-hidden="true">
+              {t !== "dark" && <span className="theme-preview-light" />}
+              {t !== "light" && <span className="theme-preview-dark" />}
+            </span>
             {THEME_LABELS[t]}
           </button>
         ))}
@@ -97,7 +101,6 @@ function ClickablePath({ path, title }: { path: string; title?: string }) {
       role="button"
       tabIndex={0}
       className="path-link mono"
-      style={{ wordBreak: "break-all" }}
       title={title ?? `${path} · 点击在文件管理器中打开`}
       onClick={() => void openPath(path)}
       onKeyDown={(e) => {
@@ -151,46 +154,14 @@ function WorkspaceStorageSettings() {
   }, []);
   useEffect(load, [load]);
 
-  if (!settings) {
-    return (
-      <section className="ui-section">
-        <div className="settings-section-header">
-          <div>
-            <h3>数据存储目录</h3>
-            <p className="muted small" style={{ margin: "4px 0 0" }}>
-              查看数据库、智能体档案与运行日志的固定存储位置。
-            </p>
-          </div>
-        </div>
-        {failed ? (
-          <>
-            <div className="l1-none">
-              读取数据存储配置失败，请检查文件系统权限或稍后重试。
-            </div>
-            <div className="invite" style={{ marginTop: 10 }}>
-              <button className="btn small" onClick={load}>重试</button>
-            </div>
-          </>
-        ) : (
-          <div className="muted small" style={{ padding: "16px 0" }}>正在读取存储配置…</div>
-        )}
-      </section>
-    );
-  }
-
   return (
     <section className="ui-section">
       <div className="settings-section-header">
         <div>
-          <h3 style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-            <Icon name="database" />
-            <span>数据存储目录</span>
-          </h3>
-          <p className="muted small" style={{ margin: "4px 0 0" }}>
-            查看数据库、智能体档案与运行日志的固定存储位置。
-          </p>
+          <h3><Icon name="database" />数据存储目录</h3>
+          <p className="muted small">查看数据库、智能体档案与运行日志的固定存储位置。</p>
         </div>
-        <button
+        {settings && <button
           className="btn small ghost icon-button"
           title="重新读取存储配置"
           aria-label="重新读取存储配置"
@@ -198,54 +169,41 @@ function WorkspaceStorageSettings() {
           disabled={refreshing}
         >
           <Icon name="refresh" />
-        </button>
+        </button>}
       </div>
-
-      <div className="inset-card settings-storage-card">
-        <div className="settings-storage-card-header">
-          <div className="settings-storage-card-title">
+      {!settings && failed && (
+        <Notice>
+          读取数据存储配置失败，请检查文件系统权限或稍后重试。
+          <button className="btn small" onClick={load}>重试</button>
+        </Notice>
+      )}
+      {!settings && !failed && (
+        <div className="muted small">正在读取存储配置…</div>
+      )}
+      {settings && <>
+        <div className="settings-storage-location">
+          <div className="settings-storage-title">
             <Icon name="folder" />
             <span>存储根目录</span>
             <span className="badge" title="系统环境变量标识：NOENDING_HOME">NOENDING_HOME</span>
             <span className="badge" title="路径来源">{homeSourceLabel(settings.home_source)}</span>
           </div>
-        </div>
-
-        <div className="settings-storage-path-box">
-          <div className="settings-storage-path-text">
+          <div className="settings-storage-path-box">
             <ClickablePath path={settings.noending_home} />
+            <CopyButton value={settings.noending_home} title="复制存储根目录路径" />
           </div>
-          <CopyButton value={settings.noending_home} title="复制存储根目录路径" />
+          <div className="settings-row-hint">存放应用数据、智能体档案、运行缓存与日志。</div>
         </div>
-
-        <div className="muted small" style={{ margin: 0 }}>
-          存放应用数据、智能体档案、运行缓存与日志。
-        </div>
-      </div>
-
-      <div className="settings-storage-subpaths">
-        <div className="settings-storage-subpath-item">
-          <div className="settings-storage-subpath-header">
-            <div className="settings-storage-subpath-title">
-              <Icon name="database" />
-              <span>SQLite 数据库</span>
-            </div>
+        <div className="settings-storage-location">
+          <div className="settings-storage-title"><Icon name="database" />SQLite 数据库</div>
+          <div className="settings-storage-path-box">
+            <ClickablePath path={settings.db_path} />
             <CopyButton value={settings.db_path} title="复制数据库路径" />
           </div>
-          <div className="settings-storage-subpath-path">
-            <ClickablePath path={settings.db_path} />
-          </div>
-          <div className="muted small" style={{ margin: 0 }}>
-            本地数据库文件，记录任务图、会话流与配置元数据。
-          </div>
+          <div className="settings-row-hint">本地数据库文件，记录任务图、会话流与配置元数据。</div>
         </div>
-      </div>
-
-      {failed && (
-        <div className="badge warn" style={{ marginTop: 12, padding: "8px 12px", display: "inline-block" }}>
-          重新读取失败，显示的是上一次成功读取的结果。
-        </div>
-      )}
+        {failed && <Notice tone="warning">重新读取失败，显示的是上一次成功读取的结果。</Notice>}
+      </>}
     </section>
   );
 }
