@@ -83,6 +83,22 @@ pub(super) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
         .unwrap_or(false)
 }
 
+// A transient refusal (e.g. while the peer is restarting) suspends the
+// route immediately, but is not proof of a replacement grant. Forgetting
+// the receipt history here would reuse sequence 1 on an unchanged grant.
+// prune and accept still discard the entire channel on actual grant changes.
+fn suspend(home: &NoEndingHome, grant: &str) -> CliResult<()> {
+    if !exists(home) {
+        return Ok(());
+    }
+    channels(home, true, |all| {
+        if let Some(c) = all.get_mut(grant) {
+            c.link.last_seen = 0;
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn pause(home: &NoEndingHome) {
     if exists(home) {
         let _ = channels(home, true, |all| {
@@ -515,10 +531,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
             ) && exists(&remote.home)
             {
                 linked_tasks::invalidate(&db, Some(&device.id))?;
-                channels(&remote.home, true, |all| {
-                    all.remove(&device.id);
-                    Ok(())
-                })?;
+                suspend(&remote.home, &device.id)?;
             }
             return Err(denied());
         }
@@ -789,6 +802,29 @@ mod tests {
         blocked.access = Access::Blocked;
         prune(&b.home, &[blocked]).unwrap();
         assert!(!wake(&last));
+    }
+
+    #[test]
+    fn transient_denial_disables_route_without_reusing_mail_sequence() {
+        let a = Site::new("alpha");
+        let b = Site::new("beta");
+        a.pull(&b);
+        b.pull(&a);
+        let address = a.routes()["contacts"][0]["address"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        a.send(&address, false).unwrap();
+        assert!(b.pull(&a));
+        a.pull(&b);
+        suspend(&a.home, &a.device.id).unwrap();
+        assert!(a.routes()["contacts"].as_array().unwrap().is_empty());
+        assert!(a.send(&address, false).is_err());
+        a.pull(&b);
+        a.send(&address, false).unwrap();
+        assert!(b.pull(&a));
+        assert!(!b.pull(&a));
+        assert_eq!(b.db.mailbox_unread(&b.session).unwrap(), 2);
     }
 
     #[test]
